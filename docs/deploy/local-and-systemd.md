@@ -568,6 +568,48 @@ from NPM while retaining the configured public Host authority:
 curl -fsS -H 'Host: center.example.com' http://127.0.0.1:16001/api/healthz
 ```
 
+### Authenticated Records and attachments check
+
+Agree on the production footprint before creating a draft. **Draft-only** ends
+with discard. **Publish and archive** leaves the archived record, revision, and
+attachment in production. If archive fails, the test record may remain active.
+Use a uniquely named synthetic record, a harmless synthetic text file, and an
+authorized subject.
+
+The user signs in separately in a dedicated browser at the production HTTPS
+origin. Once the authenticated Records list loads successfully, the user gives
+one readiness signal. The verifier confirms readiness in that same browser by
+checking the loaded list or a successful `GET /api/records` response. Enter
+credentials only on the sign-in page and keep the browser session private.
+
+Confirm the draft discard path before creating the draft. For publication,
+confirm the archive path and establish archive authorization for the planned
+subject and visibility before creating the draft. For example, read an existing
+active record with the same subject and visibility via `GET /api/records/{id}`
+and check `capabilities.archive`. Leave that record untouched. Use draft-only if
+you cannot establish the required access. Reconfirm the preflight with the
+current session and the final draft's subject and visibility before publishing.
+
+1. Create the synthetic draft and wait for **草稿已同步**. Upload the synthetic
+   text file through **管理材料**. Wait for `available` after the safety check,
+   confirm the file appears in the draft materials, and recheck draft sync.
+2. For draft-only or an upload that cannot complete, use **丢弃** in the drafts
+   list and verify the draft disappears. If the attachment processor is still
+   busy, wait for it to finish and retry the discard.
+3. If publishing, read back the new record and its revision. Open the text
+   preview, download the original, and compare its bytes or SHA-256 with the
+   uploaded file. Carry out the agreed archive step even if the attachment
+   readback fails. Report the attachment failure separately.
+4. Read the new active record and confirm its own `capabilities.archive` is
+   `true`. Archive it from the product UI if offered. Otherwise use the same
+   authenticated browser session to send `POST /api/records/{id}/archive` with
+   a fresh `Idempotency-Key` for this action. Read `GET /api/records/{id}` and
+   verify `lifecycle` is `archived`. If the archive response is ambiguous, read
+   the record before retrying. Reuse the key only if the record is still active
+   and the session still has archive permission. If readback or authorization
+   blocks cleanup, report the last verified state. Use archive for cleanup and
+   leave permanent deletion outside this procedure.
+
 ### Backup, restore, and host migration
 
 PostgreSQL, local attachments, and Records authority state must be captured with
