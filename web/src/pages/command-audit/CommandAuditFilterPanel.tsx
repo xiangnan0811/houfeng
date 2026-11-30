@@ -1,5 +1,5 @@
 import { Button } from '../../components/atoms'
-import { FilterSelect } from '../../components/filters'
+import { FilterChip, FilterSelect } from '../../components/filters'
 import { COMMAND_OPTIONS } from '../../config/commands'
 import type { CommandAuditFilters } from './types'
 
@@ -19,20 +19,49 @@ const OUTCOME_OPTIONS = [
   { value: 'cancelled', label: '已取消' },
 ]
 
+const SENSITIVITY_LABELS: Record<Exclude<CommandAuditFilters['sensitivity'], ''>, string> = {
+  standard: '标准',
+  sensitive: '敏感',
+}
+
 type CommandAuditFilterPanelProps = {
   filters: CommandAuditFilters
+  appliedFilters?: CommandAuditFilters
   onChange: <K extends keyof CommandAuditFilters>(key: K, value: CommandAuditFilters[K]) => void
   onApply: () => void
   onOpenAdvanced: () => void
+  onRemoveFilter?: (key: keyof CommandAuditFilters) => void
+  onClearAll?: () => void
+}
+
+function hasAnyFilter(filters: CommandAuditFilters): boolean {
+  return (
+    filters.window !== '30d'
+    || filters.monitoring_instance !== ''
+    || filters.command_id !== ''
+    || filters.outcome !== ''
+    || filters.sensitivity !== ''
+    || filters.actor !== ''
+    || filters.action_id !== ''
+  )
 }
 
 export function CommandAuditFilterPanel({
   filters,
+  appliedFilters,
   onChange,
   onApply,
   onOpenAdvanced,
+  onRemoveFilter,
+  onClearAll,
 }: CommandAuditFilterPanelProps) {
   const commandOptions = COMMAND_OPTIONS.filter((option) => option.value !== '')
+  const activeFilters = appliedFilters ?? filters
+  const hasActiveApplied = hasAnyFilter(activeFilters)
+  const hasActiveAny = hasActiveApplied || hasAnyFilter(filters)
+  const windowLabel = WINDOW_OPTIONS.find((opt) => opt.value === activeFilters.window)?.label ?? activeFilters.window
+  const commandLabel = commandOptions.find((opt) => opt.value === activeFilters.command_id)?.label ?? activeFilters.command_id
+  const outcomeLabel = OUTCOME_OPTIONS.find((opt) => opt.value === activeFilters.outcome)?.label ?? activeFilters.outcome
 
   return (
     <form
@@ -91,6 +120,11 @@ export function CommandAuditFilterPanel({
             <Button type="button" size="sm" variant="secondary" onClick={onOpenAdvanced}>
               高级筛选
             </Button>
+            {onClearAll && hasActiveAny ? (
+              <Button type="button" size="sm" variant="ghost" onClick={onClearAll}>
+                清空筛选
+              </Button>
+            ) : null}
           </div>
         </div>
       </div>
@@ -114,6 +148,56 @@ export function CommandAuditFilterPanel({
               onChange={(event) => onChange('started_to', event.target.value)}
             />
           </label>
+        </div>
+      ) : null}
+      {hasActiveApplied ? (
+        <div className="filter-bar__chips">
+          {activeFilters.window !== '30d' ? (
+            <FilterChip
+              label={
+                activeFilters.window === 'custom'
+                  ? `时间: ${windowLabel} (${activeFilters.started_from} ~ ${activeFilters.started_to})`
+                  : `时间: ${windowLabel}`
+              }
+              onRemove={() => onRemoveFilter?.('window')}
+            />
+          ) : null}
+          {activeFilters.monitoring_instance ? (
+            <FilterChip
+              label={`监控实例: ${activeFilters.monitoring_instance}`}
+              onRemove={() => onRemoveFilter?.('monitoring_instance')}
+            />
+          ) : null}
+          {activeFilters.command_id ? (
+            <FilterChip
+              label={`命令: ${commandLabel}`}
+              onRemove={() => onRemoveFilter?.('command_id')}
+            />
+          ) : null}
+          {activeFilters.outcome ? (
+            <FilterChip
+              label={`结果: ${outcomeLabel}`}
+              onRemove={() => onRemoveFilter?.('outcome')}
+            />
+          ) : null}
+          {activeFilters.sensitivity ? (
+            <FilterChip
+              label={`敏感级别: ${SENSITIVITY_LABELS[activeFilters.sensitivity]}`}
+              onRemove={() => onRemoveFilter?.('sensitivity')}
+            />
+          ) : null}
+          {activeFilters.actor ? (
+            <FilterChip
+              label={`操作者: ${activeFilters.actor}`}
+              onRemove={() => onRemoveFilter?.('actor')}
+            />
+          ) : null}
+          {activeFilters.action_id ? (
+            <FilterChip
+              label={`动作 ID: ${activeFilters.action_id}`}
+              onRemove={() => onRemoveFilter?.('action_id')}
+            />
+          ) : null}
         </div>
       ) : null}
     </form>

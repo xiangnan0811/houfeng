@@ -1,4 +1,4 @@
-import type { FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 
 import { Button } from '../../components/atoms/Button'
 import { TargetLabelsAndNote } from '../../components/target-detail'
@@ -39,8 +39,13 @@ export function TargetMetadataSection({
   onRebase,
   onSubmit,
 }: TargetMetadataSectionProps) {
+  const [open, setOpen] = useState(true)
   return (
-    <details className="watchtower-secondary">
+    <details
+      className="watchtower-secondary"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>标签与备注</summary>
       <div className="watchtower-secondary__body">
         <TargetLabelsAndNote

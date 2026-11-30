@@ -120,6 +120,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
   const [reservationBusy, setReservationBusy] = useState(false)
   const [discardingReservation, setDiscardingReservation] = useState(false)
   const [preparingPublish, setPreparingPublish] = useState(false)
+  const [subjectEditing, setSubjectEditing] = useState(false)
   const previewStore = useMemo(() => openIndexedDBDraftBuffer(), [])
   const previewKey = draftBufferKey(userId, `${draftBufferRecordId(undefined, seedSubjects)}:evidence-reservation`)
   const reservationRef = useRef<Promise<RecordAllocation | undefined> | null>(null)
@@ -141,6 +142,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
     setReservationBusy(false)
     setDiscardingReservation(false)
     setPreparingPublish(false)
+    setSubjectEditing(false)
     setMaterialsOpen(false)
     setPreviewing(null)
   }, [])
@@ -501,7 +503,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         subjectReturnState={subjectReturn?.kind === 'target' ? undefined : location.state}
         ownerLabel={ownerLabel}
         uploading={uploads.active}
-        publicationUnavailable={!previewReady || reservationBusy || discardingReservation || preparingPublish}
+        publicationUnavailable={!previewReady || reservationBusy || discardingReservation || preparingPublish || subjectEditing || !state.payload.subjects.some((subject) => subject.primary && subject.source_id.trim())}
         publicationBusy={reservationBusy || preparingPublish || (!previewReady && !previewReservationNotice)}
         publishButtonRef={publishButtonRef}
         onSave={() => void commands.saveDraft()}
@@ -526,7 +528,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         onPublish={() => {
           // 附件还在上传或安全检查时不发布：否则发布会先删掉草稿，未完成的附件随之被释放。
           // 已在发布时不重入：否则会用另一个幂等键再发一次。
-          if (!previewReady || discardInFlightRef.current || reservationRef.current || publishInFlightRef.current || uploads.isBusy() || commands.isPublishing()) return
+          if (subjectEditing || !state.payload.subjects.some((subject) => subject.primary && subject.source_id.trim()) || !previewReady || discardInFlightRef.current || reservationRef.current || publishInFlightRef.current || uploads.isBusy() || commands.isPublishing()) return
           publishInFlightRef.current = true
           setPreparingPublish(true)
           const session = previewSessionRef.current
@@ -618,6 +620,8 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
               baseline={state.record?.current ?? null}
               members={members}
               materials={materials}
+              subjectEditing={subjectEditing}
+              onSubjectEditingChange={setSubjectEditing}
               onPatch={commands.patchPayload}
               onOpenMaterials={() => { if (previewSessionRef.current.active) setMaterialsOpen(true) }}
             />

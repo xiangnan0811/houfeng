@@ -66,6 +66,9 @@ type TargetDetailPageBodyProps = {
   observationFreshness: TargetObservationFreshness
   freshnessByProbe: Map<string, ProbeObservationFreshness>
   projectionRefreshFailedAt: string | null
+  onRetryProjection?: () => void
+  windowError?: string | null
+  onRetryWindow?: () => void
   runtimeSubmitting: boolean
   runtimeError: string | null
   reviewGeneration?: number
@@ -150,6 +153,9 @@ export function TargetDetailPageBody({
   observationFreshness,
   freshnessByProbe,
   projectionRefreshFailedAt,
+  onRetryProjection,
+  windowError,
+  onRetryWindow,
   runtimeSubmitting,
   runtimeError,
   reviewGeneration = 0,
@@ -278,6 +284,9 @@ export function TargetDetailPageBody({
         onRetryIncidents={onRetryIncidents}
         runtimeError={pendingRuntimeConfirmation ? null : runtimeError}
         projectionRefreshFailedAt={projectionRefreshFailedAt}
+        {...(onRetryProjection ? { onRetryProjection } : {})}
+        {...(windowError !== undefined ? { windowError } : {})}
+        {...(onRetryWindow ? { onRetryWindow } : {})}
         onOpenEvents={() => onOpenHistory('incidents')}
       />
 

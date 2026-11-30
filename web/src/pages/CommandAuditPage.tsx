@@ -10,6 +10,7 @@ import { CommandAuditFilterDrawer } from './command-audit/CommandAuditFilterDraw
 import { CommandAuditFilterPanel } from './command-audit/CommandAuditFilterPanel'
 import { CommandAuditTable } from './command-audit/CommandAuditTable'
 import {
+  DEFAULT_COMMAND_AUDIT_FILTERS,
   commandAuditFilterKey,
   commandAuditFiltersFromSearchParams,
   commandAuditSearchParamsFromFilters,
@@ -203,6 +204,26 @@ export function CommandAuditPage() {
     setReloadVersion((value) => value + 1)
   }
 
+  function removeAppliedFilter(key: keyof CommandAuditFilters) {
+    if (key === 'window' || key === 'started_from' || key === 'started_to') {
+      commitFilters({
+        ...appliedFilters,
+        window: '30d',
+        started_from: '',
+        started_to: '',
+      })
+      return
+    }
+    commitFilters({
+      ...appliedFilters,
+      [key]: '',
+    })
+  }
+
+  function clearAllFilters() {
+    commitFilters(DEFAULT_COMMAND_AUDIT_FILTERS)
+  }
+
   const resultMatchesFilters = resultFilterKey === appliedFilterKey
   const visibleItems = resultMatchesFilters ? items : []
   const visibleError = resultMatchesFilters ? state.error : null
@@ -216,13 +237,27 @@ export function CommandAuditPage() {
           <h1 className="page__title">命令审计</h1>
           <p className="page-sub">只展示命令、身份、时间和结果元数据，不保存或展示命令输出。</p>
         </div>
+        <div className="page__actions">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={retryInitialLoad}
+            disabled={initialLoading || state.loadingMore}
+          >
+            {initialLoading ? '正在刷新…' : '刷新'}
+          </Button>
+        </div>
       </header>
 
       <CommandAuditFilterPanel
         filters={primaryDraft}
+        appliedFilters={appliedFilters}
         onChange={updatePrimaryDraft}
         onApply={() => commitFilters(primaryDraft)}
         onOpenAdvanced={openAdvancedFilters}
+        onRemoveFilter={removeAppliedFilter}
+        onClearAll={clearAllFilters}
       />
       <CommandAuditFilterDrawer
         open={advancedOpen}

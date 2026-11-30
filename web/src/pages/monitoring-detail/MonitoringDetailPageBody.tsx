@@ -31,7 +31,7 @@ import { MonitoringDetailRecentEvents } from './MonitoringDetailRecentEvents'
 import { MonitoringDetailStatusBand } from './MonitoringDetailStatusBand'
 import { MonitoringInstancePhases } from './MonitoringInstancePhases'
 import { MonitoringInstanceBindingConflictDialog } from './MonitoringInstanceBindingConflictDialog'
-import { MonitoringInstanceCommandDrawer } from './MonitoringInstanceCommandDrawer'
+import { MonitoringInstanceCommandDrawer, type MonitoringInstanceCommandDrawerMode } from './MonitoringInstanceCommandDrawer'
 import { MonitoringInstanceHistoryDrawer } from './MonitoringInstanceHistoryDrawer'
 import { MonitoringInstanceOnboardingDrawer } from './MonitoringInstanceOnboardingDrawer'
 import { MonitoringInstanceRuntimePauseConfirmation } from './MonitoringInstanceRuntimePauseConfirmation'
@@ -42,7 +42,7 @@ import {
   MONITORING_INSTANCE_BINDING_REJECT_PENDING_LABEL,
   MONITORING_INSTANCE_BINDING_RESET_LABEL,
 } from './monitoringDetailConstants'
-import { monitoringInstanceRuntimeActions, validateReturnVPSId } from './monitoringDetailHelpers'
+import { monitoringInstanceCommandsExecutable, monitoringInstanceRuntimeActions, validateReturnVPSId } from './monitoringDetailHelpers'
 import type {
   BindingConflictAction,
   HistoryTab,
@@ -176,9 +176,10 @@ type MonitoringDetailPageBodyProps = {
   onHistoryTabChange: (tab: HistoryTab) => void
   onRetryHistoryIncidents: () => void
   commandOpen: boolean
+  commandMode: MonitoringInstanceCommandDrawerMode
   commandSubmitting: boolean
   commandError: string | null
-  onOpenCommands: () => void
+  onOpenCommands: (mode: MonitoringInstanceCommandDrawerMode) => void
   onCloseCommand: () => void
   onExecuteCommand: (commandId: string, options?: { confirmedSensitive?: boolean }) => void
   onboardingOpen: boolean
@@ -270,6 +271,7 @@ export function MonitoringDetailPageBody({
   onHistoryTabChange,
   onRetryHistoryIncidents,
   commandOpen,
+  commandMode,
   commandSubmitting,
   commandError,
   onOpenCommands,
@@ -297,6 +299,7 @@ export function MonitoringDetailPageBody({
     monitoringInstance.binding_status !== '未绑定' ||
     Boolean(monitoringInstance.ever_connected || monitoringInstance.last_trusted_online_at || monitoringInstance.last_sync_at || sample)
   const readOnly = READ_ONLY_PREVIEW
+  const commandsExecutable = monitoringInstanceCommandsExecutable(monitoringInstance, readOnly)
   // An unbound, unarchived instance gets "接入 agent…" as the header primary action.
   const showOnboardingPrimary =
     !readOnly && !archived && monitoringInstance.lifecycle_status !== '已退役' && monitoringInstance.binding_status === '未绑定'
@@ -321,6 +324,11 @@ export function MonitoringDetailPageBody({
                 刷新
               </Button>
             ) : null}
+            {monitoringInstance.last_action ? (
+              <Button variant="ghost" size="sm" onClick={() => onOpenCommands('result')}>
+                查看最近命令结果
+              </Button>
+            ) : null}
             {readOnly ? null : (
               <MonitoringDetailManagementMenu
                 monitoringInstance={monitoringInstance}
@@ -330,7 +338,7 @@ export function MonitoringDetailPageBody({
                 registerActionRef={registerActionRef}
                 onOpenOnboarding={onOpenOnboarding}
                 onboardingActionLabel={isUpgradeOnboarding ? '升级/重新接入 agent…' : '接入 agent…'}
-                onOpenCommands={onOpenCommands}
+                onOpenCommands={() => onOpenCommands('execute')}
                 onOpenMetadata={onMetadataStartEdit}
                 triggerVariant={showOnboardingPrimary ? 'ghost' : 'primary'}
                 triggerSize={showOnboardingPrimary ? 'sm' : 'md'}
@@ -520,6 +528,7 @@ export function MonitoringDetailPageBody({
       <MonitoringInstanceCommandDrawer
         monitoringInstance={monitoringInstance}
         open={commandOpen}
+        mode={commandMode === 'execute' && commandsExecutable ? 'execute' : 'result'}
         commands={COMMAND_LIST}
         commandLabels={COMMAND_LABELS}
         submitting={commandSubmitting}

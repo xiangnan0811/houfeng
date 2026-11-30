@@ -754,7 +754,7 @@ func loadDashboardEvents(ctx context.Context, queryer dashboardQueryer, filter E
 	if len(conditions) > 0 {
 		query += " where " + strings.Join(conditions, " and ")
 	}
-	query += fmt.Sprintf(" order by %s desc limit $%d", monitoringEventOccurredAtSQL("e"), limitArg)
+	query += fmt.Sprintf(" order by %s desc, e.event_id desc limit $%d", monitoringEventOccurredAtSQL("e"), limitArg)
 
 	rows, err := queryer.Query(ctx, query, args...)
 	if err != nil {

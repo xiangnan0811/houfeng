@@ -1,21 +1,10 @@
-import type { DashboardOverview } from '../../lib/types'
+import type { DashboardSummaryState } from '../../lib/dashboardSummary'
 import type { SyncStatusProps } from './SyncStatus'
 
 export const SHELL_SUMMARY_FRESHNESS_MS = 5 * 60_000
 
-export type DashboardSummaryState =
-  | { status: 'loading'; overview: null; error: null }
-  | { status: 'success'; overview: DashboardOverview; error: null }
-  | { status: 'error'; overview: DashboardOverview | null; error: string }
-
 export type ShellSummaryModel = SyncStatusProps & {
   showAnomalyCounts: boolean
-}
-
-export const INITIAL_DASHBOARD_SUMMARY: DashboardSummaryState = {
-  status: 'loading',
-  overview: null,
-  error: null,
 }
 
 export function buildShellSummaryModel(

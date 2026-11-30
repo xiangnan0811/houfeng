@@ -85,7 +85,9 @@ RecordInboxPage                       route-owned list/target/transition orchest
 ### 3.3 State / races
 
 - async settle 必须同时检查 mounted lifecycle、request generation 与同 item operation
-  token。旧 list/target/transition 不得覆盖较新选择或 mutation。
+  token。旧 list/target/transition 不得覆盖较新选择或 mutation。`/record-inbox` 点击手动「刷新」时不提前销毁在途写操作 token，而在下一轮 `listRecordNotifications` 前等待在途服务端写请求完成并保留未读角标失效；只读的目标查询 token 在刷新时立即作废并解除对应行的忙碌态，刷新后返回的同一行可立即再次查看、标记或移除，过期查询的结果与错误都不得提交或 fail closed。移除最后一条可见通知触发后续批量读取期间，页面切入显式 loading 状态（不展示零行 ready 空列表），同时保留「刷新」按钮可被人工重刷覆盖。
+- `RecordCommentThread` 编辑既有评论时保留原文 `body_markdown` 与既有 `mention_user_ids` 预填。已保存但不在当前可提及成员中的 mention 以其已保存 ID 渲染为可取消的选项（不额外解析或暴露其他身份信息），作者可移除后再保存。编辑/发布被 `422`（如 `comment_invalid`）拒绝时保持协作面 ready，草稿与提及选择留在 composer 中并给出本地 `role="alert"` 提示以便修正重试；403/404/410 等拒绝或消失仍按下文 fail closed 清理。
+- `RecordDraftsPage` 丢弃草稿前使用 `alertdialog` 确认框保护。确认后触发按钮被禁用，焦点移到稳定的草稿结果区（`tabIndex=-1`）；成功删除后焦点保持在结果区，可恢复的失败把焦点还给该行重新可用的「丢弃」，取消/Escape 由弹窗归还给原触发按钮。
 - same-item read/dismiss 会 supersede pending target 并清理 cache；unrelated item B 的
   mutation不能 suppress item A target 的 404/503 authority loss。
 - revoked/deleted/opaque 404 必须 fail closed：清 list、target、draft、edit/redaction 与

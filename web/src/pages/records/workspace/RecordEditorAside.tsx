@@ -1,21 +1,31 @@
-import { Button, Input, Select } from '../../../components/atoms'
+import { useState } from 'react'
+
+import { Button, Input, Modal, Select } from '../../../components/atoms'
 import { RecordVisibilityFields } from './RecordVisibilityFields'
 import { RecordRevisionCollaborationControls } from '../../../components/RecordRevisionCollaborationControls'
 import type { RecordCollaborationMemberOption } from '../../../components/RecordRevisionCollaborationControls'
-import type { RecordBusinessStatus, RecordDraftPayload, RecordRevision, RecordType } from '../../../lib/types'
+import type {
+  RecordBusinessStatus,
+  RecordDraftPayload,
+  RecordRevision,
+  RecordSubjectKind,
+  RecordType,
+} from '../../../lib/types'
 import type { RecordMaterialItem } from '../editor/RecordMaterialDrawer'
 import { RecordMaterialList } from '../editor/RecordMaterialList'
 import { RecordOutline } from '../editor/RecordOutline'
 import { RecordSaveImpact } from '../editor/RecordSaveImpact'
-import { labelOptions, RECORD_SUBJECT_KIND_LABELS, RECORD_TYPE_LABELS } from '../recordLabels'
+import { RecordImportDestinationPicker, type RecordImportCatalog } from '../RecordImportDestinationPicker'
+import { labelOptions, RECORD_TYPE_LABELS } from '../recordLabels'
 import {
   applyRecordTypeChange,
   BUSINESS_STATUS_LABELS,
   businessStatusesForType,
   patchPrimarySubject,
+  tagValidationError,
   typeSupportsBusinessStatus,
 } from '../recordWorkspaceModel'
-import { countClass, IMPACT_LEVEL_OPTIONS } from './recordPresentation'
+import { countClass, IMPACT_LEVEL_OPTIONS, primarySubject, subjectLabel } from './recordPresentation'
 
 type RecordEditorAsideProps = {
   payload: RecordDraftPayload
@@ -24,10 +34,35 @@ type RecordEditorAsideProps = {
   materials: readonly RecordMaterialItem[]
   onPatch: (patch: Partial<RecordDraftPayload>) => void
   onOpenMaterials: () => void
+  subjectEditing: boolean
+  onSubjectEditingChange: (editing: boolean) => void
 }
 
-export function RecordEditorAside({ payload, baseline, members, materials, onPatch, onOpenMaterials }: RecordEditorAsideProps) {
-  const subject = payload.subjects[0]
+export function RecordEditorAside({ payload, baseline, members, materials, onPatch, onOpenMaterials, subjectEditing, onSubjectEditingChange }: RecordEditorAsideProps) {
+  const subject = primarySubject(payload.subjects)
+  const [tagDraft, setTagDraft] = useState('')
+  const [tagError, setTagError] = useState<string | null>(null)
+  const [subjectKind, setSubjectKind] = useState<RecordSubjectKind | ''>('')
+  const [subjectId, setSubjectId] = useState('')
+  const [catalog, setCatalog] = useState<RecordImportCatalog | null>(null)
+  const duplicateSubject = payload.subjects.some((item) => item !== subject && item.kind === subjectKind && item.source_id === subjectId && item.role === subject?.role)
+  const selectionValid = subjectKind !== '' && subjectId.trim() !== '' && !duplicateSubject && catalog?.kind === subjectKind && catalog.ids.includes(subjectId)
+
+  function closeSubjectEditor() {
+    setSubjectKind('')
+    setSubjectId('')
+    setCatalog(null)
+    onSubjectEditingChange(false)
+  }
+
+  function addTag() {
+    const error = tagValidationError(tagDraft, payload.tags)
+    setTagError(error)
+    if (error) return
+    onPatch({ tags: [...payload.tags, tagDraft] })
+    setTagDraft('')
+  }
+
   return (
     <>
       <section className="record-section" aria-labelledby="record-attributes-title">
@@ -67,15 +102,65 @@ export function RecordEditorAside({ payload, baseline, members, materials, onPat
             onChange={(visibility) => onPatch({ visibility })}
           />
           <div className="record-form-grid__wide">
+            <p>主体：{subject?.source_id ? subjectLabel(subject) : '尚未选择'}</p>
+            <Button size="sm" variant="secondary" onClick={() => onSubjectEditingChange(true)}>更换主体</Button>
+          </div>
+          <div className="record-form-grid__wide">
+            <p>标签</p>
+            <ul aria-label="已有标签">
+              {payload.tags.map((tag, index) => (
+                <li key={`${tag}-${index}`}>
+                  <span>{tag}</span>{' '}
+                  <Button size="sm" variant="ghost" aria-label={`移除标签 ${tag}`} onClick={() => onPatch({ tags: payload.tags.filter((_, position) => position !== index) })}>移除</Button>
+                </li>
+              ))}
+            </ul>
+            <Input label="新标签" {...(tagError ? { error: tagError } : {})} value={tagDraft} onChange={(event) => { setTagDraft(event.target.value); setTagError(null) }} />
+            <Button size="sm" variant="secondary" onClick={addTag}>添加标签</Button>
+          </div>
+          <div className="record-form-grid__wide">
             <Input
-              label="主体 ID"
-              value={subject?.source_id ?? ''}
-              {...(subject ? { hint: RECORD_SUBJECT_KIND_LABELS[subject.kind] } : {})}
-              onChange={(event) => onPatch({ subjects: patchPrimarySubject(payload.subjects, event.target.value) })}
+              label="发生时间"
+              type="datetime-local"
+              value={toDateTimeLocal(payload.occurred_at)}
+              onChange={(event) => {
+                const value = event.target.value
+                if (!value) {
+                  onPatch({ occurred_at: null })
+                  return
+                }
+                const parsed = new Date(value)
+                if (!Number.isNaN(parsed.getTime())) {
+                  onPatch({ occurred_at: parsed.toISOString() })
+                }
+              }}
             />
           </div>
         </div>
       </section>
+      <Modal open={subjectEditing} onClose={closeSubjectEditor} title="更换主体" footer={(
+        <>
+          <Button variant="secondary" onClick={closeSubjectEditor}>取消</Button>
+          <Button disabled={!selectionValid} onClick={() => {
+            if (!selectionValid || !subjectKind) return
+            onPatch({ subjects: patchPrimarySubject(payload.subjects, subjectKind, subjectId) })
+            closeSubjectEditor()
+          }}>确认更换主体</Button>
+        </>
+      )}>
+        {subjectEditing ? (
+          <RecordImportDestinationPicker
+            disabled={false}
+            kind={subjectKind}
+            subjectId={subjectId}
+            notice="选择此记录的新主体。"
+            onKindChange={(kind) => { setSubjectKind(kind); setSubjectId(''); setCatalog(null) }}
+            onSubjectChange={(selection) => setSubjectId(selection?.id ?? '')}
+            onCatalogChange={setCatalog}
+          />
+        ) : null}
+        {duplicateSubject ? <p role="alert">该主体和关联角色已存在</p> : null}
+      </Modal>
 
       <RecordRevisionCollaborationControls
         state="ready"

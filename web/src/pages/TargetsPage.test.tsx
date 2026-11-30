@@ -3,6 +3,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ApiModule from '../lib/api'
+import type { TargetSparklinesResponse } from '../lib/types'
 import { listTargetSparklines } from '../lib/api'
 import { targetObservationFixture } from '../lib/targetObservationFixture'
 import { VISIBLE_REFRESH_INTERVAL_MS } from '../lib/useVisibleRefresh'
@@ -2014,6 +2015,63 @@ describe('TargetsPage', () => {
     expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
   })
 
+  it.each(['list', 'trend'] as const)('retries the paired list and trends independently while the %s is pending', async (pendingLane) => {
+    const listGate = deferred<Response>()
+    const trendGate = deferred<TargetSparklinesResponse>()
+    const trendData = { targets: { tg_retry: { latency: [10, 12] } } }
+    const mockedSparklines = vi.mocked(listTargetSparklines)
+    mockedSparklines.mockClear()
+    mockedSparklines.mockResolvedValueOnce({ targets: {} })
+    mockedSparklines.mockRejectedValueOnce(new Error('trend unavailable'))
+    if (pendingLane === 'trend') mockedSparklines.mockReturnValueOnce(trendGate.promise)
+    else mockedSparklines.mockResolvedValueOnce(trendData)
+
+    let currentCalls = 0
+    let retiredCalls = 0
+    const recovered = targetRecord({ target_id: 'tg_retry', name: 'Recovered' })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/targets' && init?.method !== 'POST') {
+        currentCalls += 1
+        if (currentCalls === 1) return mockJSONResponse([targetRecord({ target_id: 'tg_retry', name: 'Before' })])
+        if (currentCalls === 3 && pendingLane === 'list') return listGate.promise
+        return mockJSONResponse([recovered])
+      }
+      if (url === '/api/targets?scope=retired') {
+        retiredCalls += 1
+        return retiredCalls === 2 ? mockJSONResponse({ error: 'retired unavailable' }, 503) : mockJSONResponse([])
+      }
+      if (url.includes('/lifecycle-review')) return mockJSONResponse({ dependency_impacts: [], preview_digest: 'target-digest' })
+      if (url.includes('/runtime/')) return mockJSONResponse(recovered)
+      return mockJSONResponse({ error: `unexpected ${url}` }, 500)
+    }))
+
+    renderTargets()
+    await screen.findByRole('link', { name: 'Before' })
+    fireEvent.click(screen.getByLabelText('选择 Before'))
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+    await screen.findByText(/更新失败，显示上次结果/)
+    await waitFor(() => expect(mockedSparklines).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(mockedSparklines).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(currentCalls).toBe(3))
+    await waitFor(() => expect(retiredCalls).toBe(3))
+    if (pendingLane === 'list') {
+      await screen.findByText('12.0 ms')
+      expect(screen.getByRole('link', { name: 'Before' })).toBeInTheDocument()
+      await act(async () => listGate.resolve(mockJSONResponse([recovered])))
+    } else {
+      await screen.findByRole('link', { name: 'Recovered' })
+      expect(screen.queryByText('12.0 ms')).not.toBeInTheDocument()
+      await act(async () => trendGate.resolve(trendData))
+    }
+    expect(await screen.findByRole('link', { name: 'Recovered' })).toBeInTheDocument()
+    expect(await screen.findByText('12.0 ms')).toBeInTheDocument()
+    expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+  })
+
   it('clears the list when a paired post-archive read is unauthorized', async () => {
     vi.useFakeTimers()
     let currentCalls = 0
@@ -2127,5 +2185,215 @@ describe('TargetsPage', () => {
     expect(retiredCalls).toBe(3)
     expect(screen.getByText('已退役')).toBeInTheDocument()
     expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+  })
+
+  it('supports keyword search q, label/execution_label chips, target name link, and manual refresh including sparklines', async () => {
+    const mockedSparklines = vi.mocked(listTargetSparklines)
+    mockedSparklines.mockClear()
+    mockedSparklines.mockResolvedValue({
+      targets: {
+        tg_1: { latency: [20, null, 200] },
+        tg_2: { latency: [500, 500] },
+      },
+    })
+    const fetchMock = listFetch([
+      targetRecord({
+        target_id: 'tg_1',
+        name: 'Primary API',
+        host: 'api.example.com',
+        labels: ['public'],
+        execution_monitoring_instance_labels: ['edge'],
+      }),
+      targetRecord({
+        target_id: 'tg_2',
+        name: 'Backup Web',
+        host: 'web.internal',
+        labels: ['internal'],
+        execution_monitoring_instance_labels: ['core'],
+      }),
+    ])
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderTargets('/targets?labels=public&execution_labels=edge')
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Primary API' })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: 'Backup Web' })).not.toBeInTheDocument()
+
+    // Removable FilterChips for labels & execution_labels
+    expect(screen.getByRole('button', { name: '移除筛选 标签: public' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 执行标签: edge' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '清空所有' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '移除筛选 标签: public' }))
+    fireEvent.click(screen.getByRole('button', { name: '移除筛选 执行标签: edge' }))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Backup Web' })).toBeInTheDocument())
+
+    // Row class and target Link
+    const row = screen.getByRole('link', { name: 'Primary API' }).closest('tr')
+    expect(row).toHaveClass('data-table__row')
+    expect(screen.getByRole('link', { name: 'Primary API' })).toHaveAttribute('href', '/targets/tg_1')
+
+    // Sparkline thresholds (>150 notice, >400 alert) and gap preservation
+    const noticeSvg = row!.querySelector('svg.sparkline--notice')
+    expect(noticeSvg).not.toBeNull()
+    expect(noticeSvg).toHaveAttribute('aria-label', expect.stringContaining('1 个采样缺口'))
+    const row2 = screen.getByRole('link', { name: 'Backup Web' }).closest('tr')
+    expect(row2!.querySelector('svg.sparkline--alert')).not.toBeNull()
+
+    // Keyword search matches name/host/labels/execution_monitoring_instance_labels
+    const searchBox = screen.getByRole('searchbox', { name: '搜索目标' })
+    fireEvent.change(searchBox, { target: { value: 'core' } })
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Primary API' })).not.toBeInTheDocument())
+    expect(screen.getByRole('link', { name: 'Backup Web' })).toBeInTheDocument()
+
+    // Persistent header refresh button refreshes targets and sparklines
+    const sparkCallsBefore = mockedSparklines.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(mockedSparklines.mock.calls.length).toBeGreaterThan(sparkCallsBefore))
+  })
+
+  it('locks the target name Link while a batch action is in flight', async () => {
+    const pauseDeferred = deferred<Response>()
+    const target = targetRecord({ target_id: 'tg_lock', name: 'Locked API' })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/targets') return mockJSONResponse([target])
+      if (url === '/api/targets?scope=retired') return mockJSONResponse([])
+      if (url.includes('/lifecycle-review')) {
+        return mockJSONResponse({ dependency_impacts: [], preview_digest: 'd1' })
+      }
+      if (url.includes('/runtime/pause')) return pauseDeferred.promise
+      return mockJSONResponse({ error: `unexpected ${url}` }, 500)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <MemoryRouter initialEntries={['/targets']}>
+        <Routes>
+          <Route path="/targets" element={<TargetsPage />} />
+          <Route path="/targets/:targetId" element={<div>detail route should stay blocked</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Locked API' })).toBeInTheDocument())
+    fireEvent.click(screen.getByLabelText('选择 Locked API'))
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    const confirmPauseBtn = await screen.findByRole('button', { name: '确认批量暂停' })
+    fireEvent.click(confirmPauseBtn)
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    // While locked, no anchor/href exists so left-click, keyboard activation, and middle-click auxclick cannot navigate.
+    expect(screen.queryByRole('link', { name: 'Locked API' })).not.toBeInTheDocument()
+    const lockedLabel = screen.getByText('Locked API')
+    expect(lockedLabel).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(lockedLabel)
+    expect(screen.queryByText('detail route should stay blocked')).not.toBeInTheDocument()
+
+    await act(async () => {
+      pauseDeferred.resolve(mockJSONResponse({ ...target, run_status: '暂停' }))
+    })
+    const unlockedLink = await screen.findByRole('link', { name: 'Locked API' })
+    expect(unlockedLink).toHaveAttribute('href', '/targets/tg_lock')
+  })
+
+  it('prevents overlapping listTargetSparklines requests while a refresh sparkline read is still pending', async () => {
+    const sparkDeferred = deferred<{ targets: Record<string, { latency: number[] }> }>()
+    const mockedSparklines = vi.mocked(listTargetSparklines)
+    mockedSparklines.mockClear()
+    mockedSparklines.mockReturnValueOnce(sparkDeferred.promise)
+
+    const target = targetRecord({ target_id: 'tg_ov', name: 'Overlap API' })
+    vi.stubGlobal('fetch', listFetch([target]))
+
+    renderTargets()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Overlap API' })).toBeInTheDocument())
+    expect(mockedSparklines).toHaveBeenCalledTimes(1)
+
+    // Clicking Refresh (or triggering focus) before initial sparkline settles must reuse the in-flight refresh.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    fireEvent(window, new Event('focus'))
+    expect(mockedSparklines).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      sparkDeferred.resolve({ targets: { tg_ov: { latency: [15, 25] } } })
+    })
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(mockedSparklines).toHaveBeenCalledTimes(2))
+  })
+
+  it('commits each target search keystroke synchronously so consecutive input keeps every character', async () => {
+    vi.stubGlobal('fetch', listFetch([
+      targetRecord({ target_id: 'tg_a', name: 'Alpha Gateway', host: 'alpha.example.com' }),
+      targetRecord({ target_id: 'tg_b', name: 'Beta Web', host: 'beta.example.com' }),
+    ]))
+
+    renderTargets()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Alpha Gateway' })).toBeInTheDocument())
+    const searchBox = screen.getByRole('searchbox', { name: '搜索目标' })
+
+    for (const value of ['a', 'al', 'alp', 'alph']) {
+      fireEvent.change(searchBox, { target: { value } })
+      // No waitFor: a transition-deferred URL write would leave the controlled field on the prior value here.
+      expect(searchBox).toHaveValue(value)
+    }
+    expect(screen.queryByRole('link', { name: 'Beta Web' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Alpha Gateway' })).toBeInTheDocument()
+  })
+
+  it('publishes post-mutation and manual list refreshes while a slow trend read is still pending', async () => {
+    const slowTrend = deferred<TargetSparklinesResponse>()
+    const mockedSparklines = vi.mocked(listTargetSparklines)
+    mockedSparklines.mockClear()
+    mockedSparklines.mockReturnValueOnce(slowTrend.promise)
+    let currentCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/targets' && init?.method !== 'POST') {
+        currentCalls += 1
+        if (currentCalls === 1) return mockJSONResponse([targetRecord({ target_id: 'tg_slow', name: 'Before' })])
+        if (currentCalls === 2) return mockJSONResponse([targetRecord({ target_id: 'tg_slow', name: 'After Mutation' })])
+        return mockJSONResponse([targetRecord({ target_id: 'tg_slow', name: 'After Manual' })])
+      }
+      if (url === '/api/targets?scope=retired') return mockJSONResponse([])
+      if (url.includes('/lifecycle-review')) {
+        return mockJSONResponse({ dependency_impacts: [], preview_digest: 'target-digest' })
+      }
+      if (url.includes('/runtime/')) return mockJSONResponse(targetRecord({ target_id: 'tg_slow', name: 'After Mutation' }))
+      return mockJSONResponse({ error: `unexpected ${url}` }, 500)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderTargets()
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Before' })).toBeInTheDocument())
+    expect(mockedSparklines).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByLabelText('选择 Before'))
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'After Mutation' })).toBeInTheDocument())
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/targets?scope=retired')).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'After Manual' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled())
+    // The pending trend read stays single-flight across the mutation and the manual refresh.
+    expect(mockedSparklines).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      slowTrend.resolve({
+        targets: { tg_slow: { latency: [0, 12] } },
+        bucket_presence: { tg_slow: { latency: [false, true] } },
+      })
+    })
+    await waitFor(() => expect(screen.getByText('12.0 ms')).toBeInTheDocument())
+
+    mockedSparklines.mockResolvedValueOnce({ targets: {}, bucket_presence: {} })
+    const listCallsBeforeWake = currentCalls
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await waitFor(() => expect(mockedSparklines).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(currentCalls).toBe(listCallsBeforeWake + 1))
   })
 })

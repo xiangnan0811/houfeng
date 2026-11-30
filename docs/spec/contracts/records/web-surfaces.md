@@ -64,6 +64,8 @@
 - 采集弹窗中的预留失败只显示一个可操作提示；成功放弃清除该提示和旧采集错误，焦点回到弹窗内的采集或来源控件。关闭弹窗后不再显示已经处理的错误。未决发布重试保留键盘操作位置，放弃后焦点回到发布控件。
 - 已有记录发布新修订时，证据不在草稿 payload 中：`createRecordRevision` 必须按基准修订 `evidence_snapshot_ids` 的原顺序逐项发送 `evidence_items: [{ existing_snapshot_id }]`（无证据时为空数组），否则后端会把新修订证据置空；本次新采集的证据按加入顺序以 `{ capture_intent_id }` 追加在其后。新记录没有采集证据时不发送该字段，有时发送 `record_id`（首次预览时服务端预分配）与非空 `evidence_items: [{ capture_intent_id }]`；比较另存不发送该字段；恢复历史修订由后端重建证据。
 - 已有记录编辑以加载时（或上次发布后）的记录头为编辑基准，用于创建草稿与发布的 `base_revision_id`、锁版本、授权代次和证据；后台重新校验与冲突读取只更新展示，较早发出的记录读取晚到时丢弃。正式发布或已有记录草稿创建遇到修订冲突（`409 record_revision_conflict`，无论是否带 recovery，包括只有锁版本/授权代次推进的情况）时，工作区读取服务端当前头作为待确认头，解决器的服务端内容绑定这同一份快照；读取失败（非撤销）时提示稍后重试，不打开无法确认的解决器。只有用户在解决器中确认后它才成为确认头：下一次保存对同一草稿（ID 不变，附件归属随之保留）发送带 `If-Match` 的 `PATCH { payload, base_revision_id: <确认头> }`，无草稿时以确认头创建；发布按确认头的基准、锁版本、授权代次与证据提交。确认头不被后台刷新替换，头再变由服务端 409 重新打开解决器；关闭冲突或草稿 ETag 冲突不改编辑基准。保存进入冲突或失败后，发布不得再补存一次绕过解决器；任一冲突落地后（包括工作区已卸载、不再显示解决器时）暂停所有服务端保存（含定时器已触发、仍在保存链上排队的自动保存），本地缓冲照常写入；解决、关闭冲突或继续编辑后恢复，并重新排定一次自动保存；草稿 ETag 冲突替换解决器内容时清除待确认头，草稿合并不得顺带确认用户未看到的记录头。
+- 已有记录的 `createRecordRevision` 原始 POST 返回 opaque `404 resource_not_found` 时，先隐藏编辑器并暂停写入；重新读取同一记录，只有记录 ID、active 状态、update/draft 能力、当前修订、锁版本和授权代次均与发布基准一致，且本地清理 scope 仍有效，才恢复原草稿和保存原因并提示“主体或草稿暂不可用，请检查后重试”。不自动重发 POST；读取失败、结果不一致或清理失效经授权关闭路径收起内容。旧读取、切换身份、卸载和 cleanup 不得复活工作区。其他请求的 404、409 冲突和新记录未决发布按各自原有合同处理。
+- 发布持有工作区期间，只有本次发布的准备保存可向服务端提交草稿；已排队的手动、自动保存及本地缓冲完成后的自动保存不得再提交，以免发布消费草稿后迟到的保存误报撤权。已开始的保存先完成，发布再保存并消费其确认的草稿；空闲时自动保存照常进行。
 - Records 草稿 PATCH 原样发送响应中的 `If-Match: <draft-etag>`，不得套用 legacy metadata helper 的额外引号；formal mutation 使用独立 `Idempotency-Key`。permanent-delete execute 的 `DeletionRequestTokenV1` 是唯一 `Idempotency-Key`，JSON body 只能含 `reservation_id`。
 - `/records/compare` 使用 `comparison-url/v1` query `state`（canonical key order、UTC、整数秒）。state 不含 `token` / `comparison_intent` / `payload` / `title` / `body_markdown`。candidate 确认前 `POST /api/evidence/comparisons` 次数为 0。另存必须走 `createRecordDraft` + `saveComparisonRecord`，不得调用 `createRecord` / `useRecordDraft.publish()`。同一 digest 重试必须复用 `record_id` 与 `Idempotency-Key`。证据类型切换是 SegmentedControl 值选择，不是无 panel 的 Tabs。`HOUFENG_COMPARISON_ENABLED` 默认关。
 - 能力门禁先于 URL 解析与取数。缺少 state 是正常空篮；invalid 是损坏链接，unknown_version 是不支持版本，不能混成同一故障。显式传入 items 的比较入口始终 fixed，即使同时有多个 subjects，也不能丢弃历史 record_id/revision_id 改为候选模式。
@@ -78,6 +80,8 @@
 | 新记录草稿携带一个或伪造两个空 routing fields | TypeScript union/source review 阻断；body 只含 `payload` |
 | 修订冲突解决后再次发布 | 同一草稿 PATCH 携带确认头 `base_revision_id` 后按确认头发布，不创建/删除草稿；后台刷新到更新头或旧读取晚到都不改确认头与解决器内容；只推进锁版本/授权代次的无 recovery 409 也要求确认；改基准再遇 409 时重新打开解决器且不发布；关闭冲突（含首次创建冲突）不改编辑基准；新头读取失败时不打开解决器；草稿冲突接替修订冲突后确认不改基准；冲突期间（含卸载后晚到的冲突）不向服务端保存（含已排队的自动保存）但仍写本地缓冲，关闭或保留本地后恢复自动保存；`useRecordDraft.test.ts` 与 `record-workspace.spec.ts` 回归 |
 | 编辑带证据的记录后发布修订 | body 含与基准修订同序的 `existing_snapshot_id` 全集；`useRecordDraft.test.ts` 与 `record-workspace.spec.ts` 回归 |
+| 已有记录发布返回 opaque 404 | 读取并确认同一可编辑基准前隐藏编辑器、暂停写入；确认后保留内容并提示检查主体或草稿，失败或基准变化则关闭；不得自动重发。`useRecordDraft.test.ts` 与 `record-workspace.spec.ts` 回归 |
+| 自动保存等待本地持久化或普通保存仍在队列时开始发布 | 发布准备保存并消费一份草稿，迟到保存不再发送 PATCH，也不因已消费草稿误报撤权；`useRecordDraft.test.ts` 回归 |
 | Records draft PATCH 给 ETag 增加引号 | 后端 exact `If-Match` 拒绝；原样发送 draft response 的 `etag` |
 | deletion token 同时进入 header 和 JSON body | body unknown-field decode 失败；只保留 header token 与 body `reservation_id` |
 | Records error body 含 malformed `code/field_errors` 或未知 debug 字段 | 显式 decoder 保留 status/message，忽略 malformed/未知元数据；`recovery` 仍按 unknown 处理 |
@@ -90,6 +94,8 @@
 - 未决发布显示被冻结请求的标题、属性与正文，并保持只读；重试沿用原请求，不能在确认结果前编辑请求。待确认的 evidence 引用显示确认中，不误报为失效或允许跳转到尚未确认的记录。
 - 主栏 + 侧栏：≥1200px 为 `minmax(0,1fr) 320px` 双栏；更窄时单栏，顺序固定为正文 → 侧栏卡片（大纲 / 材料 / 关注或属性 / 协作 / 发布）→ 行动与评论。阅读态正文占满主栏，大纲少于 2 个标题时不显示；编辑态大纲有标题即显示。源文回退解析按 CommonMark 跳过围栏代码块（闭合围栏须同字符、不短于开启围栏且其后只有空白）。正文宽表包在具名（"正文表格"）、可聚焦的滚动区域里，任务列表两条渲染路径共用 `record-task-list` 版式，只读勾选框以"已完成 / 未完成"命名。
 - 编辑态把标题与正文放在同一张编辑卡，`编辑 / 分栏 / 预览` 是 `role="toolbar"` 的 pressed 按钮组，分栏两侧等高；记录类型、业务状态、影响级别（下拉：低/中/高/严重，存储值仍为 low/medium/high/critical，既有自定义值保留为选项，页头徽标显示中文）、可见性、主体进入侧栏"属性"，负责人 / 跟进 / 参与人进入"协作"，保存原因与保存影响进入"发布"，材料卡的"管理材料"打开材料抽屉。可见性不再只改种类：切回项目内会清空角色和权限组，详见下文。
+- 主体由授权目录显式选择，目录读取中、失败或编辑选择时保留原主体；未完成选择不得发布，也不能以输入文本或猜测 ID 生成主体。取消编辑保留原值，成功选择后才提交新的规范主体；无法读取或已失效的已有主体保留引用供用户重新选择，不能据此泄露资源是否存在。
+- 标签逐项展示和移除，新增输入作为一个完整标签（包括中英文逗号），不按标点拆分；验证空值、长度和重复时不改写已有标签，既有标签原样往返。
 - 导出 / 导入是页头按钮打开的 `导出记录 / 导入记录` 弹窗，面板按需懒加载，不再使用原生 `<details>`；面板不重复标题与说明文字。阅读 / 修订态材料直接列在侧栏（证据带"查看证据"），不打开只读抽屉。
 - 历史修订的恢复原因（默认"恢复历史修订"）与"恢复为新修订"在侧栏"恢复此修订"卡；"与当前版本的差异"卡直接列字段差异，正文 diff 默认折叠为 `+N −M 行`，展开后是可聚焦的具名滚动区。
 - 计数徽标为零时保持中性，大于零才用强调色（行动项按未完成数判断），不得拉伸成整行。按需展开的行动表单打开时焦点进入标题，取消后回到"新增行动"。

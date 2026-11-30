@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import { DataTable, Input, Modal, MonoDigits, ScrollRegion, StatusGlyph, Timestamp } from '../components/atoms'
 import type { DataTableColumn } from '../components/atoms'
@@ -87,7 +87,7 @@ const QUICK_VIEW_OPTIONS: Array<{ value: ProviderQuickView; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'with-assets', label: '有资产' },
   { value: 'multi-account', label: '多账号' },
-  { value: 'missing-metadata', label: '缺资料' },
+  { value: 'missing-metadata', label: '待补资料' },
   { value: 'unrated', label: '未评分' },
   { value: 'low-rating', label: '低评分' },
 ]
@@ -341,10 +341,14 @@ function ProviderForm({
 }
 
 export function ProvidersPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [state, setState] = useState<PageState>(INITIAL_PAGE_STATE)
   const [reloadKey, setReloadKey] = useState(0)
-  const [quickView, setQuickView] = useState<ProviderQuickView>('all')
-  const [searchQuery, setSearchQuery] = useState('')
+  const rawView = searchParams.get('view')
+  const quickView: ProviderQuickView = QUICK_VIEW_OPTIONS.some((option) => option.value === rawView)
+    ? (rawView as ProviderQuickView)
+    : 'all'
+  const searchQuery = searchParams.get('q') ?? ''
   const [createOpen, setCreateOpen] = useState(false)
   const [createForm, setCreateForm] = useState<FormState>(INITIAL_FORM)
   const [createSubmitting, setCreateSubmitting] = useState(false)
@@ -472,6 +476,21 @@ export function ProvidersPage() {
       .finally(() => setEditSubmitting(false))
   }
 
+  function setQuickView(next: ProviderQuickView) {
+    const params = new URLSearchParams(searchParams)
+    if (next === 'all') params.delete('view')
+    else params.set('view', next)
+    setSearchParams(params, { replace: true })
+  }
+
+  function setSearchQuery(value: string) {
+    const params = new URLSearchParams(searchParams)
+    if (value) params.set('q', value)
+    else params.delete('q')
+    // Controlled search text commits synchronously so continuous typing cannot be rolled back by a router transition.
+    setSearchParams(params, { replace: true, flushSync: true })
+  }
+
   const rows = buildProviderRows(state.providers, state.vps, state.subscriptions)
   const effectiveQuickView = state.contextError && quickView === 'with-assets' ? 'all' : quickView
   const normalizedQuery = searchQuery.trim().toLowerCase()
@@ -483,6 +502,14 @@ export function ProvidersPage() {
   const missingMetadataCount = rows.filter((row) => row.metadataIssues.length > 0).length
   const unratedCount = rows.filter((row) => row.provider.rating == null).length
   const lowRatingCount = rows.filter((row) => isLowRating(row.provider)).length
+  const quickViewCounts: Record<ProviderQuickView, number | null> = {
+    all: rows.length,
+    'with-assets': hasAssetsCount,
+    'multi-account': multiAccountCount,
+    'missing-metadata': missingMetadataCount,
+    unrated: unratedCount,
+    'low-rating': lowRatingCount,
+  }
 
   const columns: DataTableColumn<ProviderDirectoryRow>[] = [
     {
@@ -498,14 +525,24 @@ export function ProvidersPage() {
         ].filter((item): item is string => item != null && item !== '')
         return (
           <div className="provider-directory-identity">
-            <button
-              type="button"
-              className="provider-directory-name-button"
-              onClick={() => startEdit(row.provider)}
-              aria-label={`编辑服务商 ${row.provider.name}`}
-            >
-              {row.provider.name}
-            </button>
+            <div className="provider-directory-identity__head">
+              <button
+                type="button"
+                className="provider-directory-name-button"
+                onClick={() => startEdit(row.provider)}
+                aria-label={`编辑服务商 ${row.provider.name}`}
+              >
+                {row.provider.name}
+              </button>
+              <button
+                type="button"
+                className="btn-text sm secondary provider-directory-edit-button"
+                onClick={() => startEdit(row.provider)}
+                aria-label={`编辑 ${row.provider.name}`}
+              >
+                编辑
+              </button>
+            </div>
             {metaItems.length > 0 ? <span className="provider-directory-meta">{metaItems.join(' · ')}</span> : null}
             {row.accounts.length > 0 ? (
               <span className="provider-directory-account-list" aria-label={`${row.provider.name} 账号提示`}>
@@ -549,7 +586,7 @@ export function ProvidersPage() {
                 rel="noreferrer"
                 aria-label={`打开官网 ${row.provider.name}`}
               >
-                官网
+                官网 ↗
               </a>
             ) : null}
             {panelURL ? (
@@ -560,7 +597,7 @@ export function ProvidersPage() {
                 rel="noreferrer"
                 aria-label={`打开面板 ${row.provider.name}`}
               >
-                面板
+                面板 ↗
               </a>
             ) : null}
             {!state.contextError && row.vpsCount > 0 ? (
@@ -604,21 +641,24 @@ export function ProvidersPage() {
       width: '166px',
       render: (row) => (
         <div className="provider-directory-reputation">
-          <span className="provider-directory-reputation-links">
-            {row.externalLinks.map((link) => (
-              <a
-                className={`provider-directory-reputation-link provider-directory-reputation-link--${link.kind}`}
-                href={link.href}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`在 ${link.ariaLabel} 搜索 ${row.provider.name} 外部口碑`}
-                title={link.description}
-                key={link.key}
-              >
-                {link.label}
-              </a>
-            ))}
-          </span>
+          <details className="provider-reputation-disclosure">
+            <summary>口碑检索</summary>
+            <span className="provider-directory-reputation-links">
+              {row.externalLinks.map((link) => (
+                <a
+                  className={`provider-directory-reputation-link provider-directory-reputation-link--${link.kind}`}
+                  href={link.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`在 ${link.ariaLabel} 搜索 ${row.provider.name} 外部口碑`}
+                  title={link.description}
+                  key={link.key}
+                >
+                  {link.label}
+                </a>
+              ))}
+            </span>
+          </details>
         </div>
       ),
     },
@@ -684,15 +724,6 @@ export function ProvidersPage() {
         />
       ) : (
         <>
-          <div className="provider-directory-summary-rail" aria-label="服务商目录摘要">
-            <span><strong><MonoDigits>{rows.length}</MonoDigits></strong> 服务商</span>
-            <span><strong><MonoDigits>{hasAssetsCount == null ? '—' : hasAssetsCount}</MonoDigits></strong> 有资产</span>
-            <span><strong><MonoDigits>{multiAccountCount}</MonoDigits></strong> 多账号</span>
-            <span><strong><MonoDigits>{missingMetadataCount}</MonoDigits></strong> 待补资料</span>
-            <span><strong><MonoDigits>{unratedCount}</MonoDigits></strong> 未评分</span>
-            <span><strong><MonoDigits>{lowRatingCount}</MonoDigits></strong> 低评分</span>
-          </div>
-
           <section className="page-panel provider-directory-panel">
             <div className="section-heading section-heading--inline">
               <h2 id="provider-directory-table-title" className="section-heading__title">服务商与入口</h2>
@@ -701,18 +732,22 @@ export function ProvidersPage() {
 
             <div className="provider-directory-toolbar">
               <div className="tabs tabs--pill" role="group" aria-label="服务商视图">
-                {QUICK_VIEW_OPTIONS.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={effectiveQuickView === option.value ? 'tab is-active' : 'tab'}
-                    onClick={() => setQuickView(option.value)}
-                    disabled={state.contextError != null && option.value === 'with-assets'}
-                    aria-pressed={effectiveQuickView === option.value}
-                  >
-                    {option.label}
-                  </button>
-                ))}
+                {QUICK_VIEW_OPTIONS.map((option) => {
+                  const count = quickViewCounts[option.value]
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={effectiveQuickView === option.value ? 'tab is-active' : 'tab'}
+                      onClick={() => setQuickView(option.value)}
+                      disabled={state.contextError != null && option.value === 'with-assets'}
+                      aria-pressed={effectiveQuickView === option.value}
+                    >
+                      {option.label}
+                      {count != null ? <> <MonoDigits>{count}</MonoDigits></> : null}
+                    </button>
+                  )
+                })}
               </div>
               <input
                 className="provider-directory-search"

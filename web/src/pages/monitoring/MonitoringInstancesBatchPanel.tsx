@@ -156,6 +156,24 @@ export function MonitoringInstancesBatchPanel({
   return (
     <>
       <div className="monitoring-batch" ref={containerRef}>
+        {selectedCount === 2 && !actionsDisabled ? (
+          <Link
+            className="btn sm ghost"
+            to={compareHref}
+            state={compareState}
+          >
+            对比
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className="btn sm ghost"
+            disabled
+            title="请勾选 2 台监控实例进行对比"
+          >
+            对比
+          </button>
+        )}
         <button
           ref={triggerRef}
           id={triggerId}

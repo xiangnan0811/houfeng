@@ -33,6 +33,7 @@ import { useMonitoringDetailSources } from './monitoring-detail/useMonitoringDet
 import { MonitoringDetailPageBody } from './monitoring-detail/MonitoringDetailPageBody'
 import { MonitoringDetailLoading } from './monitoring-detail/MonitoringDetailLoading'
 import { MonitoringDetailUnavailable } from './monitoring-detail/MonitoringDetailUnavailable'
+import type { MonitoringInstanceCommandDrawerMode } from './monitoring-detail/MonitoringInstanceCommandDrawer'
 
 import {
   MONITORING_INSTANCE_BINDING_ACTION_ERROR,
@@ -45,6 +46,7 @@ import {
   applyOnboardingRecordToMonitoringInstance,
   describeError,
   mergeNonMetadataMonitoringInstanceRecord,
+  monitoringInstanceCommandsExecutable,
   parseLabels,
   validateReturnVPSId,
 } from './monitoring-detail/monitoringDetailHelpers'
@@ -148,6 +150,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
   const [historyIncidentsLoading, setHistoryIncidentsLoading] = useState(false)
   const [historyIncidentsError, setHistoryIncidentsError] = useState<string | null>(null)
   const [commandOpen, setCommandOpen] = useState(false)
+  const [commandMode, setCommandMode] = useState<MonitoringInstanceCommandDrawerMode>('result')
   const [commandSubmitting, setCommandSubmitting] = useState(false)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
@@ -947,7 +950,8 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
     setTimeWindow(nextTimeWindow)
   }
 
-  function openCommandDrawer() {
+  function openCommandDrawer(mode: MonitoringInstanceCommandDrawerMode) {
+    setCommandMode(mode)
     setCommandOpen(true)
     setCommandError(null)
   }
@@ -974,6 +978,11 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
 
   async function handleCommandExecute(cmdId: string, options: { confirmedSensitive?: boolean } = {}) {
     if (!monitoringInstance) return
+    // 提交入口再校验一次：结果视图、只读预览、退役或归档实例都不下发命令。
+    if (commandMode !== 'execute' || !monitoringInstanceCommandsExecutable(monitoringInstance, READ_ONLY_PREVIEW)) {
+      setCommandError('当前视图不允许执行命令。')
+      return
+    }
     const actionMonitoringInstanceId = monitoringInstance.monitoring_instance_id
     setCommandSubmitting(true)
     setCommandError(null)
@@ -1301,6 +1310,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
       onHistoryTabChange={handleHistoryTabChange}
       onRetryHistoryIncidents={retryHistoryIncidents}
       commandOpen={commandOpen}
+      commandMode={commandMode}
       commandSubmitting={commandSubmitting}
       commandError={commandError}
       onOpenCommands={openCommandDrawer}

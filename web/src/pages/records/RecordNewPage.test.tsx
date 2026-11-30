@@ -58,6 +58,8 @@ describe('RecordNewPage', () => {
     expect(await screen.findByRole('heading', { name: '新建运维记录' })).toBeInTheDocument()
     expect(screen.getByLabelText('标题')).toBeInTheDocument()
     expect(screen.getByLabelText('Markdown 源文')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '发布修订' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByText('主体：尚未选择')).toBeInTheDocument()
   })
 
   it('preselects the subject carried by the existing new-record codec', async () => {
@@ -68,7 +70,7 @@ describe('RecordNewPage', () => {
         </Routes>
       </MemoryRouter>,
     )
-    expect(await screen.findByLabelText('主体 ID')).toHaveValue('vps_001')
+    expect(await screen.findByText('主体：VPS · vps_001')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '返回主体' })).toHaveAttribute('href', '/vps/vps_001/activity')
   })
 

@@ -697,6 +697,8 @@ func TestRecordsHandlerMapsStableErrorsAndRejectsUntrustedOrOversizedInput(t *te
 	}{
 		{name: "denied", err: recordauth.ErrDenied, wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
 		{name: "not found", err: records.ErrRecordNotFound, wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
+		{name: "draft not found", err: records.ErrDraftNotFound, wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
+		{name: "subject not found", err: fmt.Errorf("resolve proposed subject: %w", store.ErrRecordSubjectNotFound), wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
 		{name: "reserved", err: records.ErrRecordDeletionReserved, wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
 		{name: "revision conflict", err: records.ErrRecordRevisionConflict, wantStatus: http.StatusConflict, wantCode: "record_revision_conflict"},
 		{name: "draft attachments busy", err: records.ErrDraftAttachmentsBusy, wantStatus: http.StatusConflict, wantCode: "draft_attachments_busy"},
@@ -726,6 +728,12 @@ func TestRecordsHandlerMapsStableErrorsAndRejectsUntrustedOrOversizedInput(t *te
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, request)
 			assertRecordsHandlerError(t, recorder, tt.wantStatus, tt.wantCode)
+			if tt.wantStatus == http.StatusNotFound {
+				const opaqueResponse = `{"code":"resource_not_found","message":"resource not found","field_errors":[]}`
+				if body := strings.TrimSpace(recorder.Body.String()); body != opaqueResponse {
+					t.Fatalf("resource-unavailable response = %s, want %s", body, opaqueResponse)
+				}
+			}
 		})
 	}
 

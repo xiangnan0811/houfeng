@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, matchPath, useLocation } from 'react-router-dom'
 import { GlobalSearch } from './GlobalSearch'
 import { useThemeOptional, type Mode, type Preset } from '../../lib/theme-context'
 import { SyncStatus, type SyncStatusProps } from './SyncStatus'
@@ -32,37 +32,106 @@ const PAGE_TITLES: Record<string, string> = {
 interface TopBarProps {
   sync: SyncStatusProps
   user: User | null
+  onLogout?: () => void
+  onChangePassword?: () => void
 }
 
-export function TopBar({ sync, user }: TopBarProps) {
+interface TopBarBreadcrumb {
+  navLabel: string
+  linkTo: string
+  linkLabel: string
+  ariaLabel: string
+  carryState?: boolean
+}
+
+// 与 router.tsx 同口径（matchPath 大小写不敏感、允许尾斜杠），只有详情类路由出面包屑；`/targets/` 等列表不出。
+const VPS_CHILD_ROUTES = ['/vps/:vpsId', '/vps/:vpsId/ip-quality', '/vps/:vpsId/activity', '/vps/:vpsId/records', '/vps/:vpsId/evidence']
+const MONITORING_CHILD_ROUTES = [
+  '/monitoring/compare',
+  '/monitoring/:monitoringInstanceId',
+  '/monitoring/:monitoringInstanceId/activity',
+  '/monitoring/:monitoringInstanceId/records',
+  '/monitoring/:monitoringInstanceId/evidence',
+]
+const TARGET_CHILD_ROUTES = ['/targets/:targetId', '/targets/:targetId/activity', '/targets/:targetId/records', '/targets/:targetId/evidence']
+const ARCHIVE_CHILD_ROUTES = ['/archive/:vpsId']
+const RECORDS_CHILD_ROUTES = [
+  '/record-inbox',
+  '/records/drafts',
+  '/records/new',
+  '/records/compare',
+  '/records/:recordId',
+  '/records/:recordId/edit',
+  '/records/:recordId/revisions/:revisionId',
+]
+
+function matchesRoute(patterns: readonly string[], pathname: string): boolean {
+  return patterns.some((path) => matchPath({ path, end: true }, pathname) !== null)
+}
+
+function resolveBreadcrumb(pathname: string, state: unknown, recordsEnabled: boolean): TopBarBreadcrumb | null {
+  if (matchesRoute(VPS_CHILD_ROUTES, pathname)) {
+    return {
+      navLabel: 'VPS',
+      linkTo: resolveVpsInventoryHref(state),
+      linkLabel: 'VPS 资产',
+      ariaLabel: '返回 VPS 列表',
+      carryState: true,
+    }
+  }
+  if (matchesRoute(MONITORING_CHILD_ROUTES, pathname)) {
+    return {
+      navLabel: '监控',
+      linkTo: resolveMonitoringListHref(state),
+      linkLabel: '监控',
+      ariaLabel: '返回监控实例列表',
+      carryState: true,
+    }
+  }
+  if (matchesRoute(TARGET_CHILD_ROUTES, pathname)) {
+    return {
+      navLabel: '入口探测',
+      linkTo: resolveTargetListHref(state),
+      linkLabel: '入口探测',
+      ariaLabel: '返回入口探测列表',
+    }
+  }
+  if (matchesRoute(ARCHIVE_CHILD_ROUTES, pathname)) {
+    return {
+      navLabel: '归档',
+      linkTo: '/archive',
+      linkLabel: '归档',
+      ariaLabel: '返回归档列表',
+    }
+  }
+  // 记录平台关闭时能力门已给出“返回工作台”，不再指向同样关闭的列表。
+  if (recordsEnabled && matchesRoute(RECORDS_CHILD_ROUTES, pathname)) {
+    return {
+      navLabel: '运维记录',
+      linkTo: '/records',
+      linkLabel: '运维记录',
+      ariaLabel: '返回运维记录列表',
+    }
+  }
+  return null
+}
+
+export function TopBar({ sync, user, onLogout, onChangePassword }: TopBarProps) {
   const location = useLocation()
+  const recordsEnabled = user?.runtime_capabilities.records === true
   const pageTitle = derivePageTitle(location.pathname)
-  const showVpsCrumb = location.pathname.startsWith('/vps/')
-  const showMonitoringCrumb = location.pathname.startsWith('/monitoring/')
+  const breadcrumb = resolveBreadcrumb(location.pathname, location.state, recordsEnabled)
   return (
     <header className="topbar">
-      {showVpsCrumb ? (
-        <nav className="tp-vps-crumb" aria-label="VPS">
+      {breadcrumb ? (
+        <nav className="tp-vps-crumb" aria-label={breadcrumb.navLabel}>
           <Link
             className="tp-vps-crumb__link"
-            to={resolveVpsInventoryHref(location.state)}
-            state={location.state}
-            aria-label="返回 VPS 列表"
+            to={breadcrumb.linkTo}
+            {...(breadcrumb.carryState ? { state: location.state } : {})}
+            aria-label={breadcrumb.ariaLabel}
           >
-            VPS 资产
-          </Link>
-          <span className="tp-vps-crumb__sep" aria-hidden="true">/</span>
-          <span className="tp-page">{pageTitle}</span>
-        </nav>
-      ) : showMonitoringCrumb ? (
-        <nav className="tp-vps-crumb" aria-label="监控">
-          <Link
-            className="tp-vps-crumb__link"
-            to={resolveMonitoringListHref(location.state)}
-            state={location.state}
-            aria-label="返回监控实例列表"
-          >
-            监控
+            {breadcrumb.linkLabel}
           </Link>
           <span className="tp-vps-crumb__sep" aria-hidden="true">/</span>
           <span className="tp-page">{pageTitle}</span>
@@ -71,12 +140,18 @@ export function TopBar({ sync, user }: TopBarProps) {
         <span className="tp-page">{pageTitle}</span>
       )}
       <div className="tp-spacer" />
-      <GlobalSearch recordsEnabled={user?.runtime_capabilities.records === true} />
+      <GlobalSearch recordsEnabled={recordsEnabled} />
       <div className="tp-divider" />
       <ThemeSwitcher />
-      {user?.runtime_capabilities.records ? <NotificationBell /> : null}
+      {recordsEnabled ? <NotificationBell /> : null}
       <SyncStatus {...sync} />
-      {user && <UserAvatar user={user} />}
+      {user && (
+        <UserAvatar
+          user={user}
+          {...(onLogout ? { onLogout } : {})}
+          {...(onChangePassword ? { onChangePassword } : {})}
+        />
+      )}
     </header>
   )
 }
@@ -269,24 +344,160 @@ function NotificationBell() {
       aria-label={label}
       title={label}
     >
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+        <path d="M4 6a4 4 0 018 0c0 4 2 5 2 5H2s2-1 2-5" />
+        <path d="M6.5 13a1.5 1.5 0 003 0" />
+      </svg>
       {typeof unreadCount === 'number' && unreadCount > 0 ? (
-        <span className="badge badge--count" aria-hidden="true">{unreadCount > 99 ? '99+' : unreadCount}</span>
-      ) : (
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-          <path d="M4 6a4 4 0 018 0c0 4 2 5 2 5H2s2-1 2-5" />
-          <path d="M6.5 13a1.5 1.5 0 003 0" />
-        </svg>
-      )}
+        <span className="badge badge--count tp-record-inbox__badge" aria-hidden="true">
+          {unreadCount > 99 ? '99+' : unreadCount}
+        </span>
+      ) : null}
     </Link>
   )
 }
 
-function UserAvatar({ user }: { user: User }) {
+const USER_MENU_ITEM_COUNT = 2
+
+function UserAvatar({
+  user,
+  onLogout,
+  onChangePassword,
+}: {
+  user: User
+  onLogout?: () => void
+  onChangePassword?: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const baseId = useId()
+  const menuId = `${baseId}-menu`
+  const triggerId = `${baseId}-trigger`
+  const containerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const pendingFocusIndex = useRef(0)
+
+  useEffect(() => {
+    if (!open) return
+    itemRefs.current[pendingFocusIndex.current]?.focus()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const close = (event: MouseEvent) => {
+      if (!(event.target instanceof Node) || !containerRef.current?.contains(event.target)) {
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
+
   const display = user.display_name || user.username || ''
   const initial = display.slice(0, 1).toUpperCase() || '·'
+
+  function openMenu(index: number) {
+    pendingFocusIndex.current = index
+    setOpen(true)
+  }
+
+  function closeAndRestoreFocus() {
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
+
+  function handleTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    openMenu(event.key === 'ArrowDown' ? 0 : USER_MENU_ITEM_COUNT - 1)
+  }
+
+  function handleItemKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number
+    switch (event.key) {
+      case 'ArrowDown':
+        nextIndex = (index + 1) % USER_MENU_ITEM_COUNT
+        break
+      case 'ArrowUp':
+        nextIndex = (index - 1 + USER_MENU_ITEM_COUNT) % USER_MENU_ITEM_COUNT
+        break
+      case 'Home':
+        nextIndex = 0
+        break
+      case 'End':
+        nextIndex = USER_MENU_ITEM_COUNT - 1
+        break
+      case 'Escape':
+        event.preventDefault()
+        closeAndRestoreFocus()
+        return
+      case 'Tab':
+        setOpen(false)
+        return
+      default:
+        return
+    }
+
+    event.preventDefault()
+    itemRefs.current[nextIndex]?.focus()
+  }
+
+  function runCommand(command?: () => void, restoreTriggerFocus = false) {
+    if (restoreTriggerFocus) {
+      triggerRef.current?.focus()
+    }
+    setOpen(false)
+    command?.()
+  }
+
   return (
-    <div className="tp-avatar" title={user.username}>
-      {initial}
+    <div className="tp-user" ref={containerRef}>
+      <button
+        ref={triggerRef}
+        id={triggerId}
+        type="button"
+        className="tp-avatar"
+        title={user.username}
+        aria-label={`${user.username} 账户菜单`}
+        aria-haspopup="menu"
+        aria-controls={menuId}
+        aria-expanded={open}
+        onClick={() => {
+          if (open) setOpen(false)
+          else openMenu(0)
+        }}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        {initial}
+      </button>
+      {open && (
+        <div id={menuId} className="tp-user__menu" role="menu" aria-labelledby={triggerId}>
+          <button
+            ref={(node) => {
+              itemRefs.current[0] = node
+            }}
+            type="button"
+            className="tp-user__item"
+            role="menuitem"
+            onClick={() => runCommand(onChangePassword, true)}
+            onKeyDown={(event) => handleItemKeyDown(event, 0)}
+          >
+            修改密码
+          </button>
+          <button
+            ref={(node) => {
+              itemRefs.current[1] = node
+            }}
+            type="button"
+            className="tp-user__item tp-user__item--danger"
+            role="menuitem"
+            onClick={() => runCommand(onLogout, true)}
+            onKeyDown={(event) => handleItemKeyDown(event, 1)}
+          >
+            退出登录
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -299,7 +510,19 @@ function resolveVpsInventoryHref(state: unknown): string {
   return typeof candidate === 'string' && VPS_INVENTORY_HREF.test(candidate) ? candidate : '/vps'
 }
 
-function derivePageTitle(pathname: string): string {
+// TargetsPage 以 `${pathname}${search}` 写入 targetListHref；列表路由同样大小写不敏感、可带尾斜杠，统一回到规范路径。
+const TARGET_LIST_HREF = /^\/targets\/?(\?[^#]*)?$/i
+
+function resolveTargetListHref(state: unknown): string {
+  if (typeof state !== 'object' || state === null || !('targetListHref' in state)) return '/targets'
+  const candidate = state.targetListHref
+  const match = typeof candidate === 'string' ? TARGET_LIST_HREF.exec(candidate) : null
+  return match ? `/targets${match[1] ?? ''}` : '/targets'
+}
+
+function derivePageTitle(rawPathname: string): string {
+  // 路由大小写不敏感且允许尾斜杠，标题按同一规范化路径判断，`/targets/` 仍是列表。
+  const pathname = rawPathname.toLowerCase().replace(/\/+$/, '') || '/'
   if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname]
   if (pathname.includes('/ip-quality')) return 'IP 质量'
   if (pathname.endsWith('/activity') || pathname.includes('/activity/')) return '活动'

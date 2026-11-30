@@ -51,11 +51,46 @@ function normalizeDateInput(value: string): string {
   return isValidDateInput(trimmed) ? trimmed : ''
 }
 
+const RFC3339_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:\d{2})$/
+
+function formatOffsetIso(date: Date): string {
+  const year = date.getFullYear()
+  if (year < 0 || year > 9999) return date.toISOString()
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`)
+  const yearStr = String(year).padStart(4, '0')
+  const tzOffsetMin = -Math.trunc(date.getTimezoneOffset())
+  const sign = tzOffsetMin >= 0 ? '+' : '-'
+  const absMin = Math.abs(tzOffsetMin)
+  const hh = pad(Math.floor(absMin / 60))
+  const mm = pad(absMin % 60)
+  const ms = date.getMilliseconds()
+  const frac = ms > 0 ? `.${String(ms).padStart(3, '0')}` : ''
+  const candidate = `${yearStr}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${frac}${sign}${hh}:${mm}`
+  // Fall back to canonical UTC 'Z' when historical LMT timezone offsets have sub-minute seconds.
+  return Date.parse(candidate) === date.getTime() ? candidate : date.toISOString()
+}
+
+function serializeDateInput(value: string): string {
+  const trimmed = normalizeDateInput(value)
+  if (!trimmed) return ''
+  if (RFC3339_TIMESTAMP_RE.test(trimmed)) return trimmed
+  // Preserve legacy date-only YYYY-MM-DD params unchanged for UTC midnight cutoff.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? '' : formatOffsetIso(parsed)
+}
+
 function normalizeDateForApi(value: string): string {
   const trimmed = normalizeDateInput(value)
   if (!trimmed) return ''
-  if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(trimmed)) return trimmed
-  return new Date(trimmed).toISOString()
+  if (RFC3339_TIMESTAMP_RE.test(trimmed)) return trimmed
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const parsed = new Date(trimmed)
+    return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString()
+  }
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? '' : formatOffsetIso(parsed)
 }
 
 function parseEventSearchParams(searchParams: URLSearchParams): FilterState {
@@ -93,8 +128,8 @@ function normalizeFilters(filters: FilterState): FilterState {
   const requestedRange = ALLOWED_TIME_RANGES.has(filters.time_range)
     ? filters.time_range
     : DEFAULT_FILTERS.time_range
-  const createdFrom = requestedRange === 'custom' ? normalizeDateInput(filters.created_from) : ''
-  const createdTo = requestedRange === 'custom' ? normalizeDateInput(filters.created_to) : ''
+  const createdFrom = requestedRange === 'custom' ? serializeDateInput(filters.created_from) : ''
+  const createdTo = requestedRange === 'custom' ? serializeDateInput(filters.created_to) : ''
   const timeRange = requestedRange === 'custom' && !createdFrom && !createdTo ? 'all' : requestedRange
 
   return {
@@ -223,11 +258,26 @@ function applyLocalFilters(
   return result
 }
 
+function neutralizeCsvFormula(raw: string): string {
+  if (raw === '') return ''
+  if (/^[\s]*[=+\-@\t\r]/.test(raw)) {
+    return `'${raw}`
+  }
+  return raw
+}
+
+function escapeCsvCell(value: string): string {
+  const safe = neutralizeCsvFormula(String(value ?? ''))
+  return `"${safe.replace(/"/g, '""')}"`
+}
+
 function exportCsv(
   events: import('../lib/types').StateChangeEventRecord[],
   nameMap: Map<string, string>,
 ) {
-  const header = '时间,严重度,事件类型,异常类别,摘要,对象类型,对象名称'
+  const header = ['时间', '严重度', '事件类型', '异常类别', '摘要', '对象类型', '对象名称']
+    .map(escapeCsvCell)
+    .join(',')
   const rows = events.map((e) => {
     const name = nameMap.get(e.object_id) || e.object_id
     const cols = [
@@ -235,10 +285,10 @@ function exportCsv(
       e.severity,
       STATE_CHANGE_EVENT_TYPE_LABELS[e.event_type] ?? e.event_type,
       e.incident_class,
-      `"${(e.summary || '').replace(/"/g, '""')}"`,
+      e.summary || '',
       e.object_type,
       name,
-    ]
+    ].map(escapeCsvCell)
     return cols.join(',')
   })
   const csv = [header, ...rows].join('\n')
@@ -278,7 +328,12 @@ export function EventsPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const fetchModeRef = useRef<'initial' | 'more'>('initial')
-  const loadedCountRef = useRef(0)
+  // Remember the raw boundary and loaded IDs so arrivals and reordered rows are not mistaken for older matches.
+  const loadMoreBoundaryRef = useRef<{ eventId: string | undefined; previousMatches: number; previousIds: Set<string> }>({
+    eventId: undefined,
+    previousMatches: 0,
+    previousIds: new Set(),
+  })
   const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false)
   const [page, setPage] = useState(() => {
     const p = Number(searchParams.get('page'))
@@ -286,6 +341,7 @@ export function EventsPage() {
   })
   const [nameMap, setNameMap] = useState<Map<string, string>>(new Map())
   const [reloadKey, setReloadKey] = useState(0)
+  const [filterResetToken, setFilterResetToken] = useState(0)
 
   const activeFilters = hasActiveFilters(appliedFilters)
 
@@ -321,7 +377,6 @@ export function EventsPage() {
     const nextParams = searchParamsFromFilters(normalized)
     if (nextKey !== appliedFilterKey) {
       fetchModeRef.current = 'initial'
-      loadedCountRef.current = 0
       setState((current) => ({ ...current, loading: true, error: null }))
       setEffectiveLimit(DEFAULT_LIMIT)
     }
@@ -341,9 +396,7 @@ export function EventsPage() {
       .then((events) => {
         if (cancelled) return
         const wasMore = fetchModeRef.current === 'more'
-        const previousCount = loadedCountRef.current
         fetchModeRef.current = 'initial'
-        loadedCountRef.current = events.length
         setState({
           loading: false,
           error: null,
@@ -352,8 +405,18 @@ export function EventsPage() {
         })
         setLoadingMore(false)
         setLoadMoreError(null)
-        if (wasMore && events.length > previousCount) {
-          setPage((current) => current + 1)
+        if (wasMore) {
+          const { eventId, previousMatches, previousIds } = loadMoreBoundaryRef.current
+          const boundary = eventId ? events.findIndex((event) => event.event_id === eventId) : -1
+          if (boundary >= 0) {
+            const olderMatches = applyLocalFilters(events.slice(boundary + 1), appliedFilters.incident_class, appliedFilters.keyword)
+            const firstNewMatch = olderMatches.find((event) => event.event_id && !previousIds.has(event.event_id))
+            if (firstNewMatch) {
+              const matchingEvents = applyLocalFilters(events, appliedFilters.incident_class, appliedFilters.keyword)
+              const matchIndex = matchingEvents.indexOf(firstNewMatch)
+              setPage(previousMatches === 0 ? 1 : Math.floor(matchIndex / PAGE_SIZE) + 1)
+            }
+          }
         }
       })
       .catch((error: unknown) => {
@@ -366,7 +429,6 @@ export function EventsPage() {
           setLoadMoreError(message)
           return
         }
-        loadedCountRef.current = 0
         setState({ loading: false, error: message, events: [], exhausted: true })
         setLoadingMore(false)
       })
@@ -376,6 +438,11 @@ export function EventsPage() {
   function handleLoadMore() {
     if (state.exhausted || loadingMore) return
     fetchModeRef.current = 'more'
+    loadMoreBoundaryRef.current = {
+      eventId: state.events[state.events.length - 1]?.event_id,
+      previousMatches: filteredEvents.length,
+      previousIds: new Set(state.events.map((event) => event.event_id).filter((id): id is string => Boolean(id))),
+    }
     setLoadMoreError(null)
     setLoadingMore(true)
     setEffectiveLimit((prev) => prev + DEFAULT_LIMIT)
@@ -441,6 +508,7 @@ export function EventsPage() {
   }
 
   function resetFilters() {
+    setFilterResetToken((current) => current + 1)
     commitFilters(DEFAULT_FILTERS)
     setFiltersDrawerOpen(false)
   }
@@ -469,7 +537,8 @@ export function EventsPage() {
           <EventsFilterPanel
             filters={appliedFilters}
             hasActiveFilters={activeFilters}
-            onClearAll={() => commitFilters(DEFAULT_FILTERS)}
+            resetToken={filterResetToken}
+            onClearAll={resetFilters}
             onFilterChange={commitInlineFilter}
             onTimeRangeChange={commitInlineTimeRange}
           />
@@ -519,7 +588,7 @@ export function EventsPage() {
           nameMap={nameMap}
           onPageChange={handlePageChange}
           onLoadMore={handleLoadMore}
-          onClearFilters={() => commitFilters(DEFAULT_FILTERS)}
+          onClearFilters={resetFilters}
         />
       )}
     </div>

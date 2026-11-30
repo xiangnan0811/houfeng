@@ -57,7 +57,7 @@ describe('TopBar theme menu', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('links to the private record inbox and renders its bounded unread count', async () => {
+  it('links to the private record inbox and renders its bounded unread count beside the bell icon', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ unread_count: 12 }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -67,6 +67,8 @@ describe('TopBar theme menu', () => {
     const inbox = await screen.findByRole('link', { name: '记录通知，12 条未读' })
     expect(inbox).toHaveAttribute('href', '/record-inbox')
     await waitFor(() => expect(inbox).toHaveTextContent('12'))
+    expect(inbox.querySelector('svg')).toBeInTheDocument()
+    expect(inbox.querySelector('.badge--count')).toHaveTextContent('12')
   })
 
   it('shows unread availability failures explicitly instead of a false zero', async () => {
@@ -429,5 +431,188 @@ describe('TopBar monitoring breadcrumb', () => {
     expect(screen.getByTestId('probe')).toHaveTextContent('/monitoring?view=abnormal&selected=mi_001&selected=mi_002')
     expect(JSON.parse(screen.getByTestId('probe').getAttribute('data-state')!)).toEqual(navState)
   })
+})
 
+describe('TopBar account menu', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ unread_count: 0 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })))
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    document.documentElement.className = ''
+  })
+
+  it('exposes an accessible account menu with keyboard navigation and focus restoration', () => {
+    renderTopBar()
+    const trigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    expect(trigger).toHaveClass('tp-avatar')
+    expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).toHaveAttribute('aria-controls')
+
+    fireEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    const menu = screen.getByRole('menu', { name: 'admin 账户菜单' })
+    expect(menu).toHaveAttribute('id', trigger.getAttribute('aria-controls'))
+    const items = screen.getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual(['修改密码', '退出登录'])
+    expect(items[0]).toHaveFocus()
+
+    fireEvent.keyDown(items[0]!, { key: 'ArrowDown' })
+    expect(items[1]).toHaveFocus()
+    fireEvent.keyDown(items[1]!, { key: 'Home' })
+    expect(items[0]).toHaveFocus()
+    fireEvent.keyDown(items[0]!, { key: 'End' })
+    expect(items[1]).toHaveFocus()
+    fireEvent.keyDown(items[1]!, { key: 'ArrowUp' })
+    expect(items[0]).toHaveFocus()
+
+    fireEvent.keyDown(items[0]!, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' })
+    const lastItem = screen.getAllByRole('menuitem')[1]!
+    expect(lastItem).toHaveFocus()
+    // 原生 Tab 不被拦截：菜单关闭，真实焦点继续前移，而不是被拉回触发按钮。
+    expect(fireEvent.keyDown(lastItem, { key: 'Tab' })).toBe(true)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(trigger).not.toHaveFocus()
+
+    fireEvent.click(trigger)
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('invokes optional callbacks when menu items are activated', () => {
+    const onLogout = vi.fn()
+    const onChangePassword = vi.fn()
+    render(
+      <MemoryRouter>
+        <ThemeProvider>
+          <TopBar sync={sync} user={user} onLogout={onLogout} onChangePassword={onChangePassword} />
+        </ThemeProvider>
+      </MemoryRouter>,
+    )
+
+    const trigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '修改密码' }))
+    expect(onChangePassword).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
+    expect(onLogout).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('hands focus back to the trigger before running the logout command', () => {
+    let focusedDuringLogout: Element | null = null
+    const onLogout = vi.fn(() => { focusedDuringLogout = document.activeElement })
+    render(
+      <MemoryRouter>
+        <ThemeProvider>
+          <TopBar sync={sync} user={user} onLogout={onLogout} />
+        </ThemeProvider>
+      </MemoryRouter>,
+    )
+
+    const trigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' })
+    fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
+    expect(onLogout).toHaveBeenCalledTimes(1)
+    expect(focusedDuringLogout).toBe(trigger)
+    expect(trigger).toHaveFocus()
+  })
+})
+
+describe('TopBar extended breadcrumbs', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ unread_count: 0 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })))
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    document.documentElement.className = ''
+  })
+
+  it.each([
+    { pathname: '/targets/tg_001', returnLabel: '返回入口探测列表', returnHref: '/targets', parentText: '入口探测', title: '目标详情' },
+    { pathname: '/archive/arc_001', returnLabel: '返回归档列表', returnHref: '/archive', parentText: '归档', title: '归档详情' },
+    { pathname: '/records/rec_001', returnLabel: '返回运维记录列表', returnHref: '/records', parentText: '运维记录', title: '运维记录详情' },
+    { pathname: '/records/compare', returnLabel: '返回运维记录列表', returnHref: '/records', parentText: '运维记录', title: '横向比较' },
+    { pathname: '/record-inbox', returnLabel: '返回运维记录列表', returnHref: '/records', parentText: '运维记录', title: '记录通知' },
+  ])('renders breadcrumb on $pathname', ({ pathname, returnLabel, returnHref, parentText, title }) => {
+    renderTopBar(pathname)
+    const link = screen.getByRole('link', { name: returnLabel })
+    expect(link).toHaveAttribute('href', returnHref)
+    expect(link).toHaveTextContent(parentText)
+    expect(screen.getByText(title)).toBeInTheDocument()
+  })
+
+  it.each([
+    { pathname: '/targets', title: '入口探测', forbiddenReturnLabel: '返回入口探测列表' },
+    { pathname: '/archive', title: '归档', forbiddenReturnLabel: '返回归档列表' },
+    { pathname: '/records', title: '运维记录', forbiddenReturnLabel: '返回运维记录列表' },
+  ])('does not render breadcrumb on list route $pathname', ({ pathname, title, forbiddenReturnLabel }) => {
+    renderTopBar(pathname)
+    expect(screen.getByText(title)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: forbiddenReturnLabel })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { pathname: '/targets/', title: '入口探测' },
+    { pathname: '/TARGETS', title: '入口探测' },
+    { pathname: '/archive/', title: '归档' },
+    { pathname: '/Records/', title: '运维记录' },
+  ])('treats router list path $pathname as a list without a breadcrumb', ({ pathname, title }) => {
+    const { container } = renderTopBar(pathname)
+    expect(container.querySelector('.tp-vps-crumb')).toBeNull()
+    expect(screen.getByText(title)).toBeInTheDocument()
+  })
+
+  it('matches detail routes case-insensitively and with a trailing slash', () => {
+    renderTopBar('/Targets/tg_001/')
+    expect(screen.getByRole('link', { name: '返回入口探测列表' })).toHaveAttribute('href', '/targets')
+    expect(screen.getByText('目标详情')).toBeInTheDocument()
+  })
+
+  it.each([
+    { listHref: '/targets?view=stale&group=edge', expected: '/targets?view=stale&group=edge' },
+    { listHref: '/targets/?q=api', expected: '/targets?q=api' },
+    { listHref: '/targets', expected: '/targets' },
+  ])('returns to the originating target list $listHref', ({ listHref, expected }) => {
+    renderTopBar({ pathname: '/targets/tg_001', state: { targetListHref: listHref } })
+    expect(screen.getByRole('link', { name: '返回入口探测列表' })).toHaveAttribute('href', expected)
+  })
+
+  it.each([
+    { targetListHref: 'https://evil.example/targets' },
+    { targetListHref: '//evil.example/targets' },
+    { targetListHref: '/vps?view=all' },
+    { targetListHref: '/targets/tg_002' },
+    { targetListHref: '/targets?q=a#frag' },
+    { targetListHref: 42 },
+  ])('falls back to /targets for unvalidated target list state %o', (state) => {
+    renderTopBar({ pathname: '/targets/tg_001', state })
+    expect(screen.getByRole('link', { name: '返回入口探测列表' })).toHaveAttribute('href', '/targets')
+  })
+
+  it.each(['/records/rec_001', '/records/compare', '/record-inbox'])(
+    'omits the records breadcrumb on %s when the records platform is off',
+    (pathname) => {
+      renderTopBar(pathname, { ...user, runtime_capabilities: { records: false, comparison: false, portability: false } })
+      expect(screen.queryByRole('link', { name: '返回运维记录列表' })).not.toBeInTheDocument()
+    },
+  )
 })

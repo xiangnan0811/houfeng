@@ -51,16 +51,8 @@ type Props = {
   management: VPSManagementController
   readOnly?: boolean
   writeBlocked?: boolean
-  unlinkingMonitoringInstanceId?: string | null
-  pendingUnlinkMonitoringInstance?: VPSMonitoringInstanceSummary | null
-  linkFeedback?: string | null
-  linkFeedbackIsError?: boolean
   onCreateMonitoringInstance?: () => void
-  onOpenLink?: () => void
   onUpgradeMonitoringInstance?: (monitoringInstance: VPSMonitoringInstanceSummary) => void
-  onRequestUnlinkMonitoringInstance?: (monitoringInstance: VPSMonitoringInstanceSummary) => void
-  onCancelUnlinkMonitoringInstance?: () => void
-  onConfirmUnlinkMonitoringInstance?: (monitoringInstance: VPSMonitoringInstanceSummary) => void
   onOpenServiceCreate?: () => void
   onOpenDomainCreate?: () => void
 }
@@ -76,38 +68,13 @@ export function VPSOverviewRelationPanels({
   management,
   readOnly = true,
   writeBlocked = false,
-  unlinkingMonitoringInstanceId = null,
-  pendingUnlinkMonitoringInstance: externalPendingUnlink,
-  linkFeedback = null,
-  linkFeedbackIsError = false,
   onCreateMonitoringInstance,
-  onOpenLink,
   onUpgradeMonitoringInstance,
-  onRequestUnlinkMonitoringInstance,
-  onCancelUnlinkMonitoringInstance,
-  onConfirmUnlinkMonitoringInstance,
   onOpenServiceCreate,
   onOpenDomainCreate,
 }: Props) {
   const navigate = useNavigate()
   const location = useLocation()
-  const [localPendingUnlink, setLocalPendingUnlink] = useState<VPSMonitoringInstanceSummary | null>(null)
-  const pendingUnlink = externalPendingUnlink !== undefined ? externalPendingUnlink : localPendingUnlink
-
-  const handleRequestUnlink = (mi: VPSMonitoringInstanceSummary) => {
-    if (onRequestUnlinkMonitoringInstance) onRequestUnlinkMonitoringInstance(mi)
-    else setLocalPendingUnlink(mi)
-  }
-
-  const handleCancelUnlink = () => {
-    if (onCancelUnlinkMonitoringInstance) onCancelUnlinkMonitoringInstance()
-    else setLocalPendingUnlink(null)
-  }
-
-  const handleConfirmUnlink = (mi: VPSMonitoringInstanceSummary) => {
-    if (onConfirmUnlinkMonitoringInstance) onConfirmUnlinkMonitoringInstance(mi)
-  }
-
   const handleUpgrade = (mi: VPSMonitoringInstanceSummary) => {
     if (readOnly) return
     if (onUpgradeMonitoringInstance) {
@@ -317,20 +284,10 @@ export function VPSOverviewRelationPanels({
           options={{
             readOnly,
             writeBlocked,
-            unlinkingMonitoringInstanceId,
-            pendingUnlink,
-            linkFeedback,
-            linkFeedbackIsError,
             onCreateMonitoringInstance: readOnly
               ? () => {}
               : (onCreateMonitoringInstance ?? (() => management.openPanel('monitoring-instance-create'))),
-            onOpenLink: readOnly
-              ? () => {}
-              : (onOpenLink ?? (() => management.openPanel('monitoring-instance-link'))),
             onUpgrade: handleUpgrade,
-            onRequestUnlink: readOnly ? () => {} : handleRequestUnlink,
-            onCancelUnlink: handleCancelUnlink,
-            onConfirmUnlink: readOnly ? () => {} : handleConfirmUnlink,
             onOpenServiceCreate: readOnly
               ? () => {}
               : (onOpenServiceCreate ?? (() => management.openPanel('service'))),
@@ -370,16 +327,8 @@ async function loadPanel(panel: RelationPanel, vpsId: string): Promise<RelationD
 type RenderPanelOptions = {
   readOnly: boolean
   writeBlocked: boolean
-  unlinkingMonitoringInstanceId: string | null
-  pendingUnlink: VPSMonitoringInstanceSummary | null
-  linkFeedback: string | null
-  linkFeedbackIsError: boolean
   onCreateMonitoringInstance: () => void
-  onOpenLink: () => void
   onUpgrade: (mi: VPSMonitoringInstanceSummary) => void
-  onRequestUnlink: (mi: VPSMonitoringInstanceSummary) => void
-  onCancelUnlink: () => void
-  onConfirmUnlink: (mi: VPSMonitoringInstanceSummary) => void
   onOpenServiceCreate: () => void
   onOpenDomainCreate: () => void
   onRetryServices?: (() => void) | undefined
@@ -401,16 +350,8 @@ function RenderPanel({
           monitoring={data.records}
           readOnly={options.readOnly}
           writeBlocked={options.writeBlocked}
-          unlinkingMonitoringInstanceId={options.unlinkingMonitoringInstanceId}
-          pendingUnlinkMonitoringInstance={options.pendingUnlink}
-          linkFeedback={options.linkFeedback}
-          linkFeedbackIsError={options.linkFeedbackIsError}
           onCreateMonitoringInstance={options.onCreateMonitoringInstance}
-          onOpenLink={options.onOpenLink}
           onUpgradeMonitoringInstance={options.onUpgrade}
-          onRequestUnlinkMonitoringInstance={options.onRequestUnlink}
-          onCancelUnlinkMonitoringInstance={options.onCancelUnlink}
-          onConfirmUnlinkMonitoringInstance={options.onConfirmUnlink}
         />
       )
     case 'services-detail':

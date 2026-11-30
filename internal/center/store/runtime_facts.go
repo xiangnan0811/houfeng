@@ -272,6 +272,10 @@ func NewPostgresRuntimeFactsRepository(db *pgxpool.Pool) *PostgresRuntimeFactsRe
 var _ runtimefacts.Repository = (*PostgresRuntimeFactsRepository)(nil)
 
 func (r *PostgresRuntimeFactsRepository) GetMonitoringInstanceRuntimeFacts(ctx context.Context, monitoringInstanceID string, window runtimefacts.WindowRequest) (runtimefacts.MonitoringInstanceRuntimeFacts, error) {
+	// pgx encodes timestamptz at microsecond precision. Use those same bounds
+	// for the returned window, SQL predicates, and bucket width.
+	window.StartedAt = window.StartedAt.Truncate(time.Microsecond)
+	window.EndedAt = window.EndedAt.Truncate(time.Microsecond)
 	if window.BucketCount <= 0 || !window.EndedAt.After(window.StartedAt) {
 		return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("invalid monitoring runtime window %q", window.Key)
 	}

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 import AxeBuilder from '@axe-core/playwright'
 import type { Page, Route } from '@playwright/test'
 
@@ -122,9 +124,7 @@ test('a new record publishes captured evidence on the pre-allocated record id', 
   const detail = recordDetailProfile()
   const draft = {
     draft_id: 'rdf_e2e_new',
-    etag: 'rdt1_e2e_new',
-    payload: {},
-    version: 1,
+    version: 0,
     warning_at: '2026-08-21T10:00:00Z',
     created_at: '2026-08-20T10:00:00Z',
     updated_at: '2026-08-20T10:00:00Z',
@@ -137,20 +137,44 @@ test('a new record publishes captured evidence on the pre-allocated record id', 
     [apiRouteKey('GET', `/api/records/${target}/comments?limit=100`)]: detail[apiRouteKey('GET', '/api/records/rec_e2e001/comments?limit=100')]!,
     [apiRouteKey('GET', `/api/records/${target}/watch`)]: detail[apiRouteKey('GET', '/api/records/rec_e2e001/watch')]!,
     ...authenticatedProfile({
-      [apiRouteKey('GET', '/api/vps')]: { status: 200, body: [{ vps_id: 'vps_e2ebeta', display_name: 'VPS Beta' }] },
+      [apiRouteKey('GET', '/api/vps')]: { status: 200, body: [
+        { vps_id: VPS_ID, display_name: 'VPS Alpha' },
+        { vps_id: 'vps_e2ebeta', display_name: 'VPS Beta' },
+      ] },
       ...monitoringInstanceRoutes('vps_e2ebeta', [{ id: 'mi_e2ebeta', name: 'beta 主机监控' }]),
-      [apiRouteKey('POST', '/api/record-drafts')]: { status: 200, body: draft, expectedBodyKeys: ['payload'] },
-      [apiRouteKey('PATCH', `/api/record-drafts/${draft.draft_id}`)]: {
-        status: 200,
-        body: { ...draft, etag: 'rdt2_e2e_new', version: 2 },
-        expectedBodyKeys: ['payload'],
-      },
       [apiRouteKey('POST', '/api/records')]: {
         status: 201,
         body: { record_id: target, revision_id: 'rrv_e2e001', revision_no: 1, created: true, replayed: false },
         expectedBodyKeys: ['draft_id', 'draft_etag', 'record_id', 'allocation', 'evidence_items'],
       },
     }),
+  })
+  let draftVersion = draft.version
+  let draftETag = ''
+  let savedPayload: unknown
+  const saveDraft = async (route: Route) => {
+    const request = route.request()
+    const body = request.postDataJSON() as { payload: unknown }
+    expect(Object.keys(body)).toEqual(['payload'])
+    if (request.method() === 'PATCH') expect(request.headers()['if-match']).toBe(draftETag)
+    if (request.method() === 'POST' || !isDeepStrictEqual(savedPayload, body.payload)) {
+      draftVersion += 1
+      draftETag = `"draft-v1-${draftVersion.toString(16).padStart(64, '0')}"`
+    }
+    savedPayload = body.payload
+    await route.fulfill({
+      status: request.method() === 'POST' ? 201 : 200,
+      headers: { ETag: draftETag },
+      json: { ...draft, payload: body.payload, etag: draftETag, version: draftVersion },
+    })
+  }
+  await page.route('**/api/record-drafts', async (route) => {
+    if (route.request().method() === 'POST') await saveDraft(route)
+    else await route.fallback()
+  })
+  await page.route(`**/api/record-drafts/${draft.draft_id}`, async (route) => {
+    if (route.request().method() === 'PATCH') await saveDraft(route)
+    else await route.fallback()
   })
   await page.route('**/api/records/allocations', async (route) => {
     const body = route.request().postDataJSON() as { purpose: string; request_digest: string }
@@ -178,11 +202,39 @@ test('a new record publishes captured evidence on the pre-allocated record id', 
   await expect(dialog.getByText('待保存')).toBeVisible()
   await page.keyboard.press('Escape')
 
+  // 采集时没有主体；发布前从授权目录选择另一台 VPS 作为主体。
+  await page.getByRole('button', { name: '更换主体' }).click()
+  const subjectDialog = page.getByRole('dialog', { name: '更换主体' })
+  await subjectDialog.getByLabel('主体类型').selectOption('vps')
+  await subjectDialog.getByLabel('目标主体').selectOption(VPS_ID)
+  await subjectDialog.getByRole('button', { name: '确认更换主体' }).click()
+  await expect(page.getByRole('button', { name: '发布修订' })).toHaveAttribute('aria-disabled', 'false')
+
+  const [savedDraft] = await Promise.all([
+    page.waitForResponse((response) => {
+      const request = response.request()
+      const path = new URL(response.url()).pathname
+      const savesDraft = (request.method() === 'POST' && path === '/api/record-drafts')
+        || (request.method() === 'PATCH' && path === `/api/record-drafts/${draft.draft_id}`)
+      if (!response.ok() || !savesDraft) return false
+      const { payload } = request.postDataJSON() as { payload: { subjects: { source_id: string; primary: boolean }[] } }
+      return payload.subjects.some((subject) => subject.source_id === VPS_ID && subject.primary)
+    }),
+    page.getByRole('button', { name: '保存草稿' }).click(),
+  ])
+  const savedETag = await savedDraft.headerValue('etag')
+
   const createRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/records')
   await page.getByRole('button', { name: '发布修订' }).click()
-  expect((await createRequest).postDataJSON()).toEqual({
+  const publication = await createRequest
+  expect(savedPayload).toMatchObject({
+    title: 'beta 对照观测',
+    subjects: [expect.objectContaining({ kind: 'vps', source_id: VPS_ID, primary: true })],
+  })
+  expect(draftETag).toBe(savedETag)
+  expect(publication.postDataJSON()).toEqual({
     draft_id: draft.draft_id,
-    draft_etag: expect.any(String),
+    draft_etag: draftETag,
     record_id: target,
     allocation: expect.objectContaining({ record_id: target, purpose: 'evidence_preview' }),
     evidence_items: [{ capture_intent_id: 'evi_e2ecapture01' }],

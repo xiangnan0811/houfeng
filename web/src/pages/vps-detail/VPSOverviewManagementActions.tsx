@@ -16,13 +16,10 @@ import {
   getVPSAsset,
   getVPSArchiveReview,
   startVPSMigration,
-  linkVPSMonitoringInstance,
-  listMonitoringInstances,
   listProviders,
   listSubscriptions,
   listTargets,
   listVPSServices,
-  unlinkVPSMonitoringInstance,
   updateVPSAsset,
 } from '../../lib/api'
 import type {
@@ -32,7 +29,6 @@ import type {
   CreateAssetDomainInput,
   CreateAssetServiceInput,
   ExtendVPSValidityInput,
-  MonitoringInstanceRecord,
   ProviderRecord,
   SubscriptionRecord,
   TargetRecord,
@@ -47,7 +43,6 @@ import { VPSDetailDialog, VPSDialogActions } from './VPSDetailDialog'
 import { VPSDomainsForm } from './VPSDomainsForm'
 import { VPSFactsEditForm } from './VPSFactsEditForm'
 import type { VPSManagementController } from './hooks/useVPSManagementController'
-import { VPSMonitoringInstanceLinkForm } from './VPSMonitoringInstanceLinkForm'
 import { VPSRenewalDecisionForm } from './VPSRenewalDecisionForm'
 import { VPSOverviewMonitoringOnboarding } from './VPSOverviewMonitoringOnboarding'
 import { VPSOverviewRelationPanels } from './VPSOverviewRelationPanels'
@@ -58,7 +53,6 @@ import type {
   DecisionDraftState,
   DomainDraftState,
   FactEditFormState,
-  LinkDraftState,
   ServiceDraftState,
   SubscriptionDraftState,
   ValidityExtensionDraftState,
@@ -120,11 +114,6 @@ type PageFeedback = {
   action?: ManagementFeedbackAction | null
 }
 
-const INITIAL_LINK_DRAFT: LinkDraftState = {
-  monitoringInstanceId: '',
-  note: '',
-}
-
 export function VPSOverviewManagementActions({
   vpsId,
   displayName,
@@ -149,7 +138,6 @@ export function VPSOverviewManagementActions({
   const [serviceDraft, setServiceDraft] = useState<ServiceDraftState>(INITIAL_SERVICE_DRAFT)
   const [domainDraft, setDomainDraft] = useState<DomainDraftState>(INITIAL_DOMAIN_DRAFT)
   const [validityExtensionDraft, setValidityExtensionDraft] = useState<ValidityExtensionDraftState>(INITIAL_VALIDITY_EXTENSION_DRAFT)
-  const [linkDraft, setLinkDraft] = useState<LinkDraftState>(INITIAL_LINK_DRAFT)
 
   const [providers, setProviders] = useState<ProviderRecord[]>([])
   const [providersLoading, setProvidersLoading] = useState(false)
@@ -167,13 +155,6 @@ export function VPSOverviewManagementActions({
   const [subscriptionsLoading, setSubscriptionsLoading] = useState(false)
   const [subscriptionsError, setSubscriptionsError] = useState<string | null>(null)
 
-  const [monitoringInstances, setMonitoringInstances] = useState<MonitoringInstanceRecord[]>([])
-  const [monitoringInstancesLoading, setMonitoringInstancesLoading] = useState(false)
-  const [monitoringInstancesError, setMonitoringInstancesError] = useState<string | null>(null)
-
-  const [pendingUnlinkMonitoringInstance, setPendingUnlinkMonitoringInstance] = useState<VPSMonitoringInstanceSummary | null>(null)
-  const [linkFeedback, setLinkFeedback] = useState<string | null>(null)
-  const [linkFeedbackIsError, setLinkFeedbackIsError] = useState(false)
   const [relationRevision, setRelationRevision] = useState(0)
 
   const [archiveReview, setArchiveReview] = useState<ArchiveReview | null>(null)
@@ -231,7 +212,6 @@ export function VPSOverviewManagementActions({
   const serviceOpen = panel === 'service'
   const domainOpen = panel === 'domain'
   const validityExtensionOpen = panel === 'validity-extension'
-  const monitoringLinkOpen = panel === 'monitoring-instance-link'
   const archiveOpen = panel === 'archive'
   const migrationOpen = panel === 'start-migration'
   const relationPanelOpen = panel === 'monitoring-instance-evidence'
@@ -243,13 +223,9 @@ export function VPSOverviewManagementActions({
     || serviceOpen
     || domainOpen
     || validityExtensionOpen
-    || monitoringLinkOpen
 
   const activeSubscriptions = subscriptions.filter((subscription) => subscription.status === 'active')
   const activeSubscription: SubscriptionRecord | null = activeSubscriptions.length === 1 ? (activeSubscriptions[0] ?? null) : null
-  const unlinkingMonitoringInstanceId = currentWriteOwner?.operation === 'monitoring-unlink'
-    ? currentWriteOwner.monitoringInstanceId ?? null
-    : null
 
   const authorityPanelOpen = detailPanelOpen || relationPanelOpen
 
@@ -273,8 +249,7 @@ export function VPSOverviewManagementActions({
     setServiceDraft(INITIAL_SERVICE_DRAFT)
     setDomainDraft(INITIAL_DOMAIN_DRAFT)
     setValidityExtensionDraft(INITIAL_VALIDITY_EXTENSION_DRAFT)
-    setLinkDraft(INITIAL_LINK_DRAFT)
-  }, [decisionOpen, detailPanelOpen, domainOpen, factsOpen, monitoringLinkOpen, serviceOpen, subscriptionOpen, validityExtensionOpen, vpsId])
+  }, [decisionOpen, detailPanelOpen, domainOpen, factsOpen, serviceOpen, subscriptionOpen, validityExtensionOpen, vpsId])
 
   useEffect(() => {
     if (!authorityPanelOpen) return
@@ -295,9 +270,6 @@ export function VPSOverviewManagementActions({
     setSubscriptions([])
     setSubscriptionsLoading(validityExtensionOpen)
     setSubscriptionsError(null)
-    setMonitoringInstances([])
-    setMonitoringInstancesLoading(monitoringLinkOpen)
-    setMonitoringInstancesError(null)
     setMutationError(null)
     setMutationConflict(null)
 
@@ -392,21 +364,6 @@ export function VPSOverviewManagementActions({
         })
     }
 
-    if (monitoringLinkOpen) {
-      void listMonitoringInstances()
-        .then((nextMonitoringInstances) => {
-          if (requestId !== requestIdRef.current) return
-          setMonitoringInstances(nextMonitoringInstances)
-        })
-        .catch((error: unknown) => {
-          if (requestId !== requestIdRef.current) return
-          setMonitoringInstancesError(describeManagementError(error, '加载监控实例列表失败'))
-        })
-        .finally(() => {
-          if (requestId === requestIdRef.current) setMonitoringInstancesLoading(false)
-        })
-    }
-
     return () => {
       requestIdRef.current += 1
     }
@@ -419,7 +376,6 @@ export function VPSOverviewManagementActions({
     loadRevision,
     location.state,
     closeManagementPanel,
-    monitoringLinkOpen,
     navigate,
     serviceOpen,
     subscriptionOpen,
@@ -525,6 +481,24 @@ export function VPSOverviewManagementActions({
     writeOwnerStore.finishCreate(owner, outcome)
   }
 
+  const focusFallbackPendingRef = useRef(false)
+
+  useEffect(() => {
+    if (!focusFallbackPendingRef.current) return
+    focusFallbackPendingRef.current = false
+    if (panel !== null) return
+    // The dialog's focus scope has already restored its opener; the header trigger is only a fallback
+    // when that opener left the document, such as a menu item or an inline add button the write removed.
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active !== document.body && active.isConnected) return
+    managementTriggerRef.current?.focus()
+  }, [panel, managementTriggerRef])
+
+  function closePanelRestoringFocus() {
+    focusFallbackPendingRef.current = true
+    management.closePanel()
+  }
+
   function closePanel() {
     if (submitting) return
     requestIdRef.current += 1
@@ -534,10 +508,7 @@ export function VPSOverviewManagementActions({
     setServiceDraft(INITIAL_SERVICE_DRAFT)
     setDomainDraft(INITIAL_DOMAIN_DRAFT)
     setValidityExtensionDraft(INITIAL_VALIDITY_EXTENSION_DRAFT)
-    setLinkDraft(INITIAL_LINK_DRAFT)
-    setPendingUnlinkMonitoringInstance(null)
-    management.closePanel()
-    queueMicrotask(() => managementTriggerRef.current?.focus())
+    closePanelRestoringFocus()
   }
   async function routeIfTerminalVPS(generation: number): Promise<void> {
     try {
@@ -613,8 +584,7 @@ export function VPSOverviewManagementActions({
       setPageFeedback(refreshed
         ? { tone: 'success', message: '基础信息已更新，概览已刷新。' }
         : { tone: 'warning', message: '基础信息已更新，但概览刷新失败，请稍后手动重试。' })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
+      closePanelRestoringFocus()
     } catch (error: unknown) {
       if (!submissionIsCurrent(generation)) return
       if (isVPSVersionConflict(error)) {
@@ -687,8 +657,7 @@ export function VPSOverviewManagementActions({
             message: '续费决策已更新，但概览刷新失败，请稍后手动重试。',
             action: nextAction,
           })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
+      closePanelRestoringFocus()
     } catch (error: unknown) {
       if (!submissionIsCurrent(generation)) return
       if (isVPSVersionConflict(error)) {
@@ -739,8 +708,7 @@ export function VPSOverviewManagementActions({
         setPageFeedback(refreshed
           ? { tone: 'success', message: '该决策已由其他操作完成' }
           : { tone: 'warning', message: '该决策已由其他操作完成，但概览刷新失败，请稍后手动重试。' })
-        management.closePanel()
-        queueMicrotask(() => managementTriggerRef.current?.focus())
+        closePanelRestoringFocus()
         return
       }
       const currentDraft = factDraftRef.current
@@ -804,8 +772,7 @@ export function VPSOverviewManagementActions({
       setPageFeedback(refreshed
         ? { tone: 'success', message: '订阅已添加，概览已刷新。' }
         : { tone: 'warning', message: '订阅已添加，但概览刷新失败，请稍后手动重试。' })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
+      closePanelRestoringFocus()
     } catch (error: unknown) {
       if (isIdempotencyKeyReused(error)) settleOutcome = 'idempotency_key_reused'
       if (!submissionIsCurrent(generation)) return
@@ -855,8 +822,7 @@ export function VPSOverviewManagementActions({
       setPageFeedback(refreshed
         ? { tone: 'success', message: '服务记录已创建，概览已刷新。' }
         : { tone: 'warning', message: '服务记录已创建，但概览刷新失败，请稍后手动重试。' })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
+      closePanelRestoringFocus()
     } catch (error: unknown) {
       if (isIdempotencyKeyReused(error)) settleOutcome = 'idempotency_key_reused'
       if (!submissionIsCurrent(generation)) return
@@ -914,8 +880,7 @@ export function VPSOverviewManagementActions({
       setPageFeedback(refreshed
         ? { tone: 'success', message: '域名记录已创建，概览已刷新。' }
         : { tone: 'warning', message: '域名记录已创建，但概览刷新失败，请稍后手动重试。' })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
+      closePanelRestoringFocus()
     } catch (error: unknown) {
       if (isIdempotencyKeyReused(error)) settleOutcome = 'idempotency_key_reused'
       if (!submissionIsCurrent(generation)) return
@@ -961,8 +926,7 @@ export function VPSOverviewManagementActions({
       setPageFeedback(refreshed
         ? { tone: 'success', message: `有效期已延长，写入 ${result.steps.length} 个审计步骤，概览已刷新。` }
         : { tone: 'warning', message: `有效期已延长，写入 ${result.steps.length} 个审计步骤，但概览刷新失败，请稍后手动重试。` })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
+      closePanelRestoringFocus()
     } catch (error: unknown) {
       if (!submissionIsCurrent(generation)) return
       if (isVPSAssetReadonly(error)) {
@@ -974,101 +938,6 @@ export function VPSOverviewManagementActions({
       finishSubmission(owner)
     }
   }
-
-  async function submitLink(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!detail) return
-
-    setMutationError(null)
-    if (readonlyBlocked) {
-      setMutationError('当前状态不允许修改')
-      return
-    }
-
-    const monitoringInstanceId = linkDraft.monitoringInstanceId.trim()
-    if (!monitoringInstanceId) {
-      setMutationError('请选择要关联的监控实例。')
-      return
-    }
-
-    const owner = beginSubmission('link')
-    if (!owner) return
-    const { generation } = owner
-    try {
-      const latest = await preflightWritable(generation)
-      if (!latest) return
-      await linkVPSMonitoringInstance(latest.vps_id, {
-        monitoring_instance_id: monitoringInstanceId,
-        note: linkDraft.note.trim(),
-      })
-      if (!submissionIsCurrent(generation)) return
-      onMonitoringAssociationChanged?.()
-      setRelationRevision((current) => current + 1)
-      const refreshed = await onOverviewRefresh()
-      if (!submissionIsCurrent(generation)) return
-      setLinkDraft(INITIAL_LINK_DRAFT)
-      setPageFeedback(refreshed
-        ? { tone: 'success', message: '监控实例关联已更新，概览已刷新。' }
-        : { tone: 'warning', message: '监控实例关联已更新，但概览刷新失败，请稍后手动重试。' })
-      management.closePanel()
-      queueMicrotask(() => managementTriggerRef.current?.focus())
-    } catch (error: unknown) {
-      if (!submissionIsCurrent(generation)) return
-      if (isVPSAssetReadonly(error)) {
-        await routeIfTerminalVPS(generation)
-      }
-      if (!submissionIsCurrent(generation)) return
-      setMutationError(describeManagementError(error, '关联监控实例失败'))
-    } finally {
-      finishSubmission(owner)
-    }
-  }
-
-
-  async function confirmUnlinkMonitoringInstance(monitoringInstance: VPSMonitoringInstanceSummary) {
-    const owner = writeOwnerStore.begin({
-      vpsId,
-      viewToken,
-      generation: mutationGenerationRef.current + 1,
-      operation: 'monitoring-unlink',
-      monitoringInstanceId: monitoringInstance.monitoring_instance_id,
-    })
-    if (!owner) return
-    mutationGenerationRef.current = owner.generation
-    const { generation } = owner
-    setLinkFeedback(null)
-    setLinkFeedbackIsError(false)
-
-    try {
-      const latest = await preflightWritable(generation)
-      if (!latest) return
-      await unlinkVPSMonitoringInstance(latest.vps_id, {
-        monitoring_instance_id: monitoringInstance.monitoring_instance_id,
-        note: monitoringInstance.note,
-      })
-      if (!submissionIsCurrent(generation)) return
-      onMonitoringAssociationChanged?.()
-      setRelationRevision((current) => current + 1)
-      const refreshed = await onOverviewRefresh()
-      if (!submissionIsCurrent(generation)) return
-      setPendingUnlinkMonitoringInstance(null)
-      setLinkFeedback(refreshed
-        ? '监控实例关联已解除'
-        : '监控实例关联已解除，但概览刷新失败，请稍后手动重试。')
-      setLinkFeedbackIsError(!refreshed)
-    } catch (error: unknown) {
-      if (!submissionIsCurrent(generation)) return
-      if (isVPSAssetReadonly(error)) {
-        await routeIfTerminalVPS(generation)
-      }
-      if (!submissionIsCurrent(generation)) return
-      setLinkFeedback(describeManagementError(error, '解除监控实例关联失败'))
-      setLinkFeedbackIsError(true)
-    } finally {
-      writeOwnerStore.finish(owner)
-    }
-  }
-
   function handleAgentUpgrade(monitoringInstance: VPSMonitoringInstanceSummary) {
     if (READ_ONLY_PREVIEW) return
     navigate(`/monitoring/${encodeURIComponent(monitoringInstance.monitoring_instance_id)}?onboarding=1&return_vps=${encodeURIComponent(vpsId)}`, {
@@ -1221,7 +1090,7 @@ export function VPSOverviewManagementActions({
 
       <VPSDetailDialog open={!READ_ONLY_PREVIEW && (panel === 'followups' || panel === 'maintenance')} onClose={closePanel} title={panel === 'maintenance' ? 'VPS 维护' : '跟进事项'} ariaLabel={panel === 'maintenance' ? 'VPS 维护' : '跟进事项'} template="form">
         {panel === 'followups' ? <VPSLifecycleWorkspace vpsId={vpsId} kind="followups" onChanged={() => void onOverviewRefresh()} /> : null}
-        {panel === 'maintenance' ? <VPSMaintenancePanel vpsId={vpsId} onChanged={() => void onOverviewRefresh()} /> : null}
+        {panel === 'maintenance' ? <VPSMaintenancePanel vpsId={vpsId} onChanged={() => void onOverviewRefresh()} onClose={closePanel} /> : null}
       </VPSDetailDialog>
       {relationPanelOpen ? (
         <VPSOverviewRelationPanels
@@ -1230,21 +1099,8 @@ export function VPSOverviewManagementActions({
           management={management}
           readOnly={READ_ONLY_PREVIEW || readonlyBlocked || detailLoading || !detail || isTerminalVPSLifecycle(detail.lifecycle_status)}
           writeBlocked={submitting}
-          unlinkingMonitoringInstanceId={unlinkingMonitoringInstanceId}
-          pendingUnlinkMonitoringInstance={pendingUnlinkMonitoringInstance}
-          linkFeedback={linkFeedback}
-          linkFeedbackIsError={linkFeedbackIsError}
           onCreateMonitoringInstance={() => management.openPanel('monitoring-instance-create')}
-          onOpenLink={() => management.openPanel('monitoring-instance-link')}
           onUpgradeMonitoringInstance={handleAgentUpgrade}
-          onRequestUnlinkMonitoringInstance={(mi) => {
-            setLinkFeedback(null)
-            setPendingUnlinkMonitoringInstance(mi)
-          }}
-          onCancelUnlinkMonitoringInstance={() => {
-            setPendingUnlinkMonitoringInstance(null)
-          }}
-          onConfirmUnlinkMonitoringInstance={(mi) => void confirmUnlinkMonitoringInstance(mi)}
           onOpenServiceCreate={() => management.openPanel('service')}
           onOpenDomainCreate={() => management.openPanel('domain')}
         />
@@ -1480,48 +1336,6 @@ export function VPSOverviewManagementActions({
                 onSubmit={(event) => void submitValidityExtension(event)}
               />
             </>
-          ) : null}
-        </div>
-      </VPSDetailDialog>
-
-      <VPSDetailDialog
-        open={monitoringLinkOpen}
-        onClose={closePanel}
-        title="关联监控实例"
-        ariaLabel="关联监控实例"
-        template="form"
-        size="lg"
-        persistent={submitting}
-        footer={detail ? (
-          <VPSDialogActions
-            formId={formId}
-            onCancel={closePanel}
-            submitting={submitting}
-            error={mutationError}
-            disabled={submitting || unlinkingMonitoringInstanceId !== null}
-            submitLabel="关联监控实例"
-          />
-        ) : undefined}
-      >
-        <div className="vps-detail-modal">
-          {detailLoading ? <p role="status">正在加载 VPS 事实…</p> : null}
-          {detailError ? <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">{detailError}</p> : null}
-          {monitoringInstancesError ? <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">{monitoringInstancesError}</p> : null}
-          {detailError || monitoringInstancesError ? <Button onClick={retryLoad}>重试加载</Button> : null}
-          {detail ? (
-            <VPSMonitoringInstanceLinkForm
-              formId={formId}
-              detail={detail}
-              draft={linkDraft}
-              monitoring={monitoringInstancesError ? [] : monitoringInstances}
-              monitoringInstancesLoading={monitoringInstancesLoading}
-              monitoringInstancesError={monitoringInstancesError}
-              controlsDisabled={submitting || unlinkingMonitoringInstanceId !== null || Boolean(monitoringInstancesError)}
-              submitting={submitting}
-              onDraftChange={setLinkDraft}
-              onFeedbackClear={() => setMutationError(null)}
-              onSubmit={(event) => void submitLink(event)}
-            />
           ) : null}
         </div>
       </VPSDetailDialog>

@@ -1,12 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { INITIAL_DASHBOARD_SUMMARY, type DashboardSummaryState } from '../../lib/dashboardSummary'
 import type { DashboardOverview } from '../../lib/types'
-import {
-  buildShellSummaryModel,
-  INITIAL_DASHBOARD_SUMMARY,
-  SHELL_SUMMARY_FRESHNESS_MS,
-  type DashboardSummaryState,
-} from './shellSummaryModel'
+import { buildShellSummaryModel, SHELL_SUMMARY_FRESHNESS_MS } from './shellSummaryModel'
 
 const NOW = Date.parse('2026-07-10T09:30:00Z')
 

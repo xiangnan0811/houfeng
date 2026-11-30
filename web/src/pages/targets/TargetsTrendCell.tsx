@@ -15,17 +15,29 @@ export function TargetsTrendCell({ target, sparklines }: TargetsTrendCellProps) 
     return <span className="targets-table__trends-empty">—</span>
   }
 
-  const vals = series.latency.filter((value): value is number => value != null)
+  const rawLatency = series.latency
+  const presence = sparklines?.bucket_presence?.[target.target_id]?.latency
+  const alignedPresence = presence?.length === rawLatency.length ? presence : undefined
+  const normalized = rawLatency.map((value, index) => (
+    value != null && Number.isFinite(value) && (alignedPresence ? alignedPresence[index] === true : value !== 0)
+      ? value
+      : null
+  ))
+  const vals = normalized.filter((value): value is number => value !== null)
   const latest = vals.length > 0 ? vals[vals.length - 1] : null
-  const tone = !latest
+  const gapCount = normalized.length - vals.length
+  const tone = latest == null
     ? 'default'
     : latest > 1000
       ? 'critical'
-      : latest > 200
+      : latest > 400
         ? 'alert'
-        : latest > 10
+        : latest > 150
           ? 'notice'
           : 'accent'
+  const ariaLabel = gapCount > 0
+    ? `近 24h 延迟趋势，共 ${rawLatency.length} 个桶，其中 ${gapCount} 个采样缺口`
+    : `近 24h 延迟趋势，共 ${rawLatency.length} 个采样`
 
   return (
     <span className="targets-table__trend-strip">
@@ -34,7 +46,7 @@ export function TargetsTrendCell({ target, sparklines }: TargetsTrendCellProps) 
           {latest != null ? <MonoDigits>{latest.toFixed(1)} ms</MonoDigits> : '—'}
         </span>
         {vals.length > 0 ? (
-          <Sparkline values={vals} tone={tone} width={64} height={14} />
+          <Sparkline values={normalized} tone={tone} width={64} height={14} ariaLabel={ariaLabel} />
         ) : (
           <span className="targets-table__trends-empty">—</span>
         )}

@@ -955,6 +955,7 @@ export type MonitoringInstanceRuntimeSummariesResponse = {
 
 export type TargetSparklinesResponse = {
   targets: Record<string, { latency: (number | null)[] }>
+  bucket_presence?: Record<string, { latency: boolean[] }>
 }
 
 export type ProviderRecord = {
@@ -2477,16 +2478,6 @@ export type CreateVPSMonitoringInstanceInput = {
 
 export type CreateVPSMonitoringInstanceResponse = MonitoringInstanceRecord & {
   link: VPSMonitoringInstanceLinkRecord
-}
-
-export type LinkVPSMonitoringInstanceInput = {
-  monitoring_instance_id: string
-  note?: string
-}
-
-export type UnlinkVPSMonitoringInstanceInput = {
-  monitoring_instance_id: string
-  note?: string
 }
 
 export type VPSAssetDetail = VPSAssetRecord & {

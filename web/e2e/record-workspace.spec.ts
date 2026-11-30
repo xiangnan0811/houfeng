@@ -1,3 +1,5 @@
+import { EventEmitter, once } from 'node:events'
+
 import AxeBuilder from '@axe-core/playwright'
 
 import { expect, test } from './fixtures'
@@ -414,4 +416,66 @@ test('re-publishing after resolving a revision conflict rebases the same draft o
   await expect.poll(() => api.requestCount('POST', '/api/records/rec_e2e001/revisions')).toBe(2)
   // 只有冲突前的那次创建：改基准不再丢弃重建草稿。
   expect(api.requestCount('POST', '/api/record-drafts')).toBe(1)
+})
+
+test('adding a tag while editing keeps an existing tag that contains a comma intact', async ({ api, page }) => {
+  // 服务端允许标签内含逗号；编辑器逐个保留标签值，追加新标签不会把它拆成两个。
+  const base = recordDetailProfile({ revisionSave: { evidenceSnapshotIds: ['evs_e2ethirdnight'] } })
+  const recordKey = apiRouteKey('GET', '/api/records/rec_e2e001')
+  const record = base[recordKey]!.body as { current: { tags: string[] } }
+  api.useProfile({
+    ...base,
+    [recordKey]: { ...base[recordKey]!, body: { ...record, current: { ...record.current, tags: ['network, edge'] } } },
+  })
+  const draftPayloads: Array<{ tags?: unknown }> = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if ((request.method() === 'POST' && path === '/api/record-drafts') || (request.method() === 'PATCH' && path.startsWith('/api/record-drafts/'))) {
+      draftPayloads.push((request.postDataJSON() as { payload: { tags?: unknown } }).payload)
+    }
+  })
+  await page.goto('/records/rec_e2e001/edit')
+  const aside = page.getByRole('complementary', { name: '记录属性' })
+  await aside.getByRole('textbox', { name: '新标签', exact: true }).fill('latency')
+  await aside.getByRole('button', { name: '添加标签', exact: true }).click()
+  await page.getByLabel('保存原因').fill('补充延迟标签')
+
+  const revisionRequest = page.waitForRequest((request) =>
+    request.method() === 'POST' && new URL(request.url()).pathname === '/api/records/rec_e2e001/revisions')
+  await page.getByRole('button', { name: '发布修订' }).click()
+  await revisionRequest
+  await expect.poll(() => api.requestCount('POST', '/api/records/rec_e2e001/revisions')).toBe(1)
+  expect(draftPayloads.length).toBeGreaterThan(0)
+  expect(draftPayloads.at(-1)?.tags).toEqual(['network, edge', 'latency'])
+})
+
+test('an opaque revision failure hides the editor until the same editable record is confirmed', async ({ api, page }) => {
+  const base = recordDetailProfile({ revisionSave: { evidenceSnapshotIds: ['evs_e2ethirdnight'] } })
+  const recordPath = '/api/records/rec_e2e001'
+  const revisionPath = `${recordPath}/revisions`
+  const recordKey = apiRouteKey('GET', recordPath)
+  const revisionKey = apiRouteKey('POST', revisionPath)
+  api.useProfile(base)
+  await page.goto('/records/rec_e2e001/edit')
+  await page.getByLabel('保存原因').fill('保留待修订的记录')
+
+  const readback = new EventEmitter()
+  const readbackReady = once(readback, 'release').then(() => undefined)
+  api.useProfile({
+    ...base,
+    [recordKey]: { ...base[recordKey]!, waitFor: readbackReady },
+    [revisionKey]: {
+      ...base[revisionKey]!, status: 404,
+      body: { code: 'resource_not_found', message: 'resource not found', field_errors: [] },
+    },
+  })
+  try {
+    await page.getByRole('button', { name: '发布修订' }).click()
+    await expect.poll(() => api.requestCount('GET', recordPath)).toBe(2)
+    await expect(page.getByLabel('Markdown 源文')).toHaveCount(0)
+  } finally {
+    readback.emit('release')
+  }
+  await expect(page.getByLabel('保存原因')).toHaveValue('保留待修订的记录')
+  expect(api.requestCount('POST', revisionPath)).toBe(1)
 })

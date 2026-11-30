@@ -1,4 +1,4 @@
-import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
@@ -773,5 +773,113 @@ describe('GlobalSearch', () => {
     await screen.findByText('Tokyo VPS')
     expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
     expect(screen.queryByText(/运维记录/)).not.toBeInTheDocument()
+  })
+
+  it('shows quick navigation pill links when focused with an empty query and clears search on click', () => {
+    render(
+      <MemoryRouter>
+        <GlobalSearch />
+        <Pathname />
+      </MemoryRouter>,
+    )
+    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    fireEvent.focus(input)
+
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    const quickNav = screen.getByRole('navigation', { name: '快捷导航' })
+    const links = within(quickNav).getAllByRole('link')
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['工作台', '/'],
+      ['VPS', '/vps'],
+      ['订阅', '/subscriptions'],
+      ['监控', '/monitoring'],
+      ['入口探测', '/targets'],
+      ['事件', '/events'],
+      ['运维记录', '/records'],
+      ['设置', '/settings'],
+    ])
+
+    fireEvent.click(within(quickNav).getByRole('link', { name: '入口探测' }))
+    expect(screen.getByTestId('pathname')).toHaveTextContent('/targets')
+    expect(screen.queryByRole('navigation', { name: '快捷导航' })).not.toBeInTheDocument()
+  })
+
+  it('omits the records quick navigation link when records are disabled', () => {
+    render(
+      <MemoryRouter>
+        <GlobalSearch recordsEnabled={false} />
+      </MemoryRouter>,
+    )
+    fireEvent.focus(screen.getByRole('combobox', { name: '全局搜索' }))
+
+    const quickNav = screen.getByRole('navigation', { name: '快捷导航' })
+    expect(within(quickNav).queryByRole('link', { name: '运维记录' })).not.toBeInTheDocument()
+    expect(within(quickNav).getByRole('link', { name: '工作台' })).toHaveAttribute('href', '/')
+    expect(within(quickNav).getByRole('link', { name: '设置' })).toHaveAttribute('href', '/settings')
+  })
+
+  it.each([
+    { label: 'Escape', init: { key: 'Escape' } },
+    { label: 'Ctrl+K', init: { key: 'k', ctrlKey: true } },
+  ])('returns focus to the field when $label dismisses the palette from a quick link', ({ init }) => {
+    render(
+      <MemoryRouter>
+        <GlobalSearch />
+      </MemoryRouter>,
+    )
+    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    fireEvent.focus(input)
+    const link = within(screen.getByRole('navigation', { name: '快捷导航' })).getByRole('link', { name: '监控' })
+    act(() => link.focus())
+    expect(link).toHaveFocus()
+
+    expect(fireEvent.keyDown(link, init)).toBe(false)
+    expect(screen.queryByRole('region', { name: '搜索面板' })).not.toBeInTheDocument()
+    expect(input).toHaveFocus()
+  })
+
+  it('hands focus to the destination main content when a quick link is activated', () => {
+    render(
+      <MemoryRouter>
+        <GlobalSearch />
+        <main id="main-content" tabIndex={-1}>主内容</main>
+        <Pathname />
+      </MemoryRouter>,
+    )
+    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    act(() => input.focus())
+    fireEvent.focus(input)
+
+    fireEvent.click(within(screen.getByRole('navigation', { name: '快捷导航' })).getByRole('link', { name: '监控' }))
+    expect(screen.getByTestId('pathname')).toHaveTextContent('/monitoring')
+    expect(screen.queryByRole('region', { name: '搜索面板' })).not.toBeInTheDocument()
+    expect(input).not.toHaveFocus()
+    expect(screen.getByRole('main')).toHaveFocus()
+  })
+
+  it('leaves modified quick-link clicks to the browser without clearing the palette', () => {
+    render(
+      <MemoryRouter>
+        <GlobalSearch />
+        <Pathname />
+      </MemoryRouter>,
+    )
+    fireEvent.focus(screen.getByRole('combobox', { name: '全局搜索' }))
+    fireEvent.click(within(screen.getByRole('navigation', { name: '快捷导航' })).getByRole('link', { name: '监控' }), { ctrlKey: true })
+    expect(screen.getByTestId('pathname')).toHaveTextContent(/^\/$/)
+    expect(screen.getByRole('region', { name: '搜索面板' })).toBeInTheDocument()
+  })
+
+  it('leaves the shortcut to an open modal dialog', () => {
+    render(
+      <MemoryRouter>
+        <GlobalSearch />
+        <div role="dialog" aria-modal="true" aria-label="弹窗">
+          <button type="button">弹窗按钮</button>
+        </div>
+      </MemoryRouter>,
+    )
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: '弹窗按钮' }), { key: 'k', ctrlKey: true })).toBe(true)
+    expect(screen.queryByRole('region', { name: '搜索面板' })).not.toBeInTheDocument()
   })
 })

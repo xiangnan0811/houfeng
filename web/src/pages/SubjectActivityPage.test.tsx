@@ -108,7 +108,8 @@ describe('SubjectActivityPage', () => {
     }))
 
     renderPage('/vps/vps_001/activity')
-    await waitFor(() => expect(screen.getByText(/部分来源暂不可用/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/命令审计：不可用/)).toBeInTheDocument())
+    expect(screen.getByText('部分来源暂不可用，时间线可能不完整')).toHaveAttribute('role', 'status')
   })
 
   it('shows refresh when authorized-scope new items are available', async () => {

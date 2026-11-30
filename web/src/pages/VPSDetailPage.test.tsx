@@ -13,6 +13,8 @@ import type {
   VPSOverview,
 } from '../lib/types'
 import { VPSDetailPage } from './VPSDetailPage'
+import { VPSLifecycleWorkspace } from './vps-detail/VPSLifecycleWorkspace'
+import { VPSMaintenancePanel } from './vps-detail/VPSMaintenancePanel'
 
 
 function toCancelOverview(): VPSOverview {
@@ -921,5 +923,135 @@ describe('VPSDetailPage gate', () => {
 
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.getByRole('heading', { name: '东京边缘' })).toBeInTheDocument())
+  })
+
+  it('opens the subscription decision section for an asset-scoped hash', async () => {
+    vi.spyOn(recordsApi, 'getVPSOverview').mockResolvedValue(overviewFixture())
+    renderDetail({ initialEntry: '/vps/vps_001#vps-section-ops' })
+    const heading = await screen.findByRole('heading', { name: '订阅与续费' })
+    expect(heading.closest('section')).toHaveAttribute('id', 'vps-section-ops')
+    expect(within(heading.closest('section')!).getByRole('button', { name: '设置续费决策' })).toBeInTheDocument()
+  })
+
+  it('exposes inline section actions and returns focus to the section opener on close', async () => {
+    vi.spyOn(recordsApi, 'getVPSOverview').mockResolvedValue(overviewFixture())
+    vi.spyOn(api, 'getVPSAsset').mockResolvedValue(detailFixture())
+    vi.spyOn(api, 'listProviders').mockResolvedValue([])
+
+    renderDetail()
+
+    expect(await screen.findByRole('heading', { name: '东京边缘' })).toBeInTheDocument()
+    const editBtn = await screen.findByRole('button', { name: '编辑资产信息' })
+    const decisionBtn = screen.getByRole('button', { name: '设置续费决策' })
+    const addSubBtn = await screen.findByRole('button', { name: '为此 VPS 新增订阅' })
+
+    editBtn.focus()
+    fireEvent.click(editBtn)
+    const factsDialog = await screen.findByRole('dialog', { name: '编辑 VPS 事实' })
+    fireEvent.click(within(factsDialog).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑 VPS 事实' })).not.toBeInTheDocument())
+    expect(editBtn).toHaveFocus()
+
+    decisionBtn.focus()
+    fireEvent.click(decisionBtn)
+    const decisionDialog = await screen.findByRole('dialog', { name: '续费决策' })
+    fireEvent.click(within(decisionDialog).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '续费决策' })).not.toBeInTheDocument())
+    expect(decisionBtn).toHaveFocus()
+
+    addSubBtn.focus()
+    fireEvent.click(addSubBtn)
+    const subscriptionDialog = await screen.findByRole('dialog', { name: '新增订阅' })
+    fireEvent.click(within(subscriptionDialog).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '新增订阅' })).not.toBeInTheDocument())
+    expect(addSubBtn).toHaveFocus()
+    expect(screen.getByRole('button', { name: '管理' })).not.toHaveFocus()
+  })
+
+  it('keeps supported agent onboarding in the relation dialog without link or unlink writes', async () => {
+    const linked = {
+      monitoring_instance_id: 'mi_001',
+      display_name: '东京探针',
+      group: 'edge',
+      region: 'Tokyo',
+      city: 'Tokyo',
+      provider: 'Example',
+      lifecycle_status: '已接入',
+      monitoring_status: '启用',
+      binding_status: '已绑定',
+      current_health_status: '正常',
+      last_heartbeat_at: '2026-08-20T00:00:00Z',
+      current_active_incident_count: 0,
+      current_primary_issue_summary: '',
+      linked_at: '2026-08-01T00:00:00Z',
+      note: '',
+    }
+    vi.spyOn(recordsApi, 'getVPSOverview').mockResolvedValue(overviewFixture())
+    vi.spyOn(api, 'getVPSAsset').mockResolvedValue(detailFixture())
+    vi.spyOn(api, 'listVPSMonitoringInstances').mockResolvedValue([linked])
+
+    renderDetail()
+    fireEvent.click(await screen.findByRole('button', { name: '查看关联状态' }))
+    const dialog = await screen.findByRole('dialog', { name: '已关联监控实例' })
+    expect(await within(dialog).findByText('东京探针')).toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '接入/升级 agent' })).toBeEnabled())
+    expect(within(dialog).queryByRole('button', { name: '关联已有监控实例' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: '解除关联' })).not.toBeInTheDocument()
+  })
+
+  it('separates active unlink controls from add-link controls in VPSLifecycleWorkspace and supports cancel in VPSMaintenancePanel', async () => {
+    vi.spyOn(api, 'listVPSAssociations').mockResolvedValue([
+      {
+        association_id: 'assoc_1',
+        object_id: 'svc_1',
+        vps_id: 'vps_001',
+        address: '192.0.2.1',
+        port: 443,
+        started_at: '2026-08-01T00:00:00Z',
+        end_reason: '',
+        ended_by: '',
+        snapshot: {},
+      },
+    ])
+    vi.spyOn(api, 'listAssetServices').mockResolvedValue([{ service_id: 'svc_1', name: '边缘服务' } as never])
+    vi.spyOn(api, 'listTargets').mockResolvedValue([])
+
+    const { unmount } = render(<VPSLifecycleWorkspace vpsId="vps_001" kind="service" />)
+    const unlinkHeading = await screen.findByRole('heading', { name: '解除现有关联' })
+    const addHeading = screen.getByRole('heading', { name: '关联已有服务' })
+    expect(unlinkHeading.compareDocumentPosition(addHeading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.getByLabelText('结束关联原因')).toBeInTheDocument()
+    unmount()
+
+    const onClose = vi.fn()
+    render(<VPSMaintenancePanel vpsId="vps_001" onChanged={vi.fn()} onClose={onClose} />)
+    fireEvent.click(await screen.findByRole('button', { name: '取消' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the production VPS 维护 dialog via Cancel when opened on VPSDetailPage', async () => {
+    vi.spyOn(recordsApi, 'getVPSOverview').mockResolvedValue(overviewFixture())
+    vi.spyOn(api, 'getVPSAsset').mockResolvedValue(detailFixture())
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/vps/vps_001/maintenance-review') {
+        return new Response(JSON.stringify({
+          vps_id: 'vps_001',
+          active_action_id: '',
+          preview_digest: 'maint_1',
+          resources: [],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    renderDetail({ initialEntry: '/vps/vps_001' })
+    const manageBtn = await screen.findByRole('button', { name: '管理' })
+    fireEvent.click(manageBtn)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'VPS 维护' }))
+    const dialog = await screen.findByRole('dialog', { name: 'VPS 维护' })
+    const cancelBtn = await within(dialog).findByRole('button', { name: '取消' })
+    fireEvent.click(cancelBtn)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'VPS 维护' })).not.toBeInTheDocument())
   })
 })

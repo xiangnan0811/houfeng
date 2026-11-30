@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { targetObservationFixture } from '../lib/targetObservationFixture'
+import { DashboardSummaryProvider } from '../lib/dashboardSummary-context'
 import { DashboardPage } from './DashboardPage'
 import {
   dashboardGroupSummaryFixture,
@@ -169,11 +170,23 @@ describe('DashboardPage', () => {
     const judgementRail = await screen.findByRole('region', { name: '判断摘要' })
     expect(within(judgementRail).getByRole('link', { name: /异常总数 2（严重已包含）/ })).toBeInTheDocument()
     expect(within(judgementRail).queryByRole('link', { name: /异常总数 3/ })).not.toBeInTheDocument()
+    const header = document.querySelector('.dashboard-decision-surface__header')!
+    expect(within(header as HTMLElement).queryByText(/摘要生成/)).not.toBeInTheDocument()
+
     const evidence = screen.getByRole('region', { name: '观测证据' })
-    expect(within(evidence).getByText(/来源：工作台摘要/)).toBeInTheDocument()
-    expect(within(evidence).getByText(/已有历史观测不推断当前健康/)).toBeInTheDocument()
     expect(within(evidence).queryByLabelText('异常监控实例 2')).not.toBeInTheDocument()
     expect(within(evidence).queryByLabelText('异常监控实例 3')).not.toBeInTheDocument()
+    expect(within(evidence).queryByText(/来源：工作台摘要/)).not.toBeInTheDocument()
+    expect(within(evidence).queryByText(/已有历史观测不推断当前健康/)).not.toBeInTheDocument()
+
+    const summaryToggle = await screen.findByText('数据来源与核对口径')
+    const disclosure = summaryToggle.closest('details')!
+    await waitFor(() => expect(disclosure).not.toHaveAttribute('open'))
+    fireEvent.click(summaryToggle)
+    expect(disclosure).toHaveAttribute('open')
+    expect(within(disclosure).getByText(/来源：工作台摘要/)).toBeInTheDocument()
+    expect(within(disclosure).getByText(/已有历史观测不推断当前健康/)).toBeInTheDocument()
+    expect(within(disclosure).getByRole('region', { name: '资产与账单证据' })).toBeInTheDocument()
   })
 
   it('keeps VPS failure local and never presents false onboarding', async () => {
@@ -188,6 +201,7 @@ describe('DashboardPage', () => {
     })
 
     const evidence = await screen.findByRole('region', { name: '资产与账单证据' })
+    expect(evidence.closest('details')).toHaveAttribute('open')
     expect(within(evidence).getByRole('heading', { name: 'VPS 清单不可用' })).toBeInTheDocument()
     expect(within(evidence).getByText(/VPS unavailable/)).toBeInTheDocument()
     expect(within(evidence).getByText(/无法确认是否首次接入/)).toBeInTheDocument()
@@ -256,6 +270,7 @@ describe('DashboardPage', () => {
     })
 
     const evidence = await screen.findByRole('region', { name: '资产与账单证据' })
+    expect(evidence.closest('details')).toHaveAttribute('open')
     expect(within(evidence).getByText('订阅摘要不可用')).toBeInTheDocument()
     expect(within(evidence).getByText(/subscription overview unavailable/)).toBeInTheDocument()
     expect(within(evidence).getAllByText(/Dashboard 聚合摘要/).length).toBeGreaterThan(0)
@@ -723,5 +738,138 @@ describe('DashboardPage', () => {
     await act(async () => {})
     expect(screen.queryByRole('heading', { name: '工作台' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /观测过期/ })).not.toBeInTheDocument()
+  })
+
+  it('keeps provenance disclosure open when subscription exchange rate is stale', async () => {
+    renderDashboard({
+      subscription: {
+        body: subscriptionOverviewFixture({ current_stale_rate_count: 1 }),
+      },
+    })
+
+    const evidence = await screen.findByRole('region', { name: '资产与账单证据' })
+    expect(evidence.closest('details')).toHaveAttribute('open')
+    expect(within(evidence).getByText(/汇率过期 1 项/)).toBeInTheDocument()
+  })
+
+  it('reuses shared DashboardSummaryProvider state without calling /api/dashboard and maps refresh/fatal errors', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/vps') return Promise.resolve(mockJSONResponse([vpsAssetFixture()]))
+      if (url === '/api/subscriptions/overview') return Promise.resolve(mockJSONResponse(subscriptionOverviewFixture()))
+      return Promise.resolve(mockJSONResponse({ error: `unexpected ${url}` }, 500))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const retryOverview = vi.fn()
+    const overview = dashboardOverviewFixture({ abnormal_target_count: 1 })
+    const view = render(
+      <MemoryRouter>
+        <DashboardSummaryProvider
+          summary={{ status: 'success', overview, error: null }}
+          loadedAt="2026-07-10T06:26:00Z"
+          retryOverview={retryOverview}
+        >
+          <DashboardPage />
+        </DashboardSummaryProvider>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '观测异常需要处理' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(0)
+
+    view.rerender(
+      <MemoryRouter>
+        <DashboardSummaryProvider
+          summary={{ status: 'error', overview, error: 'refresh failed' }}
+          loadedAt="2026-07-10T06:26:00Z"
+          retryOverview={retryOverview}
+        >
+          <DashboardPage />
+        </DashboardSummaryProvider>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('更新失败，显示上次结果')
+
+    view.rerender(
+      <MemoryRouter>
+        <DashboardSummaryProvider
+          summary={{ status: 'error', overview: null, error: 'summary unavailable' }}
+          loadedAt={null}
+          retryOverview={retryOverview}
+        >
+          <DashboardPage />
+        </DashboardSummaryProvider>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('heading', { name: '工作台不可用' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(retryOverview).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps :port unsplit inside attention meta and opens provenance disclosure on overviewRefreshFailed', async () => {
+    const cleanOverview = dashboardOverviewFixture({
+      abnormal_target_count: 1,
+      abnormal_targets: [
+        {
+          target_id: 'tg_port',
+          name: 'api.edge.houfeng.invalid',
+          target_type: 'service',
+          host: 'api.edge.houfeng.invalid',
+          base_port: 443,
+          run_status: '启用',
+          group: 'edge',
+          current_health_status: '告警',
+          observation_freshness: targetObservationFixture({
+            target_id: 'tg_port',
+            run_status: '启用',
+            lifecycle_status: 'active',
+            evaluated_at: '2026-07-10T06:24:00Z',
+            last_failure_at: '2026-07-10T06:22:00Z',
+          }),
+          last_failure_at: '2026-07-10T06:22:00Z',
+          current_active_incident_count: 1,
+          current_primary_issue_summary: 'TLS 超时',
+        },
+      ],
+    })
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/vps') return Promise.resolve(mockJSONResponse([vpsAssetFixture()]))
+      if (url === '/api/subscriptions/overview') return Promise.resolve(mockJSONResponse(subscriptionOverviewFixture()))
+      return Promise.resolve(mockJSONResponse({ error: `unexpected ${url}` }, 500))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <DashboardSummaryProvider
+          summary={{ status: 'success', overview: cleanOverview, error: null }}
+          loadedAt="2026-07-10T06:26:00Z"
+          retryOverview={vi.fn()}
+        >
+          <DashboardPage />
+        </DashboardSummaryProvider>
+      </MemoryRouter>,
+    )
+
+    const evidence = await screen.findByRole('region', { name: '资产与账单证据' })
+    expect(evidence.closest('details')).not.toHaveAttribute('open')
+    const metaNode = document.querySelector('.dashboard-attention-link__meta')
+    expect(metaNode).toHaveAttribute('title', 'api.edge.houfeng.invalid:443')
+    expect(metaNode?.querySelector('.dashboard-attention-link__port')).toHaveTextContent(':443')
+
+    rerender(
+      <MemoryRouter>
+        <DashboardSummaryProvider
+          summary={{ status: 'error', overview: cleanOverview, error: 'refresh timed out' }}
+          loadedAt="2026-07-10T06:26:00Z"
+          retryOverview={vi.fn()}
+        >
+          <DashboardPage />
+        </DashboardSummaryProvider>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('region', { name: '资产与账单证据' }).closest('details')).toHaveAttribute('open')
   })
 })

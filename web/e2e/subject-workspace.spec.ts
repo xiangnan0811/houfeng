@@ -93,7 +93,11 @@ test('header actions wrap left at 720px', async ({ api, page }) => {
 test('a degraded source is announced once with its state', async ({ api, page }) => {
   api.useProfile(subjectActivityPopulatedProfile({ degraded: true }))
   await page.goto('/vps/vps_001/activity')
-  await expect(page.getByRole('status').filter({ hasText: '部分来源暂不可用' })).toBeVisible()
+  // 时间线已有条目时仍保留一条完整性播报，来源明细列在旁边。
+  await expect(page.locator('.unified-timeline__item').filter({ hasText: 'TCP 重传率升高' })).toBeVisible()
+  const announcement = page.getByRole('status').filter({ hasText: '部分来源暂不可用' })
+  await expect(announcement).toHaveCount(1)
+  await expect(announcement).toBeVisible()
   await expect(page.getByRole('list', { name: '来源状态' })).toContainText('命令审计：过期')
 })
 

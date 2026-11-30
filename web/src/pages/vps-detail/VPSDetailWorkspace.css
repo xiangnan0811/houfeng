@@ -420,7 +420,7 @@
 .vps-workbench__list,
 .vps-ledger__items{flex:1;min-width:0;min-height:0;overflow:auto}
 .vps-workbench__table{width:100%;border-collapse:collapse;table-layout:fixed}
-.vps-workbench__table th{position:sticky;top:0;z-index:1;padding:8px 16px;border-bottom:var(--border-w) solid var(--border);background:var(--panel-bg);color:var(--text-muted);font-size:12px;font-weight:600;letter-spacing:0.02em;line-height:1.3;text-align:left;white-space:nowrap}
+.vps-workbench__table thead th{position:sticky;top:0;z-index:1;padding:8px 16px;border-bottom:var(--border-w) solid var(--border);background:var(--panel-bg);color:var(--text-muted);font-size:12px;font-weight:600;letter-spacing:0.02em;line-height:1.3;text-align:left;white-space:nowrap}
 .vps-workbench__row{cursor:pointer}
 .vps-workbench__row td{min-width:0;padding:9px 16px;border-bottom:var(--border-w) solid var(--border-muted);vertical-align:top;transition:background-color var(--dur-micro) var(--ease-calm)}
 .vps-workbench__row:hover td{background:color-mix(in srgb, var(--text-primary) 4%, transparent)}
@@ -428,7 +428,11 @@
 .vps-workbench__row[aria-selected='true']:hover td{background:color-mix(in srgb, var(--accent) 8%, transparent)}
 .vps-workbench__row:has(+ .vps-workbench__accordion) td{border-bottom-color:transparent;padding-bottom:8px}
 .vps-workbench__row[aria-selected='true'] td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
-.vps-workbench__identity-head{display:flex;min-width:0}
+.vps-workbench__identity-head{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);min-width:0}
+.vps-direct-detail-link{flex:0 0 auto;font-size:var(--type-small-size);line-height:1.35;white-space:nowrap}
+.vps-workbench__group-row th{position:static;z-index:auto;padding:8px 16px;border-bottom:var(--border-w) solid var(--border);background:var(--panel-bg-muted);color:var(--text-secondary);font-size:var(--type-small-size);font-weight:600;text-align:left;white-space:normal}
+.vps-workbench__group-count{margin-left:var(--space-2);color:var(--text-muted);font-family:var(--font-mono);font-weight:500}
+.vps-workbench__group-title{color:var(--text-primary)}
 .vps-workbench__name{display:inline-flex;align-items:flex-start;gap:6px;max-width:100%;padding:0;border:0;border-radius:var(--radius-1);background:transparent;color:var(--text-primary);font:inherit;font-family:var(--font-sans);font-size:14px;font-weight:600;line-height:1.35;text-align:left;cursor:pointer}
 .vps-workbench__name:hover{color:var(--text-primary);text-decoration:none}
 .vps-workbench__name:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -437,12 +441,13 @@
 .vps-workbench__row:hover .vps-workbench__chevron,
 .vps-workbench__row[aria-selected='true'] .vps-workbench__chevron{color:var(--accent)}
 .vps-workbench__name[aria-expanded='true'] .vps-workbench__chevron{transform:rotate(90deg);color:var(--accent)}
-.vps-workbench__table th:first-child{padding-left:36px}
+.vps-workbench__table thead th:first-child{padding-left:36px}
 .vps-workbench__identity-head + .vps-workbench__meta{padding-left:20px}
 .vps-dotted__item{white-space:nowrap}
 .vps-dotted__sep{margin:0 0.4em;color:var(--text-muted)}
 .vps-accordion .vps-mono{font-size:12px}
 .vps-workbench__compact-only{display:none}
+.vps-workbench__row .vps-workbench__row-price{display:block;color:var(--text-secondary)}
 .vps-workbench__kicker{display:none;margin:0 0 2px;color:var(--text-muted);font-size:11px;font-weight:600;letter-spacing:0.04em;line-height:1.3}
 .vps-workbench__line{min-width:0;color:var(--text-primary);font-size:13px;font-weight:500;line-height:1.35;word-break:keep-all;overflow-wrap:break-word}
 .vps-workbench__line--quiet{color:color-mix(in srgb, var(--text-muted) 82%, var(--panel-bg));font-weight:400}
@@ -487,9 +492,14 @@
 .vps-ledger__dir{display:flex;flex-direction:column;flex:0 0 340px;width:340px;min-width:0;min-height:0;border-right:var(--border-w) solid var(--panel-border);background:var(--panel-bg-muted)}
 .vps-ledger__head{flex:0 0 auto;padding:var(--space-4) var(--space-4) var(--space-3);border-bottom:var(--border-w) solid var(--panel-border)}
 .vps-ledger__title{margin:0;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--type-h2-size);font-weight:var(--type-h2-weight);line-height:var(--type-h2-leading)}
-.vps-ledger__item{display:block;width:100%;padding:var(--space-3) var(--space-4) var(--space-3) 13px;border:0;border-left:3px solid transparent;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color var(--dur-micro) var(--ease-calm), border-color var(--dur-micro) var(--ease-calm)}
-.vps-ledger__item:hover{background:var(--row-bg-hover)}
-.vps-ledger__item[aria-pressed='true']{border-left-color:var(--accent);background:var(--nav-active)}
+.vps-ledger__group-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);padding:var(--space-2) var(--space-4);border-bottom:var(--border-w) solid var(--border-muted);background:var(--surface);color:var(--text-secondary);font-size:var(--type-small-size);font-weight:600}
+.vps-ledger__group-title{color:var(--text-primary)}
+.vps-ledger__group-count{color:var(--text-muted);font-family:var(--font-mono);font-weight:500}
+.vps-ledger__row{display:flex;align-items:flex-start;gap:var(--space-2);padding-right:var(--space-3);border-left:3px solid transparent;transition:background-color var(--dur-micro) var(--ease-calm), border-color var(--dur-micro) var(--ease-calm)}
+.vps-ledger__row:hover{background:var(--row-bg-hover)}
+.vps-ledger__row:has(> .vps-ledger__item[aria-pressed='true']){border-left-color:var(--accent);background:var(--nav-active)}
+.vps-ledger__row .vps-direct-detail-link{margin-top:var(--space-3)}
+.vps-ledger__item{display:block;flex:1 1 auto;min-width:0;padding:var(--space-3) 0 var(--space-3) 13px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .vps-ledger__item-name{display:block;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--type-h2-size);font-weight:var(--type-h2-weight)}
 .vps-ledger__item-line{display:block;margin-top:var(--space-1);color:var(--text-muted);font-size:var(--vps-aux)}
 /* 状态点文字与续费意向徽章之间用间距分隔，不再夹一个孤立的“·”。 */
@@ -564,6 +574,8 @@
 .vps-workbench__table tbody{display:block}
 .vps-workbench__table thead,
 .vps-workbench__table colgroup{display:none}
+.vps-workbench__group-row{display:block}
+.vps-workbench__group-row th{display:block;padding:8px 12px}
 .vps-workbench__row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:'id id' 'place status' 'renewal evidence';border-bottom:var(--border-w) solid var(--border-muted)}
 .vps-workbench__row td{display:block;border-bottom:0;padding:6px 12px}
 .vps-workbench__row td:nth-child(1){grid-area:id;padding-top:10px}
@@ -592,10 +604,20 @@
   .vps-workbench__row td:nth-child(5),
   .vps-workbench__row td:nth-child(3) .vps-workbench__meta,
   .vps-workbench__kicker{display:none}
-.vps-workbench__row td:nth-child(1){padding-bottom:2px}
+.vps-workbench__row td:nth-child(1){display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'name detail' 'context detail';align-items:center;padding-top:var(--space-2);padding-bottom:0}
+.vps-workbench__identity-head{display:contents}
+.vps-workbench__identity-head .vps-workbench__name{grid-area:name}
+.vps-workbench__identity-head .vps-direct-detail-link{grid-area:detail;margin-left:var(--space-2)}
+.vps-workbench__identity-head + .vps-workbench__meta{grid-area:context}
 .vps-workbench__row td:nth-child(3),
   .vps-workbench__row td:nth-child(4){padding-top:2px;padding-bottom:10px}
 .vps-workbench__compact-only{display:block}
+}
+@media (max-width: 720px), (pointer: coarse){
+/* 直达详情链接与行选择相邻，窄屏与触控下给出完整 44px 命中区，避免误触选择行。 */
+.vps-direct-detail-link{display:inline-flex;align-items:center;justify-content:center;min-width:var(--control-min-height-touch);min-height:var(--control-min-height-touch);padding:0 var(--space-2);box-sizing:border-box}
+.vps-ledger__row{align-items:center}
+.vps-ledger__row .vps-direct-detail-link{margin-top:0}
 }
 @media (max-width: 720px){
 .vps-page__search{flex-basis:100%;max-width:none}

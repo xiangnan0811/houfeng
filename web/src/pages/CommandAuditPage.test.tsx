@@ -273,4 +273,36 @@ describe('CommandAuditPage', () => {
     expect(screen.getByLabelText('时间范围')).toHaveDisplayValue('最近 30 天')
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('')
   })
+
+  it('renders removable FilterChips, a clear-all button, and a header refresh button', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockJSONResponse({ items: [auditAction()] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage('/command-audit?window=7d&monitoring_instance=mi_001&command_id=uptime&outcome=succeeded&sensitivity=sensitive&actor=admin&action_id=act_001')
+
+    await screen.findByText('Tokyo Edge')
+    expect(screen.getByRole('button', { name: '移除筛选 时间: 最近 7 天' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 监控实例: mi_001' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /移除筛选 命令:/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 结果: 成功' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 敏感级别: 敏感' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 操作者: admin' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 动作 ID: act_001' })).toBeInTheDocument()
+
+    // Persistent header refresh button reloads data
+    const callsBeforeRefresh = fetchMock.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeRefresh))
+    await screen.findByText('Tokyo Edge')
+
+    // Removing single chip updates URL and refetches
+    fireEvent.click(screen.getByRole('button', { name: '移除筛选 操作者: admin' }))
+    await waitFor(() => expect(screen.getByLabelText('当前查询参数')).not.toHaveTextContent('actor=admin'))
+    await screen.findByText('Tokyo Edge')
+
+    // Clear-all button resets all filters
+    fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
+    await waitFor(() => expect(screen.getByLabelText('当前查询参数')).toHaveTextContent(''))
+    await screen.findByText('Tokyo Edge')
+  })
 })

@@ -1,5 +1,6 @@
 import type { Locator } from '@playwright/test'
 
+import type { TargetRecord, TargetSparklinesResponse } from '../src/lib/types'
 import { vpsAssetFixture } from '../src/pages/dashboard/dashboardTestFixtures'
 import { expect, test } from './fixtures'
 import { apiRouteKey } from './fixtures/contracts'
@@ -43,23 +44,21 @@ test('wide tables show a scroll hint only while they actually overflow', async (
   }
 })
 
-test('provider directory header does not repeat its summary and the narrow summary is a two-column grid', async ({ api, page }) => {
+test('provider directory header merges counts into quick-view pills without repeating a separate summary bar', async ({ api, page }) => {
   api.useProfile(coreRouteProfile('/providers'))
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/providers')
-  const summary = page.getByLabel('服务商目录摘要')
-  await expect(summary).toBeVisible()
+  await expect(page.getByLabel('服务商目录摘要')).toHaveCount(0)
   await expect(page.locator('.page__head .badge')).toHaveCount(0)
-  await expect(summary).not.toContainText('外部口碑源入口')
   const tabs = page.getByRole('group', { name: '服务商视图' })
+  await expect(tabs).toBeVisible()
+  await expect(tabs).toContainText('全部')
   const search = page.getByRole('searchbox', { name: '搜索服务商' })
   const [tabsBox, searchBox] = await Promise.all([tabs.boundingBox(), search.boundingBox()])
   // 视图切换与搜索同一行。
   expect(Math.abs((tabsBox!.y + tabsBox!.height / 2) - (searchBox!.y + searchBox!.height / 2))).toBeLessThanOrEqual(2)
 
   await page.setViewportSize({ width: 390, height: 900 })
-  const lefts = await summary.locator(':scope > span').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().left)))
-  expect(new Set(lefts).size).toBe(2)
   await expectNoDocumentOverflow(page)
 })
 
@@ -105,4 +104,131 @@ test('ledger directory attention text keeps the warning colour', async ({ api, p
     return color
   })
   expect(warn).toBe(expected)
+})
+
+test('provider search keeps every keystroke and the caret during continuous typing', async ({ api, page }) => {
+  api.useProfile(coreRouteProfile('/providers'))
+  await page.goto('/providers')
+  const search = page.getByRole('searchbox', { name: '搜索服务商', exact: true })
+  await search.click()
+  await search.pressSequentially('Cloud')
+  await search.press('Home')
+  await search.pressSequentially('Example ')
+  await expect(search).toHaveValue('Example Cloud')
+  await expect(page).toHaveURL((url) => url.pathname === '/providers' && url.searchParams.get('q') === 'Example Cloud')
+  await expect(search).toBeFocused()
+  expect(await search.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe('Example '.length)
+})
+
+const TARGET_SPARKLINES_KEY = apiRouteKey('GET', '/api/targets/sparklines?metrics=latency&window=24h&downsample=24')
+
+function targetFixture(overrides: Partial<TargetRecord> = {}): TargetRecord {
+  return {
+    target_id: 'tg_001',
+    lifecycle_status: 'active',
+    name: 'API 443 入口',
+    target_type: 'service',
+    host: 'api.example.invalid',
+    base_port: 443,
+    execution_monitoring_instance_labels: ['jp'],
+    run_status: '启用',
+    group: 'edge',
+    labels: ['api'],
+    note: '',
+    current_health_status: '正常',
+    current_active_incident_count: 0,
+    enabled_probe_count: 0,
+    observation_freshness: {
+      state: 'unobserved',
+      evaluated_at: '2026-08-20T09:00:00Z',
+      enabled_probe_count: 0,
+      fresh_probe_count: 0,
+      pending_probe_count: 0,
+      stale_probe_count: 0,
+      probes: [],
+    },
+    matching_executor_count: 1,
+    current_primary_issue_summary: '',
+    created_at: '2026-08-01T00:00:00Z',
+    updated_at: '2026-08-20T09:00:00Z',
+    ...overrides,
+  }
+}
+
+function targetDetailRoutes(target: TargetRecord) {
+  const id = target.target_id
+  return {
+    [apiRouteKey('GET', `/api/targets/${id}`)]: { status: 200, body: target },
+    [apiRouteKey('GET', `/api/targets/${id}/probe-items`)]: { status: 200, body: [] },
+    [apiRouteKey('GET', `/api/targets/${id}/runtime-facts?window=24h`)]: {
+      status: 200,
+      body: { target_id: id, latest_probe_observations: [], recent_probe_observations: [] },
+    },
+    [apiRouteKey('GET', `/api/incidents?object_type=target&object_id=${id}`)]: { status: 200, body: [] },
+    [apiRouteKey('GET', `/api/events?object_type=target&object_id=${id}`)]: { status: 200, body: { items: [] } },
+  }
+}
+
+test('target search keeps continuous typing and the detail breadcrumb returns to the filtered list', async ({ api, page }) => {
+  const target = targetFixture()
+  api.useProfile({
+    ...coreRouteProfile('/targets'),
+    [apiRouteKey('GET', '/api/targets')]: { status: 200, body: [target] },
+    ...targetDetailRoutes(target),
+  })
+  await page.goto('/targets')
+  const search = page.getByRole('searchbox', { name: '搜索目标', exact: true })
+  await search.click()
+  await search.pressSequentially('443')
+  await search.press('Home')
+  await search.pressSequentially('API ')
+  await expect(search).toHaveValue('API 443')
+  await expect(search).toBeFocused()
+  expect(await search.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe('API '.length)
+  await expect(page).toHaveURL((url) => url.pathname === '/targets' && url.searchParams.get('q') === 'API 443')
+
+  await page.getByRole('link', { name: target.name, exact: true }).click()
+  await expect(page).toHaveURL((url) => url.pathname === `/targets/${target.target_id}`)
+  const back = page.locator('.topbar').getByRole('link', { name: '返回入口探测列表', exact: true })
+  await expect(back).toHaveAttribute('href', /^\/targets\?/u)
+  await back.click()
+  await expect(page).toHaveURL((url) => url.pathname === '/targets' && url.searchParams.get('q') === 'API 443')
+  await expect(page.getByRole('searchbox', { name: '搜索目标', exact: true })).toHaveValue('API 443')
+
+  // 直接打开详情没有来源列表，回退到不带筛选的清单。
+  await page.goto(`/targets/${target.target_id}`)
+  await expect(back).toHaveAttribute('href', '/targets')
+})
+
+test('target trends keep measured zero buckets and count missing buckets as gaps', async ({ api, page }) => {
+  const measured = targetFixture()
+  const legacy = targetFixture({ target_id: 'tg_002', name: 'Legacy 入口', host: 'legacy.example.invalid' })
+  // 服务端把空桶序列化为 0；bucket_presence 区分真实测得的 0 与缺口：
+  // 第 5 桶为中间缺口，第 21 桶是最新一次实测 0 ms，末尾两桶尚无采样。
+  const latency = Array.from({ length: 24 }, (_, index) => (index === 5 || index >= 21 ? 0 : 20 + index))
+  const presence = latency.map((_, index) => index !== 5 && index < 22)
+  const sparklines = {
+    targets: {
+      [measured.target_id]: { latency },
+      // 旧响应没有 bucket_presence：0 仍按缺口处理，最新值取最后一个非零桶。
+      [legacy.target_id]: { latency: [...Array.from({ length: 22 }, () => 48.5), 0, 0] },
+    },
+    bucket_presence: { [measured.target_id]: { latency: presence } },
+  } satisfies TargetSparklinesResponse
+  api.useProfile({
+    ...coreRouteProfile('/targets'),
+    [apiRouteKey('GET', '/api/targets')]: { status: 200, body: [measured, legacy] },
+    [TARGET_SPARKLINES_KEY]: { status: 200, body: sparklines },
+  })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/targets')
+
+  const measuredTrend = page.getByRole('row').filter({ hasText: measured.name }).locator('td.targets-table__trends')
+  await expect(measuredTrend).toContainText('0.0 ms')
+  await expect(measuredTrend.getByRole('img', { name: '近 24h 延迟趋势，共 24 个桶，其中 3 个采样缺口', exact: true })).toBeVisible()
+
+  const legacyTrend = page.getByRole('row').filter({ hasText: legacy.name }).locator('td.targets-table__trends')
+  await expect(legacyTrend).toContainText('48.5 ms')
+  await expect(legacyTrend.getByRole('img', { name: '近 24h 延迟趋势，共 24 个桶，其中 2 个采样缺口', exact: true })).toBeVisible()
+  expect(api.requestCount('GET', '/api/targets/sparklines?metrics=latency&window=24h&downsample=24')).toBeGreaterThan(0)
 })

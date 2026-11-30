@@ -110,7 +110,7 @@ export function ArchivedCharges({ overview, baseCurrency }: { overview: Subscrip
                 {rateLabel ? <small>{rateLabel}</small> : null}
                 {row.monthly_price_base == null ? '金额待核对' : `${money(row.monthly_price_base, baseCurrency)}/月`}
               </span>
-              <Link className="text-link" to={`/vps/${encodeURIComponent(row.vps_id)}`}>核对扣费</Link>
+              <Link className="text-link" to={`/archive/${encodeURIComponent(row.vps_id)}`}>核对扣费</Link>
             </li>
             )
           })}
@@ -119,7 +119,7 @@ export function ArchivedCharges({ overview, baseCurrency }: { overview: Subscrip
               <strong>{asset.display_name || asset.vps_id}</strong>
               <small>缺少账单 · 金额待核对</small>
               <span className="subscription-archived-row__amount mono">—</span>
-              <Link className="text-link" to={`/vps/${encodeURIComponent(asset.vps_id)}`}>核对扣费</Link>
+              <Link className="text-link" to={`/archive/${encodeURIComponent(asset.vps_id)}`}>核对扣费</Link>
             </li>
           ))}
         </ul>

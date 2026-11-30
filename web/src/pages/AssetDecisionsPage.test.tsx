@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AssetDecisionsPage } from './AssetDecisionsPage'
+import { RecordDraftMemberRows } from './asset-decisions/components/RecordDraftMemberRows'
 import {
   LocationProbe,
   HistoryControls,
@@ -701,5 +702,118 @@ describe('Asset Decisions route and composition workflows', () => {
     expect(within(commandSummary).getByRole('heading', { name: '部分资产决策证据不可用' })).toBeInTheDocument()
     expect(within(commandSummary).getByText('部分数据未读到')).toBeInTheDocument()
     expect(within(commandSummary).queryByText('无待处理决策')).not.toBeInTheDocument()
+  })
+
+  it('scopes the review instruction to its record dialog across history transitions', async () => {
+    const baseRecord = decisionRecord()
+    const firstMember = baseRecord.members[0]!
+    const reviewRecord = decisionRecord({
+      members: [
+        {
+          ...firstMember,
+          followup_status: 'todo',
+          execution_readback: {
+            vps_id: firstMember.vps_id,
+            status: 'drift',
+            summary: '需复核',
+            current_lifecycle_status: 'active',
+            current_renewal_decision: 'keep',
+            current_auto_renew_check: 'unchecked',
+            active_subscription_count: 1,
+            active_monitoring_count: 1,
+            pending_followup_count: 0,
+            issues: [],
+          },
+          execution_plan: {
+            vps_id: firstMember.vps_id,
+            lane: 'review',
+            tone: 'notice',
+            step_kind: 'review_record',
+            step_label: '复核记录成员',
+            summary: '需要复核当前记录',
+            actionable: true,
+            blocked: false,
+            issue_count: 0,
+          },
+        },
+        ...baseRecord.members.slice(1),
+      ],
+    })
+    const fetchMock = vi.fn()
+    mockInitialWorkbench(fetchMock, {
+      recordsBody: [reviewRecord],
+      routes: [
+        { url: '/api/asset-decisions/records/adr_001', body: reviewRecord },
+        { url: '/api/asset-decisions/records/adr_002', status: 500, body: { error: 'unavailable' } },
+      ],
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <MemoryRouter initialEntries={['/asset-decisions?record_id=adr_002', '/asset-decisions?record_id=adr_001']} initialIndex={1}>
+        <AssetDecisionsPage />
+        <HistoryControls />
+      </MemoryRouter>,
+    )
+
+    const dialog = await screen.findByRole('dialog', { name: '德国主备取舍记录' })
+    fireEvent.click(within(dialog).getByRole('tab', { name: /执行/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '复核记录成员' }))
+
+    const notice = await within(dialog).findByRole('status')
+    expect(notice).toHaveTextContent(`请在当前记录中复核：${firstMember.display_name || firstMember.vps_id}`)
+    const reviewText = `请在当前记录中复核：${firstMember.display_name || firstMember.vps_id}`
+    expect(screen.getAllByText(reviewText)).toHaveLength(1)
+
+    // Browser Back bypasses the explicit close callback; the other record must not inherit the instruction.
+    fireEvent.click(screen.getByRole('button', { name: '返回上一条历史' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '德国主备取舍记录' })).not.toBeInTheDocument())
+    const otherDialog = await screen.findByRole('dialog')
+    expect(await within(otherDialog).findByText('决策记录不可用')).toBeInTheDocument()
+    expect(screen.queryByText(reviewText)).not.toBeInTheDocument()
+  })
+
+  it('expands and collapses truncated draft members in RecordDraftMemberRows for pre-save editing', () => {
+    const members = Array.from({ length: 6 }, (_, index) => ({
+      vpsID: `vps_${index + 1}`,
+      displayName: `Node ${index + 1}`,
+      fallbackRole: 'standby_candidate' as const,
+      fallbackAction: 'keep' as const,
+    }))
+    const onEditMember = vi.fn()
+    const onUpdateMember = vi.fn()
+
+    render(
+      <RecordDraftMemberRows
+        members={members}
+        draft={{
+          sourceType: 'auto_group',
+          sourceGroupID: 'g1',
+          renewWithinDays: 30,
+          title: 'Draft',
+          goal: '',
+          status: 'draft',
+          memberOrder: members.map((item) => item.vpsID),
+          members: {},
+        }}
+        editingMemberID={null}
+        onEditMember={onEditMember}
+        onUpdateMember={onUpdateMember}
+      />,
+    )
+
+    expect(screen.queryByText('Node 6')).not.toBeInTheDocument()
+    const expandBtn = screen.getByRole('button', { name: '展开全部（共 6 台）' })
+    expect(expandBtn).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(expandBtn)
+    expect(screen.getByText('Node 6')).toBeInTheDocument()
+    const collapseBtn = screen.getByRole('button', { name: '收起' })
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByRole('button', { name: '编辑 Node 6 成员理由' }))
+    expect(onEditMember).toHaveBeenCalledWith('vps_6')
+
+    fireEvent.click(collapseBtn)
+    expect(screen.queryByText('Node 6')).not.toBeInTheDocument()
   })
 })

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ProvidersPage } from './ProvidersPage'
@@ -87,9 +87,15 @@ function subscription(overrides: Partial<SubscriptionRecord> = {}): Subscription
   }
 }
 
-function renderProvidersPage() {
+function LocationProbe() {
+  const location = useLocation()
+  return <span data-testid="location">{location.pathname}{location.search}</span>
+}
+
+function renderProvidersPage(initialEntry = '/providers') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <LocationProbe />
       <ProvidersPage />
     </MemoryRouter>,
   )
@@ -173,16 +179,20 @@ describe('ProvidersPage', () => {
 
     renderProvidersPage()
 
-    const summary = await screen.findByLabelText('服务商目录摘要')
+    const viewGroup = await screen.findByRole('group', { name: '服务商视图' })
     expect(screen.getByRole('heading', { name: '服务商目录' })).toBeInTheDocument()
-    // 页头不再重复摘要：无自我描述、无与摘要条重复的计数胶囊，也不展示固定的口碑源数量。
+    // 摘要计数已合并进服务商视图胶囊，不再渲染独立摘要条。
+    expect(screen.queryByLabelText('服务商目录摘要')).not.toBeInTheDocument()
     expect(screen.queryByText('供 VPS 与订阅引用的低频资产事实')).not.toBeInTheDocument()
     expect(screen.queryByText('2 个服务商')).not.toBeInTheDocument()
-    expect(summary).toHaveTextContent('2 服务商')
-    expect(summary).toHaveTextContent('1 待补资料')
-    expect(summary).not.toHaveTextContent('外部口碑源入口')
+    expect(viewGroup).toHaveClass('tabs', 'tabs--pill')
+    expect(within(viewGroup).getByRole('button', { name: '全部 2' })).toBeInTheDocument()
+    expect(within(viewGroup).getByRole('button', { name: '有资产 1' })).toBeInTheDocument()
+    expect(within(viewGroup).getByRole('button', { name: '多账号 0' })).toBeInTheDocument()
+    expect(within(viewGroup).getByRole('button', { name: '待补资料 1' })).toBeInTheDocument()
+    expect(within(viewGroup).getByRole('button', { name: '未评分 1' })).toBeInTheDocument()
+    expect(within(viewGroup).getByRole('button', { name: '低评分 0' })).toBeInTheDocument()
     expect(screen.getByRole('searchbox', { name: '搜索服务商' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: '服务商视图' })).toHaveClass('tabs', 'tabs--pill')
     const directoryTitle = screen.getByRole('heading', { name: '服务商与入口' })
     const tableRegion = screen.getByRole('region', { name: '服务商与入口' })
     expect(directoryTitle).toHaveAttribute('id', 'provider-directory-table-title')
@@ -215,16 +225,24 @@ describe('ProvidersPage', () => {
     expect(screen.getByText(providerNote)).toHaveClass('provider-directory-note')
     expect(screen.getByText(providerNote)).toHaveAttribute('title', providerNote)
     expect(screen.getByRole('button', { name: '编辑服务商 Hetzner' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '在 LET 搜索 Hetzner 外部口碑' })).toHaveAttribute('href', 'https://lowendtalk.com/search?Search=Hetzner')
-    expect(screen.getByRole('link', { name: '在 Trustpilot 搜索 Hetzner 外部口碑' })).toHaveAttribute('href', 'https://www.trustpilot.com/search?query=Hetzner')
-    expect(screen.getByRole('link', { name: '在 VPSBenchmarks 搜索 Hetzner 外部口碑' })).toHaveAttribute('href', 'https://www.vpsbenchmarks.com/search?search=Hetzner')
+    expect(screen.getByRole('button', { name: '编辑 Hetzner' })).toHaveTextContent('编辑')
+    const hetznerRow = screen.getByRole('button', { name: '编辑服务商 Hetzner' }).closest('tr')!
+    const disclosure = within(hetznerRow).getByText('口碑检索').closest('details')!
+    expect(disclosure).not.toHaveAttribute('open')
+    fireEvent.click(within(hetznerRow).getByText('口碑检索'))
+    expect(disclosure).toHaveAttribute('open')
+    expect(within(hetznerRow).getByRole('link', { name: '在 LET 搜索 Hetzner 外部口碑' })).toHaveAttribute('href', 'https://lowendtalk.com/search?Search=Hetzner')
+    expect(within(hetznerRow).getByRole('link', { name: '在 Trustpilot 搜索 Hetzner 外部口碑' })).toHaveAttribute('href', 'https://www.trustpilot.com/search?query=Hetzner')
+    expect(within(hetznerRow).getByRole('link', { name: '在 VPSBenchmarks 搜索 Hetzner 外部口碑' })).toHaveAttribute('href', 'https://www.vpsbenchmarks.com/search?search=Hetzner')
     expect(screen.getByRole('link', { name: '查看 Hetzner VPS' })).toHaveAttribute('href', '/vps?provider_id=pv_001')
     expect(screen.getByRole('link', { name: '查看 Hetzner 订阅' })).toHaveAttribute('href', '/subscriptions?provider_id=pv_001&view=details')
     const decisionLink = screen.getByRole('link', { name: '查看 Hetzner 服务商组合决策' })
     expect(decisionLink).toHaveClass('provider-directory-entry-link--decision')
     expect(decisionLink).toHaveAttribute('href', '/asset-decisions?view=provider&renew_within_days=30&provider_id=pv_001')
     expect(screen.getByRole('link', { name: '打开官网 Hetzner' })).toHaveAttribute('href', 'https://hetzner.com')
+    expect(screen.getByRole('link', { name: '打开官网 Hetzner' })).toHaveTextContent('官网 ↗')
     expect(screen.getByRole('link', { name: '打开面板 Hetzner' })).toHaveAttribute('href', 'https://console.hetzner.cloud')
+    expect(screen.getByRole('link', { name: '打开面板 Hetzner' })).toHaveTextContent('面板 ↗')
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
@@ -290,31 +308,38 @@ describe('ProvidersPage', () => {
     renderProvidersPage()
 
     await waitFor(() => expect(screen.getByText('Hetzner')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '有资产' }))
+    fireEvent.click(screen.getByRole('button', { name: '有资产 2' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers?view=with-assets')
     expect(screen.getByText('Hetzner')).toBeInTheDocument()
     expect(screen.getByText('Vultr')).toBeInTheDocument()
     expect(screen.queryByText('Linode')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '多账号' }))
+    fireEvent.click(screen.getByRole('button', { name: '多账号 1' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers?view=multi-account')
     expect(screen.getByText('Vultr')).toBeInTheDocument()
     expect(screen.getByText('+1')).toBeInTheDocument()
     expect(screen.queryByText('Hetzner')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '缺资料' }))
+    fireEvent.click(screen.getByRole('button', { name: '待补资料 2' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers?view=missing-metadata')
     expect(screen.queryByText('Hetzner')).not.toBeInTheDocument()
     expect(screen.getByText('Vultr')).toBeInTheDocument()
     expect(screen.getByText('Linode')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '低评分' }))
+    fireEvent.click(screen.getByRole('button', { name: '低评分 1' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers?view=low-rating')
     expect(screen.getByText('Vultr')).toBeInTheDocument()
     expect(screen.queryByText('Linode')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '未评分' }))
+    fireEvent.click(screen.getByRole('button', { name: '未评分 1' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers?view=unrated')
     expect(screen.getByText('Linode')).toBeInTheDocument()
     expect(screen.queryByText('Vultr')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '全部' }))
+    fireEvent.click(screen.getByRole('button', { name: '全部 3' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers')
     fireEvent.change(screen.getByLabelText('搜索服务商'), { target: { value: 'lab' } })
+    expect(screen.getByTestId('location')).toHaveTextContent('/providers?q=lab')
     expect(screen.getByText('Vultr')).toBeInTheDocument()
     expect(screen.getByText('Linode')).toBeInTheDocument()
     expect(screen.queryByText('Hetzner')).not.toBeInTheDocument()
@@ -518,5 +543,47 @@ describe('ProvidersPage', () => {
     expect(within(editDialog).getByLabelText('服务商名称')).toHaveValue('Hetzner')
     expect(within(editDialog).getByLabelText('评分 (1-5)')).toHaveValue(5)
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('restores quickView and search query from URL and opens edit dialog from the compact edit button', async () => {
+    stubInitialLoad({
+      providers: [
+        provider({ name: 'Hetzner', rating: 5 }),
+        provider({ provider_id: 'pv_002', name: 'Linode', rating: null }),
+      ],
+    })
+
+    renderProvidersPage('/providers?view=unrated&q=Linode')
+
+    expect(await screen.findByText('Linode')).toBeInTheDocument()
+    expect(screen.queryByText('Hetzner')).not.toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: '搜索服务商' })).toHaveValue('Linode')
+    expect(screen.getByRole('button', { name: '未评分 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 Linode' }))
+    const editDialog = await screen.findByRole('dialog', { name: '编辑服务商表单' })
+    expect(within(editDialog).getByLabelText('服务商名称')).toHaveValue('Linode')
+  })
+
+  it('commits each search keystroke synchronously so consecutive input keeps every character', async () => {
+    stubInitialLoad({
+      providers: [
+        provider({ name: 'Hetzner' }),
+        provider({ provider_id: 'pv_002', name: 'Linode', rating: null }),
+      ],
+    })
+
+    renderProvidersPage()
+    expect(await screen.findByText('Linode')).toBeInTheDocument()
+    const searchBox = screen.getByRole('searchbox', { name: '搜索服务商' })
+
+    for (const value of ['L', 'Li', 'Lin', 'Lino']) {
+      fireEvent.change(searchBox, { target: { value } })
+      // No waitFor: a transition-deferred URL write would leave the controlled field on the prior value here.
+      expect(searchBox).toHaveValue(value)
+      expect(screen.getByTestId('location')).toHaveTextContent(`/providers?q=${value}`)
+    }
+    expect(screen.queryByText('Hetzner')).not.toBeInTheDocument()
+    expect(screen.getByText('Linode')).toBeInTheDocument()
   })
 })

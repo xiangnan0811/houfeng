@@ -9,6 +9,7 @@ import {
   createSubscription,
   getSubscriptionOverview,
   getSubscriptionStatistics,
+  listProviders,
   listSubscriptions,
   listVPSAssets,
   updateSubscription,
@@ -36,6 +37,7 @@ import { formatDate, formatMoney } from '../lib/format'
 import {
   type BillingPeriodUnit,
   type CreateSubscriptionInput,
+  type ProviderRecord,
   type RenewalMode,
   type SubscriptionListFilter,
   type SubscriptionOverview,
@@ -131,8 +133,8 @@ function parseFilters(sp: URLSearchParams): FilterState {
 type PageView = 'details' | 'insights'
 
 const VIEW_TABS = [
-  { value: 'details' as const, label: '明细' },
   { value: 'insights' as const, label: '成本洞察' },
+  { value: 'details' as const, label: '明细' },
 ]
 
 const RENEW_WINDOW_OPTIONS = [
@@ -474,6 +476,10 @@ export function SubscriptionsPage() {
   const [overviewReloadKey, setOverviewReloadKey] = useState(0)
   const [statisticsReloadKey, setStatisticsReloadKey] = useState(0)
   const [statsLatched, setStatsLatched] = useState(() => view === 'insights')
+  const [detailsLatched, setDetailsLatched] = useState(() => view === 'details')
+  if (view === 'details' && !detailsLatched) setDetailsLatched(true)
+  const [providers, setProviders] = useState<ProviderRecord[] | null>(null)
+  const providerRequestRef = useRef<Promise<ProviderRecord[]> | null>(null)
   if (view === 'insights' && !statsLatched) setStatsLatched(true)
   const rateRefresh = useExchangeRateRefresh(() => {
     setState((current) => ({
@@ -501,6 +507,15 @@ export function SubscriptionsPage() {
   const [editSubmitting, setEditSubmitting] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
   const [breakdownKind, setBreakdownKind] = useState<SubscriptionBreakdownKind>('provider')
+  const [labelDraft, setLabelDraft] = useState<string | null>(null)
+  const [lastLocationKey, setLastLocationKey] = useState(location.key)
+  if (lastLocationKey !== location.key) {
+    setLastLocationKey(location.key)
+    if (labelDraft !== null) setLabelDraft(null)
+  }
+  const [knownCurrencies, setKnownCurrencies] = useState<string[]>([])
+  const settledLabel = filters.label ?? ''
+  const labelInput = labelDraft ?? settledLabel
   const [now] = useState(Date.now)
   const createIdempotencyKeyRef = useRef(crypto.randomUUID())
   const viewRef = useRef(view)
@@ -519,9 +534,14 @@ export function SubscriptionsPage() {
     let cancelled = false
     const requestKey = currentFilterKey
     const requestFilters = JSON.parse(currentFilterKey) as SubscriptionListFilter
+    const isUnfiltered = !requestFilters.vps_id && !requestFilters.provider_id && !requestFilters.renew_within_days && !requestFilters.currency && !requestFilters.label
     listSubscriptions(requestFilters)
       .then((subs) => {
         if (cancelled) return
+        const fetchedCurrencies = subs.map((sub) => sub.currency).filter(Boolean)
+        setKnownCurrencies((prev) => Array.from(new Set(
+          isUnfiltered ? fetchedCurrencies : [...prev, ...fetchedCurrencies],
+        )))
         setState((current) => ({
           ...current,
           subscriptionsLoading: false,
@@ -542,6 +562,16 @@ export function SubscriptionsPage() {
       })
     return () => { cancelled = true }
   }, [currentFilterKey, subscriptionsReloadKey])
+
+  useEffect(() => {
+    if (!detailsLatched) return
+    let cancelled = false
+    providerRequestRef.current ??= listProviders()
+    providerRequestRef.current
+      .then((items) => { if (!cancelled) setProviders(items) })
+      .catch(() => { /* Compatibility names remain available from VPS records. */ })
+    return () => { cancelled = true }
+  }, [detailsLatched])
 
   useEffect(() => {
     let cancelled = false
@@ -659,14 +689,38 @@ export function SubscriptionsPage() {
     createIdempotencyKeyRef.current = crypto.randomUUID()
   }, [createForm])
 
+  useEffect(() => {
+    if (labelDraft === null || labelDraft === settledLabel) {
+      return
+    }
+    const targetValue = labelDraft
+    const timer = window.setTimeout(() => {
+      setLabelDraft(null)
+      setSearchParams(
+        patchSearchParams(searchParams, { label: targetValue || null }),
+        { replace: true, state: location.state },
+      )
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [labelDraft, location.state, searchParams, setSearchParams, settledLabel])
+
   function navigateQuery(next: URLSearchParams, replace: boolean) {
     setSearchParams(next, { replace, state: location.state })
   }
   function setFilter<K extends keyof FilterState>(key: K, val: FilterState[K]) {
     const queryKey = key === 'renew_window' ? 'renew_within_days' : key
-    navigateQuery(patchSearchParams(searchParams, { [queryKey]: val }), true)
+    const patch: Record<string, string | null> = { [queryKey]: val }
+    if (key !== 'label' && labelDraft !== null && labelDraft !== settledLabel) {
+      patch.label = labelDraft || null
+    }
+    setLabelDraft(null)
+    navigateQuery(patchSearchParams(searchParams, patch), true)
+  }
+  function handleLabelInputChange(nextValue: string) {
+    setLabelDraft(nextValue)
   }
   function clearFilters() {
+    setLabelDraft(null)
     const next = new URLSearchParams(searchParams)
     for (const key of FILTER_QUERY_KEYS) next.delete(key)
     navigateQuery(next, true)
@@ -761,7 +815,10 @@ export function SubscriptionsPage() {
     if (!id) return ''; return state.vps.find((v) => v.vps_id === id)?.display_name ?? id
   }
   function providerName(id: string | null): string {
-    if (!id) return ''; return state.vps.find((v) => v.provider_id === id)?.provider_name ?? id
+    if (!id) return ''
+    return providers?.find((provider) => provider.provider_id === id)?.name?.trim()
+      || state.vps.find((v) => v.provider_id === id)?.provider_name?.trim()
+      || id
   }
 
   const listCurrent = state.subscriptionsFilterKey === currentFilterKey
@@ -777,6 +834,24 @@ export function SubscriptionsPage() {
     hint: [asset.provider_name, asset.city].filter(Boolean).join(' · '),
     keywords: [asset.vps_id, asset.provider_name, asset.city, asset.ipv4, asset.ipv6].filter(Boolean).join(' '),
   }))
+  const providerFilterOptions = useMemo(() => {
+    const byID = new Map<string, string>()
+    for (const asset of state.vps) {
+      if (!asset.provider_id) continue
+      if (!byID.has(asset.provider_id)) {
+        byID.set(asset.provider_id, asset.provider_name?.trim() || asset.provider_id)
+      }
+    }
+    for (const provider of providers ?? []) {
+      byID.set(provider.provider_id, provider.name.trim() || byID.get(provider.provider_id) || provider.provider_id)
+    }
+    if (filters.provider_id && !byID.has(filters.provider_id)) {
+      byID.set(filters.provider_id, filters.provider_id)
+    }
+    return Array.from(byID.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [state.vps, providers, filters.provider_id])
   const selectedVpsID = panelOpen ? effectiveForm.vpsID : editForm.vpsID
   if (selectedVpsID && !vpsOpts.some((option) => option.value === selectedVpsID)) {
     vpsOpts.unshift({
@@ -788,9 +863,9 @@ export function SubscriptionsPage() {
   const hasFilters = Boolean(filters.vps_id || filters.provider_id || filters.renew_window || filters.currency || filters.label)
   const baseCurrency = state.overview?.base_currency ?? state.statistics?.base_currency ?? 'CNY'
   const availableCurrencies = Array.from(new Set([
-    ...visibleSubscriptions.map((sub) => sub.currency),
+    ...knownCurrencies,
     ...(filters.currency ? [filters.currency] : []),
-  ])).sort()
+  ].filter(Boolean))).sort()
   const filterChips = [
     filters.provider_id ? { key: 'provider', label: `服务商: ${providerName(filters.provider_id)}`, clear: () => setFilter('provider_id', null) } : null,
     filters.vps_id ? { key: 'vps', label: `VPS: ${vpsName(filters.vps_id)}`, clear: () => setFilter('vps_id', null) } : null,
@@ -826,7 +901,13 @@ export function SubscriptionsPage() {
         <div className="subscription-page__identity">
           <h1 className="page__title">订阅</h1>
           <div className="subscription-summary" aria-label="订阅摘要">
-            <button type="button" onClick={() => clearFilters()}>
+            <button
+              type="button"
+              onClick={() => {
+                if (hasFilters) clearFilters()
+                else if (view !== 'insights') setView('insights')
+              }}
+            >
               <span className="subscription-summary__label">当前预计月成本</span>
               <span className="subscription-summary__value"><MonoDigits>{overviewReady ? (knownAmount.allUnknown ? '金额待核对' : moneyBase(overview?.total_monthly_cost, baseCurrency)) : '—'}</MonoDigits></span>
               {amountNote ? <small>{amountNote}</small> : null}
@@ -849,10 +930,10 @@ export function SubscriptionsPage() {
               <span className="subscription-summary__label">预算风险</span>
               <span className="subscription-summary__value"><MonoDigits>{budgetRisk == null ? '—' : budgetRisk}</MonoDigits></span>
             </Link>
-            <span>
+            <Link to="/vps?view=missing_subscription">
               <span className="subscription-summary__label">缺订阅</span>
               <span className="subscription-summary__value"><MonoDigits>{missingSubs == null ? '—' : missingSubs}</MonoDigits></span>
-            </span>
+            </Link>
           </div>
         </div>
         <div className="page__actions">
@@ -911,6 +992,12 @@ export function SubscriptionsPage() {
               <FilterChip key={chip.key} label={chip.label} onRemove={chip.clear} />
             ))}
           >
+            <FilterSelect
+              label="服务商"
+              value={filters.provider_id}
+              options={providerFilterOptions}
+              onChange={(value) => setFilter('provider_id', value)}
+            />
             <FilterSearchSelect
               label="VPS"
               value={filters.vps_id}
@@ -936,8 +1023,8 @@ export function SubscriptionsPage() {
               <input
                 className="filter-select__control filter-select__control--text"
                 aria-label="标签"
-                value={filters.label ?? ''}
-                onChange={(event) => setFilter('label', event.target.value || null)}
+                value={labelInput}
+                onChange={(event) => handleLabelInputChange(event.target.value)}
               />
             </label>
           </FilterBar>
@@ -1007,16 +1094,32 @@ export function SubscriptionsPage() {
                       {visibleSubscriptions.map((s) => {
                         const daysLeft = daysUntilDate(s.renew_at, referenceNow)
                         // 与 VPS 列表、续费窗口和后端「30 天续费」口径一致：含第 30 天，按 UTC 日历日。
-                        const isUrgent = daysLeft != null && daysLeft <= 30
-                        const isOverdue = daysLeft != null && daysLeft < 0
+                        const isUrgent = s.status === 'active' && daysLeft != null && daysLeft <= 30
+                        const isOverdue = s.status === 'active' && daysLeft != null && daysLeft < 0
                         const rateLabel = exchangeRateStatusLabel(s.exchange_rate_status)
+                        const rowTitle = s.display_name || vpsName(s.vps_id)
+                        const vpsRecord = state.vps.find((v) => v.vps_id === s.vps_id)
+                        const overviewCostRow = state.overview?.vps_costs?.find((row) => row.vps_id === s.vps_id)
+                        const renewalDecision = vpsRecord?.renewal_decision ?? overviewCostRow?.renewal_decision ?? null
+                        const needsAssetDecision =
+                          isUrgent || renewalDecision === 'unreviewed' || (renewalDecision as string) === 'undecided'
                         return (
                           <tr className="data-table__row" key={s.subscription_id}>
                             <td className="data-table__cell">
                               <div className="asset-table__identity">
-                                <button type="button" className="subscription-name-button" onClick={() => startEdit(s)}>
-                                  {s.display_name || vpsName(s.vps_id)}
-                                </button>
+                                <span className="asset-context-inline">
+                                  <button type="button" className="subscription-name-button" onClick={() => startEdit(s)}>
+                                    {rowTitle}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-text sm secondary"
+                                    aria-label={`编辑 ${rowTitle}`}
+                                    onClick={() => startEdit(s)}
+                                  >
+                                    编辑
+                                  </button>
+                                </span>
                                 {/* 订阅未命名时按钮已显示 VPS 名，不再重复一行。 */}
                                 {s.display_name ? <small>{vpsName(s.vps_id)}</small> : null}
                               </div>
@@ -1049,8 +1152,8 @@ export function SubscriptionsPage() {
                               </span>
                             </td>
                             <td className="data-table__cell">
-                              <Link className="btn-text sm secondary" to={`/asset-decisions?view=renewal&renew_within_days=30&vps_id=${encodeURIComponent(s.vps_id)}`}>
-                                需要资产判断
+                              <Link className="btn-text sm secondary" to={vpsRecord?.lifecycle_status === 'archived' ? `/archive/${encodeURIComponent(s.vps_id)}` : `/vps/${encodeURIComponent(s.vps_id)}#vps-section-ops`}>
+                                {needsAssetDecision ? '需要资产判断' : '进入决策'}
                               </Link>
                             </td>
                           </tr>

@@ -51,16 +51,17 @@ func TargetSparklines(repo store.TargetSparklinesRepository) http.Handler {
 		}
 
 		// Ensure non-nil map for JSON "targets": {}
-		if result == nil {
-			result = map[string]map[string][]float64{}
+		if result.Targets == nil {
+			result.Targets = map[string]map[string][]float64{}
 		}
 
-		writeJSON(w, http.StatusOK, targetSparklinesResponse{Targets: result})
+		writeJSON(w, http.StatusOK, targetSparklinesResponse{Targets: result.Targets, BucketPresence: result.BucketPresence})
 	})
 }
 
 type targetSparklinesResponse struct {
-	Targets map[string]map[string][]float64 `json:"targets"`
+	Targets        map[string]map[string][]float64 `json:"targets"`
+	BucketPresence map[string]map[string][]bool    `json:"bucket_presence,omitempty"`
 }
 
 // parseTargetMetricList splits a comma-separated metrics string and validates

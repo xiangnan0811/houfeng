@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../lib/apiRequest'
+import * as unreadApi from '../lib/recordInboxUnreadApi'
 import type { RecordNotification } from '../lib/types'
 import { RecordInboxPage } from './RecordInboxPage'
 
@@ -74,6 +75,8 @@ describe('RecordInboxPage', () => {
 
     expect(screen.getByText('正在读取记录通知')).toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: '记录协作收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '返回运维记录' })).toHaveAttribute('href', '/records')
+    expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument()
     expect(screen.getByText('评论提及')).toBeInTheDocument()
     expect(screen.getByText('必要送达')).toBeInTheDocument()
     expect(screen.getByText('rec_001')).toBeInTheDocument()
@@ -87,7 +90,9 @@ describe('RecordInboxPage', () => {
   it('updates read state and removes a dismissed item without exposing mutable record content', async () => {
     const invalidated = vi.fn()
     window.addEventListener('houfeng:record-inbox-unread-invalidated', invalidated)
-    api.list.mockResolvedValue({ items: [unreadNotification] })
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockResolvedValueOnce({ items: [] })
     renderPage()
     await screen.findByText('评论提及')
 
@@ -99,6 +104,7 @@ describe('RecordInboxPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '移除“评论提及”' }))
     expect(await screen.findByText('当前没有待处理通知')).toBeInTheDocument()
     expect(api.dismiss).toHaveBeenCalledWith('rnt_001')
+    expect(api.list).toHaveBeenCalledTimes(2)
     expect(invalidated).toHaveBeenCalledTimes(2)
     window.removeEventListener('houfeng:record-inbox-unread-invalidated', invalidated)
   })
@@ -140,7 +146,9 @@ describe('RecordInboxPage', () => {
 	it('does not expose a pending target after a same-item dismiss supersedes it', async () => {
 		const pendingTarget = deferred<{ record_id: string; subject_kind: 'comment'; subject_id: string }>()
 		const pendingDismiss = deferred<RecordNotification>()
-		api.list.mockResolvedValue({ items: [unreadNotification] })
+		api.list
+			.mockResolvedValueOnce({ items: [unreadNotification] })
+			.mockResolvedValueOnce({ items: [] })
 		api.target.mockReturnValue(pendingTarget.promise)
 		api.dismiss.mockReturnValue(pendingDismiss.promise)
 		renderPage()
@@ -163,7 +171,9 @@ describe('RecordInboxPage', () => {
 	it('does not let a superseded target failure overwrite a successful dismiss', async () => {
 		const pendingTarget = deferred<{ record_id: string; subject_kind: 'comment'; subject_id: string }>()
 		const pendingDismiss = deferred<RecordNotification>()
-		api.list.mockResolvedValue({ items: [unreadNotification] })
+		api.list
+			.mockResolvedValueOnce({ items: [unreadNotification] })
+			.mockResolvedValueOnce({ items: [] })
 		api.target.mockReturnValue(pendingTarget.promise)
 		api.dismiss.mockReturnValue(pendingDismiss.promise)
 		renderPage()
@@ -259,5 +269,138 @@ describe('RecordInboxPage', () => {
 
     expect(await screen.findByText('记录通知暂不可用')).toBeInTheDocument()
     expect(screen.getByLabelText('通知摘要')).toHaveTextContent('0')
+  })
+
+  it('refetches notifications after dismissing all loaded items and avoids false empty when more remain', async () => {
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockResolvedValueOnce({ items: [actionNotification] })
+    renderPage()
+    await screen.findByText('评论提及')
+
+    fireEvent.click(screen.getByRole('button', { name: '移除“评论提及”' }))
+
+    expect(await screen.findByText('行动指派')).toBeInTheDocument()
+    expect(screen.queryByText('当前没有待处理通知')).not.toBeInTheDocument()
+    expect(api.list).toHaveBeenCalledTimes(2)
+  })
+
+  it('reloads via the refresh button and ignores superseded follow-up fetches', async () => {
+    const staleFollowUp = deferred<{ items: RecordNotification[] }>()
+    const manualRefresh = deferred<{ items: RecordNotification[] }>()
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockReturnValueOnce(staleFollowUp.promise)
+      .mockReturnValueOnce(manualRefresh.promise)
+
+    renderPage()
+    await screen.findByText('评论提及')
+
+    fireEvent.click(screen.getByRole('button', { name: '移除“评论提及”' }))
+    expect(await screen.findByText('正在读取记录通知')).toBeInTheDocument()
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(api.list).toHaveBeenCalledTimes(3)
+
+    await act(async () => staleFollowUp.resolve({ items: [] }))
+    expect(screen.queryByText('当前没有待处理通知')).not.toBeInTheDocument()
+
+    await act(async () => manualRefresh.resolve({ items: [actionNotification] }))
+    expect(await screen.findByText('行动指派')).toBeInTheDocument()
+  })
+
+  it('serializes manual refresh after in-flight writes and preserves unread badge invalidation', async () => {
+    const readDeferred = deferred<RecordNotification>()
+    const readItem = { ...unreadNotification, read_at: '2026-08-17T10:00:00Z' }
+    const invalidateSpy = vi.spyOn(unreadApi, 'invalidateRecordNotificationUnreadCount')
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockResolvedValueOnce({ items: [readItem] })
+    api.read.mockReturnValueOnce(readDeferred.promise)
+
+    renderPage()
+    await screen.findByText('评论提及')
+
+    fireEvent.click(screen.getByRole('button', { name: '标记“评论提及”为已读' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+
+    // Refresh must wait for the in-flight mark-read write before reading the list again.
+    expect(api.list).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      readDeferred.resolve(readItem)
+    })
+
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2))
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('已读')).toBeInTheDocument()
+  })
+
+  it('ignores a stale target lookup error after a manual refresh completes', async () => {
+    const staleTarget = deferred<{ record_id: string; subject_kind: 'comment'; subject_id: string }>()
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockResolvedValueOnce({ items: [actionNotification] })
+    api.target.mockReturnValueOnce(staleTarget.promise)
+
+    renderPage()
+    await screen.findByText('评论提及')
+
+    fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('行动指派')).toBeInTheDocument()
+
+    await act(async () => staleTarget.reject(new ApiError(503, 'stale target failure')))
+    expect(screen.getByText('行动指派')).toBeInTheDocument()
+    expect(screen.queryByText('记录通知暂不可用')).not.toBeInTheDocument()
+  })
+
+  it('re-enables the same refreshed row while its obsolete target lookup is still pending', async () => {
+    const staleTarget = deferred<{ record_id: string; subject_kind: 'comment'; subject_id: string }>()
+    const invalidateSpy = vi.spyOn(unreadApi, 'invalidateRecordNotificationUnreadCount')
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+    api.target.mockReturnValueOnce(staleTarget.promise)
+
+    renderPage()
+    await screen.findByText('评论提及')
+
+    fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
+    expect(screen.getByRole('button', { name: '标记“评论提及”为已读' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await screen.findByText('评论提及')
+
+    expect(screen.getByRole('button', { name: '查看“评论提及”的对象' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '移除“评论提及”' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '标记“评论提及”为已读' }))
+    expect(await screen.findByText('已读')).toBeInTheDocument()
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
+
+    await act(async () => staleTarget.resolve({ record_id: 'rec_001', subject_kind: 'comment', subject_id: 'rcm_001' }))
+    expect(screen.queryByText(/目标：/)).not.toBeInTheDocument()
+    expect(screen.queryByText('记录通知暂不可用')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '标记“评论提及”为未读' })).toBeEnabled()
+  })
+
+  it('does not let an obsolete lookup failure close the refreshed row after a new lookup starts', async () => {
+    const staleTarget = deferred<{ record_id: string; subject_kind: 'comment'; subject_id: string }>()
+    api.list
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+      .mockResolvedValueOnce({ items: [unreadNotification] })
+    api.target.mockReturnValueOnce(staleTarget.promise)
+
+    renderPage()
+    await screen.findByText('评论提及')
+    fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await screen.findByText('评论提及')
+
+    fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
+    expect(await screen.findByText('目标：评论 rcm_001')).toBeInTheDocument()
+    await act(async () => staleTarget.reject(new ApiError(503, 'stale target failure')))
+    expect(screen.getByText('目标：评论 rcm_001')).toBeInTheDocument()
+    expect(screen.queryByText('记录通知暂不可用')).not.toBeInTheDocument()
   })
 })

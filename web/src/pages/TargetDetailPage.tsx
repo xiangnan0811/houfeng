@@ -92,7 +92,10 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
   const [historyIncidentsError, setHistoryIncidentsError] = useState<string | null>(null)
   const [incidentsRetrying, setIncidentsRetrying] = useState(false)
   const [eventsRetrying, setEventsRetrying] = useState(false)
-  const [timeWindow, setTimeWindow] = useState<TimeWindow>('24h')
+  const [windowKey, setWindowKey] = useState<TimeWindow>('24h')
+  const [loadedWindow, setLoadedWindow] = useState<TimeWindow>('24h')
+  const [windowError, setWindowError] = useState<string | null>(null)
+  const [windowRetryKey, setWindowRetryKey] = useState(0)
   const [probeCreateOpen, setProbeCreateOpen] = useState(false)
   const [probeFormMode, setProbeFormMode] = useState<ProbeFormMode>({ kind: 'create' })
   const [probeCreateSubmitting, setProbeCreateSubmitting] = useState(false)
@@ -224,12 +227,16 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
     }
   }, [])
 
-  // Refetch runtime facts when time window changes (keep old data visible).
+  // Refetch runtime facts when time window changes (keep old data and loadedWindow visible).
   // The mounted ref skips the initial invocation so the main load effect handles
   // the first fetch. It resets on targetId change for the same reason.
   const timeWindowMountedRef = useRef(false)
   useEffect(() => {
     timeWindowMountedRef.current = false
+    setWindowKey('24h')
+    setLoadedWindow('24h')
+    setWindowError(null)
+    setWindowRetryKey(0)
   }, [targetId])
 
   useEffect(() => {
@@ -241,20 +248,24 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
     let cancelled = false
     if (!targetId) return
 
-    getTargetRuntimeFacts(targetId, timeWindow)
+    setWindowError(null)
+    getTargetRuntimeFacts(targetId, windowKey)
       .then((runtimeFacts) => {
         if (cancelled) return
+        setWindowError(null)
+        setLoadedWindow(windowKey)
         setState((current) => {
           if (current.requestedTargetId !== targetId) return current
           return { ...current, runtimeFacts }
         })
       })
-      .catch(() => {
-        // On window-switch fetch error, keep old data visible — no-op.
+      .catch((fetchError: unknown) => {
+        if (cancelled) return
+        setWindowError(describeError(fetchError, '切换时间窗口失败'))
       })
 
     return () => { cancelled = true }
-  }, [targetId, timeWindow])
+  }, [targetId, windowKey, windowRetryKey])
 
   useEffect(() => {
     if (pendingRuntimeConfirmation) return
@@ -1050,6 +1061,24 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
     }
   }
 
+  const handleTimeWindowChange = useCallback((nextWindow: TimeWindow) => {
+    setWindowError(null)
+    if (nextWindow === windowKey) {
+      if (windowError !== null) setWindowRetryKey((current) => current + 1)
+      return
+    }
+    setWindowKey(nextWindow)
+  }, [windowKey, windowError])
+
+  const retryWindow = useCallback(() => {
+    setWindowError(null)
+    setWindowRetryKey((current) => current + 1)
+  }, [])
+
+  const retryProjection = useCallback(() => {
+    void refreshProjectionRef.current()
+  }, [])
+
   if (!missingTargetId && !isCurrentTarget) {
     return <TargetDetailLoading />
   }
@@ -1076,6 +1105,9 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
       observationFreshness={target.observation_freshness}
       freshnessByProbe={freshnessByProbe}
       projectionRefreshFailedAt={projectionRefreshFailedAt}
+      onRetryProjection={retryProjection}
+      windowError={windowError}
+      onRetryWindow={retryWindow}
       runtimeSubmitting={runtimeSubmitting}
       runtimeError={runtimeError}
       reviewGeneration={reviewGeneration}
@@ -1094,8 +1126,8 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
         setPendingRuntimeConfirmation(null)
       }}
       registerActionRef={registerActionRef}
-      timeWindow={timeWindow}
-      onTimeWindowChange={setTimeWindow}
+      timeWindow={loadedWindow}
+      onTimeWindowChange={handleTimeWindowChange}
       addProbeButtonRef={addProbeButtonRef}
       probeCreateOpen={probeCreateOpen}
       probeFormMode={probeFormMode}
@@ -1178,6 +1210,6 @@ function TargetDetailPageContent({ targetId }: { targetId?: string }) {
       maintenanceOpen={maintenanceOpen}
       onOpenMaintenance={() => setMaintenanceOpen(true)}
       onCloseMaintenance={() => setMaintenanceOpen(false)}
-    />
+      />
   )
 }

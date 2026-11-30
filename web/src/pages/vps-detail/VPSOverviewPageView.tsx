@@ -90,12 +90,25 @@ export function VPSOverviewPageView({
   const primarySubscription = resources.subscriptions.items[0]
   const noRenewal = overview.identity.renewal_decision === 'cancel'
 
-  function runCommand(command: VPSOverviewCommand) {
-    if (READ_ONLY_PREVIEW && isVPSOverviewWriteCommand(command)) return
+  function runCommand(command: VPSOverviewCommand | 'edit_facts' | 'decide_renewal' | 'add_subscription') {
+    if (
+      READ_ONLY_PREVIEW &&
+      (command === 'edit_facts' ||
+        command === 'decide_renewal' ||
+        command === 'add_subscription' ||
+        isVPSOverviewWriteCommand(command))
+    ) {
+      return
+    }
     switch (command) {
+      case 'edit_facts':
+        management.openPanel('facts')
+        return
+      case 'add_subscription':
       case 'open_subscription':
         management.openPanel('subscription')
         return
+      case 'decide_renewal':
       case 'open_renewal_decision':
         management.openPanel('decision')
         return
@@ -178,7 +191,22 @@ export function VPSOverviewPageView({
           className="vps-detail-workspace__section vps-detail-workspace__region--facts"
           aria-labelledby="vps-section-identity-title"
         >
-          <h2 id="vps-section-identity-title">资产信息</h2>
+          <div className="vps-detail-workspace__section-head">
+            <h2 id="vps-section-identity-title">资产信息</h2>
+            {!hideManage ? (
+              <div className="vps-detail-workspace__section-actions">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  aria-label="编辑资产信息"
+                  onClick={() => runCommand('edit_facts')}
+                >
+                  编辑
+                </Button>
+              </div>
+            ) : null}
+          </div>
           <VPSOverviewFacts facts={overview.facts} identity={overview.identity} heading="" />
         </section>
 
@@ -189,7 +217,33 @@ export function VPSOverviewPageView({
         >
           <div className="vps-detail-workspace__section-head">
             <h2 id="vps-section-ops-title">订阅与续费</h2>
-            <Link className="text-link text-link--action" to={subscriptionsHref} state={location.state}>查看订阅列表</Link>
+            <div className="vps-detail-workspace__section-actions">
+              {!hideManage ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    aria-label="设置续费决策"
+                    onClick={() => runCommand('decide_renewal')}
+                  >
+                    续费决策
+                  </Button>
+                  {resources.subscriptions.status === 'ready' && resources.subscriptions.items.length === 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      aria-label="为此 VPS 新增订阅"
+                      onClick={() => runCommand('add_subscription')}
+                    >
+                      新增订阅
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+              <Link className="text-link text-link--action" to={subscriptionsHref} state={location.state}>查看订阅列表</Link>
+            </div>
           </div>
           <VPSSubscriptionOpsBody
             decisionLabel={overviewSummaryCellLabel('renewal', overview.summary.renewal.status) || '—'}

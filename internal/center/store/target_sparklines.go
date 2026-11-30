@@ -14,7 +14,12 @@ import (
 // active targets, grouped by target_id. Each metric returns exactly downSample
 // bucket-level average values spanning the window [since, now].
 type TargetSparklinesRepository interface {
-	GetTargetSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (map[string]map[string][]float64, error)
+	GetTargetSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (TargetSparklines, error)
+}
+
+type TargetSparklines struct {
+	Targets        map[string]map[string][]float64
+	BucketPresence map[string]map[string][]bool
 }
 
 type targetSparklinesQueryer interface {
@@ -47,21 +52,21 @@ const getTargetSparklinesSQL = `
 	  and latency_ms is not null
 	order by target_id, observed_at asc`
 
-func (r *PostgresTargetSparklinesRepository) GetTargetSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (map[string]map[string][]float64, error) {
+func (r *PostgresTargetSparklinesRepository) GetTargetSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (TargetSparklines, error) {
 	if downsample <= 0 {
-		return nil, fmt.Errorf("downsample must be positive, got %d", downsample)
+		return TargetSparklines{}, fmt.Errorf("downsample must be positive, got %d", downsample)
 	}
 
 	rows, err := r.db.Query(ctx, getTargetSparklinesSQL, since)
 	if err != nil {
-		return nil, fmt.Errorf("query probe_observations for sparklines: %w", err)
+		return TargetSparklines{}, fmt.Errorf("query probe_observations for sparklines: %w", err)
 	}
 	defer rows.Close()
 
 	now := time.Now()
 	windowDuration := now.Sub(since)
 	if windowDuration <= 0 {
-		return map[string]map[string][]float64{}, nil
+		return TargetSparklines{Targets: map[string]map[string][]float64{}}, nil
 	}
 
 	// Accumulators: per-target -> per-metric -> per-bucket -> (sum, count)
@@ -78,7 +83,7 @@ func (r *PostgresTargetSparklinesRepository) GetTargetSparklines(ctx context.Con
 		var latencyMs float64
 
 		if err := rows.Scan(&targetID, &observedAt, &latencyMs); err != nil {
-			return nil, fmt.Errorf("scan probe_observation row: %w", err)
+			return TargetSparklines{}, fmt.Errorf("scan probe_observation row: %w", err)
 		}
 
 		// Determine bucket index.
@@ -114,24 +119,31 @@ func (r *PostgresTargetSparklinesRepository) GetTargetSparklines(ctx context.Con
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate probe_observations: %w", err)
+		return TargetSparklines{}, fmt.Errorf("iterate probe_observations: %w", err)
 	}
 
-	// Build the result map.
-	result := make(map[string]map[string][]float64, len(targetAcc))
+	result := TargetSparklines{
+		Targets:        make(map[string]map[string][]float64, len(targetAcc)),
+		BucketPresence: make(map[string]map[string][]bool, len(targetAcc)),
+	}
 	for targetID, ma := range targetAcc {
 		targetResult := make(map[string][]float64, len(metrics))
+		targetPresence := make(map[string][]bool, len(metrics))
 		for _, m := range metrics {
 			buckets := make([]float64, downsample)
+			presence := make([]bool, downsample)
 			acc := ma[m]
-			for b := 0; b < downsample; b++ {
+			for b := range downsample {
 				if acc[b].count > 0 {
 					buckets[b] = math.Round(acc[b].sum/float64(acc[b].count)*10) / 10
+					presence[b] = true
 				}
 			}
 			targetResult[m] = buckets
+			targetPresence[m] = presence
 		}
-		result[targetID] = targetResult
+		result.Targets[targetID] = targetResult
+		result.BucketPresence[targetID] = targetPresence
 	}
 
 	return result, nil

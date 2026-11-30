@@ -39,7 +39,7 @@ describe('archived potential charges', () => {
     const charges = screen.getByRole('region', { name: '已归档资产潜在扣费' })
     expect(within(charges).getByText('1 项金额未知，未按零费用处理。')).toBeInTheDocument()
     expect(within(charges).getByText('缺少账单 · 金额待核对')).toBeInTheDocument()
-    expect(within(charges).getByRole('link', { name: '核对扣费' })).toHaveAttribute('href', '/vps/vps_old')
+    expect(within(charges).getByRole('link', { name: '核对扣费' })).toHaveAttribute('href', '/archive/vps_old')
     expect(charges).toHaveTextContent('不计入当前成本 · 金额待核对')
     expect(charges).not.toHaveTextContent('¥0.00')
   })

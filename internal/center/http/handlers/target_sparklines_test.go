@@ -5,40 +5,42 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"houfeng/internal/center/http/handlers"
+	"houfeng/internal/center/store"
 )
 
 type fakeTargetSparklinesRepository struct {
-	result map[string]map[string][]float64
+	result store.TargetSparklines
 	err    error
 }
 
-func (f *fakeTargetSparklinesRepository) GetTargetSparklines(_ context.Context, _ []string, _ time.Time, _ int) (map[string]map[string][]float64, error) {
+func (f *fakeTargetSparklinesRepository) GetTargetSparklines(_ context.Context, _ []string, _ time.Time, _ int) (store.TargetSparklines, error) {
 	if f.err != nil {
-		return nil, f.err
+		return store.TargetSparklines{}, f.err
 	}
 	return f.result, nil
 }
 
 func TestTargetSparklinesHandlerBasic(t *testing.T) {
 	repo := &fakeTargetSparklinesRepository{
-		result: map[string]map[string][]float64{
-			"tg_001": {
-				"latency": make24Latency(12.5, 13.0, 14.2),
+		result: store.TargetSparklines{
+			Targets: map[string]map[string][]float64{
+				"tg_001": {"latency": {20, 0, 0, 0}},
 			},
-			"tg_002": {
-				"latency": make24Latency(25.0, 24.5, 26.0),
+			BucketPresence: map[string]map[string][]bool{
+				"tg_001": {"latency": {true, false, true, false}},
 			},
 		},
 	}
 
 	handler := handlers.TargetSparklines(repo)
 	req := httptest.NewRequest(http.MethodGet,
-		"/api/targets/sparklines?metrics=latency&window=24h&downsample=24", nil)
+		"/api/targets/sparklines?metrics=latency&window=24h&downsample=4", nil)
 	recorder := httptest.NewRecorder()
 
 	handler.ServeHTTP(recorder, req)
@@ -48,35 +50,23 @@ func TestTargetSparklinesHandlerBasic(t *testing.T) {
 	}
 
 	var body struct {
-		Targets map[string]map[string][]float64 `json:"targets"`
+		Targets        map[string]map[string][]float64 `json:"targets"`
+		BucketPresence map[string]map[string][]bool    `json:"bucket_presence"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
 
-	if len(body.Targets) != 2 {
-		t.Fatalf("expected 2 targets, got %d", len(body.Targets))
+	if got, want := body.Targets["tg_001"]["latency"], []float64{20, 0, 0, 0}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("latency = %v, want %v", got, want)
 	}
-
-	for _, targetID := range []string{"tg_001", "tg_002"} {
-		targetData, ok := body.Targets[targetID]
-		if !ok {
-			t.Fatalf("missing target %s in response", targetID)
-		}
-		values, ok := targetData["latency"]
-		if !ok {
-			t.Fatalf("target %s missing metric latency", targetID)
-		}
-		if len(values) != 24 {
-			t.Fatalf("target %s metric latency has %d values, want 24", targetID, len(values))
-		}
+	if got, want := body.BucketPresence["tg_001"]["latency"], []bool{true, false, true, false}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("bucket presence = %v, want %v", got, want)
 	}
 }
 
 func TestTargetSparklinesHandlerEmpty(t *testing.T) {
-	repo := &fakeTargetSparklinesRepository{
-		result: map[string]map[string][]float64{},
-	}
+	repo := &fakeTargetSparklinesRepository{}
 
 	handler := handlers.TargetSparklines(repo)
 	req := httptest.NewRequest(http.MethodGet,
@@ -89,12 +79,8 @@ func TestTargetSparklinesHandlerEmpty(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", recorder.Code, http.StatusOK, recorder.Body.String())
 	}
 
-	responseBody := recorder.Body.String()
-	if !strings.Contains(responseBody, `"targets":`) {
-		t.Fatalf("response should contain targets key, got: %s", responseBody)
-	}
-	if !strings.Contains(responseBody, `{}`) && !strings.Contains(responseBody, `"targets":{}`) {
-		t.Fatalf("response should have empty targets object, got: %s", responseBody)
+	if got := strings.TrimSpace(recorder.Body.String()); got != `{"targets":{}}` {
+		t.Fatalf("response = %s, want empty targets object", got)
 	}
 }
 
@@ -137,13 +123,4 @@ func TestTargetSparklinesHandlerInvalidMetrics(t *testing.T) {
 			}
 		})
 	}
-}
-
-// make24Latency creates a 24-element slice with the given values repeated.
-func make24Latency(values ...float64) []float64 {
-	out := make([]float64, 24)
-	for i := range out {
-		out[i] = values[i%len(values)]
-	}
-	return out
 }

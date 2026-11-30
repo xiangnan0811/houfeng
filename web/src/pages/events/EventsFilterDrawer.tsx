@@ -1,4 +1,4 @@
-import type { FormEvent } from 'react'
+import { useId, type FormEvent } from 'react'
 
 import { Modal, SegmentedControl } from '../../components/atoms'
 import { FilterChip, FilterSelect, FilterToggle } from '../../components/filters'
@@ -11,6 +11,13 @@ import {
   SEVERITY_OPTIONS,
   TIME_RANGE_TABS,
 } from './eventsPageConstants'
+import {
+  formatWallWithOffset,
+  localWallInstants,
+  offsetLabel,
+  resolveEditedLocalValue,
+  toDatetimeLocalValue,
+} from './localDateTime'
 import type { FilterState, TimeRange } from './types'
 
 type EventsFilterDrawerProps = {
@@ -137,27 +144,19 @@ export function EventsFilterDrawer({
             />
           </label>
 
-          <label className="events-filter-drawer__field">
-            <span className="events-filter-drawer__label">开始时间</span>
-            <input
-              aria-label="开始时间"
-              placeholder="2026-04-25T00:00:00Z"
-              value={filters.created_from}
-              disabled={!customRange}
-              onChange={(e) => onFilterChange('created_from', e.target.value)}
-            />
-          </label>
+          <LocalDateTimeField
+            label="开始时间"
+            value={filters.created_from}
+            disabled={!customRange}
+            onChange={(value) => onFilterChange('created_from', value)}
+          />
 
-          <label className="events-filter-drawer__field">
-            <span className="events-filter-drawer__label">结束时间</span>
-            <input
-              aria-label="结束时间"
-              placeholder="2026-04-26T00:00:00Z"
-              value={filters.created_to}
-              disabled={!customRange}
-              onChange={(e) => onFilterChange('created_to', e.target.value)}
-            />
-          </label>
+          <LocalDateTimeField
+            label="结束时间"
+            value={filters.created_to}
+            disabled={!customRange}
+            onChange={(value) => onFilterChange('created_to', value)}
+          />
         </div>
 
         <div className="events-filter-drawer__actions">
@@ -167,5 +166,56 @@ export function EventsFilterDrawer({
         </div>
       </form>
     </Modal>
+  )
+}
+
+type Occurrence = 'earlier' | 'later'
+
+function LocalDateTimeField({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string
+  value: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const inputId = useId()
+  const localValue = toDatetimeLocalValue(value)
+  const instants = disabled ? [] : localWallInstants(localValue)
+  const [earlier, later] = instants
+  // A naive ambiguous value parses to the earlier instant, so only an exact later match selects it.
+  const occurrence: Occurrence = later && Date.parse(value) === later.getTime() ? 'later' : 'earlier'
+
+  return (
+    <div className="events-filter-drawer__field">
+      <label className="events-filter-drawer__label" htmlFor={inputId}>
+        {label}
+      </label>
+      <input
+        id={inputId}
+        type="datetime-local"
+        step="0.001"
+        value={localValue}
+        disabled={disabled}
+        onChange={(e) => onChange(resolveEditedLocalValue(e.target.value, value))}
+      />
+      {earlier && later ? (
+        <>
+          <span className="text-muted">该本地时间因夏令时切换出现两次，请选择对应时刻：</span>
+          <SegmentedControl<Occurrence>
+            label={`${label}对应时刻`}
+            value={occurrence}
+            onChange={(next) => onChange(formatWallWithOffset(localValue, next === 'later' ? later : earlier))}
+            items={[
+              { value: 'earlier', label: `较早一次（${offsetLabel(earlier)}）` },
+              { value: 'later', label: `较晚一次（${offsetLabel(later)}）` },
+            ]}
+          />
+        </>
+      ) : null}
+    </div>
   )
 }

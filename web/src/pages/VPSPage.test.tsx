@@ -876,4 +876,120 @@ describe('VPSPage', () => {
     expect(screen.getByRole('status')).toHaveTextContent('subscription backend unavailable')
   })
 
+  it('exposes direct detail links in both workbench and ledger without conflicting with selection', async () => {
+    mockInventory()
+    const first = mount('/vps?workspace=workbench')
+    const workbenchLink = await screen.findByRole('link', { name: '查看 Tokyo Edge 详情' })
+    expect(workbenchLink).toHaveAttribute('href', '/vps/vps_001')
+    expect(screen.getByRole('row', { name: /Tokyo Edge/ }).querySelector('.vps-workbench__row-price')).toHaveTextContent('USD 12.00 · 每 1 个月')
+    fireEvent.click(workbenchLink)
+    expect(await screen.findByRole('heading', { name: 'VPS 管理详情' })).toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveAttribute(
+      'data-state',
+      JSON.stringify({ vpsInventoryHref: '/vps?workspace=workbench' }),
+    )
+    first.unmount()
+
+    mount('/vps?workspace=ledger')
+    const ledgerLink = await screen.findByRole('link', { name: '查看 Tokyo Edge 详情' })
+    expect(ledgerLink).toHaveAttribute('href', '/vps/vps_001')
+    expect(screen.getByRole('button', { name: '选择 Tokyo Edge' }).contains(ledgerLink)).toBe(false)
+    fireEvent.click(ledgerLink)
+    expect(await screen.findByRole('heading', { name: 'VPS 管理详情' })).toBeInTheDocument()
+  })
+
+  it('switches grouping mode, syncs URL query, sorts groups deterministically, and omits redundant provider meta', async () => {
+    const hetznerKeep = { ...vps, vps_id: 'vps_keep', display_name: 'Alpha Keep', renewal_decision: 'keep' }
+    const hetznerUnreviewed = { ...vps, vps_id: 'vps_unreviewed', display_name: 'Zulu Unreviewed', renewal_decision: 'unreviewed' }
+    mockInventory([hetznerKeep, hetznerUnreviewed, missingFactsVPS], [subscription])
+    mount('/vps?workspace=workbench')
+
+    await screen.findByRole('button', { name: '选择 Alpha Keep' })
+    expect(currentQuery().has('group')).toBe(false)
+    expect(screen.getByRole('button', { name: '平铺' })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: '按厂商' }))
+    expect(currentQuery().get('group')).toBe('provider')
+    const groupHeaders = Array.from(document.querySelectorAll('.vps-workbench__group-row th'))
+    expect(groupHeaders).toHaveLength(2)
+    expect(groupHeaders[0]).toHaveAttribute('scope', 'rowgroup')
+    expect(groupHeaders[0]?.textContent).toContain('Hetzner')
+    expect(groupHeaders[1]?.textContent).toContain('未指定服务商')
+    const workbenchNames = Array.from(document.querySelectorAll('.vps-workbench__name-text')).map((el) => el.textContent)
+    // Hetzner sorts before 未指定服务商; within Hetzner, unreviewed ranks above keep.
+    expect(workbenchNames).toEqual(['Zulu Unreviewed', 'Alpha Keep', 'Osaka Missing'])
+    const keepRowMeta = screen.getByRole('button', { name: '选择 Alpha Keep' }).closest('tr')!.querySelector('.vps-workbench__meta')
+    expect(keepRowMeta?.textContent).not.toContain('Hetzner')
+
+    fireEvent.click(screen.getByRole('button', { name: '目录视图' }))
+    fireEvent.click(screen.getByRole('button', { name: '按地区' }))
+    expect(currentQuery().get('group')).toBe('region')
+    const groupHeads = Array.from(document.querySelectorAll('.vps-ledger__group-head')).map((el) => el.textContent)
+    expect(groupHeads).toHaveLength(2)
+    expect(groupHeads[0]).toContain('JP · Kanto · Tokyo')
+    expect(groupHeads[1]).toContain('位置缺失')
+
+    fireEvent.click(screen.getByRole('button', { name: '平铺' }))
+    expect(currentQuery().has('group')).toBe(false)
+    expect(document.querySelectorAll('.vps-ledger__group-head')).toHaveLength(0)
+  })
+
+  it('uses unified missing-facts chip label matching the quick view button', async () => {
+    mockInventory()
+    mount('/vps?workspace=ledger')
+    const missingBtn = await screen.findByRole('button', { name: /缺信息/ })
+    fireEvent.click(missingBtn)
+    expect(screen.getByRole('button', { name: '移除筛选 视图: 缺信息' })).toBeInTheDocument()
+  })
+
+  it('lists an asset with only an inactive subscription under 缺订阅 while keeping its historical billing', async () => {
+    const inactiveOnly = { ...vps, vps_id: 'vps_inactive', display_name: 'Inactive Billing' }
+    mockInventory(
+      [vps, inactiveOnly],
+      [subscription, { ...subscription, subscription_id: 'sub_old', vps_id: 'vps_inactive', status: 'cancelled' }],
+    )
+    mount('/vps?workspace=workbench&view=missing_subscription')
+
+    expect(await screen.findByRole('button', { name: '选择 Inactive Billing' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择 Tokyo Edge' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '缺订阅 1' })).toBeInTheDocument()
+    const row = screen.getByRole('row', { name: /Inactive Billing/ })
+    expect(row).not.toHaveTextContent('无订阅')
+    expect(row.querySelector('.vps-workbench__row-price')).toHaveTextContent('USD 12.00')
+  })
+
+  it('names provider groups from the provider catalog for known IDs and keeps compatibility names otherwise', async () => {
+    const importedA = { ...vps, vps_id: 'vps_a', display_name: 'Alpha', provider_name: 'Imported Old Name' }
+    const importedB = { ...vps, vps_id: 'vps_b', display_name: 'Bravo', provider_name: 'Another Import' }
+    const unresolved = { ...vps, vps_id: 'vps_c', display_name: 'Charlie', provider_id: null, provider_name: 'Legacy Host' }
+    mockInventory([importedA, importedB, unresolved], [])
+    mount('/vps?workspace=workbench&group=provider&q=Alpha')
+
+    await screen.findByRole('button', { name: '选择 Alpha' })
+    let headers = Array.from(document.querySelectorAll('.vps-workbench__group-row th')).map((el) => el.textContent)
+    expect(headers).toEqual([expect.stringContaining('Hetzner')])
+
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索 VPS' }), { target: { value: '' } })
+    await screen.findByRole('button', { name: '选择 Charlie' })
+    headers = Array.from(document.querySelectorAll('.vps-workbench__group-row th')).map((el) => el.textContent)
+    expect(headers).toEqual([expect.stringContaining('Hetzner'), expect.stringContaining('Legacy Host')])
+    expect(headers[0]).toContain('2 台')
+
+    const search = screen.getByRole('searchbox', { name: '搜索 VPS' })
+    fireEvent.change(search, { target: { value: 'hetzner' } })
+    expect(currentQuery().get('q')).toBe('hetzner')
+    expect(screen.getByRole('button', { name: '选择 Alpha' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '选择 Bravo' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择 Charlie' })).not.toBeInTheDocument()
+    expect(document.querySelector('.vps-workbench__group-row th')).toHaveTextContent('Hetzner')
+
+    fireEvent.change(search, { target: { value: 'Imported Old Name' } })
+    expect(screen.getByRole('button', { name: '选择 Alpha' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择 Bravo' })).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'Legacy Host' } })
+    expect(screen.getByRole('button', { name: '选择 Charlie' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择 Alpha' })).not.toBeInTheDocument()
+  })
+
 })

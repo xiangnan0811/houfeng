@@ -5475,5 +5475,164 @@ describe('MonitoringDetailPage', () => {
     })
   })
 
+  describe('latest command result shortcut', () => {
+    const completedAction = {
+      action_id: 'act_quick',
+      command_id: 'uptime',
+      status: 'done',
+      exit_code: 0,
+      stdout: 'up 10 days',
+      completed_at: '2026-06-25T12:00:00Z',
+    }
 
+    function renderShortcutCase(overrides: Partial<Record<string, unknown>>) {
+      const record = monitoringInstanceRecord({
+        monitoring_instance_id: 'mi_cmd_quick',
+        binding_status: '已绑定',
+        monitoring_status: '启用',
+        current_health_status: '正常',
+        current_active_incident_count: 0,
+        current_primary_issue_summary: '',
+        last_action: completedAction,
+        ...overrides,
+      })
+      const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
+        const path = String(input)
+        if (path === '/api/monitoring-instances/mi_cmd_quick') return mockJSONResponse(record)
+        if (path.startsWith('/api/monitoring-instances/mi_cmd_quick/runtime-facts')) {
+          return mockJSONResponse(emptyRuntimeFacts('mi_cmd_quick'))
+        }
+        if (path === '/api/monitoring-instances/mi_cmd_quick/management-review') {
+          return mockJSONResponse(managementReview(record))
+        }
+        if (path === '/api/monitoring-instances/mi_cmd_quick/actions') {
+          return mockJSONResponse({ action_id: 'act_new', command_id: 'uptime', status: 'pending' })
+        }
+        return mockJSONResponse([])
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      render(
+        <MemoryRouter initialEntries={['/monitoring/mi_cmd_quick']}>
+          <Routes>
+            <Route path="/monitoring/:monitoringInstanceId" element={<MonitoringDetailPage />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+      return fetchMock
+    }
+
+    it.each([
+      ['active', {}],
+      ['retired', { lifecycle_status: '已退役', monitoring_status: '暂停', is_current: false }],
+      ['archived', { lifecycle_status: '已退役', monitoring_status: '暂停', is_current: false, vps_lifecycle_status: 'archived', archived_at: '2026-06-26T00:00:00Z' }],
+    ])('opens a result-only view without execution controls for a %s instance', async (_state, overrides) => {
+      const fetchMock = renderShortcutCase(overrides)
+
+      await waitFor(() =>
+        expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument(),
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: '查看最近命令结果' }))
+      const drawer = await screen.findByRole('dialog', { name: '最近命令结果抽屉' })
+      expect(within(drawer).getByText(/up 10 days/)).toBeInTheDocument()
+      expect(within(drawer).getByText('仅查看最近一次命令的执行结果；此处不下发新命令。')).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: '执行命令抽屉' })).not.toBeInTheDocument()
+      expect(within(drawer).queryByRole('button', { name: /uptime/ })).not.toBeInTheDocument()
+      expect(within(drawer).queryByRole('button', { name: /systemctl status/ })).not.toBeInTheDocument()
+      expect(
+        fetchMock.mock.calls.some(([input, init]) => String(input).endsWith('/actions') && init?.method === 'POST'),
+      ).toBe(false)
+    })
+
+    it('keeps command execution available from the management menu for an eligible instance', async () => {
+      const fetchMock = renderShortcutCase({})
+
+      await waitFor(() =>
+        expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument(),
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: '查看最近命令结果' }))
+      fireEvent.click(within(await screen.findByRole('dialog', { name: '最近命令结果抽屉' })).getByRole('button', { name: '关闭' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '最近命令结果抽屉' })).not.toBeInTheDocument())
+
+      openRuntimeMenu()
+      fireEvent.click(screen.getByRole('menuitem', { name: '执行诊断命令…' }))
+      const drawer = await screen.findByRole('dialog', { name: '执行命令抽屉' })
+      fireEvent.click(within(drawer).getByRole('button', { name: /uptime/ }))
+
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([input, init]) =>
+            String(input) === '/api/monitoring-instances/mi_cmd_quick/actions' && init?.method === 'POST',
+          ),
+        ).toBe(true),
+      )
+    })
+
+    it('does not offer command execution from the management menu for a retired instance', async () => {
+      renderShortcutCase({ lifecycle_status: '已退役', monitoring_status: '暂停', is_current: false })
+
+      await waitFor(() =>
+        expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument(),
+      )
+
+      openRuntimeMenu()
+      expect(screen.queryByRole('menuitem', { name: '执行诊断命令…' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('labels retained retirement counts as related records inside collapsible details', async () => {
+    const record = monitoringInstanceRecord({
+      monitoring_instance_id: 'mi_retire_counts',
+      display_name: 'Counts Edge',
+      binding_status: '已绑定',
+      current_health_status: '正常',
+      current_active_incident_count: 0,
+      current_primary_issue_summary: '',
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input)
+        if (path === '/api/monitoring-instances/mi_retire_counts') return mockJSONResponse(record)
+        if (path === '/api/monitoring-instances/mi_retire_counts/runtime-facts?window=24h') {
+          return mockJSONResponse(emptyRuntimeFacts('mi_retire_counts'))
+        }
+        if (path.startsWith('/api/incidents') || path.startsWith('/api/events')) return mockJSONResponse([])
+        if (path === '/api/monitoring-instances/mi_retire_counts/vps') return mockJSONResponse([])
+        if (path === '/api/monitoring-instances/mi_retire_counts/management-review') {
+          return mockJSONResponse(
+            managementReview(record, {
+              counts: emptyManagementCounts({ host_sample_count: 3, command_action_audit_count: 4 }),
+              can_retire: true,
+            }),
+          )
+        }
+        return mockJSONResponse([])
+      }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/monitoring/mi_retire_counts']}>
+        <Routes>
+          <Route path="/monitoring/:monitoringInstanceId" element={<MonitoringDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Counts Edge' })).toBeInTheDocument())
+    openRuntimeMenu()
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: '退役' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('menuitem', { name: '退役' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '退役监控实例' })
+    expect(within(dialog).queryByText(/涉及清理/)).not.toBeInTheDocument()
+    expect(within(dialog).getByText(/退役本身不删除这些记录/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/命令审计作为历史证据保留/)).toBeInTheDocument()
+    const summary = within(dialog).getByText(/相关记录统计（共 7 条）/)
+    const details = summary.closest('details')
+    expect(details).toHaveClass('monitoring-retire-counts')
+    expect(details).not.toHaveAttribute('open')
+    fireEvent.click(summary)
+    expect(details).toHaveAttribute('open')
+  })
 })

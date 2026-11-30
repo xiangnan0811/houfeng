@@ -96,6 +96,24 @@ describe('LoginPage', () => {
     expect(screen.getByText('导航方式 REPLACE')).toBeInTheDocument()
   })
 
+  it.each([
+    'https://evil.example/phish',
+    '//evil.example/phish',
+    '/\\evil.example/phish',
+    'javascript:alert(1)',
+  ])('rejects unsafe next target %s and falls back to /', async (unsafeNext) => {
+    const login = mockAuth()
+
+    renderLogin(`/login?next=${encodeURIComponent(unsafeNext)}`)
+
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pw1234567' } })
+    fireEvent.click(screen.getByRole('button', { name: '登录' }))
+
+    await waitFor(() => expect(login).toHaveBeenCalledWith('admin', 'pw1234567'))
+    await waitFor(() => expect(screen.getByText('当前位置 /')).toBeInTheDocument())
+  })
+
   it('shows a generic in-place alert on bad credentials', async () => {
     const login = mockAuth(vi.fn().mockRejectedValue(new ApiError(401, 'backend detail')))
 

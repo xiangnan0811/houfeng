@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { FilterBar, FilterChip, FilterSelect } from '../../components/filters'
 import {
   EVENT_TYPE_SELECT_OPTIONS,
@@ -11,6 +13,7 @@ import type { FilterState, TimeRange } from './types'
 type EventsFilterPanelProps = {
   filters: FilterState
   hasActiveFilters: boolean
+  resetToken?: number
   onClearAll: () => void
   onFilterChange: <K extends keyof FilterState>(key: K, value: FilterState[K]) => void
   onTimeRangeChange: (value: TimeRange) => void
@@ -19,10 +22,25 @@ type EventsFilterPanelProps = {
 export function EventsFilterPanel({
   filters,
   hasActiveFilters,
+  resetToken = 0,
   onClearAll,
   onFilterChange,
   onTimeRangeChange,
 }: EventsFilterPanelProps) {
+  const [keywordDraft, setKeywordDraft] = useState(filters.keyword)
+  const [prevKeyword, setPrevKeyword] = useState(filters.keyword)
+  const [prevResetToken, setPrevResetToken] = useState(resetToken)
+  if (resetToken !== prevResetToken) {
+    setPrevResetToken(resetToken)
+    setPrevKeyword(filters.keyword)
+    setKeywordDraft(filters.keyword)
+  } else if (filters.keyword !== prevKeyword) {
+    setPrevKeyword(filters.keyword)
+    if (keywordDraft.trim() !== filters.keyword) {
+      setKeywordDraft(filters.keyword)
+    }
+  }
+
   const typeLabel = OBJECT_TYPE_OPTIONS.find((opt) => opt.value === filters.object_type)?.label
   const eventTypeLabel = EVENT_TYPE_SELECT_OPTIONS.find((opt) => opt.value === filters.event_type)?.label
   const classLabel = INCIDENT_CLASS_OPTIONS.find((opt) => opt.value === filters.incident_class)?.label
@@ -142,8 +160,12 @@ export function EventsFilterPanel({
           className="filter-select__control filter-select__control--text"
           type="text"
           placeholder="搜索摘要…"
-          value={filters.keyword}
-          onChange={(event) => onFilterChange('keyword', event.target.value)}
+          value={keywordDraft}
+          onChange={(event) => {
+            const nextValue = event.target.value
+            setKeywordDraft(nextValue)
+            onFilterChange('keyword', nextValue)
+          }}
           aria-label="关键词"
         />
       </div>

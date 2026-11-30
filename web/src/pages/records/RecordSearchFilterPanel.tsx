@@ -9,6 +9,7 @@ import {
 import {
   recordSearchFilterChips,
   withFilter,
+  type RecordSearchFilterChip,
   type RecordSearchFilters,
 } from './searchFilterModel'
 
@@ -17,6 +18,8 @@ type ListFilterField = 'type' | 'status_group' | 'lifecycle'
 type RecordSearchFilterPanelProps = {
   filters: RecordSearchFilters
   onChange: (next: RecordSearchFilters) => void
+  /** 移除一个可见条目；由页面判断它是否属于已应用查询，未提交的其他编辑保持待提交。 */
+  onRemoveChip: (chip: RecordSearchFilterChip) => void
   onApply: () => void
   onClear: () => void
   onOpenAdvanced: () => void
@@ -43,6 +46,7 @@ function appendListValue(
 export function RecordSearchFilterPanel({
   filters,
   onChange,
+  onRemoveChip,
   onApply,
   onClear,
   onOpenAdvanced,
@@ -131,7 +135,7 @@ export function RecordSearchFilterPanel({
                 type="button"
                 className="filter-chip__remove"
                 aria-label={`移除筛选 ${chip.label}`}
-                onClick={() => onChange(chip.next)}
+                onClick={() => onRemoveChip(chip)}
               >
                 ×
               </button>

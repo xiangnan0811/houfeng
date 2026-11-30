@@ -682,7 +682,7 @@ func TestPostgresDashboardRepositoryListEventsBuildsAdvancedContextFilters(t *te
 		"case when jsonb_typeof(e.payload -> 'event_at') = 'string' then (e.payload ->> 'event_at')::timestamptz else e.created_at end >= $1",
 		"case when jsonb_typeof(e.payload -> 'event_at') = 'string' then (e.payload ->> 'event_at')::timestamptz else e.created_at end <= $2",
 		"e.payload, case when jsonb_typeof(e.payload -> 'event_at') = 'string' then (e.payload ->> 'event_at')::timestamptz else e.created_at end",
-		"order by case when jsonb_typeof(e.payload -> 'event_at') = 'string' then (e.payload ->> 'event_at')::timestamptz else e.created_at end desc",
+		"order by case when jsonb_typeof(e.payload -> 'event_at') = 'string' then (e.payload ->> 'event_at')::timestamptz else e.created_at end desc, e.event_id desc limit $4",
 		"n.labels @> array[$3]::text[]",
 		"t.labels @> array[$3]::text[]",
 		"from notification_records nr",

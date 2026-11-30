@@ -115,6 +115,14 @@ export function monitoringInstanceRuntimeActions(monitoringInstance: MonitoringI
   return []
 }
 
+// 命令下发资格：只读预览、已归档或已退役的视图只能查看最近命令结果，不能下发新命令。
+// 后端仍拒绝退役/归档写入；这里的判断让界面和提交入口不再暴露执行控件。
+export function monitoringInstanceCommandsExecutable(monitoringInstance: MonitoringInstanceRecord, readOnly: boolean): boolean {
+  if (readOnly) return false
+  if (monitoringInstance.archived_at || monitoringInstance.vps_lifecycle_status === 'archived') return false
+  return monitoringInstance.lifecycle_status !== '已退役'
+}
+
 export function monitoringInstanceHealthGlyphState(monitoringInstance: MonitoringInstanceRecord): HealthState {
   if (monitoringInstance.monitoring_status === '维护中') return 'maintenance'
   if (monitoringInstance.monitoring_status === '暂停') return 'offline'

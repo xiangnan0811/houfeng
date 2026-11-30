@@ -163,6 +163,7 @@ export function MonitoringInstancesListSection({
                   {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
                   <tr
                     role="row"
+                    className="data-table__row"
                     tabIndex={0}
                     onClick={(e) => {
                       if (isInteractiveRowTarget(e.target)) return

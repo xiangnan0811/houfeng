@@ -41,7 +41,6 @@ import {
   getVPSIPQualityReport,
   getVPSTimeline,
   issueMonitoringInstanceInstallCommand,
-  linkVPSMonitoringInstance,
   listAssetDecisionManualGroups,
   listAssetDecisionRecords,
   listSubscriptionMonthlyBudgets,
@@ -68,7 +67,6 @@ import {
   patchAssetDecisionManualGroup,
   patchAssetDecisionManualGroupMember,
   patchAssetDecisionRecord,
-  unlinkVPSMonitoringInstance,
   updateMonitoringInstanceMetadata,
   updateProbeItem,
   updateProvider,
@@ -126,7 +124,6 @@ import type {
   UpdateTargetMetadataInput,
   VPSAssetRecord,
   VPSExperienceLogRecord,
-  VPSMonitoringInstanceLinkRecord,
   VPSTimeline,
   SubscriptionMonthlyBudgetRecord,
 } from './types'
@@ -1489,7 +1486,7 @@ describe('api helpers', () => {
     })
   })
 
-  it('serializes VPS asset updates and link operations', async () => {
+  it('serializes VPS asset updates', async () => {
     const updatedVPS = {
       vps_id: 'vps_001',
       display_name: 'Tokyo Edge',
@@ -1519,32 +1516,11 @@ describe('api helpers', () => {
       updated_at: '2026-05-09T09:00:00Z',
       archived_at: null,
     } satisfies VPSAssetRecord
-    const linkRecord = {
-      link_id: 'vpn_001',
-      vps_id: 'vps_001',
-      monitoring_instance_id: 'mi_001',
-      linked_at: '2026-05-09T09:01:00Z',
-      unlinked_at: null,
-      note: 'primary',
-    } satisfies VPSMonitoringInstanceLinkRecord
-    const unlinkedRecord = {
-      ...linkRecord,
-      unlinked_at: '2026-05-09T09:02:00Z',
-      note: 'rotated',
-    } satisfies VPSMonitoringInstanceLinkRecord
     const patchBody = { renewal_decision: 'cancel', renewal_reason: 'too expensive' } as const
-    const linkBody = { monitoring_instance_id: 'mi_001', note: 'primary' } as const
-    const unlinkBody = { monitoring_instance_id: 'mi_001', note: 'rotated' } as const
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(mockResponse(200, JSON.stringify(updatedVPS)))
-      .mockResolvedValueOnce(mockResponse(201, JSON.stringify(linkRecord)))
-      .mockResolvedValueOnce(mockResponse(200, JSON.stringify(unlinkedRecord)))
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockResponse(200, JSON.stringify(updatedVPS)))
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(updateVPSAsset('vps_001', patchBody, { expectedUpdatedAt: '2026-05-09T09:00:00Z' })).resolves.toEqual(updatedVPS)
-    await expect(linkVPSMonitoringInstance('vps_001', linkBody)).resolves.toEqual(linkRecord)
-    await expect(unlinkVPSMonitoringInstance('vps_001', unlinkBody)).resolves.toEqual(unlinkedRecord)
 
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/vps/vps_001', {
       method: 'PATCH',
@@ -1556,26 +1532,6 @@ describe('api helpers', () => {
       cache: 'no-store',
       credentials: 'include',
       body: JSON.stringify(patchBody),
-    })
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/vps/vps_001/link-monitoring-instance', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      cache: 'no-store',
-      credentials: 'include',
-      body: JSON.stringify(linkBody),
-    })
-    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/vps/vps_001/unlink-monitoring-instance', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      cache: 'no-store',
-      credentials: 'include',
-      body: JSON.stringify(unlinkBody),
     })
   })
 

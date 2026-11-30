@@ -260,6 +260,73 @@ test('user menu supports arrow navigation, Escape restore, and native Tab exit',
   await expect(page.locator('body')).not.toBeFocused()
 })
 
+test('top-bar account menu supports arrow navigation, Escape restore, and native Tab exit', async ({
+  api,
+  page,
+}) => {
+  api.useProfile(dashboardProfile())
+  await page.goto('/')
+
+  const trigger = page.locator('.topbar').getByRole('button', { name: 'e2e-admin 账户菜单', exact: true })
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await trigger.focus()
+  await page.keyboard.press('ArrowDown')
+  const menu = page.getByRole('menu', { name: 'e2e-admin 账户菜单', exact: true })
+  const changePassword = menu.getByRole('menuitem', { name: '修改密码', exact: true })
+  const logout = menu.getByRole('menuitem', { name: '退出登录', exact: true })
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await expect(changePassword).toBeFocused()
+
+  await page.keyboard.press('ArrowDown')
+  await expect(logout).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+
+  await page.keyboard.press('ArrowUp')
+  await expect(logout).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(menu).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await expect(trigger).not.toBeFocused()
+  await expect(page.locator('body')).not.toBeFocused()
+  expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.tp-user')))).toBe(false)
+})
+
+test('global search quick navigation hands focus back to the field on Escape and the shortcut', async ({
+  api,
+  page,
+}) => {
+  api.useProfile(dashboardProfile())
+  await page.goto('/')
+
+  const input = page.getByRole('combobox', { name: '全局搜索', exact: true })
+  const panel = page.getByRole('region', { name: '搜索面板', exact: true })
+  const quickNav = panel.getByRole('navigation', { name: '快捷导航', exact: true })
+  await input.focus()
+  await expect(quickNav).toBeVisible()
+
+  // 原生 Tab 进入快捷导航，Escape 关闭面板后焦点回到搜索框，而不是落到 body。
+  await page.keyboard.press('Tab')
+  await expect(quickNav.getByRole('link', { name: '工作台', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(quickNav.getByRole('link', { name: 'VPS', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
+
+  // 快捷键从快捷导航内关闭面板，同样把焦点交回搜索框。
+  await page.keyboard.press('ArrowDown')
+  await expect(quickNav).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(quickNav.getByRole('link', { name: '工作台', exact: true })).toBeFocused()
+  await page.keyboard.press('Control+k')
+  await expect(panel).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
+})
+
 const CUSTOM_TEMPLATE = {
   template_id: 'adt_e2e_primary_standby',
   builtin: false,

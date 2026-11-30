@@ -46,6 +46,8 @@ export function AssetDecisionsPage() {
   const selectedRecordID = route.state.open?.type === 'record_id' ? route.state.open.id : null
   const selectedTemplateID = route.state.open?.type === 'template_id' ? route.state.open.id : null
   const [decisionNotice, setDecisionNotice] = useState<string | null>(null)
+  // 记录内指引只属于产生它的 record_id：历史导航或 URL 切换到其他记录时不会被带入新弹窗。
+  const [recordNotice, setRecordNotice] = useState<{ recordID: string; message: string } | null>(null)
   const [revisions, setRevisions] = useState(INITIAL_ASSET_DECISION_REVISIONS)
   const handleInvalidation = useCallback((event: AssetDecisionInvalidationEvent) => {
     setRevisions((current) => applyAssetDecisionInvalidation(current, event))
@@ -171,6 +173,7 @@ export function AssetDecisionsPage() {
   }
 
   function closeRecordDetail() {
+    setRecordNotice(null)
     records.commands.resetDetailUI()
     route.commands.closeEntity('record_id')
   }
@@ -272,7 +275,7 @@ export function AssetDecisionsPage() {
       openGroup(record.source_group_id)
       return
     }
-    setDecisionNotice(`记录来源仅作历史快照：${record.source_group_id}`)
+    setRecordNotice({ recordID: record.record_id, message: `记录来源仅作历史快照：${record.source_group_id}` })
   }
 
   function closeDecisionDrawer() {
@@ -378,8 +381,9 @@ export function AssetDecisionsPage() {
       onClose: closeDecisionDrawer,
     }}
     recordModal={{
-      open: selectedRecordID != null, recordDetailState: recordState.detail,
-      recordDetailPanel: recordState.detailPanel,
+      open: selectedRecordID != null, decisionNotice: selectedRecordID != null ? decisionNotice : null,
+      recordNotice: recordNotice != null && recordNotice.recordID === selectedRecordID ? recordNotice.message : null,
+      recordDetailState: recordState.detail, recordDetailPanel: recordState.detailPanel,
       recordPatchError: recordState.patchError, recordPatchStatus: recordState.patchStatus,
       recordPatching: recordState.patching, selectedRecordAssessment,
       followupDrafts: recordState.followupDrafts, followupSaving: recordState.followupSaving,
@@ -388,7 +392,9 @@ export function AssetDecisionsPage() {
       onSetRecordPatchStatus: records.commands.setPatchStatus, onOpenRecordSource: openRecordSource,
       onUpdateFollowupDraft: records.commands.updateFollowupDraft,
       onEditFollowupMember: records.commands.editFollowupMember, onSaveFollowup: records.commands.saveFollowup,
-      onReviewRecord: (member) => setDecisionNotice(`请在当前记录中复核：${member.display_name || member.vps_id}`),
+      onReviewRecord: (member) => {
+        if (selectedRecordID != null) setRecordNotice({ recordID: selectedRecordID, message: `请在当前记录中复核：${member.display_name || member.vps_id}` })
+      },
     }}
   />
 }

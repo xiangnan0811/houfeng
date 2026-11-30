@@ -4,8 +4,10 @@
 .monitoring-table .data-table__row:hover{background:var(--row-bg-hover)}
 .monitoring-table .monitoring-table__select{width:40px;min-width:40px;max-width:40px;text-align:center;vertical-align:middle}
 .monitoring-table .monitoring-table__select-check{width:14px;height:14px;cursor:pointer;accent-color:var(--accent)}
+.monitoring-table .monitoring-table__identity{display:flex;flex-direction:column;gap:2px;min-width:0}
 .monitoring-table .monitoring-table__name{display:block;min-width:0;overflow-wrap:anywhere;white-space:normal;font-family:var(--font-sans);font-size:13px;font-weight:600;color:var(--text-primary);text-decoration:none;line-height:1.3}
 .monitoring-table .monitoring-table__name:hover{color:var(--accent-strong)}
+.monitoring-table .monitoring-table__meta{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--type-small-size);color:var(--text-muted);line-height:1.3}
 .monitoring-table .monitoring-table__health{display:flex;flex-direction:column;gap:2px;min-width:0}
 .monitoring-table .monitoring-table__health-head{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);min-width:0}
 .monitoring-table .monitoring-table__health-quiet{color:var(--text-muted);font-size:var(--type-small-size);line-height:1.35}
@@ -27,8 +29,8 @@
 .monitoring-table__trends{width:auto;min-width:0}
 .monitoring-table__trend-strip{display:flex;align-items:stretch;gap:var(--space-2);width:100%;min-width:0}
 .monitoring-table__trend-item{display:flex;flex:1 1 0;flex-direction:column;align-items:stretch;gap:2px;min-width:0}
-.monitoring-table__trend-label{font-size:10px;color:var(--text-muted);line-height:1}
-.monitoring-table__trend-value{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:9px;color:var(--text-secondary);line-height:1}
+.monitoring-table__trend-label{font-size:12px;color:var(--text-muted);line-height:1}
+.monitoring-table__trend-value{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--text-secondary);line-height:1}
 .monitoring-table__trend-track{position:relative;display:block;width:100%;height:16px}
 .monitoring-table__trend-track .sparkline{display:block;width:100%;height:16px}
 .monitoring-table__trend-track .sparkline__hint{display:none}
@@ -52,9 +54,9 @@
 .monitoring-page__search{box-sizing:border-box;width:100%;min-width:0;max-width:none;min-height:var(--control-min-height)}
 .monitoring-batch{position:relative;display:flex;flex:0 0 auto;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-left:auto}
 .monitoring-batch__menu{position:absolute;z-index:200;top:calc(100% + var(--space-2));right:0;display:flex;min-width:196px;flex-direction:column;gap:var(--space-1);padding:var(--space-1);border:var(--border-w) solid var(--border);border-radius:var(--radius-3);box-shadow:var(--shadow-overlay);background:var(--surface-elevated)}
-.monitoring-batch__item{width:100%;min-height:var(--control-min-height);padding:var(--space-2) var(--space-3);border:0;border-radius:var(--radius-2);background:transparent;color:var(--t2);font:inherit;font-size:var(--type-small-size);text-align:left;text-decoration:none;cursor:pointer}
+.monitoring-batch__item{width:100%;min-height:var(--control-min-height);padding:var(--space-2) var(--space-3);border:0;border-radius:var(--radius-2);background:transparent;color:var(--text-secondary);font:inherit;font-size:var(--type-small-size);text-align:left;text-decoration:none;cursor:pointer}
 .monitoring-batch__item:hover,
-.monitoring-batch__item:focus-visible{background:var(--item-bg);color:var(--t1)}
+.monitoring-batch__item:focus-visible{background:var(--panel-bg-muted);color:var(--text-primary)}
 .monitoring-batch__error{font-size:var(--type-small-size);color:color-mix(in srgb,var(--color-state-critical) 78%,var(--text-primary))}
 .monitoring-batch__status{font-size:var(--type-small-size);color:var(--text-muted)}
 .monitoring-page__source-error{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0;padding:var(--space-2) 0;color:var(--text-secondary);font-size:var(--type-small-size);line-height:1.4}

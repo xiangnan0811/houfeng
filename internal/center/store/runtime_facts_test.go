@@ -322,6 +322,59 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsNilHostSampleWhenMonitoringInst
 	}
 }
 
+func TestMonitoringWindowUsesPostgresMicrosecondBounds(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, time.May, 15, 8, 0, 0, 100100900, time.FixedZone("offset", 2*60*60))
+	end := start.Add(time.Hour + 800*time.Nanosecond)
+	wantStart := start.Truncate(time.Microsecond)
+	wantEnd := end.Truncate(time.Microsecond)
+	checkBounds := func(args []any) {
+		t.Helper()
+		if args[1] != wantStart || args[2] != wantEnd {
+			t.Fatalf("query bounds = %v, %v; want %v, %v", args[1], args[2], wantStart, wantEnd)
+		}
+	}
+	repo := &PostgresRuntimeFactsRepository{db: fakeRuntimeFactsQueryer{
+		queryRow: func(_ context.Context, sql string, args ...any) pgx.Row {
+			switch sql {
+			case runtimeFactsMonitoringInstanceExistsSQL:
+				return fakeRuntimeFactsRow{scan: func(dest ...any) error { *(dest[0].(*int)) = 1; return nil }}
+			case runtimeFactsLatestHostSampleSQL:
+				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return pgx.ErrNoRows }}
+			case runtimeFactsHostSampleWindowSummarySQL:
+				checkBounds(args)
+				return fakeRuntimeFactsRow{scan: func(dest ...any) error { *(dest[2].(*int)) = 0; return nil }}
+			default:
+				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return errors.New("unexpected query") }}
+			}
+		},
+		query: func(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+			checkBounds(args)
+			switch sql {
+			case runtimeFactsHostMetricPointsSQL:
+				if got, want := args[4].(float64), wantEnd.Sub(wantStart).Seconds()/3; got != want {
+					t.Fatalf("bucket seconds = %v, want %v", got, want)
+				}
+				return &fakeRuntimeFactsRows{}, nil
+			case runtimeFactsRecentHostSamplesSQL:
+				return &fakeRuntimeFactsRows{}, nil
+			default:
+				return nil, errors.New("unexpected query")
+			}
+		},
+	}}
+	facts, err := repo.GetMonitoringInstanceRuntimeFacts(context.Background(), "mi_001", runtimefacts.WindowRequest{
+		Key: "realtime", StartedAt: start, EndedAt: end, BucketCount: 3,
+	})
+	if err != nil {
+		t.Fatalf("GetMonitoringInstanceRuntimeFacts() error = %v", err)
+	}
+	if facts.Window.StartedAt != wantStart || facts.Window.EndedAt != wantEnd {
+		t.Fatalf("returned bounds = %v, %v; want %v, %v", facts.Window.StartedAt, facts.Window.EndedAt, wantStart, wantEnd)
+	}
+}
+
 func TestGetMonitoringInstanceRuntimeFactsReturnsMonitoringInstanceNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -363,6 +416,24 @@ func TestGetMonitoringInstanceRuntimeFactsRejectsInvalidWindowBeforeQuerying(t *
 		StartedAt:   now,
 		EndedAt:     now,
 		BucketCount: 0,
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid monitoring runtime window") {
+		t.Fatalf("GetMonitoringInstanceRuntimeFacts() error = %v, want invalid window", err)
+	}
+}
+
+func TestGetMonitoringInstanceRuntimeFactsRejectsWindowCollapsedAtPostgresPrecision(t *testing.T) {
+	t.Parallel()
+
+	repo := &PostgresRuntimeFactsRepository{db: fakeRuntimeFactsQueryer{
+		queryRow: func(_ context.Context, _ string, _ ...any) pgx.Row {
+			t.Fatal("QueryRow called for window with no microsecond duration")
+			return fakeRuntimeFactsRow{}
+		},
+	}}
+	start := time.Date(2026, time.May, 15, 8, 0, 0, 100100100, time.UTC)
+	_, err := repo.GetMonitoringInstanceRuntimeFacts(context.Background(), "mi_001", runtimefacts.WindowRequest{
+		Key: "bad", StartedAt: start, EndedAt: start.Add(500 * time.Nanosecond), BucketCount: 1,
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid monitoring runtime window") {
 		t.Fatalf("GetMonitoringInstanceRuntimeFacts() error = %v, want invalid window", err)

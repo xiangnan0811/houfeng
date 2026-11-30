@@ -406,14 +406,23 @@ export function MonitoringDetailManagementMenu({
         >
           {review ? (
             <div className="monitoring-detail-management__review">
-              <div className="monitoring-detail-management__counts" aria-label="管理审查计数">
-                {COUNT_ITEMS.map((item) => (
-                  <div key={item.key}>
-                    <span>{item.label}</span>
-                    <MonoDigits>{review.counts[item.key]}</MonoDigits>
-                  </div>
-                ))}
-              </div>
+              <p>
+                以下为与该实例相关的现有记录数，退役本身不删除这些记录：心跳、样本、观测、事件、通知与命令审计作为历史证据保留，各自的保留策略不变。退役会管理关闭活跃异常、结束当前 VPS 关联并取消待执行命令。
+              </p>
+              <details className="monitoring-retire-counts">
+                <summary>
+                  相关记录统计（共{' '}
+                  {COUNT_ITEMS.reduce((sum, item) => sum + (review.counts[item.key] ?? 0), 0)} 条）
+                </summary>
+                <div className="monitoring-detail-management__counts" aria-label="管理审查计数">
+                  {COUNT_ITEMS.map((item) => (
+                    <div key={item.key}>
+                      <span>{item.label}</span>
+                      <MonoDigits>{review.counts[item.key]}</MonoDigits>
+                    </div>
+                  ))}
+                </div>
+              </details>
               {review.active_vps_links.length > 0 ? (
                 <p>
                   关联 VPS：

@@ -152,7 +152,9 @@ export function useRecordDraft(options: {
   const [draft, setDraft] = useState<RecordDraft | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [publishing, setPublishing] = useState(false)
+  const publishScope = `${options.userId}\0${workspaceIdentity(options.mode, options.recordId, options.revisionId)}\0${bufferRecordId}`
+  const [publishingScope, setPublishingScope] = useState<string | null>(null)
+  const publishing = publishingScope === publishScope
   const [publicationPending, setPublicationPending] = useState(false)
   const [message, setMessage] = useState('')
   const [conflictPayload, setConflictPayload] = useState<RecordDraftPayload | null>(null)
@@ -177,11 +179,15 @@ export function useRecordDraft(options: {
   const baseRef = useRef<RecordDetail | null>(null)
   // 记录读取序号：较早发出的读取晚到时不能覆盖更新的展示。
   const recordLoadRef = useRef(0)
+  // Opaque revision failures require a fresh authorization check before the editor can reopen.
+  const authorizationReadbackRef = useRef<object | null>(null)
+  const authorizationReadbackGenerationRef = useRef(0)
   // 冲突解决器打开期间为真：服务端保存一律暂停（含定时器已触发、仍在保存链上排队的自动保存），
   // 本地缓冲照常写入。用户解决或关闭冲突后才恢复。
   const conflictOpenRef = useRef(false)
   // 发布进行中为真：上传入口据此拒绝，避免附件挂到正被发布消费的草稿上。
   const publishingRef = useRef(false)
+  const publicationSaveOwnerRef = useRef<object | null>(null)
   // 修订冲突时加载到、等待用户处理的服务端头；用户解决冲突后才成为确认头。
   const pendingHeadRef = useRef<RecordDetail | null>(null)
   // 用户在冲突解决器里确认过的头：下一次保存把草稿原子改到它上面，发布也按它的锁版本、
@@ -201,6 +207,7 @@ export function useRecordDraft(options: {
   const onSecurityClose = options.onSecurityClose
   const emptyShell = useCallback((nextStatus: Extract<RecordWorkspaceStatus, 'error' | 'revoked' | 'empty'>, nextMessage: string) => {
     generationRef.current += 1
+    authorizationReadbackRef.current = null
     bufferWorkspaceRef.current = null
     if (nextStatus === 'revoked' || nextStatus === 'empty') {
       closedRef.current = true
@@ -214,6 +221,7 @@ export function useRecordDraft(options: {
     destinationsRef.current = {}
     publicationRef.current = null
     publishingRef.current = false
+    publicationSaveOwnerRef.current = null
     const nextPayload = emptyRecordDraftPayload(options.userId)
     payloadRef.current = nextPayload
     dirtyRef.current = false
@@ -228,7 +236,7 @@ export function useRecordDraft(options: {
     setPublishedRecordId(null)
     setRestoredToRecordId(null)
     setSaving(false)
-    setPublishing(false)
+    setPublishingScope(null)
     setPublicationPending(false)
     setStatus(nextStatus)
     setMessage(nextMessage)
@@ -308,7 +316,7 @@ export function useRecordDraft(options: {
 
   const reportSaveError = useCallback((error: unknown) => {
     // 撤销或清空之后的迟到失败只能被丢掉。再写 ready 会把已经收起的工作区重新打开。
-    if (!mountedRef.current || closedRef.current) return
+    if (!mountedRef.current || closedRef.current || authorizationReadbackRef.current) return
     setStatus((current) => {
       if (closedRef.current || current === 'revoked' || current === 'empty') return current
       return current === 'conflict' ? 'conflict' : 'ready'
@@ -331,9 +339,11 @@ export function useRecordDraft(options: {
   }, [clearLocalBuffer, emptyShell, options.recordId, options.userId, record?.authorization_epoch])
 
   const workspaceIdentityRef = useRef(workspaceIdentity(options.mode, options.recordId, options.revisionId))
+  const workspaceUserRef = useRef(options.userId)
   useLayoutEffect(() => {
     workspaceIdentityRef.current = workspaceIdentity(options.mode, options.recordId, options.revisionId)
-  }, [options.mode, options.recordId, options.revisionId])
+    workspaceUserRef.current = options.userId
+  }, [options.mode, options.recordId, options.revisionId, options.userId])
 
   // Opening another record reuses this hook, so the closed latch and the restore
   // idempotency key must not survive: otherwise a revoked record would keep every
@@ -348,6 +358,10 @@ export function useRecordDraft(options: {
     destinationsRef.current = {}
     publicationRef.current = null
     autoResumeRef.current = false
+    authorizationReadbackRef.current = null
+    publishingRef.current = false
+    publicationSaveOwnerRef.current = null
+    recordLoadRef.current += 1
   }, [options.mode, options.recordId, options.revisionId, options.userId, bufferRecordId])
 
   useEffect(() => {
@@ -562,7 +576,7 @@ export function useRecordDraft(options: {
   }, [bindDestination, bindReservation, bufferRecordId, closeAuthorized, emptyShell, options.loadEnabled, options.mode, options.recordId, options.revisionId, options.userId, store])
 
   const patchPayload = useCallback((patch: Partial<RecordDraftPayload>) => {
-    if (closedRef.current || !bufferWorkspaceRef.current || publicationRef.current || publishingRef.current) return
+    if (closedRef.current || !bufferWorkspaceRef.current || publicationRef.current || publishingRef.current || authorizationReadbackRef.current) return
     // 编辑会把状态置回 ready、关掉解决器，等同关闭冲突。
     conflictOpenRef.current = false
     pendingHeadRef.current = null
@@ -602,6 +616,7 @@ export function useRecordDraft(options: {
   }, [bufferRecordId, options.recordId, options.userId, store])
 
   const applyDraftConflict = useCallback((error: unknown) => {
+    if (authorizationReadbackRef.current) return
     // 先于挂载判断置位：即使页面已卸载，排在保存链上的自动保存也不能拿服务端新 ETag 覆盖对方草稿。
     conflictOpenRef.current = true
     // 解决器改为展示服务端草稿：之前读到的待确认头不再可见，不能随草稿合并一起被确认。
@@ -623,12 +638,17 @@ export function useRecordDraft(options: {
   }, [])
 
   const applyRevisionConflict = useCallback(async () => {
+    if (authorizationReadbackRef.current) return
+    const readbackGeneration = authorizationReadbackGenerationRef.current
+    const workspace = bufferWorkspaceRef.current
     if (options.recordId) {
       const loadSeq = ++recordLoadRef.current
       let latest: RecordDetail
       try {
         latest = await getRecord(options.recordId)
       } catch (loadError) {
+        if (authorizationReadbackRef.current || readbackGeneration !== authorizationReadbackGenerationRef.current
+          || workspace !== bufferWorkspaceRef.current) return
         if (isClosedError(loadError)) {
           await closeAuthorized(loadError)
           return
@@ -637,6 +657,8 @@ export function useRecordDraft(options: {
         if (!closedRef.current) reportSaveError(new Error('记录已有新修订，暂时无法读取，请稍后重试'))
         return
       }
+      if (authorizationReadbackRef.current || readbackGeneration !== authorizationReadbackGenerationRef.current
+        || workspace !== bufferWorkspaceRef.current) return
       conflictOpenRef.current = true
       if (closedRef.current || !mountedRef.current) return
       pendingHeadRef.current = latest
@@ -654,13 +676,17 @@ export function useRecordDraft(options: {
     setStatus('conflict')
   }, [closeAuthorized, options.recordId, reportSaveError])
 
-  const saveDraft = useCallback(async (): Promise<RecordDraft | undefined> => {
+  const saveDraft = useCallback(async (owner: 'ordinary' | object): Promise<RecordDraft | undefined> => {
     const workspace = bufferWorkspaceRef.current
     if (!workspace || options.mode === 'read' || options.mode === 'revision' || closedRef.current || conflictOpenRef.current
-      || publicationRef.current) return
+      || publicationRef.current || authorizationReadbackRef.current
+      || (owner === 'ordinary' ? publishingRef.current : !publishingRef.current || owner !== publicationSaveOwnerRef.current)) return
     const run = saveChainRef.current.then(async (): Promise<RecordDraft | undefined> => {
-      if (workspace !== bufferWorkspaceRef.current || closedRef.current || conflictOpenRef.current || publicationRef.current) return
+      if (workspace !== bufferWorkspaceRef.current || closedRef.current || conflictOpenRef.current || publicationRef.current || authorizationReadbackRef.current
+        || (owner === 'ordinary' ? publishingRef.current : !publishingRef.current || owner !== publicationSaveOwnerRef.current)) return
       const generation = generationRef.current
+      const readbackGeneration = authorizationReadbackGenerationRef.current
+      const readbackStarted = () => Boolean(authorizationReadbackRef.current) || readbackGeneration !== authorizationReadbackGenerationRef.current
       setSaving(true)
       try {
         const current = payloadRef.current
@@ -675,15 +701,15 @@ export function useRecordDraft(options: {
           : await createRecordDraft(options.recordId && head
             ? { record_id: options.recordId, base_revision_id: head.current_revision_id, payload: current }
             : { payload: current })
-        if (closedRef.current || workspace !== bufferWorkspaceRef.current) return
-        draftRef.current = next
+        if (closedRef.current || workspace !== bufferWorkspaceRef.current || readbackStarted()) return
         if (generation === generationRef.current) {
           await store.delete(draftBufferKey(options.userId, bufferRecordId))
         }
-        if (closedRef.current) {
-          draftRef.current = null
+        if (closedRef.current || workspace !== bufferWorkspaceRef.current || readbackStarted()) {
+          if (closedRef.current) draftRef.current = null
           return
         }
+        draftRef.current = next
         if (mountedRef.current) {
           setDraft(next)
           if (generation === generationRef.current) {
@@ -693,7 +719,7 @@ export function useRecordDraft(options: {
         }
         return next
       } catch (error) {
-        if (closedRef.current || workspace !== bufferWorkspaceRef.current) return
+        if (closedRef.current || workspace !== bufferWorkspaceRef.current || readbackStarted()) return
         if (isRevisionConflict(error)) {
           await applyRevisionConflict()
           return
@@ -754,7 +780,7 @@ export function useRecordDraft(options: {
       if (publishingRef.current || publicationRef.current) return
       const workspace = bufferWorkspaceRef.current
       void persistUnsynced(payloadRef.current, generation).then(() => {
-        if (workspace === bufferWorkspaceRef.current) return saveDraft()
+        if (workspace === bufferWorkspaceRef.current && !publishingRef.current && !publicationRef.current) return saveDraft('ordinary')
       }).catch((error: unknown) => {
         if (workspace !== bufferWorkspaceRef.current) return
         if (error instanceof DraftWriteInvalidatedError) emptyShell('revoked', '记录访问已撤销')
@@ -860,7 +886,7 @@ export function useRecordDraft(options: {
     const pending = publicationRef.current
     if (pending) {
       publishingRef.current = true
-      setPublishing(true)
+      setPublishingScope(publishScope)
       try {
         return await continuePublication(pending)
       } catch (error) {
@@ -869,7 +895,7 @@ export function useRecordDraft(options: {
         return false
       } finally {
         publishingRef.current = false
-        if (mountedRef.current) setPublishing(false)
+        if (mountedRef.current) setPublishingScope((current) => current === publishScope ? null : current)
       }
     }
     // 采集意图 15 分钟内有效：过期的不发出去，免得整笔发布被拒。保存草稿可能耗时，正式提交前再查一次。
@@ -889,7 +915,12 @@ export function useRecordDraft(options: {
     }
     if (evidenceAllocation && !bindEvidenceDestination(evidenceAllocation.record_id)) return false
     publishingRef.current = true
-    setPublishing(true)
+    const publicationSaveOwner = {}
+    publicationSaveOwnerRef.current = publicationSaveOwner
+    const publishWorkspace = bufferWorkspaceRef.current
+    const publishIdentity = workspaceIdentityRef.current
+    const publishUser = options.userId
+    setPublishingScope(publishScope)
     let published = false
     try {
       if (evidenceAllocation) {
@@ -899,9 +930,9 @@ export function useRecordDraft(options: {
         await store.validateScopes([workspace.scope, targetScope])
         if (closedRef.current || workspace !== bufferWorkspaceRef.current) return false
       }
-      let currentDraft = await saveDraft()
+      let currentDraft = await saveDraft(publicationSaveOwner)
       // 首次保存失败或进入冲突时不能再补存一次：那会绕过刚打开的冲突解决器继续发布。
-      if (currentDraft && dirtyRef.current) currentDraft = await saveDraft()
+      if (currentDraft && dirtyRef.current) currentDraft = await saveDraft(publicationSaveOwner)
       if (!currentDraft) return false
       if (evidenceExpired()) {
         reportSaveError(new Error(EVIDENCE_EXPIRED_MESSAGE))
@@ -948,18 +979,67 @@ export function useRecordDraft(options: {
         published = await sendBoundPublication(bound)
         return published
       } else if (head) {
-        await createRecordRevision(options.recordId!, {
-          draft_id: currentDraft.draft_id,
-          draft_etag: currentDraft.etag,
-          base_revision_id: head.current_revision_id,
-          lock_version: head.lock_version,
-          authorization_epoch: head.authorization_epoch,
-          // 证据不在草稿里：沿用基准修订的快照，否则新修订会丢掉全部证据。
-          evidence_items: [
-            ...existingEvidenceItems(head.current),
-            ...evidence.map((item) => ({ capture_intent_id: item.capture_intent_id })),
-          ],
-        }, newIdempotencyKey())
+        const generation = generationRef.current
+        try {
+          await createRecordRevision(options.recordId!, {
+            draft_id: currentDraft.draft_id,
+            draft_etag: currentDraft.etag,
+            base_revision_id: head.current_revision_id,
+            lock_version: head.lock_version,
+            authorization_epoch: head.authorization_epoch,
+            // 证据不在草稿里：沿用基准修订的快照，否则新修订会丢掉全部证据。
+            evidence_items: [
+              ...existingEvidenceItems(head.current),
+              ...evidence.map((item) => ({ capture_intent_id: item.capture_intent_id })),
+            ],
+          }, newIdempotencyKey())
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404 && error.code === 'resource_not_found')) throw error
+          const isCurrent = () => mountedRef.current && !closedRef.current
+            && publishWorkspace === bufferWorkspaceRef.current && publishIdentity === workspaceIdentityRef.current
+            && publishUser === workspaceUserRef.current
+          if (!isCurrent() || !publishWorkspace) return false
+          if (generation !== generationRef.current) {
+            await closeAuthorized(error)
+            return false
+          }
+          const readback = {}
+          authorizationReadbackGenerationRef.current += 1
+          authorizationReadbackRef.current = readback
+          const loadSeq = ++recordLoadRef.current
+          setStatus('loading')
+          let latest: RecordDetail
+          try {
+            latest = await getRecord(options.recordId!)
+          } catch {
+            if (isCurrent() && authorizationReadbackRef.current === readback) await closeAuthorized(error)
+            return false
+          }
+          if (!isCurrent() || authorizationReadbackRef.current !== readback) return false
+          if (!latest || generation !== generationRef.current || loadSeq !== recordLoadRef.current || latest.record_id !== options.recordId
+            || latest.lifecycle !== 'active' || !latest.capabilities?.update || !latest.capabilities?.draft
+            || latest.current_revision_id !== head.current_revision_id || latest.current?.revision_id !== head.current_revision_id
+            || latest.current?.record_id !== options.recordId || latest.lock_version !== head.lock_version
+            || latest.authorization_epoch !== head.authorization_epoch) {
+            await closeAuthorized(error)
+            return false
+          }
+          try {
+            await store.validateScopes([publishWorkspace.scope])
+          } catch {
+            if (isCurrent() && authorizationReadbackRef.current === readback) await closeAuthorized(error)
+            return false
+          }
+          if (!isCurrent() || authorizationReadbackRef.current !== readback) return false
+          if (generation !== generationRef.current || loadSeq !== recordLoadRef.current) {
+            await closeAuthorized(error)
+            return false
+          }
+          authorizationReadbackRef.current = null
+          setStatus('ready')
+          setMessage('主体或草稿暂不可用，请检查后重试')
+          return false
+        }
         published = true
         // 发布成功时服务端已在同一事务删除草稿：立刻放下它，不依赖随后的读取成功，
         // 否则读取失败会让上传等入口继续拿到已消费的草稿。
@@ -967,13 +1047,13 @@ export function useRecordDraft(options: {
         if (mountedRef.current) setDraft(null)
         // 发布后的读取最权威：作废此前仍在途的后台读取。
         // 读取返回前授权可能已经撤销。代次、关闭闩和当前身份都不符时，不得把正文写回。
-        const generation = generationRef.current
+        const refreshGeneration = generationRef.current
         const loadSeq = ++recordLoadRef.current
         const recordId = options.recordId!
         const identity = workspaceIdentityRef.current
         const latest = await getRecord(recordId)
         const currentPublication = !closedRef.current
-          && generation === generationRef.current
+          && refreshGeneration === generationRef.current
           && loadSeq === recordLoadRef.current
           && identity === workspaceIdentityRef.current
         if (currentPublication) {
@@ -1015,10 +1095,13 @@ export function useRecordDraft(options: {
       reportSaveError(error)
       return published
     } finally {
-      publishingRef.current = false
-      if (mountedRef.current) setPublishing(false)
+      if (publishWorkspace === bufferWorkspaceRef.current && publishIdentity === workspaceIdentityRef.current && publishUser === workspaceUserRef.current) {
+        publishingRef.current = false
+        if (publicationSaveOwnerRef.current === publicationSaveOwner) publicationSaveOwnerRef.current = null
+        if (mountedRef.current) setPublishingScope((current) => current === publishScope ? null : current)
+      }
     }
-  }, [applyDraftConflict, applyRevisionConflict, bindEvidenceDestination, bufferRecordId, closeAuthorized, continuePublication, emptyShell, options.mode, options.recordId, options.userId, persistPublication, reportSaveError, saveDraft, sendBoundPublication, store])
+  }, [applyDraftConflict, applyRevisionConflict, bindEvidenceDestination, bufferRecordId, closeAuthorized, continuePublication, emptyShell, options.mode, options.recordId, options.userId, persistPublication, publishScope, reportSaveError, saveDraft, sendBoundPublication, store])
 
   // 打开时恢复出的未决发布立即向服务端确认一次；之后的重试由用户点发布触发。
   useEffect(() => {
@@ -1067,7 +1150,7 @@ export function useRecordDraft(options: {
     if (closedRef.current || !workspace || !options.recordId || !options.revisionId ||
       recordRef.current?.lifecycle !== 'active' || !recordRef.current.capabilities.update) return
     restoreKeyRef.current ??= newIdempotencyKey()
-    setPublishing(true)
+    setPublishingScope(publishScope)
     try {
       await restoreRecordRevision(options.recordId, options.revisionId, { save_reason: saveReason }, restoreKeyRef.current)
       if (!mountedRef.current || closedRef.current || workspace !== bufferWorkspaceRef.current || generation !== generationRef.current) return
@@ -1085,12 +1168,12 @@ export function useRecordDraft(options: {
       }
       reportSaveError(error)
     } finally {
-      if (mountedRef.current) setPublishing(false)
+      if (mountedRef.current) setPublishingScope((current) => current === publishScope ? null : current)
     }
-  }, [closeAuthorized, options.recordId, options.revisionId, reportSaveError])
+  }, [closeAuthorized, options.recordId, options.revisionId, publishScope, reportSaveError])
 
   const revalidateAccess = useCallback(async () => {
-    if (closedRef.current || !options.recordId || options.mode === 'new') return
+    if (closedRef.current || authorizationReadbackRef.current || !options.recordId || options.mode === 'new') return
     const loadSeq = ++recordLoadRef.current
     const workspace = bufferWorkspaceRef.current
     try {
@@ -1104,7 +1187,7 @@ export function useRecordDraft(options: {
       setRecord(latest)
       recordRef.current = latest
     } catch (error) {
-      if (workspace !== bufferWorkspaceRef.current) return
+      if (!mountedRef.current || closedRef.current || authorizationReadbackRef.current || workspace !== bufferWorkspaceRef.current || loadSeq !== recordLoadRef.current) return
       if (isClosedError(error)) {
         await closeAuthorized(error)
       }
@@ -1126,7 +1209,7 @@ export function useRecordDraft(options: {
           || options.mode === 'revision'
         ) return
         const buffered = await readUnsyncedDraft(store, draftBufferKey(options.userId, bufferRecordId))
-        if (!mountedRef.current || closedRef.current || !buffered || dirtyRef.current || publicationRef.current || buffered.publication) return
+        if (!mountedRef.current || closedRef.current || authorizationReadbackRef.current || !buffered || dirtyRef.current || publicationRef.current || buffered.publication) return
         payloadRef.current = buffered.payload
         setPayload(buffered.payload)
         setDirty(true)
@@ -1189,7 +1272,7 @@ export function useRecordDraft(options: {
       patchPayload,
       setBody: (body) => patchPayload({ body_markdown: body }),
       saveDraft: async () => {
-        await saveDraft()
+        await saveDraft('ordinary')
       },
       publish,
       bindEvidenceDestination,
@@ -1198,7 +1281,7 @@ export function useRecordDraft(options: {
       discardPendingPublication,
       restore,
       resolveConflict: (next) => {
-        if (closedRef.current) return
+        if (closedRef.current || authorizationReadbackRef.current) return
         // 只有已加载服务端新头的修订冲突，解决后才把草稿改到这个头上。
         if (pendingHeadRef.current) {
           confirmedHeadRef.current = pendingHeadRef.current
@@ -1217,11 +1300,11 @@ export function useRecordDraft(options: {
       // 冲突未解决、工作区已关闭或新建发布未决时不交出草稿：已有草稿也不行，否则上传会绕过解决器或挂到已消费的草稿上。
       ensureDraft: async () => {
         if (closedRef.current || conflictOpenRef.current || publishingRef.current || publicationRef.current) return undefined
-        return draftRef.current ?? saveDraft()
+        return draftRef.current ?? saveDraft('ordinary')
       },
       isPublishing: () => publishingRef.current,
       addAttachment: (attachmentId) => {
-        if (closedRef.current || publicationRef.current?.phase === 'bound' || payloadRef.current.attachment_ids.includes(attachmentId)) return
+        if (closedRef.current || authorizationReadbackRef.current || publicationRef.current?.phase === 'bound' || payloadRef.current.attachment_ids.includes(attachmentId)) return
         const next = { ...payloadRef.current, attachment_ids: [...payloadRef.current.attachment_ids, attachmentId] }
         payloadRef.current = next
         setPayload(next)
@@ -1234,7 +1317,7 @@ export function useRecordDraft(options: {
         generationRef.current += 1
       },
       dismissConflict: () => {
-        if (closedRef.current) return
+        if (closedRef.current || authorizationReadbackRef.current) return
         pendingHeadRef.current = null
         conflictOpenRef.current = false
         setConflictPayload(null)

@@ -100,7 +100,7 @@ describe('RequireAuth', () => {
     expect(retry).toHaveBeenCalled()
   })
 
-  it('shows nothing while loading', () => {
+  it('shows a visible session loading state without mounting the protected tree', () => {
     vi.spyOn(authCtx, 'useAuth').mockReturnValue({
       ...baseAuth,
       user: null,
@@ -118,6 +118,8 @@ describe('RequireAuth', () => {
     )
     expect(screen.queryByText('secret')).toBeNull()
     expect(screen.queryByText('login')).toBeNull()
+    expect(screen.getByRole('heading', { name: '正在确认登录状态…' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeInTheDocument()
   })
 
   it('shows retry instead of the protected tree when a retained session cannot be refreshed', () => {

@@ -37,6 +37,10 @@ type RecordDetailState = {
 
 type RecordDetailModalProps = {
   open: boolean
+  /** 页面级写入反馈（保存、状态、跟进）；在记录弹窗打开时保持可见。 */
+  decisionNotice?: string | null
+  /** 只属于当前 `record_id` 的指引（复核成员、来源快照）；由页面按记录 ID 筛选后传入。 */
+  recordNotice?: string | null
   recordDetailState: RecordDetailState
   recordDetailPanel: RecordDetailPanel
   recordPatchError: string | null
@@ -59,6 +63,8 @@ type RecordDetailModalProps = {
 
 export function RecordDetailModal({
   open,
+  decisionNotice = null,
+  recordNotice = null,
   recordDetailState,
   recordDetailPanel,
   recordPatchError,
@@ -103,6 +109,8 @@ export function RecordDetailModal({
       size="xl"
       contentClassName="asset-decision-record-modal"
     >
+      {decisionNotice && <div className="inline-alert ok" role="status">{decisionNotice}</div>}
+      {recordNotice && <div className="inline-alert info" role="status">{recordNotice}</div>}
       {recordDetailState.loading ? (
         <PageStateView kind="loading" title="正在加载决策记录…" surface="empty" compact />
       ) : recordDetailState.error ? (

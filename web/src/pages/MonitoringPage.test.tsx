@@ -1037,4 +1037,47 @@ describe('MonitoringPage', () => {
       expect(sampleContainer?.querySelector('.monitoring-table__uptime-sample')?.textContent).toContain('采样 —')
     })
   })
+
+  it('renders secondary provider/location/group meta below display_name and data-table__row on tr', async () => {
+    vi.stubGlobal('fetch', listFetch([
+      monitoringInstanceRecord({
+        monitoring_instance_id: 'mi_meta',
+        display_name: 'Meta Edge',
+        provider: 'Vultr',
+        region: 'ap-northeast-1',
+        city: 'Tokyo',
+        group: 'prod',
+      }),
+    ]))
+    renderMonitoring()
+    await waitFor(() => expect(screen.getByText('Meta Edge')).toBeInTheDocument())
+    const row = screen.getByText('Meta Edge').closest('tr')
+    expect(row).toHaveClass('data-table__row')
+    expect(within(row!).getByText('Vultr · ap-northeast-1 · Tokyo · prod')).toBeInTheDocument()
+    expect(within(row!).getByText('Vultr · ap-northeast-1 · Tokyo · prod')).toHaveClass('monitoring-table__meta')
+  })
+
+  it('shows an explicit compare control beside batch actions enabled only when exactly 2 rows are selected', async () => {
+    vi.stubGlobal('fetch', listFetch([
+      monitoringInstanceRecord({ monitoring_instance_id: 'mi_001', display_name: 'Tokyo Edge' }),
+      monitoringInstanceRecord({ monitoring_instance_id: 'mi_002', display_name: 'Seoul Edge' }),
+      monitoringInstanceRecord({ monitoring_instance_id: 'mi_003', display_name: 'Osaka Edge' }),
+    ]))
+    renderMonitoring()
+    await waitFor(() => expect(screen.getByText('Osaka Edge')).toBeInTheDocument())
+
+    const disabledCompare = screen.getByRole('button', { name: '对比' })
+    expect(disabledCompare).toBeDisabled()
+    expect(disabledCompare).toHaveAttribute('title', '请勾选 2 台监控实例进行对比')
+
+    fireEvent.click(screen.getByLabelText('选择 Tokyo Edge'))
+    expect(screen.getByRole('button', { name: '对比' })).toBeDisabled()
+
+    fireEvent.click(screen.getByLabelText('选择 Seoul Edge'))
+    const compareLink = screen.getByRole('link', { name: '对比' })
+    expect(compareLink).toHaveAttribute('href', '/monitoring/compare?id=mi_001&id=mi_002')
+
+    fireEvent.click(screen.getByLabelText('选择 Osaka Edge'))
+    expect(screen.getByRole('button', { name: '对比' })).toBeDisabled()
+  })
 })

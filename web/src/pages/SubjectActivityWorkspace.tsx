@@ -58,7 +58,7 @@ function workspaceCopy(view: SubjectActivityView, filtered: boolean) {
     error: '无法加载活动',
     emptyTitle: filtered ? '没有匹配的活动' : '主体尚无活动',
     emptyDescription: filtered
-      ? '当前筛选条件下没有可见活动，可放宽来源或时间范围。'
+      ? '当前筛选条件下没有可见活动，可放宽来源、事件类型或版本范围。'
       : '投影中还没有与该主体相关的可见事件。',
     refresh: '有新活动，刷新',
   }
@@ -138,7 +138,16 @@ export function SubjectActivityWorkspace({ view }: Props) {
           actions={(
             <>
               {view === 'evidence' && comparison ? (
-                <Link className="btn md secondary" to="/records/compare" state={navigationState}>横向比较</Link>
+                <Link
+                  className="btn md secondary"
+                  to={comparisonEntryHref({
+                    subjects: [{ kind: route.kind, id: route.sourceId }],
+                    items: [],
+                  })}
+                  state={navigationState}
+                >
+                  横向比较
+                </Link>
               ) : null}
               <Link
                 className="btn md primary"
@@ -191,6 +200,7 @@ export function SubjectActivityWorkspace({ view }: Props) {
           view={view}
         />
 
+        {/* 时间线顶部的来源徽标只是普通列表；这一句 role=status 是唯一的异步完整性播报，有条目时也保留。 */}
         {state.sourceStatuses.some((status) => status.state !== 'ready') ? (
           <p className="subject-activity-page__source-note" role="status">部分来源暂不可用，时间线可能不完整</p>
         ) : null}

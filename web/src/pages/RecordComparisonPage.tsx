@@ -120,137 +120,140 @@ export function RecordComparisonPage() {
         <ComparisonLinkState reason={linkProblem} onAdd={() => setPickerOpen(true)} />
       ) : null}
 
-      <div className="record-compare__layout">
-        <div className="record-compare__side">
-          <ComparisonSelectionBasket
-            query={query}
-            linkProblem={linkProblem}
-            candidates={state.candidates}
-            selectionError={pickerOpen ? null : state.selectionError}
-            onConfirm={commands.confirmCandidates}
-            onRemove={commands.removeFixedItem}
-            onClear={commands.clearFixedItems}
-            {...(query ? { onAdd: () => setPickerOpen(true) } : {})}
-            onReviseSnapshots={(item, snapshotIds) => {
-              commands.addFixedItem(revisionWithSnapshots(item, snapshotIds))
-            }}
-          />
-          {query ? (
-            <ComparisonConditions
+      <ComparisonObjectDialog
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        from={evidenceFrom}
+        to={evidenceTo}
+        basketSnapshotIds={basketSnapshotIds}
+        selectionError={state.selectionError}
+        onAdd={commands.addFixedItem}
+      />
+
+      {linkProblem !== 'missing' ? (
+        <div className="record-compare__layout">
+          <div className="record-compare__side">
+            <ComparisonSelectionBasket
               query={query}
-              onBaseline={commands.setBaseline}
-              onAlignment={commands.setAlignment}
-              onWindow={commands.setWindow}
-              onTolerance={commands.setToleranceSeconds}
-              onBucket={commands.setBucketSeconds}
+              linkProblem={linkProblem}
+              candidates={state.candidates}
+              selectionError={pickerOpen ? null : state.selectionError}
+              onConfirm={commands.confirmCandidates}
+              onRemove={commands.removeFixedItem}
+              onClear={commands.clearFixedItems}
+              {...(query ? { onAdd: () => setPickerOpen(true) } : {})}
+              onReviseSnapshots={(item, snapshotIds) => {
+                commands.addFixedItem(revisionWithSnapshots(item, snapshotIds))
+              }}
             />
-          ) : null}
-        </div>
+            {query ? (
+              <ComparisonConditions
+                query={query}
+                onBaseline={commands.setBaseline}
+                onAlignment={commands.setAlignment}
+                onWindow={commands.setWindow}
+                onTolerance={commands.setToleranceSeconds}
+                onBucket={commands.setBucketSeconds}
+              />
+            ) : null}
+          </div>
 
-        <div className="record-compare__main">
-          {state.loading ? (
-            <PageState
-              kind="loading"
-              title="正在加载比较"
-              action={(
-                <div className="page-state__actions">
-                  <Button size="lg" variant="secondary" onClick={commands.cancel}>取消比较</Button>
-                </div>
-              )}
-            />
-          ) : null}
-          {state.cancelled ? <p className="record-compare__notice" role="status">已取消比较。条件已更新，旧结果不会继续展示。</p> : null}
-          {state.error ? (
-            <PageState
-              kind="error"
-              title="比较不可用"
-              description={state.error}
-              {...(state.errorCode ? { technicalSummary: state.errorCode } : {})}
-              action={<Button variant="secondary" size="lg" onClick={() => navigate('/records')}>返回记录列表</Button>}
-            />
-          ) : null}
-
-          {state.loading ? null : <ComparabilityReview comparison={comparison} />}
-
-          {comparison ? (
-            <section className="record-section record-compare__result" aria-labelledby="comparison-result-heading">
-              <div className="record-section__head">
-                <h2 className="record-section__title" id="comparison-result-heading">比较结果</h2>
-                <ComparisonKindPanel
-                  comparison={comparison}
-                  {...(activeKind ? { activeKind } : {})}
-                  {...(activeMetric ? { metric: activeMetric } : {})}
-                  onSelect={(kind, metric) => commands.selectKind(kind, metric)}
-                />
-              </div>
-              {showSeries ? (
-                <>
-                  <ComparisonTrendChart
-                    {...(activeKind ? { kind: activeKind } : {})}
-                    {...(activeMetric ? { metric: activeMetric } : {})}
-                    series={comparison.series}
-                  />
-                  {comparison.pairwise.length > 0 ? <PairwiseSummary comparison={comparison} /> : null}
-                  <ComparisonMatrix
-                    {...(activeKind ? { kind: activeKind } : {})}
-                    {...(activeMetric ? { metric: activeMetric } : {})}
-                    {...(query?.baseline != null ? { baseline: query.baseline } : {})}
-                    comparison={comparison}
-                  />
-                </>
-              ) : (
-                <PairwiseSummary comparison={comparison} />
-              )}
-              <details className="record-disclosure record-compare__tech">
-                <summary>技术细节</summary>
-                <dl className="record-compare__tech-list">
-                  {comparison.items.map((item, index) => (
-                    <div key={`${item.snapshot_id}-${index}`}>
-                      <dt>第 {index + 1} 项</dt>
-                      <dd>
-                        <code>{item.snapshot_id}</code>
-                        <code>{item.canonical_hash}</code>
-                      </dd>
-                    </div>
-                  ))}
-                  <div>
-                    <dt>比较摘要</dt>
-                    <dd><code>{comparison.digest}</code></dd>
+          <div className="record-compare__main">
+            {state.loading ? (
+              <PageState
+                kind="loading"
+                title="正在加载比较"
+                action={(
+                  <div className="page-state__actions">
+                    <Button size="lg" variant="secondary" onClick={commands.cancel}>取消比较</Button>
                   </div>
-                </dl>
-              </details>
-            </section>
-          ) : null}
+                )}
+              />
+            ) : null}
+            {state.cancelled ? <p className="record-compare__notice" role="status">已取消比较。条件已更新，旧结果不会继续展示。</p> : null}
+            {state.error ? (
+              <PageState
+                kind="error"
+                title="比较不可用"
+                description={state.error}
+                {...(state.errorCode ? { technicalSummary: state.errorCode } : {})}
+                action={<Button variant="secondary" size="lg" onClick={() => navigate('/records')}>返回记录列表</Button>}
+              />
+            ) : null}
 
-          <ComparisonObjectDialog
-            open={pickerOpen}
-            onClose={() => setPickerOpen(false)}
-            from={evidenceFrom}
-            to={evidenceTo}
-            basketSnapshotIds={basketSnapshotIds}
-            selectionError={state.selectionError}
-            onAdd={commands.addFixedItem}
-          />
-          {!state.error || comparison ? (
-            <ComparisonSaveRecord
-              blocked={state.saveBlocked}
-              {...(state.saveBlocked ? {
-                blockers: comparison?.save_eligibility.blockers ?? [],
-              } : {})}
-              title={state.title}
-              conclusion={state.conclusion}
-              saving={state.saving}
-              savedRecordId={state.savedRecordId}
-              unresolved={state.saveUnresolved}
-              feedback={state.saveFeedback}
-              onTitle={commands.setTitle}
-              onConclusion={commands.setConclusion}
-              onDiscardUnresolved={commands.discardUnresolvedSave}
-              onSave={() => { void commands.save() }}
-            />
-          ) : null}
+            {state.loading ? null : <ComparabilityReview comparison={comparison} />}
+
+            {comparison ? (
+              <section className="record-section record-compare__result" aria-labelledby="comparison-result-heading">
+                <div className="record-section__head">
+                  <h2 className="record-section__title" id="comparison-result-heading">比较结果</h2>
+                  <ComparisonKindPanel
+                    comparison={comparison}
+                    {...(activeKind ? { activeKind } : {})}
+                    {...(activeMetric ? { metric: activeMetric } : {})}
+                    onSelect={(kind, metric) => commands.selectKind(kind, metric)}
+                  />
+                </div>
+                {showSeries ? (
+                  <>
+                    <ComparisonTrendChart
+                      {...(activeKind ? { kind: activeKind } : {})}
+                      {...(activeMetric ? { metric: activeMetric } : {})}
+                      series={comparison.series}
+                    />
+                    {comparison.pairwise.length > 0 ? <PairwiseSummary comparison={comparison} /> : null}
+                    <ComparisonMatrix
+                      {...(activeKind ? { kind: activeKind } : {})}
+                      {...(activeMetric ? { metric: activeMetric } : {})}
+                      {...(query?.baseline != null ? { baseline: query.baseline } : {})}
+                      comparison={comparison}
+                    />
+                  </>
+                ) : (
+                  <PairwiseSummary comparison={comparison} />
+                )}
+                <details className="record-disclosure record-compare__tech">
+                  <summary>技术细节</summary>
+                  <dl className="record-compare__tech-list">
+                    {comparison.items.map((item, index) => (
+                      <div key={`${item.snapshot_id}-${index}`}>
+                        <dt>第 {index + 1} 项</dt>
+                        <dd>
+                          <code>{item.snapshot_id}</code>
+                          <code>{item.canonical_hash}</code>
+                        </dd>
+                      </div>
+                    ))}
+                    <div>
+                      <dt>比较摘要</dt>
+                      <dd><code>{comparison.digest}</code></dd>
+                    </div>
+                  </dl>
+                </details>
+              </section>
+            ) : null}
+
+            {!state.error || comparison ? (
+              <ComparisonSaveRecord
+                blocked={state.saveBlocked}
+                {...(state.saveBlocked ? {
+                  blockers: comparison?.save_eligibility.blockers ?? [],
+                } : {})}
+                title={state.title}
+                conclusion={state.conclusion}
+                saving={state.saving}
+                savedRecordId={state.savedRecordId}
+                unresolved={state.saveUnresolved}
+                feedback={state.saveFeedback}
+                onTitle={commands.setTitle}
+                onConclusion={commands.setConclusion}
+                onDiscardUnresolved={commands.discardUnresolvedSave}
+                onSave={() => { void commands.save() }}
+              />
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   )
 }

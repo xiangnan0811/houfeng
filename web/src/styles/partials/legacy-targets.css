@@ -23,8 +23,9 @@
 .targets-table .targets-table__identity{display:flex;flex-direction:column;gap:2px;min-width:0}
 .targets-table .monitoring-table__select{width:40px;min-width:40px;max-width:40px;text-align:center;vertical-align:middle}
 .targets-table .monitoring-table__select-check{width:14px;height:14px;cursor:pointer;accent-color:var(--accent)}
-.targets-table__identity-head{display:flex;align-items:center;gap:8px;min-width:0}
-.targets-table__identity-head .name{min-width:0}
+.targets-table__identity-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
+/* 目标名称是详情入口，长名称换行显示完整标题，不再省略号截断。 */
+.targets-table__identity-head .name{min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 .targets-table__health{display:flex;flex-direction:column;gap:4px;min-width:0}
 .targets-table__health-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .targets-table__health-quiet{color:var(--text-muted)}
@@ -33,7 +34,7 @@
 .targets-table__trends{width:120px;min-width:120px}
 .targets-table__trend-strip{display:inline-flex;align-items:flex-end;gap:var(--space-2)}
 .targets-table__trend-item{display:flex;flex-direction:column;align-items:center;gap:2px}
-.targets-table__trend-value{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:9px;color:var(--text-secondary);line-height:1}
+.targets-table__trend-value{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--text-secondary);line-height:1}
 .targets-table__trends-empty{font-size:var(--type-small-size);color:var(--text-muted);font-style:italic}
 .targets-table .targets-table__issue-count{color:var(--text-primary);font-weight:600;flex-shrink:0}
 .targets-table .targets-table__issue-summary{font-size:var(--type-small-size);color:var(--text-secondary);white-space:normal;overflow-wrap:anywhere;min-width:0}

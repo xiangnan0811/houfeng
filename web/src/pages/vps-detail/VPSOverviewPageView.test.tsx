@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -921,7 +921,9 @@ describe('VPSOverviewPageView', () => {
     expect(screen.getByText('Web')).toBeInTheDocument()
     expect(screen.getByText('运行中')).toBeInTheDocument()
     expect(screen.getByText('https://edge.example')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /编辑/ })).not.toBeInTheDocument()
+    const relations = screen.getByRole('heading', { name: '服务与域名' }).closest('section')
+    expect(relations).not.toBeNull()
+    expect(within(relations as HTMLElement).queryByRole('button', { name: /编辑/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看关联服务：Edge web' }))
     expect(management.openPanel).toHaveBeenCalledWith('services-detail')
     expect(management.openPanel).not.toHaveBeenCalledWith('service')

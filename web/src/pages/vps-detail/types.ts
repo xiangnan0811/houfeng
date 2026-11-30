@@ -54,7 +54,6 @@ export type VPSDetailDrawerMode =
   | 'subscription'
   | 'validity-extension'
   | 'monitoring-instance-create'
-  | 'monitoring-instance-link'
   | 'experience'
   | 'service'
   | 'domain'
@@ -99,11 +98,6 @@ export type DecisionDraftState = {
   renewalDecision: VPSRenewalDecision
   reason: string
   reviewAt?: string
-}
-
-export type LinkDraftState = {
-  monitoringInstanceId: string
-  note: string
 }
 
 export type MonitoringInstanceCreateDraftState = {

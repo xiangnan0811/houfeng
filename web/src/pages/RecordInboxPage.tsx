@@ -46,34 +46,104 @@ function closedFailureState(error: unknown): Extract<InboxState, 'error' | 'revo
 
 export function RecordInboxPage() {
   const [state, setState] = useState<InboxState>('loading')
+  const [loadingFollowUp, setLoadingFollowUp] = useState(false)
   const [items, setItems] = useState<RecordNotification[]>([])
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const [target, setTarget] = useState<{ notificationId: string; value: RecordNotificationTarget } | null>(null)
   const mountedRef = useRef(true)
+  const itemsRef = useRef<RecordNotification[]>([])
+  const listGenerationRef = useRef(0)
   const operationSerialRef = useRef(0)
   const operationTokensRef = useRef(new Map<string, number>())
+  // 只读的目标查询令牌：刷新时可整体作废并立即解除对应行的忙碌态；写入令牌不在此列。
+  const lookupTokensRef = useRef(new Map<string, number>())
+  const inFlightServerWritesRef = useRef(new Set<Promise<unknown>>())
   const targetGenerationRef = useRef(0)
+  const manualRefreshGenerationRef = useRef(0)
+
+  function trackServerWrite<T>(promise: Promise<T>): Promise<T> {
+    const writes = inFlightServerWritesRef.current
+    writes.add(promise)
+    const cleanup = () => {
+      writes.delete(promise)
+    }
+    promise.then(cleanup, cleanup)
+    return promise
+  }
+
+  function commitItems(next: RecordNotification[]) {
+    itemsRef.current = next
+    setItems(next)
+  }
+
+  function failClosed(error: unknown) {
+    if (!mountedRef.current) return
+    listGenerationRef.current += 1
+    targetGenerationRef.current += 1
+    operationTokensRef.current.clear()
+    lookupTokensRef.current.clear()
+    setBusyIds(new Set())
+    setLoadingFollowUp(false)
+    commitItems([])
+    setTarget(null)
+    setState(closedFailureState(error))
+  }
+
+  async function fetchNotifications(generation: number) {
+    try {
+      while (inFlightServerWritesRef.current.size > 0) {
+        await Promise.allSettled([...inFlightServerWritesRef.current])
+        if (!mountedRef.current || listGenerationRef.current !== generation) return
+      }
+      const response = await listRecordNotifications(50)
+      if (!mountedRef.current || listGenerationRef.current !== generation) return
+      const visible = response.items.filter((item) => item.dismissed_at === null)
+      commitItems(visible)
+      setLoadingFollowUp(false)
+      setState(visible.length === 0 ? 'empty' : 'ready')
+    } catch (error: unknown) {
+      if (mountedRef.current && listGenerationRef.current === generation) failClosed(error)
+    }
+  }
+
+  function refreshNotifications() {
+    const generation = ++listGenerationRef.current
+    targetGenerationRef.current += 1
+    manualRefreshGenerationRef.current += 1
+    const retiredLookups = [...lookupTokensRef.current]
+      .filter(([notificationId, token]) => operationTokensRef.current.get(notificationId) === token)
+      .map(([notificationId]) => notificationId)
+    lookupTokensRef.current.clear()
+    for (const notificationId of retiredLookups) operationTokensRef.current.delete(notificationId)
+    if (retiredLookups.length > 0) {
+      setBusyIds((current) => {
+        const next = new Set(current)
+        for (const notificationId of retiredLookups) next.delete(notificationId)
+        return next
+      })
+    }
+    setLoadingFollowUp(false)
+    commitItems([])
+    setTarget(null)
+    setState('loading')
+    void fetchNotifications(generation)
+  }
 
   useEffect(() => {
-    let active = true
     const operationTokens = operationTokensRef.current
+    const lookupTokens = lookupTokensRef.current
     mountedRef.current = true
-    listRecordNotifications(50)
-      .then((response) => {
-        if (!active) return
-        const visible = response.items.filter((item) => item.dismissed_at === null)
-        setItems(visible)
-        setState(visible.length === 0 ? 'empty' : 'ready')
-      })
-      .catch((error: unknown) => {
-        if (active) failClosed(error)
-      })
+    const generation = ++listGenerationRef.current
+    void fetchNotifications(generation)
     return () => {
-      active = false
       mountedRef.current = false
+      listGenerationRef.current += 1
       targetGenerationRef.current += 1
+      manualRefreshGenerationRef.current += 1
       operationTokens.clear()
+      lookupTokens.clear()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   function beginBusy(notificationId: string): number {
@@ -94,31 +164,24 @@ export function RecordInboxPage() {
     })
   }
 
-  function failClosed(error: unknown) {
-    if (!mountedRef.current) return
-    targetGenerationRef.current += 1
-    operationTokensRef.current.clear()
-    setBusyIds(new Set())
-    setItems([])
-    setTarget(null)
-    setState(closedFailureState(error))
-  }
-
   function invalidateTargetFor(notificationId: string) {
     setTarget((current) => current?.notificationId === notificationId ? null : current)
   }
 
   function replaceItem(next: RecordNotification) {
-    setItems((current) => current.map((item) => item.notification_id === next.notification_id ? next : item))
+    const updated = itemsRef.current.map((item) => item.notification_id === next.notification_id ? next : item)
+    commitItems(updated)
   }
 
   async function changeReadState(item: RecordNotification) {
     const token = beginBusy(item.notification_id)
     invalidateTargetFor(item.notification_id)
     try {
-      const next = item.read_at === null
-        ? await markRecordNotificationRead(item.notification_id)
-        : await markRecordNotificationUnread(item.notification_id)
+      const next = await trackServerWrite(
+        item.read_at === null
+          ? markRecordNotificationRead(item.notification_id)
+          : markRecordNotificationUnread(item.notification_id),
+      )
       if (!sameNotificationIdentity(item, next)) throw new Error('record_notification_identity_mismatch')
       if (mountedRef.current && operationTokensRef.current.get(item.notification_id) === token) {
         invalidateTargetFor(item.notification_id)
@@ -126,7 +189,7 @@ export function RecordInboxPage() {
         invalidateRecordNotificationUnreadCount()
       }
     } catch (error: unknown) {
-      if (operationTokensRef.current.get(item.notification_id) === token) failClosed(error)
+      if (mountedRef.current && operationTokensRef.current.get(item.notification_id) === token) failClosed(error)
     } finally {
       finishBusy(item.notification_id, token)
     }
@@ -134,31 +197,54 @@ export function RecordInboxPage() {
 
   async function dismiss(item: RecordNotification) {
     const token = beginBusy(item.notification_id)
+    const dismissListGeneration = listGenerationRef.current
+    let followUpGeneration: number | null = null
     invalidateTargetFor(item.notification_id)
     try {
-      const next = await dismissRecordNotification(item.notification_id)
+      const next = await trackServerWrite(dismissRecordNotification(item.notification_id))
       if (!sameNotificationIdentity(item, next) || next.dismissed_at === null) {
         throw new Error('record_notification_identity_mismatch')
       }
-      if (!mountedRef.current || operationTokensRef.current.get(item.notification_id) !== token) return
-      invalidateTargetFor(item.notification_id)
-      setItems((current) => {
-        const next = current.filter((candidate) => candidate.notification_id !== item.notification_id)
-        if (next.length === 0) setState('empty')
-        return next
-      })
+      if (!mountedRef.current || operationTokensRef.current.get(item.notification_id) !== token) {
+        return
+      }
       invalidateRecordNotificationUnreadCount()
+      if (listGenerationRef.current !== dismissListGeneration) {
+        return
+      }
+      invalidateTargetFor(item.notification_id)
+      const remaining = itemsRef.current.filter((candidate) => candidate.notification_id !== item.notification_id)
+      commitItems(remaining)
+      if (remaining.length === 0) {
+        followUpGeneration = ++listGenerationRef.current
+        setLoadingFollowUp(true)
+        const refreshed = await listRecordNotifications(50)
+        if (!mountedRef.current || listGenerationRef.current !== followUpGeneration) return
+        const visible = refreshed.items.filter((candidate) => candidate.dismissed_at === null)
+        commitItems(visible)
+        setLoadingFollowUp(false)
+        setState(visible.length === 0 ? 'empty' : 'ready')
+      }
     } catch (error: unknown) {
-      if (operationTokensRef.current.get(item.notification_id) === token) failClosed(error)
+      if (followUpGeneration !== null) {
+        if (mountedRef.current && listGenerationRef.current === followUpGeneration) failClosed(error)
+      } else if (mountedRef.current && operationTokensRef.current.get(item.notification_id) === token) {
+        failClosed(error)
+      }
     } finally {
+      if (followUpGeneration !== null && mountedRef.current && listGenerationRef.current === followUpGeneration) {
+        setLoadingFollowUp(false)
+      }
       finishBusy(item.notification_id, token)
     }
   }
 
   async function resolveTarget(item: RecordNotification) {
     const token = beginBusy(item.notification_id)
+    lookupTokensRef.current.set(item.notification_id, token)
     const generation = targetGenerationRef.current + 1
     targetGenerationRef.current = generation
+    const refreshGeneration = manualRefreshGenerationRef.current
     try {
       const value = await getRecordNotificationTarget(item.notification_id)
       if (value.record_id !== item.record_id || value.subject_kind !== item.subject_kind || value.subject_id !== item.subject_id) {
@@ -169,8 +255,15 @@ export function RecordInboxPage() {
         setTarget({ notificationId: item.notification_id, value })
       }
     } catch (error: unknown) {
-      if (mountedRef.current && operationTokensRef.current.get(item.notification_id) === token) failClosed(error)
+      if (
+        mountedRef.current &&
+        manualRefreshGenerationRef.current === refreshGeneration &&
+        operationTokensRef.current.get(item.notification_id) === token
+      ) {
+        failClosed(error)
+      }
     } finally {
+      if (lookupTokensRef.current.get(item.notification_id) === token) lookupTokensRef.current.delete(item.notification_id)
       finishBusy(item.notification_id, token)
     }
   }
@@ -182,16 +275,18 @@ export function RecordInboxPage() {
         <div className="page__actions" aria-label="通知摘要">
           <span className="text-sm text-muted">可见通知</span>
           <MonoDigits>{items.length}</MonoDigits>
+          <Button size="md" variant="secondary" disabled={state === 'loading'} onClick={refreshNotifications}>刷新</Button>
+          <Link className="btn md secondary" to="/records">返回运维记录</Link>
         </div>
       </header>
 
-      {state === 'loading' ? <PageState kind="loading" title="正在读取记录通知" /> : null}
-      {state === 'empty' ? <PageState kind="empty" surface="empty" title="当前没有待处理通知" description="新的行动指派、回复或提及会出现在这里。" /> : null}
+      {state === 'loading' || loadingFollowUp ? <PageState kind="loading" title="正在读取记录通知" /> : null}
+      {state === 'empty' && !loadingFollowUp ? <PageState kind="empty" surface="empty" title="当前没有待处理通知" description="新的行动指派、回复或提及会出现在这里。" /> : null}
       {state === 'revoked' ? <PageState kind="empty" title="收件箱访问已撤销" description="当前通知内容已收起。" /> : null}
       {state === 'deleted' ? <PageState kind="empty" title="通知目标已删除" description="关联内容不再可用。" /> : null}
       {state === 'error' ? <PageState kind="error" title="记录通知暂不可用" description="请稍后重试；当前内容未展示。" /> : null}
 
-      {state === 'ready' ? (
+      {state === 'ready' && !loadingFollowUp ? (
         <ol className="record-inbox-list" aria-label="记录通知">
           {items.map((item) => {
             const label = eventLabels[item.event_kind]

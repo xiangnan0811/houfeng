@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 
 import { Button } from '../components/atoms'
 import { PageState } from '../components/PageState'
@@ -8,7 +9,10 @@ type GateKind = 'records' | 'comparison'
 
 export function RuntimeCapabilityGate({ kind, children }: { kind: GateKind; children: ReactNode }) {
   const { user, loading, status, error, retry } = useAuth()
-  if (loading || status === 'loading') return null
+  const loadingTitle = kind === 'comparison' ? '正在确认比较功能能力…' : '正在确认记录平台能力…'
+  if (loading || status === 'loading') {
+    return <PageState kind="loading" eyebrow="运行能力" title={loadingTitle} />
+  }
   if (status === 'error') return <CapabilityReadError message={error} onRetry={retry} />
   if (!user || status !== 'ready') return null
   const records = user.runtime_capabilities.records === true
@@ -53,5 +57,12 @@ export function CapabilityReadError({
 }
 
 function FeatureOff({ title, description }: { title: string; description: string }) {
-  return <PageState kind="empty" title={title} description={description} />
+  return (
+    <PageState
+      kind="empty"
+      title={title}
+      description={description}
+      action={<Link className="btn md secondary" to="/">返回工作台</Link>}
+    />
+  )
 }

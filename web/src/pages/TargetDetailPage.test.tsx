@@ -3987,7 +3987,7 @@ describe('TargetDetailPage', () => {
     expect(secondaryDetails.length).toBeGreaterThanOrEqual(1)
 
     for (const details of secondaryDetails) {
-      expect(details).not.toHaveAttribute('open')
+      expect(details).toHaveAttribute('open')
     }
   })
 
@@ -4096,7 +4096,7 @@ describe('TargetDetailPage', () => {
       cache: 'no-store',
       credentials: 'include',
     })
-    expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true'))
     await waitFor(() => expect(screen.getAllByText('95 ms').length).toBeGreaterThan(0))
     expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByText('近 7d 暂无可用延迟样本')).not.toBeInTheDocument()
@@ -4928,4 +4928,155 @@ describe('TargetDetailPage', () => {
     expect(actionBodies.filter((body) => body.includes('digest-b'))).toHaveLength(1)
   })
 
+  it('keeps loadedWindow at 24h on window-switch failure and retries cleanly', async () => {
+    const baseTarget = {
+      target_id: 'tg_win_err',
+      name: 'Window Error Target',
+      target_type: 'service',
+      host: 'win.example.com',
+      base_port: 443,
+      execution_monitoring_instance_labels: ['edge'],
+      enabled_probe_count: 1,
+      matching_executor_count: 1,
+      run_status: '启用',
+      labels: ['public'],
+      note: '',
+      current_health_status: '正常',
+      observation_freshness: { state: 'fresh', evaluated_at: '2026-04-24T09:05:00Z', enabled_probe_count: 1, fresh_probe_count: 1, pending_probe_count: 0, stale_probe_count: 0, probes: [] },
+      current_active_incident_count: 0,
+      last_success_at: '2026-04-24T09:00:00Z',
+      last_failure_at: null,
+      current_primary_issue_summary: '',
+      created_at: '2026-04-20T00:00:00Z',
+      updated_at: '2026-04-24T09:05:00Z',
+    }
+    const probe = {
+      probe_item_id: 'pb_win',
+      target_id: 'tg_win_err',
+      probe_kind: 'http',
+      enabled: true,
+      frequency_tier: '1m',
+      timeout_seconds: 5,
+      config: { path: '/healthz', method: 'GET' },
+      created_at: '2026-04-20T00:00:00Z',
+      updated_at: '2026-04-24T09:05:00Z',
+    }
+    const obs24 = {
+      monitoring_instance_id: 'mi_1',
+      target_id: 'tg_win_err',
+      probe_item_id: 'pb_win',
+      probe_kind: 'http',
+      observed_at: '2026-04-24T09:00:00Z',
+      received_at: '2026-04-24T09:00:01Z',
+      agent_version: 'dev',
+      fingerprint: 'fp',
+      result_kind: 'success',
+      latency_ms: 42,
+      http_status: 200,
+      tls_expiry_days: null,
+      maintenance_context: false,
+      is_backfilled: false,
+      sync_batch_id: 'sync-24h',
+    }
+    const obs7d = { ...obs24, latency_ms: 88, sync_batch_id: 'sync-7d' }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJSONResponse(baseTarget))
+      .mockResolvedValueOnce(mockJSONResponse([probe]))
+      .mockResolvedValueOnce(mockJSONResponse({ target_id: 'tg_win_err', latest_probe_observations: [obs24], recent_probe_observations: [obs24] }))
+      .mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse({ error: 'window timeout' }, 503))
+      .mockResolvedValueOnce(mockJSONResponse({ target_id: 'tg_win_err', latest_probe_observations: [obs7d], recent_probe_observations: [obs7d] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <MemoryRouter initialEntries={['/targets/tg_win_err']}>
+        <Routes>
+          <Route path="/targets/:targetId" element={<TargetDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Window Error Target' })).toBeInTheDocument())
+    expect(screen.getByText(/近 24h 1 样本/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '7d' }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试切换时间窗口' })).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/近 24h 1 样本/)).toBeInTheDocument()
+    expect(screen.queryByText(/近 7d 1 样本/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试切换时间窗口' }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByText(/近 7d 1 样本/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试切换时间窗口' })).not.toBeInTheDocument()
+
+    // Now test re-clicking a failed 30d window button directly triggers a retry
+    const obs30d = { ...obs24, latency_ms: 99, sync_batch_id: 'sync-30d' }
+    fetchMock
+      .mockResolvedValueOnce(mockJSONResponse({ error: '30d timeout' }, 503))
+      .mockResolvedValueOnce(mockJSONResponse({ target_id: 'tg_win_err', latest_probe_observations: [obs30d], recent_probe_observations: [obs30d] }))
+
+    fireEvent.click(screen.getByRole('button', { name: '30d' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试切换时间窗口' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '30d' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '30d' })).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByText(/近 30d 1 样本/)).toBeInTheDocument()
+  })
+
+  it('provides a retry action on the projectionRefreshFailedAt notice and clears it on success', async () => {
+    const baseTarget = {
+      target_id: 'tg_proj_retry',
+      name: 'Proj Retry Target',
+      target_type: 'service',
+      host: 'proj.example.com',
+      base_port: 443,
+      execution_monitoring_instance_labels: ['edge'],
+      enabled_probe_count: 1,
+      matching_executor_count: 1,
+      run_status: '启用',
+      labels: ['public'],
+      note: '',
+      current_health_status: '正常',
+      observation_freshness: { state: 'fresh', evaluated_at: '2026-04-24T09:05:00Z', enabled_probe_count: 1, fresh_probe_count: 1, pending_probe_count: 0, stale_probe_count: 0, probes: [] },
+      current_active_incident_count: 0,
+      last_success_at: '2026-04-24T09:00:00Z',
+      last_failure_at: null,
+      current_primary_issue_summary: '',
+      created_at: '2026-04-20T00:00:00Z',
+      updated_at: '2026-04-24T09:05:00Z',
+    }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJSONResponse(baseTarget))
+      .mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse({ target_id: 'tg_proj_retry', latest_probe_observations: [] }))
+      .mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse({ ...baseTarget, run_status: '维护中' }))
+      .mockResolvedValueOnce(mockJSONResponse({ error: 'projection unavailable' }, 503))
+      .mockResolvedValueOnce(mockJSONResponse({ ...baseTarget, run_status: '维护中' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <MemoryRouter initialEntries={['/targets/tg_proj_retry']}>
+        <Routes>
+          <Route path="/targets/:targetId" element={<TargetDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Proj Retry Target' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+
+    await waitFor(() => expect(screen.getByText('更新失败，显示上次结果')).toBeInTheDocument())
+    const retryBtn = screen.getByRole('button', { name: '重试刷新目标' })
+    fireEvent.click(retryBtn)
+
+    await waitFor(() => expect(screen.queryByText('更新失败，显示上次结果')).not.toBeInTheDocument())
+  })
 })

@@ -10,24 +10,30 @@ import {
 import type { TargetFilterOption, TargetFilterState } from './types'
 
 type TargetsFilterPanelProps = {
+  searchQuery?: string
   filterState: TargetFilterState
   groupOptions: TargetFilterOption[]
   hasActiveFilters: boolean
   batch?: ReactNode
+  onSearchChange?: (value: string) => void
   onClearAll: () => void
   onSingleFilterChange: (
     key: 'group' | 'type' | 'run_status' | 'health',
     value: string | null,
   ) => void
+  onRemoveMultiFilter?: (key: 'labels' | 'execution_labels', value: string) => void
 }
 
 export function TargetsFilterPanel({
+  searchQuery = '',
   filterState,
   groupOptions,
   hasActiveFilters,
   batch,
+  onSearchChange,
   onClearAll,
   onSingleFilterChange,
+  onRemoveMultiFilter,
 }: TargetsFilterPanelProps) {
   const activeChips = (
     <>
@@ -55,6 +61,20 @@ export function TargetsFilterPanel({
           onRemove={() => onSingleFilterChange('group', null)}
         />
       ) : null}
+      {filterState.labels.map((label) => (
+        <FilterChip
+          key={`label-${label}`}
+          label={`标签: ${label}`}
+          onRemove={() => onRemoveMultiFilter?.('labels', label)}
+        />
+      ))}
+      {filterState.executionLabels.map((label) => (
+        <FilterChip
+          key={`exec-label-${label}`}
+          label={`执行标签: ${label}`}
+          onRemove={() => onRemoveMultiFilter?.('execution_labels', label)}
+        />
+      ))}
     </>
   )
 
@@ -89,7 +109,23 @@ export function TargetsFilterPanel({
         options={groupOptions}
         onChange={(value) => onSingleFilterChange('group', value)}
       />
-      <div className="monitoring-page__trailing-controls">{batch}</div>
+      <div className="monitoring-page__trailing-controls filter-bar__keep">
+        {onSearchChange ? (
+          <label className={`filter-select monitoring-page__search-field${searchQuery ? ' is-filtered' : ''}`}>
+            <span className="filter-select__label">搜索</span>
+            <input
+              className="filter-select__control filter-select__control--text monitoring-page__search"
+              type="search"
+              aria-label="搜索目标"
+              placeholder="名称、Host、标签"
+              value={searchQuery}
+              autoComplete="off"
+              onChange={(event) => onSearchChange(event.target.value)}
+            />
+          </label>
+        ) : null}
+        {batch}
+      </div>
     </FilterBar>
   )
 }

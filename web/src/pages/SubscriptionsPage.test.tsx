@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { matchRoutes, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { appRoutes } from '../app/router'
 import { SubscriptionsPage } from './SubscriptionsPage'
 import type {
   SubscriptionOverview,
@@ -196,6 +197,8 @@ function statisticsFor(subscriptions: SubscriptionRecord[] = [], overrides: Part
 type SubscriptionFetchOptions = {
   subscriptions?: SubscriptionRecord[]
   vpsRows?: VPSAssetRecord[]
+  providers?: Array<{ provider_id: string; name: string }>
+  providersError?: boolean
   subscriptionsErrorOnce?: string
   vpsError?: string
   overviewError?: string
@@ -208,6 +211,8 @@ type SubscriptionFetchOptions = {
 function setupSubscriptionFetch({
   subscriptions = [],
   vpsRows = [vps],
+  providers = [],
+  providersError = false,
   subscriptionsErrorOnce,
   vpsError,
   overviewError,
@@ -271,6 +276,9 @@ function setupSubscriptionFetch({
       if (vpsError) return Promise.resolve(mockJSONResponse({ error: vpsError }, 500))
       return Promise.resolve(mockJSONResponse(vpsRows))
     }
+    if (url === '/api/providers') {
+      return Promise.resolve(providersError ? mockJSONResponse({ error: 'provider unavailable' }, 500) : mockJSONResponse(providers))
+    }
     if (url === '/api/subscriptions/overview') {
       if (overviewError) return Promise.resolve(mockJSONResponse({ error: overviewError }, 500))
       return Promise.resolve(mockJSONResponse(overviewFor(currentSubscriptions, overviewOverrides)))
@@ -321,6 +329,7 @@ function HistoryControls() {
     <>
       <div data-testid="search">{`${location.pathname}${location.search}`}</div>
       <button type="button" onClick={() => navigate(-1)}>history-back</button>
+      <button type="button" onClick={() => navigate(1)}>history-forward</button>
     </>
   )
 }
@@ -347,7 +356,7 @@ describe('SubscriptionsPage', () => {
     expect(screen.queryByRole('columnheader', { name: '预算/汇率' })).not.toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'CNY 成本' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /预算风险/ })).toHaveAttribute('href', '/settings?tab=subscriptions')
-    expect(screen.getByRole('link', { name: '需要资产判断' })).toHaveAttribute('href', '/asset-decisions?view=renewal&renew_within_days=30&vps_id=vps_001')
+    expect(screen.getByRole('link', { name: '需要资产判断' })).toHaveAttribute('href', '/vps/vps_001#vps-section-ops')
     const tableTitle = screen.getByRole('heading', { name: '订阅明细' })
     const tableRegion = screen.getByRole('region', { name: '订阅明细' })
     expect(tableTitle).toHaveAttribute('id', 'subscription-table-title')
@@ -1358,7 +1367,7 @@ describe('SubscriptionsPage', () => {
   }, 15_000)
 
   it('defaults naked /subscriptions to insights and supports tab navigation', async () => {
-    setupSubscriptionFetch({ subscriptions: [subscription] })
+    const fetchMock = setupSubscriptionFetch({ subscriptions: [subscription] })
     render(
       <MemoryRouter initialEntries={['/subscriptions']}>
         <HistoryControls />
@@ -1368,6 +1377,7 @@ describe('SubscriptionsPage', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
     expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions')
     expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'insights')
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/providers')).toHaveLength(0)
 
     fireEvent.click(screen.getByRole('tab', { name: '明细' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument())
@@ -1378,5 +1388,282 @@ describe('SubscriptionsPage', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
     expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions')
     expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'insights')
+    fireEvent.click(screen.getByRole('tab', { name: '明细' }))
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/providers')).toHaveLength(1))
+  })
+
+  it('orders insights tab first, links missing-subscription summary, and toggles cost summary action', async () => {
+    setupSubscriptionFetch({ subscriptions: [subscription], overviewOverrides: { missing_subscription_vps_count: 2 } })
+    render(
+      <MemoryRouter initialEntries={['/subscriptions?view=details&vps_id=vps_001']}>
+        <HistoryControls />
+        <SubscriptionsPage />
+      </MemoryRouter>,
+    )
+
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs.slice(0, 2).map((tab) => tab.textContent)).toEqual(['成本洞察', '明细'])
+    expect(screen.getByRole('link', { name: /缺订阅/ })).toHaveAttribute('href', '/vps?view=missing_subscription')
+
+    // First click while filtered on details clears filters without leaving details.
+    fireEvent.click(screen.getByRole('button', { name: /当前预计月成本/ }))
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions?view=details'))
+
+    // Second click while already unfiltered on details switches to insights.
+    fireEvent.click(screen.getByRole('button', { name: /当前预计月成本/ }))
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions'))
+    expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'insights')
+  })
+
+  it('provides provider FilterSelect, keeps full currency options, and debounces label URL updates', async () => {
+    const eurSub = { ...subscription, subscription_id: 'sub_eur', currency: 'EUR', renew_at: '2099-01-01' }
+    const fetchMock = setupSubscriptionFetch({
+      subscriptions: [subscription, eurSub],
+      vpsRows: [vps],
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/subscriptions?view=details']}>
+        <HistoryControls />
+        <SubscriptionsPage />
+      </MemoryRouter>,
+    )
+
+    const providerSelect = await screen.findByRole('combobox', { name: '服务商' })
+    expect(within(providerSelect).getByRole('option', { name: 'Hetzner' })).toBeInTheDocument()
+    const currencySelect = screen.getByRole('combobox', { name: '币种' })
+    await waitFor(() => {
+      expect(within(currencySelect).getByRole('option', { name: 'EUR' })).toBeInTheDocument()
+      expect(within(currencySelect).getByRole('option', { name: 'USD' })).toBeInTheDocument()
+    })
+
+    fireEvent.change(providerSelect, { target: { value: 'pv_001' } })
+    expect(screen.getByTestId('search')).toHaveTextContent('provider_id=pv_001')
+
+    vi.useFakeTimers()
+    try {
+      const labelInput = screen.getByRole('textbox', { name: '标签' })
+      fireEvent.change(labelInput, { target: { value: 'p' } })
+      fireEvent.change(labelInput, { target: { value: 'prod' } })
+      expect(labelInput).toHaveValue('prod')
+      expect(screen.getByTestId('search')).not.toHaveTextContent('label=prod')
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('label=prod'))
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('label=prod'))).toBe(true)
+  })
+
+  it('uses the provider catalog for IDs and keeps VPS names when the catalog fails', async () => {
+    const fetchMock = setupSubscriptionFetch({
+      subscriptions: [subscription],
+      vpsRows: [{ ...vps, provider_name: 'Imported old name' }],
+      providers: [{ provider_id: 'pv_001', name: 'Renamed provider' }],
+    })
+    const first = render(<MemoryRouter initialEntries={['/subscriptions?view=details&provider_id=pv_001']}><SubscriptionsPage /></MemoryRouter>, { reactStrictMode: true })
+    await waitFor(() => expect(within(screen.getByRole('combobox', { name: '服务商' })).getByRole('option', { name: 'Renamed provider' })).toBeInTheDocument())
+    expect(screen.getByText('服务商: Renamed provider')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/providers')).toHaveLength(1)
+    first.unmount()
+
+    setupSubscriptionFetch({ subscriptions: [subscription], providersError: true })
+    render(<MemoryRouter initialEntries={['/subscriptions?view=details&provider_id=pv_001']}><SubscriptionsPage /></MemoryRouter>)
+    await waitFor(() => expect(within(screen.getByRole('combobox', { name: '服务商' })).getByRole('option', { name: 'Hetzner' })).toBeInTheDocument())
+    expect(screen.getByText('服务商: Hetzner')).toBeInTheDocument()
+  })
+
+  it('replaces obsolete currency options after a successful unfiltered edit refresh', async () => {
+    setupSubscriptionFetch({ subscriptions: [subscription] })
+    render(<MemoryRouter initialEntries={['/subscriptions?view=details']}><SubscriptionsPage /></MemoryRouter>)
+    const select = await screen.findByRole('combobox', { name: '币种' })
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'USD' })).toBeInTheDocument())
+    await screen.findByRole('button', { name: 'Tokyo Edge' })
+    const dialog = openSubscriptionEditor()
+    fireEvent.change(within(dialog).getByLabelText('币种'), { target: { value: 'EUR' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存订阅' }))
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'EUR' })).toBeInTheDocument())
+    expect(within(select).queryByRole('option', { name: 'USD' })).not.toBeInTheDocument()
+  })
+
+  it('differentiates decision CTA wording by urgency/decision and provides compact row edit button', async () => {
+    const calmSub = { ...subscription, subscription_id: 'sub_calm', vps_id: 'vps_calm', display_name: 'Calm Sub', renew_at: '2099-05-01' }
+    const unreviewedSub = { ...subscription, subscription_id: 'sub_unrev', vps_id: 'vps_unrev', display_name: 'Unreviewed Sub', renew_at: '2099-05-01' }
+    const expiredSub = { ...subscription, subscription_id: 'sub_expired', vps_id: 'vps_expired', display_name: 'Expired Sub', status: 'expired' as const }
+    const archivedSub = { ...subscription, subscription_id: 'sub_archived', vps_id: 'vps_archived', display_name: 'Archived Sub', status: 'expired' as const }
+    setupSubscriptionFetch({
+      subscriptions: [calmSub, unreviewedSub, expiredSub, archivedSub],
+      vpsRows: [
+        { ...vps, vps_id: 'vps_calm', display_name: 'Calm Host', renewal_decision: 'keep' },
+        { ...vps, vps_id: 'vps_unrev', display_name: 'Unreviewed Host', renewal_decision: 'unreviewed' },
+        { ...vps, vps_id: 'vps_expired', display_name: 'Expired Host', renewal_decision: 'keep' },
+        { ...vps, vps_id: 'vps_archived', display_name: 'Archived Host', lifecycle_status: 'archived', renewal_decision: 'keep' },
+      ],
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/subscriptions?view=details']}>
+        <SubscriptionsPage />
+      </MemoryRouter>,
+    )
+
+    const calmRow = (await screen.findByRole('button', { name: 'Calm Sub' })).closest('tr')!
+    const unrevRow = screen.getByRole('button', { name: 'Unreviewed Sub' }).closest('tr')!
+    const calmLink = within(calmRow).getByRole('link', { name: '进入决策' })
+    const attentionLink = await within(unrevRow).findByRole('link', { name: '需要资产判断' })
+    expect(calmLink).toHaveAttribute('href', '/vps/vps_calm#vps-section-ops')
+    expect(attentionLink).toHaveAttribute('href', '/vps/vps_unrev#vps-section-ops')
+    for (const link of [calmLink, attentionLink]) {
+      expect(matchRoutes(appRoutes, link.getAttribute('href')!)?.at(-1)?.route.path).toBe('vps/:vpsId')
+    }
+    const expiredRow = screen.getByRole('button', { name: 'Expired Sub' }).closest('tr')!
+    expect(within(expiredRow).getByRole('link', { name: '进入决策' })).toHaveAttribute('href', '/vps/vps_expired#vps-section-ops')
+    const archivedRow = screen.getByRole('button', { name: 'Archived Sub' }).closest('tr')!
+    const archivedLink = within(archivedRow).getByRole('link', { name: '进入决策' })
+    expect(archivedLink).toHaveAttribute('href', '/archive/vps_archived')
+    expect(matchRoutes(appRoutes, archivedLink.getAttribute('href')!)?.at(-1)?.route.path).toBe('archive/:vpsId')
+
+    fireEvent.click(within(calmRow).getByRole('button', { name: '编辑 Calm Sub' }))
+    expect(await screen.findByRole('dialog', { name: '编辑订阅表单' })).toBeInTheDocument()
+  })
+
+  it('links archived potential charges to /archive/:vpsId', async () => {
+    setupSubscriptionFetch({
+      subscriptions: [subscription],
+      overviewOverrides: {
+        archived_potential_costs: [
+          {
+            subscription_id: 'sub_arch',
+            vps_id: 'vps_009',
+            vps_display_name: 'Archived Node',
+            provider_id: 'pv_001',
+            provider_name: 'Hetzner',
+            country: 'DE',
+            region: 'EU',
+            display_name: 'Archived Node',
+            cost_category: '',
+            labels: [],
+            price: 10,
+            currency: 'USD',
+            monthly_price: 10,
+            monthly_price_base: 70,
+            yearly_price_base: 840,
+            base_currency: 'CNY',
+            exchange_rate_status: 'fresh',
+            status: 'active',
+            payment_method: 'card',
+            lifecycle_status: 'archived',
+            renewal_decision: 'cancel',
+            budget_status: 'ok',
+            auto_renew_check: 'enabled',
+          },
+        ],
+      },
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/subscriptions']}>
+        <SubscriptionsPage />
+      </MemoryRouter>,
+    )
+
+    const archivedSection = await screen.findByRole('region', { name: '已归档资产潜在扣费' })
+    expect(within(archivedSection).getByRole('link', { name: '核对扣费' })).toHaveAttribute('href', '/archive/vps_009')
+  })
+
+  it('retains inactive currency options after filtering and avoids resurrecting committed labelDraft on Back', async () => {
+    const eurSub = { ...subscription, subscription_id: 'sub_eur', currency: 'EUR', status: 'expired' as const, renew_at: '2099-01-01' }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/subscriptions') return mockJSONResponse([subscription, eurSub])
+      if (url === '/api/subscriptions?currency=USD') return mockJSONResponse([subscription])
+      if (url.startsWith('/api/subscriptions?')) return mockJSONResponse([subscription])
+      if (url === '/api/vps') return mockJSONResponse([vps])
+      if (url === '/api/providers') return mockJSONResponse([])
+      if (url === '/api/subscriptions/overview') return mockJSONResponse(overviewFor([]))
+      if (url === '/api/subscriptions/statistics?window=year') return mockJSONResponse(statisticsFor([]))
+      if (url === '/api/subscriptions/exchange-rates/status') return mockJSONResponse({ items: [] })
+      return mockJSONResponse({ error: `unexpected ${url}` }, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <MemoryRouter initialEntries={['/subscriptions?view=details', '/subscriptions?view=details&currency=USD']} initialIndex={1}>
+        <HistoryControls />
+        <SubscriptionsPage />
+      </MemoryRouter>,
+    )
+
+    const currencySelect = await screen.findByRole('combobox', { name: '币种' })
+    fireEvent.change(currencySelect, { target: { value: '' } })
+    await waitFor(() => {
+      expect(within(currencySelect).getByRole('option', { name: 'EUR' })).toBeInTheDocument()
+    })
+    fireEvent.change(currencySelect, { target: { value: 'USD' } })
+    await waitFor(() => {
+      expect(within(currencySelect).getByRole('option', { name: 'EUR' })).toBeInTheDocument()
+    })
+
+    vi.useFakeTimers()
+    try {
+      const labelInput = screen.getByRole('textbox', { name: '标签' })
+      fireEvent.change(labelInput, { target: { value: 'prod' } })
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(screen.getByTestId('search')).toHaveTextContent('label=prod')
+
+      fireEvent.click(screen.getByRole('button', { name: 'history-back' }))
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions?view=details')
+    expect(screen.getByTestId('search')).not.toHaveTextContent('label=prod')
+  })
+
+  it('flushes pending labelDraft when changing currency within debounce and discards draft across Back + Forward', async () => {
+    const fetchMock = setupSubscriptionFetch({ subscriptions: [subscription] })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(
+      <MemoryRouter initialEntries={['/subscriptions?view=details', '/subscriptions?view=details&currency=USD']} initialIndex={1}>
+        <HistoryControls />
+        <SubscriptionsPage />
+      </MemoryRouter>,
+    )
+
+    const currencySelect = await screen.findByRole('combobox', { name: '币种' })
+    const labelInput = screen.getByRole('textbox', { name: '标签' })
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(labelInput, { target: { value: 'fast' } })
+      fireEvent.change(currencySelect, { target: { value: '' } })
+      expect(screen.getByTestId('search')).toHaveTextContent('label=fast')
+
+      // Clear settled label and test typing -> Back before commit -> Forward
+      fireEvent.click(screen.getByRole('button', { name: '移除筛选 标签: fast' }))
+      fireEvent.change(labelInput, { target: { value: 'abandoned' } })
+      fireEvent.click(screen.getByRole('button', { name: 'history-back' }))
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions?view=details')
+      expect(screen.getByTestId('search')).not.toHaveTextContent('label=abandoned')
+
+      fireEvent.click(screen.getByRole('button', { name: 'history-forward' }))
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      expect(screen.getByTestId('search')).not.toHaveTextContent('label=abandoned')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
