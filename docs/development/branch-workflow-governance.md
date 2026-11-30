@@ -51,6 +51,51 @@ Candidate validation is part of these hooks, not an optional developer-selected 
 
 Missing Node or any selected lane's prerequisites blocks commit/push. This includes unavailable Docker daemon/buildx, database tools/images or Chromium/system libraries; CI is an independent safeguard, not a fallback for bypassing local validation. `make verify-ci` explicitly runs every lane; `make verify` retains docs/Go/Web only.
 
+For a release that includes Go, Web and image publishing, run this preflight from the checkout root in the shell that will launch Git or the native commit tool. It requires the exact Node pin in `.node-version` and the exact local Go version in `go.mod`. The existing Web lane still checks the Node major version.
+
+```bash
+(
+  set +x
+  node_pin=$(cat .node-version) || exit 1
+  node_actual=$(env node --version) || exit 1
+  if [ -z "$node_pin" ] || [ "$node_actual" != "v$node_pin" ]; then
+    printf 'Node must match .node-version: expected v%s, found %s\n' "$node_pin" "$node_actual" >&2
+    exit 1
+  fi
+
+  go_pin=$(awk '
+    /^go[[:blank:]]+[0-9]+\.[0-9]+(\.[0-9]+)?[[:blank:]]*(\/\/.*)?[[:space:]]*$/ {
+      sub(/[[:blank:]]*\/\/.*$/, "")
+      sub(/[[:space:]]+$/, "")
+      version = $2
+      if (split(version, parts, /\./) == 2) version = version ".0"
+      count++
+    }
+    END { if (count == 1) print version; else exit 1 }
+  ' go.mod) || exit 1
+  go_actual=$(env GOTOOLCHAIN=local GOWORK=off GOENV=off go env GOVERSION) || exit 1
+  if [ "$go_actual" != "go$go_pin" ]; then
+    printf 'Go must match go.mod: expected go%s, found %s\n' "$go_pin" "$go_actual" >&2
+    exit 1
+  fi
+
+  env docker info >/dev/null || exit 1
+  env docker buildx version >/dev/null || exit 1
+  builder=$(env docker buildx inspect) || exit 1
+  if ! printf '%s\n' "$builder" | env awk '
+    /^[[:space:]]*(Status:[[:space:]]*error|Error:)/ { exit 1 }
+  '; then
+    printf 'Could not verify the selected Buildx builder\n' >&2
+    exit 1
+  fi
+  printf 'Release preflight passed\n'
+)
+```
+
+Select the intended tools on `PATH` before running the preflight. Launch the Git or native commit operation only after it succeeds, using the same environment, including Docker context and builder selection. For a native tool hosted by a separate process, run the preflight with that process's effective environment. Keep shell tracing off. The Buildx check inspects the selected builder without starting it. The image gate verifies the build itself.
+
+Hooks can run for more than an hour. Start a potentially long commit or push as a monitored background job, retain its output, and wait for its final exit status. Allow the checks to use their own time limits. Record commit and push hook outcomes separately, including failures or cancellation.
+
 Gate subprocesses clear target-changing ambient overrides (`HOUFENG_*`, database/PG, Vite, Node/Go/Make selectors) and Git-local variables/config injection, while candidate Git queries retain the effective index. Go uses `GOTOOLCHAIN=local`, `GOWORK=off`, `GOENV=off`; strict runners create isolated database URLs. PATH, HOME, normal caches and necessary proxy/network settings remain available: this is verification hygiene, **not a malicious-code sandbox**. The caller's environment/index is not rewritten. Untracked `web/.env`, `.env.local`, `.env.test*` or `.env.production*` files, including ignored ones, block Web/browser lanes with path-only diagnostics; their contents are not read or deleted.
 
 Hooks are local guardrails, not a replacement for remote branch protection. Git does not expose a reliable hook for every destructive local operation, so do not use commands such as direct resets on local `main` / `master` even though the hook set focuses on commit, merge, rebase, and push paths. Do not bypass hooks with `--no-verify` to land ordinary work.

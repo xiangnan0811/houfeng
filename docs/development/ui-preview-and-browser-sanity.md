@@ -100,6 +100,14 @@ npm exec playwright install -- chromium
 npm run test:e2e
 ```
 
+For subject, draft, or publish flow changes, run the focused **Records regression** from the checkout root:
+
+```bash
+npm --prefix web --ignore-scripts=false run test:e2e -- --forbid-only e2e/record-evidence-capture.spec.ts e2e/record-attachments.spec.ts
+```
+
+This command retains the `pretest:e2e` production build. The Records contracts cover authorized primary subject selection, accepting a successful first POST or a later PATCH containing the selected subject, and publishing with the actual returned ETag, including when save leaves it unchanged. They also cover upload approval, preview, and download. The full selected browser and other gates remain authoritative.
+
 `playwright.config.ts` excludes staging/component/local-live suites and starts Vite preview at `127.0.0.1:4175` with `strictPort`; do not reuse or terminate an unrelated process. The lockfile owns `@playwright/test`, `@axe-core/playwright` and the Chromium revision. Missing Chromium/system libraries blocks the applicable lane. Only GitHub Actions performs bounded best-effort `install-deps` preparation; local gates do not automatically use sudo, and an actual browser failure is never ignored.
 
 The shared runner clears target-changing ambient overrides and rejects untracked private Web dotenv inputs (including ignored files), reporting paths without reading/deleting them. PATH/HOME/caches/necessary proxies remain available; this is not a malicious-code sandbox. Candidate identity and mixed-state restrictions apply to hooks, not these standalone iteration commands; see [Local Hook Contract](branch-workflow-governance.md#local-hook-contract).
