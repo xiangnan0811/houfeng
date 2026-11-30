@@ -69,6 +69,8 @@ vi.mock('../../lib/auth-context', () => {
 const vpsApi = vi.hoisted(() => ({
   listVPSAssets: vi.fn(),
   listVPSMonitoringInstances: vi.fn(),
+  listMonitoringInstances: vi.fn(),
+  listTargets: vi.fn(),
 }))
 
 // 可让发布在删除本地缓冲前停住：此时新修订已读回，待保存证据尚未放下。
@@ -505,7 +507,7 @@ describe('RecordWorkspace', () => {
     const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
     const lookup = deferred.withResolvers<void>()
     bufferGate.previewReadHold = lookup.promise
-    render(<MemoryRouter><RecordWorkspace mode="new" /></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/records/new?subject=vps%3Avps_0123456789abcdef%3Aaffected%3Aprimary']}><RecordWorkspace mode="new" /></MemoryRouter>)
     expect(await screen.findByText('正在读取运维记录')).toBeInTheDocument()
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '发布修订' })).not.toBeInTheDocument()
@@ -1084,5 +1086,172 @@ describe('RecordWorkspace', () => {
     fireEvent.click(screen.getByRole('link', { name: '返回主体' }))
     expect(screen.getByTestId('subject-probe')).toHaveTextContent('/monitoring/mi_001/records?return_vps=vps_tokyo_origin')
     expect(JSON.parse(screen.getByTestId('subject-probe').getAttribute('data-state')!)).toEqual(navState)
+  })
+
+  it('offers a return link to the records list when no subject return is provided and edits primary subject kind, tags, and occurred_at', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture({
+      current: recordRevisionFixture({
+        subjects: [
+          {
+            registry_version: 1,
+            kind: 'vps',
+            role: 'context',
+            source_id: 'vps_secondary',
+            primary: false,
+            identity: { display_name: 'Secondary' },
+          },
+          {
+            registry_version: 1,
+            kind: 'target',
+            role: 'affected',
+            source_id: 'tgt_primary',
+            primary: true,
+            identity: { display_name: 'Primary Target' },
+          },
+        ],
+        tags: ['network, edge', '网络，边缘'],
+        occurred_at: '2026-08-03T12:30:00Z',
+      }),
+    }))
+    api.createRecordDraft.mockResolvedValue({ ...draftFixture(), record_id: 'rec_001', base_revision_id: 'rrv_001' })
+    vpsApi.listMonitoringInstances.mockResolvedValue([{ monitoring_instance_id: 'mi_900', display_name: '实例九' }])
+
+    render(
+      <MemoryRouter initialEntries={['/records/rec_001/edit']}>
+        <Routes>
+          <Route path="/records/:recordId/edit" element={<WorkspaceByRecordId mode="edit" />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('link', { name: '返回记录列表' })).toHaveAttribute('href', '/records')
+    expect(screen.getByText('主体：探测目标 · tgt_primary')).toBeInTheDocument()
+    expect(screen.getByText('network, edge')).toBeInTheDocument()
+    expect(screen.getByText('网络，边缘')).toBeInTheDocument()
+    expect(vpsApi.listMonitoringInstances).not.toHaveBeenCalled()
+    expect(vpsApi.listTargets).not.toHaveBeenCalled()
+    const occurredInput = screen.getByLabelText('发生时间') as HTMLInputElement
+    expect(occurredInput.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+
+    const publish = screen.getByRole('button', { name: '发布修订' })
+    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    expect(publish).toHaveAttribute('aria-disabled', 'true')
+    expect(vpsApi.listMonitoringInstances).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
+    const target = await screen.findByLabelText('目标主体')
+    expect(screen.getByRole('button', { name: '确认更换主体' })).toBeDisabled()
+    fireEvent.change(target, { target: { value: 'mi_900' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认更换主体' }))
+    fireEvent.change(screen.getByLabelText('新标签'), { target: { value: 'disk, io，queue' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    fireEvent.change(occurredInput, { target: { value: '2026-08-04T09:15' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(api.createRecordDraft).toHaveBeenCalled())
+    const savedPayload = api.createRecordDraft.mock.calls[0]?.[0].payload
+    expect(savedPayload.subjects).toEqual([
+      expect.objectContaining({ source_id: 'vps_secondary', primary: false }),
+      expect.objectContaining({ kind: 'monitoring_instance', source_id: 'mi_900', role: 'affected', primary: true }),
+    ])
+    expect(savedPayload.tags).toEqual(['network, edge', '网络，边缘', 'disk, io，queue'])
+    expect(savedPayload.occurred_at).toBe(new Date('2026-08-04T09:15').toISOString())
+  })
+
+  it('keeps the original subject through cancellation and invalidates selection when kind changes', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture())
+    api.createRecordDraft.mockResolvedValue({ ...draftFixture(), record_id: 'rec_001', base_revision_id: 'rrv_001' })
+    vpsApi.listTargets.mockResolvedValue([{ target_id: 'tgt_1', name: '目标甲', host: 'example.test' }])
+    vpsApi.listMonitoringInstances.mockResolvedValue([{ monitoring_instance_id: 'mi_1', display_name: '实例甲' }])
+    render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+    await screen.findByLabelText('标题')
+    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
+    fireEvent.change(await screen.findByLabelText('目标主体'), { target: { value: 'tgt_1' } })
+    expect(screen.getByRole('button', { name: '确认更换主体' })).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
+    expect(screen.getByRole('button', { name: '确认更换主体' })).toBeDisabled()
+    expect(await screen.findByLabelText('目标主体')).toHaveValue('')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(api.createRecordDraft).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(api.createRecordDraft).toHaveBeenCalled())
+    expect(api.createRecordDraft.mock.calls[0]?.[0].payload.subjects).toEqual(recordDetailFixture().current.subjects.map(({ registry_version, kind, role, source_id, primary }) => ({ registry_version, kind, role, source_id, primary })))
+  })
+
+  it('requires a fresh catalog after switching away and back before either read settles', async () => {
+    const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
+    const middle = deferred.withResolvers<{ monitoring_instance_id: string; display_name: string }[]>()
+    const fresh = deferred.withResolvers<{ target_id: string; name: string; host: string }[]>()
+    api.getRecord.mockResolvedValue(recordDetailFixture())
+    vpsApi.listTargets.mockResolvedValueOnce([{ target_id: 'tgt_old', name: '旧目标', host: 'old.test' }]).mockReturnValueOnce(fresh.promise)
+    vpsApi.listMonitoringInstances.mockReturnValueOnce(middle.promise)
+    render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+    await screen.findByLabelText('标题')
+    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
+    fireEvent.change(await screen.findByLabelText('目标主体'), { target: { value: 'tgt_old' } })
+    expect(screen.getByRole('button', { name: '确认更换主体' })).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
+    expect(screen.getByRole('heading', { name: '正在读取资产' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: '旧目标' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('目标主体')).not.toBeInTheDocument()
+    const confirm = screen.getByRole('button', { name: '确认更换主体' })
+    expect(confirm).toBeDisabled()
+    fireEvent.click(confirm)
+    fireEvent.keyDown(confirm, { key: 'Enter', code: 'Enter' })
+    expect(screen.getByRole('dialog', { name: '更换主体' })).toBeInTheDocument()
+    await act(async () => { middle.resolve([{ monitoring_instance_id: 'mi_late', display_name: '迟到实例' }]) })
+    expect(screen.queryByRole('option', { name: '迟到实例' })).not.toBeInTheDocument()
+    expect(confirm).toBeDisabled()
+    await act(async () => { fresh.resolve([{ target_id: 'tgt_new', name: '新目标', host: 'new.test' }]) })
+    expect(await screen.findByRole('option', { name: '新目标' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: '旧目标' })).not.toBeInTheDocument()
+    expect(confirm).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('目标主体'), { target: { value: 'tgt_new' } })
+    expect(confirm).toBeEnabled()
+  })
+
+  it('validates each new tag and removes only the selected existing tag', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture({ current: recordRevisionFixture({ tags: ['network, edge', '网络，边缘'] }) }))
+    api.createRecordDraft.mockResolvedValue({ ...draftFixture(), record_id: 'rec_001', base_revision_id: 'rrv_001' })
+    render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+    const input = await screen.findByLabelText('新标签')
+    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    expect(screen.getByText('标签不能为空')).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: ' NETWORK, EDGE ' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    expect(screen.getByText('标签已存在')).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: '😀'.repeat(65) } })
+    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    expect(screen.getByText('标签不能超过 64 个字符')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '移除标签 网络，边缘' }))
+    fireEvent.change(input, { target: { value: 'new，tag' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(api.createRecordDraft).toHaveBeenCalled())
+    expect(api.createRecordDraft.mock.calls[0]?.[0].payload.tags).toEqual(['network, edge', 'new，tag'])
+  })
+
+  it('ignores an outdated catalog and prevents a duplicate subject tuple', async () => {
+    const secondary = { registry_version: 1, kind: 'target' as const, role: 'affected' as const, source_id: 'tgt_1', primary: false, identity: { display_name: '目标甲' } }
+    api.getRecord.mockResolvedValue(recordDetailFixture({ current: recordRevisionFixture({ subjects: [recordRevisionFixture().subjects[0]!, secondary] }) }))
+    const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
+    const oldCatalog = deferred.withResolvers<{ target_id: string; name: string; host: string }[]>()
+    vpsApi.listTargets.mockReturnValueOnce(oldCatalog.promise)
+    vpsApi.listMonitoringInstances.mockResolvedValue([{ monitoring_instance_id: 'mi_1', display_name: '实例甲' }])
+    render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+    await screen.findByLabelText('标题')
+    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
+    expect(await screen.findByLabelText('目标主体')).toHaveValue('')
+    await act(async () => { oldCatalog.resolve([{ target_id: 'tgt_1', name: '目标甲', host: 'example.test' }]) })
+    expect(screen.queryByRole('option', { name: '目标甲' })).not.toBeInTheDocument()
+    vpsApi.listTargets.mockResolvedValue([{ target_id: 'tgt_1', name: '目标甲', host: 'example.test' }])
+    fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
+    fireEvent.change(await screen.findByLabelText('目标主体'), { target: { value: 'tgt_1' } })
+    expect(screen.getByText('该主体和关联角色已存在')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '确认更换主体' })).toBeDisabled()
   })
 })

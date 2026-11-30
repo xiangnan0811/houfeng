@@ -10,7 +10,14 @@ import {
 import { AppShell } from './AppShell'
 import * as authCtx from '../../lib/auth-context'
 import type { User } from '../../lib/auth-client'
+import { useDashboardSummaryOptional } from '../../lib/dashboardSummary-context'
 import { useVPSWriteRegistry } from '../../lib/vpsWriteRegistry-context'
+import { DashboardPage } from '../../pages/DashboardPage'
+import {
+  dashboardOverviewFixture,
+  subscriptionOverviewFixture,
+  vpsAssetFixture,
+} from '../../pages/dashboard/dashboardTestFixtures'
 
 const delayedRegistryProvider = vi.hoisted(() => ({
   pending: null as Promise<void> | null,
@@ -722,5 +729,222 @@ describe('AppShell', () => {
     )
     expect(container.querySelector('.layout')).toBeNull()
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('shares one /api/dashboard request with DashboardPage and supports retry from error', async () => {
+    let dashboardAttempt = 0
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (path === '/api/record-notifications/unread-count') {
+        return Promise.resolve(mockJSONResponse({ unread_count: 0 }))
+      }
+      if (path === '/api/dashboard') {
+        dashboardAttempt += 1
+        return Promise.resolve(
+          dashboardAttempt === 1
+            ? mockJSONResponse({ error: 'dashboard unavailable' }, 503)
+            : mockJSONResponse(dashboardOverviewFixture()),
+        )
+      }
+      if (path === '/api/vps') {
+        return Promise.resolve(mockJSONResponse([vpsAssetFixture()]))
+      }
+      if (path === '/api/subscriptions/overview') {
+        return Promise.resolve(mockJSONResponse(subscriptionOverviewFixture()))
+      }
+      return Promise.resolve(mockJSONResponse({ error: `unhandled ${path}` }, 404))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(authCtx, 'useAuth').mockReturnValue({
+      ...baseAuth,
+      user,
+      loading: false,
+    })
+
+    function SummaryProbe() {
+      const shared = useDashboardSummaryOptional()
+      return <span data-testid="summary-status">{shared ? shared.summary.status : 'none'}</span>
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route
+              index
+              element={(
+                <>
+                  <SummaryProbe />
+                  <DashboardPage />
+                </>
+              )}
+            />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '工作台不可用' })).toBeInTheDocument()
+    expect(screen.getByTestId('summary-status')).toHaveTextContent('error')
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByRole('heading', { name: '当前没有紧急处理项' })).toBeInTheDocument()
+    expect(screen.getByTestId('summary-status')).toHaveTextContent('success')
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(2)
+  })
+
+  it('wires TopBar account menu actions to change password modal and logout', async () => {
+    const logoutMock = vi.fn().mockResolvedValue(undefined)
+    stubDashboardFetch(vi.fn().mockResolvedValue(mockJSONResponse(baseOverview())))
+    vi.spyOn(authCtx, 'useAuth').mockReturnValue({
+      ...baseAuth,
+      logout: logoutMock,
+      user,
+      loading: false,
+    })
+
+    render(
+      <MemoryRouter>
+        <AppShell />
+      </MemoryRouter>,
+    )
+
+    const avatarTrigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    fireEvent.click(avatarTrigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '修改密码' }))
+    expect(await screen.findByRole('dialog', { name: '修改密码' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改密码' })).not.toBeInTheDocument())
+    expect(avatarTrigger).toHaveFocus()
+
+    fireEvent.click(avatarTrigger)
+    const menuItem = screen.getByRole('menuitem', { name: '修改密码' })
+    fireEvent.keyDown(menuItem, { key: 'Tab' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    fireEvent.click(avatarTrigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
+    expect(logoutMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the session and offers a retry with restored focus when logout is rejected', async () => {
+    let rejectLogout: (error: unknown) => void = () => {}
+    const logoutMock = vi.fn(() => new Promise<void>((_, reject) => { rejectLogout = reject }))
+    stubDashboardFetch(vi.fn().mockResolvedValue(mockJSONResponse(baseOverview())))
+    vi.spyOn(authCtx, 'useAuth').mockReturnValue({
+      ...baseAuth,
+      logout: logoutMock,
+      user,
+      loading: false,
+    })
+
+    render(
+      <MemoryRouter>
+        <AppShell />
+      </MemoryRouter>,
+    )
+
+    const avatarTrigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    fireEvent.click(avatarTrigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
+    expect(logoutMock).toHaveBeenCalledTimes(1)
+    expect(avatarTrigger).toHaveFocus()
+    const main = document.querySelector('main#main-content')!
+    const pendingNotice = screen.getByText('正在退出登录…').parentElement!
+    expect(pendingNotice.parentElement).toBe(main.parentElement)
+    expect(pendingNotice.nextElementSibling).toBe(main)
+    expect(screen.getByText('正在退出登录…')).toBeInTheDocument()
+
+    // 在途期间再次触发不会发出第二次退出。
+    fireEvent.click(avatarTrigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
+    expect(logoutMock).toHaveBeenCalledTimes(1)
+
+    // 焦点在失败前丢到 body 时，失败后还给发起处。
+    act(() => avatarTrigger.blur())
+    await act(async () => { rejectLogout(new Error('network down')) })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('退出登录失败')
+    expect(alert).toHaveTextContent('页面仍保持登录')
+    expect(avatarTrigger).toHaveFocus()
+    expect(alert.parentElement).toBe(pendingNotice)
+    expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument()
+
+    logoutMock.mockImplementationOnce(() => Promise.resolve())
+    fireEvent.click(screen.getByRole('button', { name: '重试退出' }))
+    expect(logoutMock).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(screen.queryByText('正在退出登录…')).not.toBeInTheDocument()
+  })
+
+  it('keeps single /api/dashboard stream across route navigation and hidden/visible cycles while rejecting late responses', async () => {
+    let seq = 0
+    let resolveDelayed: ((response: Response) => void) | null = null
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (path === '/api/record-notifications/unread-count') return Promise.resolve(mockJSONResponse({ unread_count: 0 }))
+      if (path === '/api/vps') return Promise.resolve(mockJSONResponse([vpsAssetFixture()]))
+      if (path === '/api/subscriptions/overview') return Promise.resolve(mockJSONResponse(subscriptionOverviewFixture()))
+      if (path === '/api/dashboard') {
+        seq += 1
+        if (seq === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveDelayed = resolve
+          })
+        }
+        return Promise.resolve(mockJSONResponse(dashboardOverviewFixture({ stale_target_count: seq === 1 ? 0 : 4 })))
+      }
+      return Promise.resolve(mockJSONResponse({ error: `unhandled ${path}` }, 404))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const useAuthSpy = vi.spyOn(authCtx, 'useAuth').mockReturnValue({ ...baseAuth, user, loading: false })
+
+    const view = render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route index element={<DashboardPage />} />
+            <Route path="/settings" element={<Link to="/">back home</Link>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '当前没有紧急处理项' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('link', { name: '设置' }))
+    expect(await screen.findByRole('link', { name: 'back home' })).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('link', { name: 'back home' }))
+    expect(await screen.findByRole('heading', { name: '当前没有紧急处理项' })).toBeInTheDocument()
+
+    // Trigger refresh #2 (slow) across hidden/visible wake cycle, then switch session identity to reject stale response #2
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    fireEvent(document, new Event('visibilitychange'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(2))
+
+    useAuthSpy.mockReturnValue({ ...baseAuth, user: { ...user, user_id: 'usr_next' }, loading: false })
+    view.rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route index element={<DashboardPage />} />
+            <Route path="/settings" element={<Link to="/">back home</Link>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByRole('link', { name: /观测过期：4/ })).toBeInTheDocument())
+
+    await act(async () => {
+      resolveDelayed?.(mockJSONResponse(dashboardOverviewFixture({ stale_target_count: 99 })))
+    })
+    expect(screen.queryByRole('link', { name: /观测过期：99/ })).not.toBeInTheDocument()
   })
 })

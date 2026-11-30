@@ -155,3 +155,46 @@ test('narrow shell search expands on tap, keeps results tappable, and gives the 
   await expect.poll(async () => (await input.boundingBox())!.width).toBeLessThanOrEqual(48)
   await expectNoDocumentOverflow(page)
 })
+
+test('narrow quick navigation keeps the field on Escape and hands the top bar back after a tap', async ({ api, page }) => {
+  api.useProfile({
+    ...coreRouteProfile('/'),
+    ...coreRouteProfile('/monitoring'),
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  const input = page.getByRole('combobox', { name: '全局搜索', exact: true })
+  const panel = page.getByRole('region', { name: '搜索面板', exact: true })
+  const quickNav = panel.getByRole('navigation', { name: '快捷导航', exact: true })
+  const inputWidth = async () => (await input.boundingBox())!.width
+
+  await input.click()
+  await expect.poll(inputWidth).toBeGreaterThan(300)
+  await expect(quickNav).toBeVisible()
+
+  // 键盘：从快捷导航 Escape 后焦点回到搜索框，展开态（:focus-within）不塌缩。
+  await page.keyboard.press('Tab')
+  await expect(quickNav.getByRole('link', { name: '工作台', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(input).toBeFocused()
+  expect(await inputWidth()).toBeGreaterThan(300)
+
+  // 指针：点快捷导航后导航完成，搜索收回图标，顶栏标题重新可点。
+  await page.keyboard.press('ArrowDown')
+  const monitoring = quickNav.getByRole('link', { name: '监控', exact: true })
+  await expect(monitoring).toBeVisible()
+  await monitoring.click()
+  await expect(page).toHaveURL((url) => url.pathname === '/monitoring')
+  await expect(panel).toHaveCount(0)
+  await expect(input).not.toBeFocused()
+  await expect.poll(inputWidth).toBeLessThanOrEqual(48)
+  const title = page.locator('.topbar .tp-page')
+  await expect(title).toHaveText('监控')
+  await expect.poll(() => title.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.x + Math.min(rect.width / 2, 12), rect.y + rect.height / 2)
+    return !!hit && element.contains(hit)
+  })).toBe(true)
+  await expectNoDocumentOverflow(page)
+})

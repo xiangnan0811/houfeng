@@ -85,7 +85,7 @@ for (const width of WIDTHS) {
 
     const archived = insights.getByRole('region', { name: '已归档资产潜在扣费' })
     await expect(archived).toContainText('不计入当前成本')
-    await expect(archived.getByRole('link', { name: '核对扣费' })).toHaveAttribute('href', '/vps/vps_009')
+    await expect(archived.getByRole('link', { name: '核对扣费' })).toHaveAttribute('href', '/archive/vps_009')
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)

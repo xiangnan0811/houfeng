@@ -13,7 +13,7 @@ const comment: RecordComment = {
 }
 
 describe('RecordCommentThread', () => {
-  it('supports reply, mention, fresh replacement edit, and modal redaction confirmation', async () => {
+  it('supports reply, mention, prefilled edit, and modal redaction confirmation', async () => {
     const onSubmit = vi.fn()
     const onRedact = vi.fn()
     render(<RecordCommentThread state="ready" comments={[comment]} currentUserId="usr_self"
@@ -28,7 +28,8 @@ describe('RecordCommentThread', () => {
       body_markdown: '收到，继续跟进。', reply_to_comment_id: 'rcm_one', mention_user_ids: ['usr_peer'] })
 
     fireEvent.click(screen.getByRole('button', { name: '编辑该评论' }))
-    expect(screen.getByLabelText('评论内容')).toHaveValue('')
+    expect(screen.getByLabelText('评论内容')).toHaveValue('**已验证**')
+    expect(screen.getByRole('checkbox', { name: '提及周衡' })).not.toBeChecked()
     fireEvent.change(screen.getByLabelText('评论内容'), { target: { value: '替换后的内容' } })
     fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
     expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -99,5 +100,79 @@ describe('RecordCommentThread', () => {
     expect(screen.getByLabelText('评论内容')).toHaveValue('')
     fireEvent.click(screen.getByRole('button', { name: '发布评论' }))
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('pre-fills existing body and mentions when editing a comment', () => {
+    const onSubmit = vi.fn()
+    const mentionedComment: RecordComment = {
+      ...comment,
+      body_markdown: '请 @周衡 复核节点指标',
+      mention_user_ids: ['usr_peer'],
+    }
+    render(
+      <RecordCommentThread
+        state="ready"
+        comments={[mentionedComment]}
+        currentUserId="usr_self"
+        members={[
+          { id: 'usr_peer', label: '周衡' },
+          { id: 'usr_other', label: '林岚' },
+        ]}
+        busy={false}
+        onSubmit={onSubmit}
+        onRedact={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑该评论' }))
+    expect(screen.getByLabelText('评论内容')).toHaveValue('请 @周衡 复核节点指标')
+    expect(screen.getByRole('checkbox', { name: '提及周衡' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '提及林岚' })).not.toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
+    expect(onSubmit).toHaveBeenCalledWith({
+      mode: 'edit',
+      comment_id: 'rcm_one',
+      version: 2,
+      body_markdown: '请 @周衡 复核节点指标',
+      reply_to_comment_id: '',
+      mention_user_ids: ['usr_peer'],
+    })
+  })
+
+  it('lets the author remove a saved mention that is no longer an eligible member', () => {
+    const onSubmit = vi.fn()
+    render(<RecordCommentThread state="ready" comments={[{ ...comment, mention_user_ids: ['usr_gone', 'usr_peer'] }]}
+      currentUserId="usr_self" members={[{ id: 'usr_peer', label: '周衡' }]} busy={false}
+      onSubmit={onSubmit} onRedact={vi.fn()} />)
+
+    expect(screen.queryByRole('checkbox', { name: /usr_gone/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '编辑该评论' }))
+    const retained = screen.getByRole('checkbox', { name: /^提及usr_gone/ })
+    expect(retained).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '提及周衡' })).toBeChecked()
+
+    fireEvent.click(retained)
+    expect(retained).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'edit', mention_user_ids: ['usr_peer'] }))
+  })
+
+  it('keeps the draft and its mention choices visible after a recoverable validation rejection', async () => {
+    const onSubmit = vi.fn().mockResolvedValueOnce('invalid').mockResolvedValueOnce('saved')
+    render(<RecordCommentThread state="ready" comments={[{ ...comment, mention_user_ids: ['usr_gone'] }]}
+      currentUserId="usr_self" members={[]} busy={false} onSubmit={onSubmit} onRedact={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑该评论' }))
+    fireEvent.change(screen.getByLabelText('评论内容'), { target: { value: '更新后的结论' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('草稿已保留')
+    expect(screen.getByText('编辑评论')).toBeInTheDocument()
+    expect(screen.getByLabelText('评论内容')).toHaveValue('更新后的结论')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /^提及usr_gone/ }))
+    fireEvent.click(screen.getByRole('button', { name: '保存编辑' }))
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ body_markdown: '更新后的结论', mention_user_ids: [] }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   })
 })

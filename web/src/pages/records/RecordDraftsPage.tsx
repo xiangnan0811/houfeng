@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { Badge, Button, DataTable, Timestamp, type DataTableColumn } from '../../components/atoms'
+import { Badge, Button, DataTable, Modal, Timestamp, type DataTableColumn } from '../../components/atoms'
 import { PageState } from '../../components/PageState'
 import { ApiError } from '../../lib/apiRequest'
 import { discardRecordDraft, listRecordDrafts } from '../../lib/recordsApi'
@@ -41,8 +41,32 @@ export function RecordDraftsPage() {
   const [error, setError] = useState<string | null>(null)
   const [discardError, setDiscardError] = useState<string | null>(null)
   const [discarding, setDiscarding] = useState<string | null>(null)
+  const [confirmDraftId, setConfirmDraftId] = useState<string | null>(null)
   const [reloadVersion, setReloadVersion] = useState(0)
   const requestGeneration = useRef(0)
+  const confirmDraft = drafts.find((item) => item.draft_id === confirmDraftId) ?? null
+  const resultsRef = useRef<HTMLElement>(null)
+  // 确认丢弃会在同一次更新中关闭弹窗并禁用触发按钮，弹窗无法把焦点还给它：
+  // 请求期间焦点落在稳定的结果区，失败后再回到该行仍可用的「丢弃」。
+  const pendingFocusRef = useRef<{ target: 'results' } | { target: 'discard'; draftId: string } | null>(null)
+
+  useEffect(() => {
+    const request = pendingFocusRef.current
+    const results = resultsRef.current
+    if (!request || !results) return
+    if (request.target === 'results') {
+      pendingFocusRef.current = null
+      results.focus()
+      return
+    }
+    const button = Array.from(results.querySelectorAll<HTMLButtonElement>('button[data-discard-draft-id]'))
+      .find((candidate) => candidate.dataset.discardDraftId === request.draftId)
+    if (button?.disabled) return
+    pendingFocusRef.current = null
+    // 只在焦点仍停在结果区（或已丢失）时归还，不抢走用户期间主动移开的焦点。
+    const active = document.activeElement
+    if (button && (active === results || active === document.body || active === null)) button.focus()
+  })
 
   useEffect(() => {
     let active = true
@@ -77,6 +101,7 @@ export function RecordDraftsPage() {
     setLoadingMore(false)
     setError(null)
     setDiscardError(null)
+    setConfirmDraftId(null)
     setReloadVersion((value) => value + 1)
   }, [])
 
@@ -118,6 +143,7 @@ export function RecordDraftsPage() {
       })
       .catch((cause: unknown) => {
         if (generation !== requestGeneration.current) return
+        pendingFocusRef.current = { target: 'discard', draftId: item.draft_id }
         setDiscarding(null)
         setDiscardError(describeDraftError(cause))
       })
@@ -163,7 +189,8 @@ export function RecordDraftsPage() {
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => discard(item)}
+          data-discard-draft-id={item.draft_id}
+          onClick={() => setConfirmDraftId(item.draft_id)}
           disabled={discarding === item.draft_id}
         >
           {discarding === item.draft_id ? '正在丢弃…' : '丢弃'}
@@ -182,7 +209,7 @@ export function RecordDraftsPage() {
         </div>
       </header>
 
-      <section className="page-stack record-drafts-results" aria-label="记录草稿">
+      <section ref={resultsRef} tabIndex={-1} className="page-stack record-drafts-results" aria-label="记录草稿">
         {discardError ? <p role="alert">丢弃草稿失败：{discardError}</p> : null}
         {loading ? <PageState kind="loading" title="正在加载记录草稿" /> : null}
         {!loading && error && drafts.length === 0 ? (
@@ -224,6 +251,36 @@ export function RecordDraftsPage() {
           </>
         ) : null}
       </section>
+
+      <Modal
+        open={confirmDraft !== null}
+        onClose={() => setConfirmDraftId(null)}
+        title="确认丢弃草稿"
+        dialogRole="alertdialog"
+        size="sm"
+        persistent={discarding !== null}
+        footer={(
+          <>
+            <Button variant="ghost" disabled={discarding !== null} onClick={() => setConfirmDraftId(null)}>取消</Button>
+            <Button
+              variant="secondary"
+              disabled={discarding !== null}
+              onClick={() => {
+                if (!confirmDraft) return
+                pendingFocusRef.current = { target: 'results' }
+                setConfirmDraftId(null)
+                discard(confirmDraft)
+              }}
+            >
+              确认丢弃
+            </Button>
+          </>
+        )}
+      >
+        <p className="inline-alert warn">
+          丢弃草稿“{confirmDraft?.payload.title.trim() || '未命名草稿'}”后无法恢复。
+        </p>
+      </Modal>
     </div>
   )
 }

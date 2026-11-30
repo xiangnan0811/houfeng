@@ -84,7 +84,9 @@ export function UserChip({ user, onLogout, onChangePassword }: UserChipProps) {
     itemRefs.current[nextIndex]?.focus()
   }
 
+  // 菜单项随关闭卸载；先把焦点交回触发按钮，弹窗关闭或退出失败后都有可回到的位置。
   function runCommand(command: () => void) {
+    triggerRef.current?.focus()
     setOpen(false)
     command()
   }

@@ -93,7 +93,9 @@ export function RecordWorkspaceHeader({
   const inactive = (mode === 'read' || mode === 'revision') && state.record?.lifecycle !== 'active'
   const subjectReturn = subjectReturnHref ? (
     <Link className="text-link" to={subjectReturnHref} state={subjectReturnState}>返回主体</Link>
-  ) : null
+  ) : (
+    <Link className="text-link" to="/records">返回记录列表</Link>
+  )
 
   return (
     <header className="page__head record-identity">
@@ -210,7 +212,7 @@ export function RecordWorkspaceHeader({
                 放弃确认
               </Button>
             ) : null}
-            <Button size="md" variant="secondary" disabled={state.saving || state.publicationPending} onClick={onSave}>保存草稿</Button>
+            <Button size="md" variant="secondary" disabled={state.saving || state.publishing || state.publicationPending} onClick={onSave}>保存草稿</Button>
             <Button size="md" ref={publishRef} aria-disabled={publishDisabled} onClick={() => { if (!publishDisabled) onPublish() }}>
               {publicationBusy && !state.publishing ? '正在确认预留' : state.publicationPending ? '重试确认发布' : '发布修订'}
             </Button>

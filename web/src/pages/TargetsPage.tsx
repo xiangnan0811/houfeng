@@ -1,5 +1,5 @@
 import { Fragment, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
 import { Badge, ColumnResizeHandle, Modal, Hostname, MonoDigits, Tabs, Timestamp, isInteractiveRowTarget } from '../components/atoms'
 import { PageState } from '../components/PageState'
@@ -85,12 +85,14 @@ function TargetTypeCell({ value }: { value: string }) {
 }
 
 export function TargetsPage() {
+  const location = useLocation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const mountedRef = useRef(false)
   const createRequestRef = useRef(0)
   const [targets, setTargets] = useState<TargetRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createSubmitting, setCreateSubmitting] = useState(false)
@@ -156,6 +158,16 @@ export function TargetsPage() {
     setLoading(false)
   }, [])
 
+  const refreshTrends = useCallback(async (context: VisibleRefreshContext) => {
+    try {
+      const data = await listTargetSparklines()
+      if (!mountedRef.current || !context.isCurrent()) return
+      setSparklines(data)
+    } catch {
+      /* the trend column keeps its last successful series; the list lane owns visible refresh failures */
+    }
+  }, [])
+
   const refreshCurrent = useCallback(async (context: VisibleRefreshContext) => {
     if (pairedReadRef.current) {
       const [currentResult, retiredResult] = await Promise.allSettled([
@@ -210,9 +222,17 @@ export function TargetsPage() {
     enabled: !batchSubmitting,
   })
 
+  const { refresh: refreshTrendLane } = useVisibleRefresh(refreshTrends, {
+    enabled: !batchSubmitting,
+  })
+
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  useEffect(() => {
+    void refreshTrendLane()
+  }, [refreshTrendLane])
 
   useEffect(() => {
     let cancelled = false
@@ -231,18 +251,6 @@ export function TargetsPage() {
       cancelled = true
     }
   }, [failInitialLoad, publishList])
-
-  useEffect(() => {
-    let cancelled = false
-    listTargetSparklines()
-      .then((data) => {
-        if (!cancelled) setSparklines(data)
-      })
-      .catch(() => {}) // silent fail
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -325,6 +333,11 @@ export function TargetsPage() {
     }
   }
 
+  const searchQuery = searchParams.get('q') ?? ''
+  const detailState = useMemo(
+    () => ({ targetListHref: `${location.pathname}${location.search}` }),
+    [location.pathname, location.search],
+  )
   const filterState: TargetFilterState = useMemo(
     () => ({
       group: searchParams.get('group'),
@@ -352,6 +365,7 @@ export function TargetsPage() {
   )
 
   const filteredTargets = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase()
     return targets.filter((target) => {
       if (filterState.lifecycle && target.lifecycle_status !== filterState.lifecycle) return false
       if (target.lifecycle_status === 'retired' && (filterState.runStatus || filterState.abnormal || filterState.unobserved || filterState.stale || filterState.coverageGap)) return false
@@ -369,13 +383,22 @@ export function TargetsPage() {
         )
         if (!hasAll) return false
       }
+      if (needle) {
+        const haystack = [
+          target.name,
+          target.host,
+          ...target.labels,
+          ...target.execution_monitoring_instance_labels,
+        ]
+        if (!haystack.some((item) => item.toLowerCase().includes(needle))) return false
+      }
       if (filterState.abnormal && !isAbnormalTarget(target)) return false
       if (filterState.unobserved && !isUnobservedTarget(target)) return false
       if (filterState.stale && !isStaleTarget(target)) return false
       if (filterState.coverageGap && !isCoverageGapTarget(target)) return false
       return true
     })
-  }, [targets, filterState])
+  }, [targets, filterState, searchQuery])
 
   const abnormalTargetCount = useMemo(() => countAbnormalTargets(targets), [targets])
   const unobservedTargetCount = useMemo(() => countUnobservedTargets(targets), [targets])
@@ -396,7 +419,13 @@ export function TargetsPage() {
   const allVisibleSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length
   const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected
   const hasActiveFilters = Boolean(
-    filterState.type || filterState.health || filterState.runStatus || filterState.lifecycle || filterState.group,
+    filterState.type
+    || filterState.health
+    || filterState.runStatus
+    || filterState.lifecycle
+    || filterState.group
+    || filterState.labels.length > 0
+    || filterState.executionLabels.length > 0,
   )
   const navigationLocked = pendingBatchAction !== null || batchSubmitting
   const quickView: TargetQuickView = filterState.unobserved
@@ -448,6 +477,7 @@ export function TargetsPage() {
     invalidate()
     mutationRef.current = false
     setBatchSubmitting(false)
+    void refreshTrendLane()
     try {
       await refresh()
     } catch {
@@ -459,6 +489,7 @@ export function TargetsPage() {
     if (mutationRef.current || !retiredSnapshotStaleRef.current) return
     pairedReadRef.current = true
     invalidate()
+    void refreshTrendLane()
     try {
       await refresh()
     } catch {
@@ -477,7 +508,7 @@ export function TargetsPage() {
     await runBatchOnIds(action, ids)
   }
 
-  function updateSearchParam(key: string, value: string | null) {
+  function updateSearchParam(key: string, value: string | null, flushSync = false) {
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current)
@@ -488,12 +519,36 @@ export function TargetsPage() {
         }
         return next
       },
-      { replace: true },
+      { replace: true, flushSync },
     )
   }
 
   function setSingleFilter(key: 'group' | 'type' | 'run_status' | 'health', value: string | null) {
     updateSearchParam(key, value)
+  }
+
+  function removeMultiFilter(key: 'labels' | 'execution_labels', value: string) {
+    const current = key === 'labels' ? filterState.labels : filterState.executionLabels
+    const nextValues = current.filter((item) => item !== value)
+    updateSearchParam(key, nextValues.length > 0 ? nextValues.join(',') : null)
+  }
+
+  function setSearchQuery(value: string) {
+    // A controlled text field must commit each keystroke synchronously; a router transition can restore the
+    // previous value between closely spaced input events and drop characters or move the caret.
+    updateSearchParam('q', value === '' ? null : value, true)
+  }
+
+  async function handleManualRefresh() {
+    if (refreshing || batchSubmitting) return
+    setRefreshing(true)
+    // The trend lane is single-flight and independent: a slow trend read never holds the list refresh.
+    void refreshTrendLane()
+    try {
+      await refresh()
+    } finally {
+      if (mountedRef.current) setRefreshing(false)
+    }
   }
 
   function setQuickView(view: TargetQuickView) {
@@ -581,6 +636,14 @@ export function TargetsPage() {
         <div className="page__actions">
           <button
             type="button"
+            className="btn md ghost"
+            onClick={() => void handleManualRefresh()}
+            disabled={refreshing || batchSubmitting}
+          >
+            {refreshing ? '正在刷新…' : '刷新'}
+          </button>
+          <button
+            type="button"
             className="btn md primary"
             onClick={createOpen ? closeCreateDrawer : openCreateDrawer}
           >
@@ -653,11 +716,14 @@ export function TargetsPage() {
             </div>
             <div className="monitoring-page__controls">
               <TargetsFilterPanel
+                searchQuery={searchQuery}
                 filterState={filterState}
                 groupOptions={groupOptions}
                 hasActiveFilters={hasActiveFilters}
+                onSearchChange={setSearchQuery}
                 onClearAll={clearAllFilters}
                 onSingleFilterChange={setSingleFilter}
+                onRemoveMultiFilter={removeMultiFilter}
                 batch={(
                   <TargetsBatchPanel
                     selectedCount={batchTargetIds.length}
@@ -742,18 +808,20 @@ export function TargetsPage() {
                       <Fragment key={target.target_id}>
                         {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
                         <tr
+                          role="row"
+                          className="data-table__row"
                           tabIndex={0}
                           onClick={(e) => {
                             if (isInteractiveRowTarget(e.target)) return
                             if (!shouldNavigateOnRowClick()) return
-                            navigate(`/targets/${target.target_id}`)
+                            navigate(`/targets/${target.target_id}`, { state: detailState })
                           }}
                           onKeyDown={(e) => {
                             if (isInteractiveRowTarget(e.target)) return
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault()
                               if (shouldNavigateOnRowClick()) {
-                                navigate(`/targets/${target.target_id}`)
+                                navigate(`/targets/${target.target_id}`, { state: detailState })
                               }
                             }
                           }}
@@ -772,7 +840,20 @@ export function TargetsPage() {
                         <td>
                           <div className="targets-table__identity">
                             <div className="targets-table__identity-head">
-                              <div className="name">{target.name}</div>
+                              {navigationLocked ? (
+                                <span className="text-link name" aria-disabled="true">
+                                  {target.name}
+                                </span>
+                              ) : (
+                                <Link
+                                  className="text-link name"
+                                  to={`/targets/${target.target_id}`}
+                                  state={detailState}
+                                  onClick={(event) => event.stopPropagation()}
+                                >
+                                  {target.name}
+                                </Link>
+                              )}
                             </div>
                             <div className="sub">
                               成功 <Timestamp value={target.last_success_at ?? null} mode="relative" />

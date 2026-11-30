@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 import { Modal } from '../components/atoms/Modal'
-import { TabPanel, Tabs } from '../components/atoms'
+import { Button, TabPanel, Tabs } from '../components/atoms'
 import { PageState } from '../components/PageState'
 import { ApiError, getSettings, updateSettings } from '../lib/api'
 import { managementAccessForSession } from '../lib/auth-client'
@@ -419,42 +419,51 @@ export function SettingsPage() {
   const [expandedChannels, setExpandedChannels] = useState<Set<NotificationChannel>>(new Set())
   const [unsavedOpen, setUnsavedOpen] = useState(false)
   const [restoreOpen, setRestoreOpen] = useState(false)
+  const [reloadSeq, setReloadSeq] = useState(0)
   const pendingTabRef = useRef<SettingsTab | null>(null)
   const draftVersionRef = useRef(0)
   const saveRequestRef = useRef(0)
+  // 当前有效的 GET /api/settings 读取。依赖它的分区之间切换复用同一次读取；只有显式重试（reloadSeq）或卸载才作废它。
+  const settingsReadRef = useRef<{ seq: number } | null>(null)
   const formRef = useRef<SettingsFormState | null>(null)
   formRef.current = state.form
   const systemSettingsLoaded = state.settings !== null
+  const systemTabActive = activeTab !== 'subscriptions' && activeTab !== 'access' && activeTab !== 'deployment'
 
   const isDirty =
     !!state.settings &&
     !!state.form &&
     JSON.stringify(comparableSettingsForm(buildFormState(state.settings))) !== JSON.stringify(comparableSettingsForm(state.form))
 
+  useEffect(() => () => { settingsReadRef.current = null }, [])
+
   useEffect(() => {
-    if (activeTab === 'subscriptions' || activeTab === 'access' || activeTab === 'deployment' || systemSettingsLoaded) return
-    let cancelled = false
+    if (!systemTabActive || systemSettingsLoaded || settingsReadRef.current?.seq === reloadSeq) return
+    const read = { seq: reloadSeq }
+    settingsReadRef.current = read
     setState((current) => ({ ...current, loading: true, error: null }))
     getSettings()
       .then((settings) => {
-        if (cancelled) return
+        if (settingsReadRef.current !== read) return
         const form = buildFormState(settings)
         setState({ loading: false, saving: false, error: null, saveError: null, saveSuccess: null, settings, form })
         setActiveChannels(deriveActiveChannels(settings, form))
       })
-      .catch((err: unknown) => { if (!cancelled) setState({ loading: false, saving: false, error: describeError(err, '加载设置失败'), saveError: null, saveSuccess: null, settings: null, form: null }) })
-    return () => { cancelled = true }
-  }, [activeTab, systemSettingsLoaded])
+      .catch((err: unknown) => {
+        if (settingsReadRef.current !== read) return
+        setState({ loading: false, saving: false, error: describeError(err, '加载设置失败'), saveError: null, saveSuccess: null, settings: null, form: null })
+      })
+  }, [systemTabActive, systemSettingsLoaded, reloadSeq])
 
   useEffect(() => () => { saveRequestRef.current += 1 }, [])
 
   const systemSettings = state.settings
   const systemForm = state.form
-  const systemTabActive = activeTab !== 'subscriptions' && activeTab !== 'access' && activeTab !== 'deployment'
   const restrictedTab = activeTab === 'access' || activeTab === 'deployment' ? activeTab : null
 
-  if (systemTabActive && state.loading) return <PageState kind="loading" title="正在加载设置…" />
-  if (systemTabActive && (state.error || !systemSettings || !systemForm)) return <PageState kind="error" title="设置不可用" description={state.error ?? '未获取到设置数据'} />
+  function retrySettings() {
+    setReloadSeq((seq) => seq + 1)
+  }
 
   function applyLoadedChannels(settings: SettingsRecord, form: SettingsFormState) {
     const channels = deriveActiveChannels(settings, form)
@@ -631,14 +640,39 @@ export function SettingsPage() {
           <DeploymentSettingsSection />
         ) : activeTab === 'subscriptions' ? (
           <SubscriptionSettingsSection />
-        ) : systemSettings && systemForm ? (
-          <form className="settings-system-form" onSubmit={handleSubmit}>
-          {activeTab === 'appearance' && (
+        ) : activeTab === 'appearance' ? (
+          systemSettings && systemForm && (isDirty || state.saveSuccess || state.saveError) ? (
+            <form className="settings-system-form" onSubmit={handleSubmit}>
+              <div className="settings-section">
+                <ThemeSettingsSection />
+              </div>
+              <div className="settings-save-footer">
+                {isDirty && <span className="settings-save-footer__hint">有未保存的修改</span>}
+                <div>
+                  {state.saveError && <p className="settings-save-footer__message settings-save-footer__message--error" role="alert">{state.saveError}</p>}
+                  {state.saveSuccess && <p className="settings-save-footer__message settings-save-footer__message--success">{state.saveSuccess}</p>}
+                </div>
+                <button type="submit" className="btn md primary" disabled={state.saving}>
+                  {state.saving ? '保存中…' : '保存设置'}
+                </button>
+              </div>
+            </form>
+          ) : (
             <div className="settings-section">
               <ThemeSettingsSection />
             </div>
-          )}
-
+          )
+        ) : state.loading ? (
+          <PageState kind="loading" title="正在加载设置…" />
+        ) : state.error || !systemSettings || !systemForm ? (
+          <PageState
+            kind="error"
+            title="设置不可用"
+            description={state.error ?? '未获取到设置数据'}
+            action={<Button size="sm" onClick={retrySettings}>重试</Button>}
+          />
+        ) : (
+          <form className="settings-system-form" onSubmit={handleSubmit}>
           {activeTab === 'notification' && (
             <div className="settings-section">
               <div className="ss-title">通知通道</div>
@@ -649,16 +683,12 @@ export function SettingsPage() {
                   form={systemForm}
                   isExpanded={expandedChannels.has('telegram')}
                   onToggleExpand={() => {
-                    const expanding = !expandedChannels.has('telegram')
                     setExpandedChannels((current) => {
                       const next = new Set(current)
-                      if (expanding) next.add('telegram')
-                      else next.delete('telegram')
+                      if (next.has('telegram')) next.delete('telegram')
+                      else next.add('telegram')
                       return next
                     })
-                    if (expanding && systemForm.telegramMode === 'inherit') {
-                      patchForm((form) => ({ ...form, telegramMode: 'override', telegramBotToken: '' }))
-                    }
                   }}
                   onExpand={() => setExpandedChannels((current) => new Set(current).add('telegram'))}
                   onRequestRestore={() => setRestoreOpen(true)}
@@ -734,8 +764,6 @@ export function SettingsPage() {
             </div>
           )}
 
-          {/* 外观是即时生效的本地偏好；只有其他分区有未保存修改（或刚保存完的结果）时才在这里显示保存栏。 */}
-          {activeTab !== 'appearance' || isDirty || state.saveSuccess || state.saveError ? (
           <div className="settings-save-footer">
             {isDirty && <span className="settings-save-footer__hint">有未保存的修改</span>}
             <div>
@@ -746,9 +774,8 @@ export function SettingsPage() {
               {state.saving ? '保存中…' : '保存设置'}
             </button>
           </div>
-          ) : null}
           </form>
-        ) : null}
+        )}
       </TabPanel>
       )}
 

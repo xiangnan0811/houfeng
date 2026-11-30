@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useState } from 'react'
+import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react'
 
 import { Button, Select } from '../../components/atoms'
 import { PageState } from '../../components/PageState'
@@ -26,8 +26,7 @@ type CatalogSubject = {
 type CatalogStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'unreadable' | 'error'
 
 type CatalogPage = {
-  kind: RecordSubjectKind
-  attempt: number
+  identity: object
   status: Exclude<CatalogStatus, 'idle' | 'loading'>
   message: string | null
   items: CatalogSubject[]
@@ -40,6 +39,7 @@ type RecordImportDestinationPickerProps = {
   onKindChange: (kind: RecordSubjectKind | '') => void
   onSubjectChange: (subject: { id: string; label: string } | null) => void
   onCatalogChange: (catalog: RecordImportCatalog | null) => void
+  notice?: string
 }
 
 function named(value: string | undefined, fallback: string): string {
@@ -107,28 +107,28 @@ export function RecordImportDestinationPicker({
   onKindChange,
   onSubjectChange,
   onCatalogChange,
+  notice = '归档内所有记录将关联此主体。',
 }: RecordImportDestinationPickerProps) {
   const noticeId = useId()
   const [attempt, setAttempt] = useState(0)
   const [page, setPage] = useState<CatalogPage | null>(null)
-  const visible = page && page.kind === kind && page.attempt === attempt ? page : null
+  const identity = useMemo(() => ({ kind, attempt }), [kind, attempt])
+  const visible = page?.identity === identity ? page : null
   const status: CatalogStatus = !kind ? 'idle' : visible ? visible.status : 'loading'
   const items = visible?.items ?? []
   const selected = items.find((item) => item.id === subjectId) ?? null
 
-  // Kind and retry each start a new catalog generation. A late response is
-  // dropped unless it still matches both, so it cannot overwrite the new list.
+  // Each kind transition and retry gets a distinct identity, including A → B → A.
   useEffect(() => {
     if (!kind) return undefined
     const requestedKind = kind
-    const requestedAttempt = attempt
+    const requestedIdentity = identity
     let active = true
     void loadSubjects(requestedKind)
       .then((next) => {
         if (!active) return
         setPage({
-          kind: requestedKind,
-          attempt: requestedAttempt,
+          identity: requestedIdentity,
           status: next.length === 0 ? 'empty' : 'ready',
           message: next.length === 0 ? emptyCatalogMessage(requestedKind) : null,
           items: next,
@@ -138,8 +138,7 @@ export function RecordImportDestinationPicker({
         if (!active) return
         const failure = describeCatalogFailure(error)
         setPage({
-          kind: requestedKind,
-          attempt: requestedAttempt,
+          identity: requestedIdentity,
           status: failure.status,
           message: failure.message,
           items: [],
@@ -148,7 +147,7 @@ export function RecordImportDestinationPicker({
     return () => {
       active = false
     }
-  }, [kind, attempt])
+  }, [kind, identity])
 
   const reportCatalog = useEffectEvent(onCatalogChange)
 
@@ -160,7 +159,7 @@ export function RecordImportDestinationPicker({
 
   return (
     <div className="record-import-destination">
-      <p id={noticeId} className="record-import-destination__notice">归档内所有记录将关联此主体。</p>
+      <p id={noticeId} className="record-import-destination__notice">{notice}</p>
       <div className="record-tool__fields">
         <Select
           label="主体类型"
@@ -207,7 +206,7 @@ export function RecordImportDestinationPicker({
           kind="error"
           title="资产无法读取"
           description={visible?.message ?? '这些资产无法读取。'}
-          action={<Button size="sm" variant="secondary" onClick={() => setAttempt((value) => value + 1)} disabled={disabled}>重试</Button>}
+          action={<Button size="sm" variant="secondary" onClick={() => { onCatalogChange(null); setAttempt((value) => value + 1) }} disabled={disabled}>重试</Button>}
         />
       ) : null}
       {status === 'error' ? (
@@ -216,7 +215,7 @@ export function RecordImportDestinationPicker({
           kind="error"
           title="无法读取资产"
           description={visible?.message ?? undefined}
-          action={<Button size="sm" variant="secondary" onClick={() => setAttempt((value) => value + 1)} disabled={disabled}>重试</Button>}
+          action={<Button size="sm" variant="secondary" onClick={() => { onCatalogChange(null); setAttempt((value) => value + 1) }} disabled={disabled}>重试</Button>}
         />
       ) : null}
       {selected ? (

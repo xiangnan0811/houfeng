@@ -2,7 +2,7 @@ import { vpsAssetFixture } from '../src/pages/dashboard/dashboardTestFixtures'
 import { expect, test } from './fixtures'
 import { apiRouteKey } from './fixtures/contracts'
 import { coreRouteProfile } from './fixtures/profiles'
-import { expectNoDocumentOverflow } from './support/geometry'
+import { expectMinTouchTarget, expectNoDocumentOverflow } from './support/geometry'
 
 function compactProfile() {
   const base = coreRouteProfile('/vps')
@@ -81,3 +81,22 @@ test('the expanded row does not repeat the spec or monitoring state on desktop w
   // 宽屏下状态在行内的监控与证据列。
   await expect(page.locator('.vps-workbench__row').first().locator('td').nth(4).getByText('监控 失联')).toBeVisible()
 })
+
+for (const workspace of ['workbench', 'ledger'] as const) {
+  test(`the direct VPS detail link keeps a touch-sized hit area in the ${workspace} view on a phone`, async ({ api, page }) => {
+    api.useProfile(compactProfile())
+    await page.setViewportSize({ width: 390, height: 900 })
+    await page.goto(`/vps?workspace=${workspace}`)
+    const link = page.getByRole('link', { name: '查看 Tokyo Edge 详情', exact: true })
+    await link.scrollIntoViewIfNeeded()
+    await expect(link).toHaveAttribute('href', /^\/vps\/vps_001(?:[?#]|$)/u)
+    await expectMinTouchTarget(link)
+    // 命中区中心落在链接自身，而不是旁边的行选择按钮。
+    expect(await link.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return !!hit && element.contains(hit)
+    })).toBe(true)
+    await expectNoDocumentOverflow(page)
+  })
+}

@@ -128,14 +128,42 @@ describe('RecordDraftsPage', () => {
     const table = screen.getByRole('table', { name: '记录草稿列表' })
     expect(within(table).getAllByRole('row')).toHaveLength(3)
 
-    fireEvent.click(within(table).getAllByRole('button', { name: '丢弃' })[0]!)
+    const trigger = within(table).getAllByRole('button', { name: '丢弃' })[0]!
+    trigger.focus()
+    fireEvent.click(trigger)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const dialog = screen.getByRole('alertdialog', { name: '确认丢弃草稿' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认丢弃' }))
 
+    // Confirmation disables the trigger; focus moves to the stable results region instead of the body.
+    await waitFor(() => expect(screen.getByRole('region', { name: '记录草稿' })).toHaveFocus())
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2))
+    expect(screen.getByRole('region', { name: '记录草稿' })).toHaveFocus()
     expect(fetchMock).toHaveBeenLastCalledWith(
       '/api/record-drafts/rdf_001',
       expect.objectContaining({ method: 'DELETE' }),
     )
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels draft discard confirmation without deleting and restores focus', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockJSONResponse({ items: [draft()] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage()
+    await screen.findByText('东京节点扩容草稿')
+    const trigger = screen.getByRole('button', { name: '丢弃' })
+    trigger.focus()
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('alertdialog', { name: '确认丢弃草稿' })
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('东京节点扩容草稿')).toBeInTheDocument()
   })
 
   it('keeps the row and reports the reason when discarding fails', async () => {
@@ -149,11 +177,16 @@ describe('RecordDraftsPage', () => {
     renderPage()
     await screen.findByText('东京节点扩容草稿')
 
-    fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    const trigger = screen.getByRole('button', { name: '丢弃' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('button', { name: '确认丢弃' }))
 
     await screen.findByRole('alert')
     expect(screen.getByRole('alert')).toHaveTextContent('draft changed')
     expect(screen.getByText('东京节点扩容草稿')).toBeInTheDocument()
+    // A recoverable failure returns focus to the row's original, re-enabled action.
+    await waitFor(() => expect(screen.getByRole('button', { name: '丢弃' })).toHaveFocus())
   })
 
   it('shows an empty state that points at creating a record', async () => {

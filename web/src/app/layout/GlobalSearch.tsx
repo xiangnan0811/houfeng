@@ -1,4 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import type { AssetSearchOutcome, SearchResult } from './globalAssetSearch'
@@ -43,6 +52,17 @@ const SEARCH_GROUP_LABELS: Record<SearchResult['kind'], string> = {
 }
 
 const SEARCH_GROUP_ORDER: SearchResult['kind'][] = ['vps', 'monitoring_instance', 'target', 'provider', 'subscription', 'record']
+
+const QUICK_NAV_ITEMS: ReadonlyArray<{ to: string; label: string; requiresRecords?: boolean }> = [
+  { to: '/', label: '工作台' },
+  { to: '/vps', label: 'VPS' },
+  { to: '/subscriptions', label: '订阅' },
+  { to: '/monitoring', label: '监控' },
+  { to: '/targets', label: '入口探测' },
+  { to: '/events', label: '事件' },
+  { to: '/records', label: '运维记录', requiresRecords: true },
+  { to: '/settings', label: '设置' },
+]
 
 // 快捷键提示按平台显示；两种组合键都由下方 keydown 处理。
 const SEARCH_SHORTCUT_LABEL =
@@ -96,6 +116,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const suppressFocusOpenRef = useRef(false)
 
   // 卸载只作废世代。结果属于已卸下的实例，不能再落地。
   useLayoutEffect(() => {
@@ -145,12 +166,25 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
   }, [])
 
   useEffect(() => {
+    function closeKeepingFocus() {
+      setOpen(false)
+      const input = inputRef.current
+      const active = document.activeElement
+      if (!input || active === input || !(active instanceof Node) || !containerRef.current?.contains(active)) return
+      // 焦点在面板里（如快捷导航）时，面板卸载会把焦点丢到 body；交回输入框，但不借这次 focus 重新打开面板。
+      suppressFocusOpenRef.current = true
+      input.focus()
+      suppressFocusOpenRef.current = false
+    }
     function onKeyDown(e: globalThis.KeyboardEvent) {
+      // 已被处理的按键（输入框自身的 Escape、弹窗）和模态弹窗内的快捷键不归搜索。
+      if (e.defaultPrevented) return
+      if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return
       const mod = e.metaKey || e.ctrlKey
       if (mod && e.key === 'k') {
         e.preventDefault()
         if (open) {
-          setOpen(false)
+          closeKeepingFocus()
         } else {
           setOpen(true)
           requestAnimationFrame(() => inputRef.current?.focus())
@@ -158,7 +192,8 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
         return
       }
       if (e.key === 'Escape' && open) {
-        setOpen(false)
+        e.preventDefault()
+        closeKeepingFocus()
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -265,9 +300,28 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     setOpen(false)
   }
 
+  // 面板的 mousedown 阻止了指针移走焦点；导航后把焦点交给主内容，窄屏展开的搜索框才会收回、不再盖住目标页顶栏。
+  function handOffFocusToDestination() {
+    const main = document.getElementById('main-content')
+    if (main) {
+      main.focus({ preventScroll: true })
+      return
+    }
+    const active = document.activeElement
+    if (active instanceof HTMLElement && containerRef.current?.contains(active)) active.blur()
+  }
+
   function activate(result: SearchResult) {
     clearSearch()
     navigate(result.to)
+    handOffFocusToDestination()
+  }
+
+  function handleDestinationClick(event: ReactMouseEvent<HTMLAnchorElement>) {
+    // 修饰键点击保留浏览器的新标签页/新窗口语义：不清空搜索，也不搬动焦点。
+    if (event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return
+    clearSearch()
+    handOffFocusToDestination()
   }
 
   const trimmed = query.trim()
@@ -370,7 +424,9 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
           value={query}
           onChange={(e) => handleQueryChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            if (!suppressFocusOpenRef.current) setOpen(true)
+          }}
           aria-label="全局搜索"
           role="combobox"
           aria-expanded={hasOptions}
@@ -419,23 +475,39 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
             </p>
           ) : null}
           {showCapabilities ? (
-            <div id={helpId} className="global-search__hint global-search__capabilities">
-              <p className="global-search__capabilities-title">支持检索范围</p>
-              <p className="global-search__capabilities-text">
-                {recordsEnabled
-                  ? 'VPS · 监控实例 · 入口探测 · 服务商 · 订阅 · 运维记录'
-                  : 'VPS · 监控实例 · 入口探测 · 服务商 · 订阅'}
-              </p>
-              <p
-                id={showEmptySubmitted ? statusId : undefined}
-                className="global-search__capabilities-sub"
-                role={showEmptySubmitted ? 'status' : undefined}
-              >
-                {showEmptySubmitted
-                  ? '请输入搜索关键词 · 支持 ⌘K / Ctrl+K'
-                  : '按 Enter 搜索 · 支持 ⌘K / Ctrl+K'}
-              </p>
-            </div>
+            <>
+              <div id={helpId} className="global-search__hint global-search__capabilities">
+                <p className="global-search__capabilities-title">支持检索范围</p>
+                <p className="global-search__capabilities-text">
+                  {recordsEnabled
+                    ? 'VPS · 监控实例 · 入口探测 · 服务商 · 订阅 · 运维记录'
+                    : 'VPS · 监控实例 · 入口探测 · 服务商 · 订阅'}
+                </p>
+                <p
+                  id={showEmptySubmitted ? statusId : undefined}
+                  className="global-search__capabilities-sub"
+                  role={showEmptySubmitted ? 'status' : undefined}
+                >
+                  {showEmptySubmitted
+                    ? '请输入搜索关键词 · 支持 ⌘K / Ctrl+K'
+                    : '按 Enter 搜索 · 支持 ⌘K / Ctrl+K'}
+                </p>
+              </div>
+              <nav className="global-search__quick-nav" aria-label="快捷导航">
+                {QUICK_NAV_ITEMS
+                  .filter((item) => !item.requiresRecords || recordsEnabled)
+                  .map((item) => (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className="global-search__quick-link"
+                      onClick={handleDestinationClick}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+              </nav>
+            </>
           ) : null}
           {hasOptions ? (
             <>
@@ -468,7 +540,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
                           aria-selected={isFocused}
                           tabIndex={-1}
                           className={`global-search__item ${isFocused ? 'is-focused' : ''}`}
-                          onClick={clearSearch}
+                          onClick={handleDestinationClick}
                           onMouseEnter={() => {
                             setSearch((prev) => prev.focusIndex === index ? prev : { ...prev, focusIndex: index })
                           }}

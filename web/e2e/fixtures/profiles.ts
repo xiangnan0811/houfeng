@@ -952,6 +952,7 @@ export function coreRouteProfile(path: CoreRoutePath): ApiFixtureProfile {
       })
     case '/subscriptions':
       return authenticatedProfile({
+        [apiRouteKey('GET', '/api/providers')]: { status: 200, body: [PROVIDER] },
         [apiRouteKey('GET', '/api/subscriptions')]: { status: 200, body: [SUBSCRIPTION] },
         [apiRouteKey('GET', '/api/vps')]: { status: 200, body: [vps] },
         [apiRouteKey('GET', '/api/subscriptions/overview')]: {
@@ -2321,6 +2322,7 @@ export function subscriptionInsightsProfile(): ApiFixtureProfile {
     exchange_rate_status: row.vps_id === 'vps_002' ? 'stale' as const : 'fresh' as const,
   })).sort((left, right) => String(left.renew_at).localeCompare(String(right.renew_at)))
   return authenticatedProfile({
+    [apiRouteKey('GET', '/api/providers')]: { status: 200, body: [PROVIDER] },
     [apiRouteKey('GET', '/api/subscriptions')]: { status: 200, body: [SUBSCRIPTION] },
     // 续费队列行下钻到该 VPS 的明细筛选。
     [apiRouteKey('GET', '/api/subscriptions?vps_id=vps_003')]: { status: 200, body: [] },

@@ -17,13 +17,16 @@ export type RecordCommentSubmit = {
   mention_user_ids: string[]
 }
 
+/** 提交结果：`invalid` 表示服务端以 422 拒绝、草稿应保留供修正后重试。 */
+export type RecordCommentSubmitOutcome = 'saved' | 'invalid' | 'failed' | 'stale'
+
 type RecordCommentThreadProps = {
   state: RecordCollaborationSurfaceState
   comments: readonly RecordComment[]
   currentUserId: string
   members: readonly RecordCollaborationMemberOption[]
   busy: boolean
-  onSubmit: (input: RecordCommentSubmit) => void
+  onSubmit: (input: RecordCommentSubmit) => Promise<RecordCommentSubmitOutcome> | void
   onRedact: (comment: RecordComment) => void
 }
 
@@ -42,17 +45,20 @@ function ReadyRecordCommentThread({ state, comments, currentUserId, members, bus
   const [editingId, setEditingId] = useState('')
   const [mentions, setMentions] = useState<string[]>([])
   const [redactCandidateId, setRedactCandidateId] = useState('')
+  const [rejected, setRejected] = useState(false)
   const editing = comments.find((comment) => comment.comment_id === editingId && comment.state === 'active') ?? null
   const redactCandidate = comments.find((comment) => comment.comment_id === redactCandidateId && comment.state === 'active') ?? null
 
   function submit(event: FormEvent) {
     event.preventDefault()
     if (!body.trim() || busy) return
-    onSubmit({
+    setRejected(false)
+    const outcome = onSubmit({
       mode: editing ? 'edit' : 'create', comment_id: editing?.comment_id ?? '', version: editing?.version ?? 0,
       body_markdown: body, reply_to_comment_id: editing ? '' : replyTo,
       mention_user_ids: [...mentions].sort(),
     })
+    void outcome?.then((result) => { if (result === 'invalid') setRejected(true) })
   }
 
   function beginReply(comment: RecordComment) {
@@ -60,13 +66,15 @@ function ReadyRecordCommentThread({ state, comments, currentUserId, members, bus
     setReplyTo(comment.comment_id)
     setBody('')
     setMentions([])
+    setRejected(false)
   }
 
   function beginEdit(comment: RecordComment) {
     setEditingId(comment.comment_id)
     setReplyTo('')
-    setBody('')
-    setMentions([])
+    setBody(comment.body_markdown ?? '')
+    setMentions([...(comment.mention_user_ids ?? [])].sort())
+    setRejected(false)
   }
 
   function cancelComposer() {
@@ -74,6 +82,7 @@ function ReadyRecordCommentThread({ state, comments, currentUserId, members, bus
     setReplyTo('')
     setBody('')
     setMentions([])
+    setRejected(false)
   }
 
   function toggleMention(userId: string, selected: boolean) {
@@ -84,6 +93,8 @@ function ReadyRecordCommentThread({ state, comments, currentUserId, members, bus
 
   const memberLabel = (id: string) => members.find((member) => member.id === id)?.label ?? id
   const replyTarget = comments.find((comment) => comment.comment_id === replyTo) ?? null
+  // 已保存但不在当前可提及成员中的 ID：仅展示评论本身已返回的 ID，供作者移除后再保存。
+  const retainedMentionIds = (editing?.mention_user_ids ?? []).filter((id) => !members.some((member) => member.id === id))
 
   return (
     <section className="record-collaboration-panel record-comment-thread" aria-labelledby="record-comments-title">
@@ -133,8 +144,13 @@ function ReadyRecordCommentThread({ state, comments, currentUserId, members, bus
         <textarea id="record-comment-body" className="input record-comment-composer__body" value={body}
           placeholder={editing ? '替换后的评论内容' : '写下评论，支持 Markdown'}
           minLength={1} maxLength={16_384} required disabled={busy} onChange={(event) => setBody(event.target.value)} />
+        {rejected ? (
+          <p className="inline-alert warn" role="alert">
+            评论未保存：内容或提及对象已不再有效。草稿已保留，请调整后重试。
+          </p>
+        ) : null}
         <div className="record-comment-composer__footer">
-          {members.length > 0 ? (
+          {members.length > 0 || retainedMentionIds.length > 0 ? (
             <fieldset className="record-collaboration-members" disabled={busy}>
               <legend className="visually-hidden">提及成员</legend>
               {members.map((member) => (
@@ -142,6 +158,14 @@ function ReadyRecordCommentThread({ state, comments, currentUserId, members, bus
                   <input type="checkbox" checked={mentions.includes(member.id)}
                     onChange={(event) => toggleMention(member.id, event.target.checked)} />
                   <span aria-hidden="true">@</span><span className="visually-hidden">提及</span>{member.label}
+                </label>
+              ))}
+              {retainedMentionIds.map((id) => (
+                <label key={id} className="record-chip">
+                  <input type="checkbox" checked={mentions.includes(id)}
+                    onChange={(event) => toggleMention(id, event.target.checked)} />
+                  <span aria-hidden="true">@</span><span className="visually-hidden">提及</span>{id}
+                  <span className="visually-hidden">（已保存，不在当前成员中）</span>
                 </label>
               ))}
             </fieldset>

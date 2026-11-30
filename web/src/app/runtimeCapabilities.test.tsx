@@ -201,6 +201,10 @@ describe('runtime capability route gates', () => {
     expect(screen.queryByRole('heading', { name: '记录平台未启用' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '能力读取错误' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('用户名')).not.toBeInTheDocument()
+    // 会话读取期间受保护路由立即可见，但 shell 与页面模块都还没有启动。
+    expect(screen.getByRole('heading', { name: '正在确认登录状态…' })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: '主导航' })).not.toBeInTheDocument()
+    expect(fetchLog.urls.every((url) => url.startsWith('/api/auth/me'))).toBe(true)
 
     await act(async () => {
       fetchLog.releaseHang(jsonResponse({ error: 'unauthenticated' }, 401))

@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../../../lib/apiRequest'
 import { applyRecordClientCleanup, type RecordCleanupAck } from '../../../lib/recordClientCleanup'
-import type { RecordAllocation, RecordDraft } from '../../../lib/types'
+import type { RecordAllocation, RecordDetail, RecordDraft, RecordMutationResult } from '../../../lib/types'
 import { boundPublication, discardUserDrafts, draftBufferKey, draftBufferRecordId, memoryDraftBufferStore, readUnsyncedDraft, writeUnsyncedDraft } from '../draftBuffer'
 import { emptyRecordDraftPayload, recordAllocationFixture, recordDetailFixture, recordRevisionFixture } from '../testFixtures'
 import { useRecordDraft, type PublishEvidence } from './useRecordDraft'
 
 const withResolvers = <T,>() => (Promise as PromiseConstructor & {
-  withResolvers: () => { promise: Promise<T>; resolve: (value: T) => void }
+  withResolvers: () => { promise: Promise<T>; resolve: (value: T) => void; reject: (reason?: unknown) => void }
 }).withResolvers()
 
 const ORDINARY_RECORD_ID = recordAllocationFixture('ordinary').record_id
@@ -1006,6 +1006,102 @@ describe('useRecordDraft', () => {
     vi.useRealTimers()
   })
 
+  it('does not send an autosave that finishes buffering during publication', async () => {
+    vi.useFakeTimers()
+    const bufferWrite = withResolvers<void>()
+    const bufferStarted = withResolvers<void>()
+    const preflight = withResolvers<RecordDraft>()
+    const preflightStarted = withResolvers<void>()
+    const revision = withResolvers<{ record_id: string }>()
+    const revisionStarted = withResolvers<void>()
+    const inner = memoryDraftBufferStore()
+    const store = {
+      ...inner,
+      async set(value: Parameters<typeof inner.set>[0], scope: Parameters<typeof inner.set>[1]) {
+        bufferStarted.resolve()
+        await bufferWrite.promise
+        await inner.set(value, scope)
+      },
+    }
+    const originalDraft = draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001', etag: 'before' })
+    const savedDraft = draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001', etag: 'published' })
+    api.getRecord.mockResolvedValue(recordDetailFixture())
+    api.listRecordDrafts.mockResolvedValue({ items: [originalDraft] })
+    api.patchRecordDraft.mockImplementationOnce(() => {
+      preflightStarted.resolve()
+      return preflight.promise
+    }).mockRejectedValue(new ApiError(404, 'draft consumed'))
+    api.createRecordRevision.mockImplementation(() => {
+      revisionStarted.resolve()
+      return revision.promise
+    })
+    const { result } = renderHook(() => useRecordDraft({ mode: 'edit', recordId: 'rec_001', userId: 'usr_1', store }))
+    await act(async () => {})
+    expect(result.current.state.status).toBe('ready')
+    act(() => result.current.commands.patchPayload({ title: 'publish this' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+      await bufferStarted.promise
+    })
+    let publishing!: Promise<boolean>
+    act(() => { publishing = result.current.commands.publish() })
+    await act(async () => {
+      bufferWrite.resolve()
+      await preflightStarted.promise
+    })
+    expect(api.patchRecordDraft).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      preflight.resolve(savedDraft)
+      await revisionStarted.promise
+    })
+    expect(api.createRecordRevision).toHaveBeenCalledWith('rec_001', expect.objectContaining({
+      draft_id: savedDraft.draft_id,
+      draft_etag: 'published',
+    }), expect.any(String))
+    await act(async () => {
+      revision.resolve({ record_id: 'rec_001' })
+      expect(await publishing).toBe(true)
+    })
+    expect(api.patchRecordDraft).toHaveBeenCalledTimes(1)
+    expect(api.createRecordRevision).toHaveBeenCalledTimes(1)
+    expect(result.current.state.status).toBe('ready')
+    expect(result.current.state.message).toBe('')
+    expect(result.current.state.draft).toBeNull()
+  })
+
+  it('drops an ordinary save queued before publication while preserving the in-flight save', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture())
+    api.listRecordDrafts.mockResolvedValue({ items: [draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001', etag: 'initial' })] })
+    const first = withResolvers<RecordDraft>()
+    api.patchRecordDraft.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001', etag: 'for-publication' }))
+    api.createRecordRevision.mockResolvedValue({ record_id: 'rec_001' })
+    const store = memoryDraftBufferStore()
+    const { result } = renderHook(() => useRecordDraft({ mode: 'edit', recordId: 'rec_001', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    act(() => result.current.commands.patchPayload({ title: 'latest' }))
+    let firstSave!: Promise<void>
+    act(() => { firstSave = result.current.commands.saveDraft() })
+    await waitFor(() => expect(api.patchRecordDraft).toHaveBeenCalledTimes(1))
+    let queuedSave!: Promise<void>
+    let publishing!: Promise<boolean>
+    act(() => {
+      queuedSave = result.current.commands.saveDraft()
+      publishing = result.current.commands.publish()
+    })
+    await act(async () => {
+      first.resolve(draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001', etag: 'first-saved' }))
+      await firstSave
+      await queuedSave
+      expect(await publishing).toBe(true)
+    })
+    expect(api.patchRecordDraft).toHaveBeenCalledTimes(2)
+    expect(api.patchRecordDraft).toHaveBeenLastCalledWith('dft_001', { payload: expect.objectContaining({ title: 'latest' }) }, 'first-saved')
+    expect(api.createRecordRevision).toHaveBeenCalledTimes(1)
+    expect(api.createRecordRevision).toHaveBeenCalledWith('rec_001', expect.objectContaining({ draft_etag: 'for-publication' }), expect.any(String))
+    expect(result.current.state.status).toBe('ready')
+  })
+
   it('deletes the synced buffer after a successful draft save', async () => {
     api.createRecordDraft.mockResolvedValue(draftFixture())
     const store = memoryDraftBufferStore()
@@ -1182,6 +1278,243 @@ describe('useRecordDraft', () => {
     expect(api.createRecordRevision).toHaveBeenCalledWith('rec_001', expect.objectContaining({
       evidence_items: ids.map((id) => ({ existing_snapshot_id: id })),
     }), expect.any(String))
+  })
+
+  describe('opaque revision publication failure', () => {
+    const opaque = new ApiError(404, 'resource not found', { code: 'resource_not_found' })
+
+    async function openEditor() {
+      api.getRecord.mockResolvedValueOnce(recordDetailFixture())
+      api.createRecordDraft.mockResolvedValue(draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001' }))
+      api.createRecordRevision.mockRejectedValueOnce(opaque)
+      const store = memoryDraftBufferStore()
+      const hook = renderHook(() => useRecordDraft({ mode: 'edit', recordId: 'rec_001', userId: 'usr_1', store }))
+      await waitFor(() => expect(hook.result.current.state.status).toBe('ready'))
+      act(() => hook.result.current.commands.patchPayload({ title: 'local title', save_reason: 'keep this reason' }))
+      return { ...hook, store }
+    }
+
+    it('hides and pauses the editor until the unchanged editable record is confirmed', async () => {
+      const { result } = await openEditor()
+      const readback = withResolvers<RecordDetail>()
+      api.getRecord.mockReturnValueOnce(readback.promise)
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      await waitFor(() => expect(result.current.state.status).toBe('loading'))
+      const saves = api.createRecordDraft.mock.calls.length + api.patchRecordDraft.mock.calls.length
+      await act(async () => {
+        result.current.commands.patchPayload({ title: 'blocked' })
+        await result.current.commands.saveDraft()
+        expect(await result.current.commands.publish()).toBe(false)
+      })
+      expect(api.createRecordDraft.mock.calls.length + api.patchRecordDraft.mock.calls.length).toBe(saves)
+      expect(api.createRecordRevision).toHaveBeenCalledTimes(1)
+      await act(async () => { readback.resolve(recordDetailFixture()); expect(await publishing).toBe(false) })
+      expect(result.current.state.status).toBe('ready')
+      expect(result.current.state.payload).toEqual(expect.objectContaining({ title: 'local title', save_reason: 'keep this reason' }))
+      expect(result.current.state.message).toContain('主体或草稿暂不可用')
+      expect(result.current.state.draft?.draft_id).toBe('dft_001')
+      expect(api.createRecordRevision).toHaveBeenCalledTimes(1)
+    })
+
+    it('serializes an earlier save before publication and blocks manual saves until readback settles', async () => {
+      const { result } = await openEditor()
+      const firstSave = withResolvers<RecordDraft>()
+      const readback = withResolvers<RecordDetail>()
+      const revision = withResolvers<unknown>()
+      api.createRecordDraft.mockReturnValueOnce(firstSave.promise)
+      api.createRecordRevision.mockReset().mockReturnValueOnce(revision.promise)
+      api.getRecord.mockReturnValueOnce(readback.promise)
+
+      let saving!: Promise<void>
+      act(() => { saving = result.current.commands.saveDraft() })
+      await waitFor(() => expect(api.createRecordDraft).toHaveBeenCalledTimes(1))
+      let publishing!: Promise<boolean>
+      act(() => {
+        publishing = result.current.commands.publish()
+        void result.current.commands.saveDraft()
+      })
+      expect(result.current.commands.isPublishing()).toBe(true)
+      expect(api.createRecordRevision).not.toHaveBeenCalled()
+      expect(api.patchRecordDraft).not.toHaveBeenCalled()
+
+      await act(async () => { firstSave.resolve(draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001' })); await saving })
+      await waitFor(() => expect(api.createRecordRevision).toHaveBeenCalledTimes(1))
+      expect(api.patchRecordDraft).toHaveBeenCalledTimes(1)
+      await act(async () => { await result.current.commands.saveDraft() })
+      expect(api.patchRecordDraft).toHaveBeenCalledTimes(1)
+
+      await act(async () => { revision.reject(opaque) })
+      await waitFor(() => expect(result.current.state.status).toBe('loading'))
+      await act(async () => {
+        await result.current.commands.saveDraft()
+        result.current.commands.dismissConflict()
+        result.current.commands.patchPayload({ title: 'blocked' })
+      })
+      expect(result.current.state.status).toBe('loading')
+      expect(result.current.state.conflictPayload).toBeNull()
+      expect(result.current.state.conflictServer).toBeNull()
+      expect(api.patchRecordDraft).toHaveBeenCalledTimes(1)
+      await act(async () => { readback.resolve(recordDetailFixture()); expect(await publishing).toBe(false) })
+      expect(result.current.state.status).toBe('ready')
+      expect(result.current.state.payload).toEqual(expect.objectContaining({ title: 'local title', save_reason: 'keep this reason' }))
+    })
+
+    it('settles an earlier draft conflict before publication can send a revision', async () => {
+      const { result } = await openEditor()
+      await act(async () => { await result.current.commands.saveDraft() })
+      const pendingSave = withResolvers<RecordDraft>()
+      api.patchRecordDraft.mockReturnValueOnce(pendingSave.promise)
+      let saving!: Promise<void>
+      act(() => { saving = result.current.commands.saveDraft() })
+      await waitFor(() => expect(api.patchRecordDraft).toHaveBeenCalledTimes(1))
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      expect(api.createRecordRevision).not.toHaveBeenCalled()
+      await act(async () => {
+        pendingSave.reject(new ApiError(409, 'draft changed', { code: 'draft_conflict', recovery: { server_draft: draftFixture({ etag: 'other' }) } }))
+        await saving
+        expect(await publishing).toBe(false)
+      })
+      expect(result.current.state.status).toBe('conflict')
+      expect(api.createRecordRevision).not.toHaveBeenCalled()
+      expect(api.patchRecordDraft).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for a delayed revision conflict read before a queued publication', async () => {
+      const { result } = await openEditor()
+      await act(async () => { await result.current.commands.saveDraft() })
+      const conflictRead = withResolvers<RecordDetail>()
+      api.getRecord.mockReturnValueOnce(conflictRead.promise)
+      api.patchRecordDraft.mockRejectedValueOnce(new ApiError(409, 'revision changed', { code: 'record_revision_conflict' }))
+      let saving!: Promise<void>
+      act(() => { saving = result.current.commands.saveDraft() })
+      await waitFor(() => expect(api.getRecord).toHaveBeenCalledTimes(2))
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      expect(api.createRecordRevision).not.toHaveBeenCalled()
+      await act(async () => {
+        conflictRead.resolve(recordDetailFixture())
+        await saving
+        expect(await publishing).toBe(false)
+      })
+      expect(result.current.state.status).toBe('conflict')
+      expect(api.createRecordRevision).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['denied', () => Promise.reject(new ApiError(403, 'denied'))],
+      ['uncertain', () => Promise.reject(new Error('network unavailable'))],
+      ['missing record', () => Promise.reject(new ApiError(404, 'gone'))],
+      ['different id', () => Promise.resolve(recordDetailFixture({ record_id: 'rec_other' }))],
+      ['inactive', () => Promise.resolve(recordDetailFixture({ lifecycle: 'trashed' }))],
+      ['no update', () => Promise.resolve(recordDetailFixture({ capabilities: { ...recordDetailFixture().capabilities, update: false } }))],
+      ['no draft', () => Promise.resolve(recordDetailFixture({ capabilities: { ...recordDetailFixture().capabilities, draft: false } }))],
+      ['revision changed', () => Promise.resolve(recordDetailFixture({ current_revision_id: 'rrv_other' }))],
+      ['lock changed', () => Promise.resolve(recordDetailFixture({ lock_version: 8 }))],
+      ['authorization changed', () => Promise.resolve(recordDetailFixture({ authorization_epoch: 6 }))],
+    ])('closes when readback is %s', async (_name, readback) => {
+      const { result } = await openEditor()
+      api.getRecord.mockImplementationOnce(readback)
+      await act(async () => { expect(await result.current.commands.publish()).toBe(false) })
+      expect(result.current.state.status).toBe('revoked')
+      expect(result.current.state.payload.title).toBe('')
+      expect(result.current.state.draft).toBeNull()
+      expect(api.createRecordRevision).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores an older authorization read that fails during the fresh readback', async () => {
+      const { result } = await openEditor()
+      const older = withResolvers<void>()
+      const readback = withResolvers<RecordDetail>()
+      api.getRecord.mockImplementationOnce(() => older.promise.then(() => Promise.reject(new ApiError(403, 'stale'))))
+      api.getRecord.mockReturnValueOnce(readback.promise)
+      act(() => { window.dispatchEvent(new Event('online')) })
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      await waitFor(() => expect(result.current.state.status).toBe('loading'))
+      await act(async () => { older.resolve(); await older.promise })
+      expect(result.current.state.status).toBe('loading')
+      await act(async () => { readback.resolve(recordDetailFixture()); await publishing })
+      expect(result.current.state.status).toBe('ready')
+      expect(result.current.state.payload.save_reason).toBe('keep this reason')
+    })
+
+    it('never reopens after cleanup while readback is pending', async () => {
+      const { result } = await openEditor()
+      const readback = withResolvers<RecordDetail>()
+      api.getRecord.mockReturnValueOnce(readback.promise)
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      await waitFor(() => expect(result.current.state.status).toBe('loading'))
+      act(() => result.current.commands.closeForCleanup())
+      await act(async () => { readback.resolve(recordDetailFixture()); await publishing })
+      expect(result.current.state.status).toBe('empty')
+      expect(result.current.state.payload.title).toBe('')
+    })
+
+    it('does not apply a pending readback after unmount', async () => {
+      const { result, unmount } = await openEditor()
+      const readback = withResolvers<RecordDetail>()
+      api.getRecord.mockReturnValueOnce(readback.promise)
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      await waitFor(() => expect(result.current.state.status).toBe('loading'))
+      unmount()
+      await act(async () => { readback.resolve(recordDetailFixture()); expect(await publishing).toBe(false) })
+      expect(api.createRecordRevision).toHaveBeenCalledTimes(1)
+    })
+
+    it('closes when durable cleanup invalidates the scope before readback completes', async () => {
+      const { result, store } = await openEditor()
+      const readback = withResolvers<RecordDetail>()
+      api.getRecord.mockReturnValueOnce(readback.promise)
+      let publishing!: Promise<boolean>
+      act(() => { publishing = result.current.commands.publish() })
+      await waitFor(() => expect(result.current.state.status).toBe('loading'))
+      await store.applyCleanup('usr_1', 'browser_one', { version: 1, cursor: '1', operation_id: 'rpo_one', record_id: 'rec_001', cleanup_epoch: '1', scopes: ['markdown_draft_buffer', 'markdown_workspace'] })
+      await act(async () => { readback.resolve(recordDetailFixture()); await publishing })
+      expect(result.current.state.status).toBe('revoked')
+      expect(result.current.state.payload.title).toBe('')
+    })
+
+    it('discards the previous record readback when the workspace identity changes', async () => {
+      const store = memoryDraftBufferStore()
+      api.getRecord.mockResolvedValueOnce(recordDetailFixture())
+      api.createRecordDraft.mockResolvedValue(draftFixture({ record_id: 'rec_001', base_revision_id: 'rrv_001' }))
+      api.createRecordRevision.mockRejectedValueOnce(opaque)
+      const hook = renderHook(({ recordId }) => useRecordDraft({ mode: 'edit', recordId, userId: 'usr_1', store }), { initialProps: { recordId: 'rec_001' } })
+      await waitFor(() => expect(hook.result.current.state.status).toBe('ready'))
+      const readback = withResolvers<RecordDetail>()
+      api.getRecord.mockReturnValueOnce(readback.promise)
+      let publishing!: Promise<boolean>
+      act(() => { publishing = hook.result.current.commands.publish() })
+      await waitFor(() => expect(hook.result.current.state.status).toBe('loading'))
+      api.getRecord.mockResolvedValueOnce(recordDetailFixture({ record_id: 'rec_002', current: recordRevisionFixture({ record_id: 'rec_002', title: 'other record' }) }))
+      hook.rerender({ recordId: 'rec_002' })
+      await waitFor(() => expect(hook.result.current.state.payload.title).toBe('other record'))
+      await act(async () => { readback.resolve(recordDetailFixture()); await publishing })
+      expect(hook.result.current.state.status).toBe('ready')
+      expect(hook.result.current.state.record?.record_id).toBe('rec_002')
+      expect(hook.result.current.state.payload.title).toBe('other record')
+    })
+
+    it('closes on a 404 from the post-success refresh instead of invoking recovery', async () => {
+      const { result } = await openEditor()
+      api.createRecordRevision.mockReset().mockResolvedValueOnce({ record_id: 'rec_001' })
+      api.getRecord.mockRejectedValueOnce(opaque)
+      await act(async () => { expect(await result.current.commands.publish()).toBe(true) })
+      expect(result.current.state.status).toBe('revoked')
+      expect(api.getRecord).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not recover a different opaque code', async () => {
+      const { result } = await openEditor()
+      api.createRecordRevision.mockReset().mockRejectedValueOnce(new ApiError(404, 'gone', { code: 'other' }))
+      await act(async () => { expect(await result.current.commands.publish()).toBe(false) })
+      expect(result.current.state.status).toBe('revoked')
+      expect(api.getRecord).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('opens the conflict resolver when formal save reports a newer revision', async () => {
@@ -1442,11 +1775,11 @@ describe('useRecordDraft', () => {
       expect(api.patchRecordDraft).toHaveBeenCalledTimes(patches)
     })
 
-    it('does not confirm a hidden head when an in-flight save lands a draft conflict afterwards', async () => {
+    it('blocks manual draft saves during publication and keeps the formal conflict bound to its head', async () => {
       api.getRecord.mockResolvedValueOnce(first).mockResolvedValue(second)
       api.createRecordDraft.mockResolvedValueOnce(staleDraft)
-      let rejectRevision: (error: unknown) => void = () => undefined
-      api.createRecordRevision.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectRevision = reject }))
+      const revision = withResolvers<RecordMutationResult>()
+      api.createRecordRevision.mockReturnValueOnce(revision.promise)
       const store = memoryDraftBufferStore()
       const { result } = renderHook(() => useRecordDraft({ mode: 'edit', recordId: 'rec_001', userId: 'usr_1', store }))
       await waitFor(() => expect(result.current.state.status).toBe('ready'))
@@ -1457,42 +1790,26 @@ describe('useRecordDraft', () => {
         await waitFor(() => expect(api.createRecordRevision).toHaveBeenCalled())
       })
 
-      // 发布请求在途时另一处保存已发出，随后才收到草稿冲突。
-      const otherTab = draftFixture({
-        draft_id: 'rdf_old',
-        etag: 'etag-other',
-        record_id: 'rec_001',
-        base_revision_id: 'rrv_001',
-        payload: { ...emptyRecordDraftPayload('usr_1'), title: 'other tab' },
-      })
-      let rejectPatch: (error: unknown) => void = () => undefined
-      api.patchRecordDraft.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectPatch = reject }))
       act(() => result.current.commands.patchPayload({ title: 'mine again' }))
-      let saving: Promise<void> = Promise.resolve()
+      await act(async () => { await result.current.commands.saveDraft() })
+      expect(api.patchRecordDraft).not.toHaveBeenCalled()
+      expect(result.current.state.payload.title).toBe('mine')
+
       await act(async () => {
-        saving = result.current.commands.saveDraft()
-        await waitFor(() => expect(api.patchRecordDraft).toHaveBeenCalled())
-      })
-      await act(async () => {
-        rejectRevision(revisionConflict('rrv_002', staleDraft))
+        revision.reject(revisionConflict('rrv_002', staleDraft))
         await publishing
       })
       expect(result.current.state.conflictServer?.title).toBe('server advanced')
-      await act(async () => {
-        rejectPatch(new ApiError(409, 'draft changed', {
-          code: 'draft_conflict',
-          recovery: { server_draft: otherTab, local_payload: result.current.state.payload },
-        }))
-        await saving
-      })
-      expect(result.current.state.conflictServer?.title).toBe('other tab')
+      expect(result.current.state.conflictPayload?.title).toBe('mine')
 
-      act(() => result.current.commands.resolveConflict({ ...result.current.state.payload, title: 'merged with tab' }))
-      await act(async () => {
-        await result.current.commands.saveDraft()
-      })
-      // 用户合并的是草稿冲突，没看过 rrv_002：保存不得改基准。
-      expect(api.patchRecordDraft).toHaveBeenLastCalledWith('rdf_old', { payload: expect.objectContaining({ title: 'merged with tab' }) }, 'etag-other')
+      api.patchRecordDraft.mockResolvedValueOnce(draftFixture({
+        draft_id: 'rdf_old', record_id: 'rec_001', base_revision_id: 'rrv_002',
+      }))
+      act(() => result.current.commands.resolveConflict({ ...result.current.state.payload, title: 'merged' }))
+      await act(async () => { await result.current.commands.saveDraft() })
+      expect(api.patchRecordDraft).toHaveBeenCalledWith('rdf_old', {
+        payload: expect.objectContaining({ title: 'merged' }), base_revision_id: 'rrv_002',
+      }, 'etag-old')
     })
 
     it('creates the first draft on the confirmed head when the create itself hit a stale base', async () => {

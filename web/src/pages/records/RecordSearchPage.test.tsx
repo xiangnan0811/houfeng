@@ -117,6 +117,7 @@ describe('RecordSearchPage', () => {
 
     expect(screen.getByRole('heading', { name: '运维记录' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '横向比较' })).toHaveAttribute('href', '/records/compare')
+    expect(screen.getByRole('link', { name: '协作通知' })).toHaveAttribute('href', '/record-inbox')
     await screen.findByText('东京节点磁盘 IO 抖动')
     expect(await screen.findByRole('region', { name: '记录导出' })).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/records/search', expect.objectContaining({
@@ -337,5 +338,95 @@ describe('RecordSearchPage', () => {
 
     await waitFor(() => expect(screen.queryByText('东京节点磁盘 IO 抖动')).not.toBeInTheDocument())
     expect(screen.getByText('第二次搜索的记录')).toBeInTheDocument()
+  })
+
+  it('immediately applies and re-searches when removing a filter chip', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockJSONResponse({ items: [], generation: 7 }))
+      .mockResolvedValueOnce(mockJSONResponse({ items: [searchResult()], generation: 7 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage('/records?type=troubleshooting&tag=io')
+    await screen.findByText('没有匹配的记录')
+
+    fireEvent.click(screen.getByRole('button', { name: '移除筛选 类型: 排障' }))
+
+    await screen.findByText('东京节点磁盘 IO 抖动')
+    expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?tag=io', expect.any(Object))
+  })
+
+  it('removes an applied chip from the committed query while keeping other pending edits unsubmitted', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockJSONResponse({ items: [], generation: 7 }))
+      .mockResolvedValueOnce(mockJSONResponse({ items: [searchResult()], generation: 7 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage('/records?type=troubleshooting&tag=io')
+    await screen.findByText('没有匹配的记录')
+
+    fireEvent.change(screen.getByLabelText('关键词'), { target: { value: '未提交关键词' } })
+    fireEvent.change(screen.getByLabelText('状态分组'), { target: { value: 'pending' } })
+    expect(screen.getByRole('button', { name: '移除筛选 状态分组: 待处理' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '移除筛选 类型: 排障' }))
+
+    await screen.findByText('东京节点磁盘 IO 抖动')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?tag=io', expect.any(Object))
+    expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
+    expect(screen.getByLabelText('当前查询参数')).not.toHaveTextContent('q=')
+    expect(screen.getByLabelText('关键词')).toHaveValue('未提交关键词')
+    expect(screen.getByRole('button', { name: '移除筛选 状态分组: 待处理' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '移除筛选 类型: 排障' })).not.toBeInTheDocument()
+  })
+
+  it('removes a pending-only chip locally without searching', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockJSONResponse({ items: [], generation: 7 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage('/records?tag=io')
+    await screen.findByText('没有匹配的记录')
+
+    fireEvent.change(screen.getByLabelText('记录类型'), { target: { value: 'maintenance' } })
+    fireEvent.click(screen.getByRole('button', { name: '移除筛选 类型: 维护' }))
+
+    expect(screen.queryByRole('button', { name: '移除筛选 类型: 维护' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除筛选 标签: io' })).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
+  })
+
+  it('does not enable row selection for export when portability capability is off', async () => {
+    vi.spyOn(authContext, 'useAuth').mockReturnValue({
+      user: {
+        user_id: 'u1',
+        username: 'admin',
+        role: 'admin',
+        display_name: '',
+        runtime_capabilities: { records: true, comparison: true, portability: false },
+        management_capabilities: { access: false },
+      },
+      loading: false,
+      status: 'ready',
+      error: null,
+      login: vi.fn(),
+      logout: vi.fn(),
+      refresh: vi.fn(),
+      retry: vi.fn(),
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      mockJSONResponse({ items: [searchResult()], generation: 7 }),
+    ))
+
+    renderPage()
+    await screen.findByText('东京节点磁盘 IO 抖动')
+
+    expect(screen.getByText('标题链接打开详情。')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '记录导出' })).not.toBeInTheDocument()
+    const row = screen.getByText('VPS · Tokyo Edge').closest('tr')
+    expect(row).not.toBeNull()
+    expect(row).not.toHaveClass('data-table__row--selected')
+    fireEvent.click(screen.getByText('VPS · Tokyo Edge'))
+    expect(row).not.toHaveClass('data-table__row--selected')
   })
 })

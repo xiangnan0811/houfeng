@@ -1,20 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { Sidebar } from './Sidebar'
 import { ChangePasswordModal } from './ChangePasswordModal'
 import { TopBar } from './TopBar'
 import { useAuth } from '../../lib/auth-context'
 import { ApiError } from '../../lib/apiRequest'
-import { getDashboard } from '../../lib/observabilityApi'
-import { useVisibleRefresh } from '../../lib/useVisibleRefresh'
+import { useDashboardSummarySource } from '../../lib/dashboardSummary'
+import { DashboardSummaryProvider } from '../../lib/dashboardSummary-context'
 import type { User } from '../../lib/auth-client'
 import { PRODUCT_FULL_NAME_ZH } from '../metadata'
-import {
-  buildShellSummaryModel,
-  INITIAL_DASHBOARD_SUMMARY,
-  SHELL_SUMMARY_FRESHNESS_MS,
-  type DashboardSummaryState,
-} from './shellSummaryModel'
+import { buildShellSummaryModel, SHELL_SUMMARY_FRESHNESS_MS } from './shellSummaryModel'
 import { Button } from '../../components/atoms/Button'
 
 // 平板及以下宽度默认把侧栏收成图标栏，给内容让出宽度；跨过断点时回到该宽度的默认值，
@@ -30,16 +25,6 @@ const LazyVPSWriteRegistryProvider = lazy(async () => {
   const { VPSWriteRegistryProvider } = await import('../../lib/vpsWriteRegistry-context')
   return { default: VPSWriteRegistryProvider }
 })
-
-function clearsShellSummary(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404)
-}
-
-function shellSummaryErrorMessage(error: unknown): string {
-  if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return '授权失败'
-  if (error instanceof ApiError && error.status === 404) return '系统摘要不存在'
-  return error instanceof ApiError ? error.message : '读取系统摘要失败'
-}
 
 export function AppShell() {
   const { user, logout } = useAuth()
@@ -58,6 +43,12 @@ type AuthenticatedAppShellProps = {
   logout: () => Promise<void>
 }
 
+/** Shared by the sidebar and top-bar account menus; a rejected request keeps the session. */
+type LogoutCommand =
+  | { status: 'idle' }
+  | { status: 'pending'; failures: number }
+  | { status: 'error'; failures: number; message: string }
+
 function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
   const { status: authStatus, error: authError, retry: retrySession } = useAuth()
   const [collapsed, setCollapsed] = useState(() => compactShellQuery()?.matches ?? false)
@@ -70,41 +61,11 @@ function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
     query.addEventListener('change', onChange)
     return () => query.removeEventListener('change', onChange)
   }, [])
-  const [dashboardSummary, setDashboardSummary] =
-    useState<DashboardSummaryState>(INITIAL_DASHBOARD_SUMMARY)
-  const [summaryNow, setSummaryNow] = useState(() => Date.now())
-  const loadDashboardSummary = useCallback(async ({ isCurrent }: { isCurrent: () => boolean }) => {
-    try {
-      const overview = await getDashboard()
-      if (!isCurrent()) return
-      setSummaryNow(Date.now())
-      setDashboardSummary({
-        status: 'success',
-        error: null,
-        overview,
-      })
-    } catch (error: unknown) {
-      if (!isCurrent()) return
-      if (clearsShellSummary(error)) {
-        setDashboardSummary({
-          status: 'error',
-          error: shellSummaryErrorMessage(error),
-          overview: null,
-        })
-        return
-      }
-      setDashboardSummary((current) => ({
-        status: 'error',
-        error: shellSummaryErrorMessage(error),
-        overview: current.overview,
-      }))
-    }
-  }, [])
-  const { refresh } = useVisibleRefresh(loadDashboardSummary, { refreshKey: user.user_id })
-
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const { summary: dashboardSummary, loadedAt: summaryLoadedAt, retryOverview } =
+    useDashboardSummarySource(user.user_id)
+  const [freshnessNow, setFreshnessNow] = useState(() => Date.now())
+  // 读取成功的时刻也推进 freshness 的“现在”；之后只由下方一次性到期 timeout 推进。
+  const summaryNow = summaryLoadedAt ? Math.max(freshnessNow, Date.parse(summaryLoadedAt)) : freshnessNow
 
   const generatedAt = dashboardSummary.overview?.snapshot_generated_at
   useEffect(() => {
@@ -115,10 +76,37 @@ function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
     if (remaining <= 0) return
 
     const timer = window.setTimeout(() => {
-      setSummaryNow(Date.now())
+      setFreshnessNow(Date.now())
     }, remaining + 1)
     return () => window.clearTimeout(timer)
   }, [dashboardSummary.status, generatedAt])
+
+  const [logoutCommand, setLogoutCommand] = useState<LogoutCommand>({ status: 'idle' })
+  const logoutInFlightRef = useRef(false)
+  const runLogout = useCallback(() => {
+    if (logoutInFlightRef.current) return
+    logoutInFlightRef.current = true
+    // 菜单命令先把焦点交回触发按钮；失败时若焦点丢到 body，再还给发起处。
+    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setLogoutCommand((current) => ({ status: 'pending', failures: current.status === 'idle' ? 0 : current.failures }))
+    logout().then(
+      () => {
+        logoutInFlightRef.current = false
+        setLogoutCommand({ status: 'idle' })
+      },
+      (error: unknown) => {
+        logoutInFlightRef.current = false
+        setLogoutCommand((current) => ({
+          status: 'error',
+          failures: (current.status === 'idle' ? 0 : current.failures) + 1,
+          message: error instanceof ApiError ? error.message : '无法连接服务',
+        }))
+        const active = document.activeElement
+        if (returnFocus?.isConnected && (active === null || active === document.body)) returnFocus.focus()
+      },
+    )
+  }, [logout])
+  const logoutPending = logoutCommand.status === 'pending'
 
   const sync = buildShellSummaryModel(dashboardSummary, summaryNow)
   const anomalyCounts = sync.showAnomalyCounts && dashboardSummary.overview
@@ -139,11 +127,32 @@ function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
           anomalyCounts={anomalyCounts}
           collapsed={collapsed}
           onToggle={() => setCollapsed((v) => !v)}
-          onLogout={() => { void logout() }}
+          onLogout={runLogout}
           onChangePassword={() => setChangePwOpen(true)}
         />
         <div className="main-wrap">
-          <TopBar sync={sync} user={user} />
+          <TopBar
+            sync={sync}
+            user={user}
+            onLogout={runLogout}
+            onChangePassword={() => setChangePwOpen(true)}
+          />
+          {logoutCommand.status !== 'idle' && (
+            <div className="shell-cleanup-notice">
+              {logoutCommand.status === 'error' ? (
+                <span key={logoutCommand.failures} role="alert">
+                  退出登录失败：{logoutCommand.message}。页面仍保持登录，可以重试。
+                </span>
+              ) : (
+                <span role="status">正在退出登录…</span>
+              )}
+              {logoutCommand.failures > 0 && (
+                <Button type="button" size="sm" aria-disabled={logoutPending} onClick={runLogout}>
+                  {logoutPending ? '正在退出…' : '重试退出'}
+                </Button>
+              )}
+            </div>
+          )}
           <main className="main" id="main-content" tabIndex={-1}>
             {authStatus === 'ready' && authError && (
               <div className="shell-cleanup-notice" role="status" aria-live="polite">
@@ -157,7 +166,13 @@ function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
               </p>
             )}>
               <LazyVPSWriteRegistryProvider>
-                <Outlet />
+                <DashboardSummaryProvider
+                  summary={dashboardSummary}
+                  loadedAt={summaryLoadedAt}
+                  retryOverview={retryOverview}
+                >
+                  <Outlet />
+                </DashboardSummaryProvider>
               </LazyVPSWriteRegistryProvider>
             </Suspense>
           </main>

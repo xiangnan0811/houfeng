@@ -39,7 +39,6 @@ import type {
   CreateVPSAssetInput,
   CreateVPSExperienceLogInput,
   CreateVPSSubscriptionInput,
-  LinkVPSMonitoringInstanceInput,
   LifecycleActionResult,
   UpdateProbeItemInput,
   ExtendVPSValidityInput,
@@ -75,7 +74,6 @@ import type {
   TargetRecord,
   TargetRuntimeFacts,
   TargetSparklinesResponse,
-  UnlinkVPSMonitoringInstanceInput,
   UpdateMonitoringInstanceMetadataInput,
   UpdateProviderInput,
   UpdateSubscriptionInput,
@@ -93,7 +91,6 @@ import type {
   VPSAssetUpdateResult,
   VPSExperienceLogRecord,
   VPSIPQualityReport,
-  VPSMonitoringInstanceLinkRecord,
   VPSMonitoringInstanceSummary,
   VPSSummary,
   VPSTimeline,
@@ -801,14 +798,6 @@ export function createVPSMonitoringInstance(
     `/api/vps/${vpsId}/monitoring-instances`,
     jsonBodyInit('POST', input, { 'Idempotency-Key': idempotencyKey }),
   )
-}
-
-export function linkVPSMonitoringInstance(vpsId: string, input: LinkVPSMonitoringInstanceInput): Promise<VPSMonitoringInstanceLinkRecord> {
-  return postJSONBody<VPSMonitoringInstanceLinkRecord>(`/api/vps/${vpsId}/link-monitoring-instance`, input)
-}
-
-export function unlinkVPSMonitoringInstance(vpsId: string, input: UnlinkVPSMonitoringInstanceInput): Promise<VPSMonitoringInstanceLinkRecord> {
-  return postJSONBody<VPSMonitoringInstanceLinkRecord>(`/api/vps/${vpsId}/unlink-monitoring-instance`, input)
 }
 
 export function listVPSForMonitoringInstance(monitoringInstanceId: string) {

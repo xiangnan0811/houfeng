@@ -137,13 +137,14 @@ export function parseSubjectActivityRoute(pathname: string): SubjectRouteRef | n
   if (segments.length !== 3) return null
   const [section, sourceId, viewRaw] = segments
   const kind = section ? ROUTE_KIND_BY_SECTION[section] : undefined
+  const trimmedSourceId = sourceId?.trim() ?? ''
   const view = singleVocabulary(VIEWS, viewRaw ?? null)
-  if (!kind || !sourceId?.trim() || !view) return null
+  if (!kind || !trimmedSourceId || trimmedSourceId === '.' || trimmedSourceId === '..' || !view) return null
   return {
     kind,
-    sourceId: sourceId.trim(),
+    sourceId: trimmedSourceId,
     view,
-    basePath: `/${section}/${sourceId.trim()}`,
+    basePath: `/${section}/${trimmedSourceId}`,
   }
 }
 

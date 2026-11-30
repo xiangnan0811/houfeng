@@ -72,4 +72,20 @@ describe('MonitoringCompareMetrics CPU availability', () => {
     expect(screen.getByRole('article', { name: 'CPU 使用率' })).toHaveTextContent('0.0%')
     expect(screen.queryByText('CPU 采样不可用')).not.toBeInTheDocument()
   })
+  it('uses the containing bucket and suppresses timestamps just outside the loaded window', () => {
+    const window = {
+      ...runtimeWindow,
+      started_at: '2026-04-24T10:04:00Z',
+      ended_at: '2026-04-24T10:14:00Z',
+      bucket_count: 2,
+    }
+    const metricPoints = [
+      point({ observed_at: '2026-04-24T10:04:00Z', cpu_usage_pct: 66 }),
+      point({ observed_at: '2026-04-24T10:09:00Z', cpu_usage_pct: 33 }),
+    ]
+    const { rerender } = render(<MonitoringCompareMetrics window={window} metricPoints={metricPoints} hoveredAt="2026-04-24T10:08:00Z" />)
+    expect(screen.getByRole('article', { name: 'CPU 使用率' })).toHaveTextContent('66.0%')
+    rerender(<MonitoringCompareMetrics window={window} metricPoints={metricPoints} hoveredAt="2026-04-24T10:03:59Z" />)
+    expect(screen.getByRole('article', { name: 'CPU 使用率' })).toHaveTextContent('无对应数据')
+  })
 })

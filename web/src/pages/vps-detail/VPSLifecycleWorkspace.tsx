@@ -127,15 +127,23 @@ function OwnedWorkspace({ vpsId, archived = false, kind, onChanged }: Props) {
         <p className="lifecycle-followup__meta">{item.address}{item.port ? `:${item.port}` : ''} · <span className="mono tnum">{formatDateTime(item.started_at)} — {item.ended_at ? formatDateTime(item.ended_at) : '当前'}</span></p>
         {item.ended_at ? <><p className="lifecycle-followup__meta">{item.end_reason} · {item.ended_by}</p><details><summary>关联结束时的事实</summary><dl className="lifecycle-snapshot">{Object.entries(item.snapshot ?? {}).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)}</dd></div>)}</dl></details></> : !archived && !READ_ONLY_PREVIEW ? <Button disabled={busy || !reason.trim()} onClick={() => void mutate(() => endVPSAssociation(vpsId, kind, item.association_id, reason.trim()))}>结束此关联</Button> : null}
       </article>)}
-      {!archived && !READ_ONLY_PREVIEW ? <>
-        <Input label="结束关联原因" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} />
-        <label>关联已有{kind === 'service' ? '服务' : '域名'}<select className="input" value={selected} disabled={busy} onChange={(event) => setSelected(event.target.value)}><option value="">请选择对象</option>{options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
-        <label>此关联的入口探测<select className="input" value={targetId} disabled={busy} onChange={(event) => setTargetId(event.target.value)}><option value="">不关联探测</option>{targets.map((target) => <option key={target.id} value={target.id}>{target.name}</option>)}</select></label>
-        {kind === 'domain' ? <label>此 VPS 上的服务<select className="input" value={serviceId} disabled={busy} onChange={(event) => setServiceId(event.target.value)}><option value="">不关联服务</option>{services.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label> : null}
-        <Input label="此 VPS 上的承载地址" value={address} disabled={busy} onChange={(event) => setAddress(event.target.value)} />
-        {kind === 'service' ? <Input label="端口" type="number" min={1} max={65535} value={port} disabled={busy} onChange={(event) => setPort(event.target.value)} /> : null}
-        <Button disabled={busy || !selected || Boolean(port && (!Number.isInteger(Number(port)) || Number(port) < 1 || Number(port) > 65535))} onClick={() => void mutate(() => linkVPSAssociation(vpsId, kind, { object_id: selected, address: address.trim(), ...(port ? { port: Number(port) } : {}), ...(targetId ? { target_id: targetId } : {}), ...(serviceId ? { service_id: serviceId } : {}) }))}>关联到此 VPS</Button>
-      </> : null}
+      {!archived && !READ_ONLY_PREVIEW && rows.some((item) => !item.ended_at) ? (
+        <div className="lifecycle-followup__resolve">
+          <h4 className="lifecycle-followup__summary">解除现有关联</h4>
+          <Input label="结束关联原因" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} />
+        </div>
+      ) : null}
+      {!archived && !READ_ONLY_PREVIEW ? (
+        <div className="lifecycle-followup__resolve">
+          <h4 className="lifecycle-followup__summary">关联已有{kind === 'service' ? '服务' : '域名'}</h4>
+          <label>关联已有{kind === 'service' ? '服务' : '域名'}<select className="input" value={selected} disabled={busy} onChange={(event) => setSelected(event.target.value)}><option value="">请选择对象</option>{options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
+          <label>此关联的入口探测<select className="input" value={targetId} disabled={busy} onChange={(event) => setTargetId(event.target.value)}><option value="">不关联探测</option>{targets.map((target) => <option key={target.id} value={target.id}>{target.name}</option>)}</select></label>
+          {kind === 'domain' ? <label>此 VPS 上的服务<select className="input" value={serviceId} disabled={busy} onChange={(event) => setServiceId(event.target.value)}><option value="">不关联服务</option>{services.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label> : null}
+          <Input label="此 VPS 上的承载地址" value={address} disabled={busy} onChange={(event) => setAddress(event.target.value)} />
+          {kind === 'service' ? <Input label="端口" type="number" min={1} max={65535} value={port} disabled={busy} onChange={(event) => setPort(event.target.value)} /> : null}
+          <Button disabled={busy || !selected || Boolean(port && (!Number.isInteger(Number(port)) || Number(port) < 1 || Number(port) > 65535))} onClick={() => void mutate(() => linkVPSAssociation(vpsId, kind, { object_id: selected, address: address.trim(), ...(port ? { port: Number(port) } : {}), ...(targetId ? { target_id: targetId } : {}), ...(serviceId ? { service_id: serviceId } : {}) }))}>关联到此 VPS</Button>
+        </div>
+      ) : null}
     </>}
   </section>
 }

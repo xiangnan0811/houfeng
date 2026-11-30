@@ -40,7 +40,7 @@ export function AssetDecisionPageView({
         </div>
       </header>
 
-      {decisionNotice && <div className="inline-alert ok" role="status">{decisionNotice}</div>}
+      {decisionNotice && !recordModal.open && <div className="inline-alert ok" role="status">{decisionNotice}</div>}
       <PortfolioWorkbench {...portfolio} />
       <SecondaryWorkbenches {...secondary} />
       <GroupDetailModal {...groupModal} />

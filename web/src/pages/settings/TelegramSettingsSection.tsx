@@ -93,7 +93,7 @@ export function TelegramSettingsSection({
         </span>
       </div>
       {isExpanded && form.telegramMode === 'inherit' ? (
-        <p className="telegram-settings__hint">当前沿用部署配置。点编辑可改为页面覆盖，并保留现在生效的 Chat ID。</p>
+        <p className="telegram-settings__hint">当前沿用部署配置。在“配置方式”中选择“页面覆盖”可填写新的凭据，并保留现在生效的 Chat ID。</p>
       ) : null}
       {isExpanded && form.telegramMode === 'disabled' ? (
         <p className="telegram-settings__hint">已停用。保存后不会使用部署配置发送通知，此渠道仍保留在这里以便恢复。</p>

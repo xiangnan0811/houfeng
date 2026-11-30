@@ -1,10 +1,12 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation, type InitialEntry } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { Link, MemoryRouter, Route, Routes, useLocation, type InitialEntry } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as authContext from '../lib/auth-context'
+import { formatPercent } from '../lib/format'
 import { MonitoringComparePage } from './MonitoringComparePage'
 import { MonitoringDetailPage } from './MonitoringDetailPage'
+import { MonitoringCompareMetrics } from './monitoring-compare/MonitoringCompareMetrics'
 
 function mockJSONResponse(body: unknown, status = 200) {
   return {
@@ -91,7 +93,9 @@ function runtimeFacts(monitoringInstanceId: string) {
         mem_used_pct: sample.mem_used_pct,
         disk_used_pct: sample.disk_used_pct,
         inode_used_pct: sample.inode_used_pct,
+        load_1: sample.load_1,
         load_5: sample.load_5,
+        load_15: sample.load_15,
         cpu_iowait_pct: sample.cpu_iowait_pct,
         net_in_bytes_per_sec: sample.net_in_bytes_per_sec,
         net_out_bytes_per_sec: sample.net_out_bytes_per_sec,
@@ -186,8 +190,10 @@ describe('MonitoringComparePage', () => {
     expect(screen.queryByText('判断两个监控实例是否需要深入排查')).not.toBeInTheDocument()
     expect(screen.queryByText('详细趋势仍使用 MonitoringInstanceWatchtowerMetrics')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'A/B 摘要判断' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute('href', '/monitoring/mi_a')
     expect(screen.getByRole('link', { name: 'Osaka Core' })).toHaveAttribute('href', '/monitoring/mi_b')
-    expect(screen.getAllByRole('link', { name: '监控实例详情' })).toHaveLength(2)
+    expect(screen.queryByRole('link', { name: '监控实例详情' })).not.toBeInTheDocument()
+    expect(document.querySelector('.page.monitoring-compare')).not.toBeNull()
     expect(screen.getByText('Tokyo')).toBeInTheDocument()
     expect(screen.getByText('Osaka')).toBeInTheDocument()
     expect(screen.queryByText(/ap-northeast-1/)).not.toBeInTheDocument()
@@ -357,14 +363,16 @@ describe('MonitoringComparePage', () => {
 
     await waitFor(() => expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument())
 
-    const detailLinks = screen.getAllByRole('link', { name: '监控实例详情' })
-    expect(detailLinks[0]).toHaveAttribute('href', '/monitoring/mi_a?return_vps=vps_tokyo_origin')
     expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute(
       'href',
       '/monitoring/mi_a?return_vps=vps_tokyo_origin',
     )
-    expect(detailLinks[0]?.getAttribute('href')).not.toContain('id=')
-    expect(detailLinks[0]?.getAttribute('href')).not.toContain('window=')
+    expect(screen.getByRole('link', { name: 'Osaka Core' })).toHaveAttribute(
+      'href',
+      '/monitoring/mi_b?return_vps=vps_tokyo_origin',
+    )
+    expect(screen.getByRole('link', { name: 'Tokyo Edge' }).getAttribute('href')).not.toContain('id=')
+    expect(screen.getByRole('link', { name: 'Tokyo Edge' }).getAttribute('href')).not.toContain('window=')
 
     fireEvent.click(screen.getByRole('link', { name: 'Tokyo Edge' }))
 
@@ -411,5 +419,354 @@ describe('MonitoringComparePage', () => {
     })
     fireEvent.mouseMove(svg!, { clientX: 180 })
     expect(container.querySelector('.monitoring-compare-metrics .metric-chart__tooltip')).not.toBeNull()
+  })
+
+  it('rejects self-comparison and deduplicates repeated ids cleanly', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/api/monitoring-instances/mi_a') return mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge'))
+      if (path === '/api/monitoring-instances/mi_b') return mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core'))
+      if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h') return mockJSONResponse(runtimeFacts('mi_a'))
+      if (path === '/api/monitoring-instances/mi_b/runtime-facts?window=24h') return mockJSONResponse(runtimeFacts('mi_b'))
+      if (path === '/api/settings') return mockJSONResponse({ incident_defaults: {} })
+      return mockJSONResponse({ error: `unexpected ${path}` }, 500)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_a')
+    expect(screen.getByRole('heading', { name: '请选择两个不同的监控实例' })).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_a&id=mi_b')
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument())
+  })
+
+  it('retries identity and runtime independently and keeps loaded pane facts mounted', async () => {
+    let runtimeAFails = true
+    let identityBFails = true
+    const pendingRuntimeA: { release?: () => void } = {}
+    const calls: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      calls.push(path)
+      if (path === '/api/monitoring-instances/mi_a') return mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge'))
+      if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h') {
+        if (runtimeAFails) return mockJSONResponse({ error: 'runtime down' }, 500)
+        await new Promise<void>((resolve) => { pendingRuntimeA.release = resolve })
+        return mockJSONResponse(runtimeFacts('mi_a'))
+      }
+      if (path === '/api/monitoring-instances/mi_b') {
+        return identityBFails
+          ? mockJSONResponse({ error: 'identity down' }, 500)
+          : mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core'))
+      }
+      if (path === '/api/monitoring-instances/mi_b/runtime-facts?window=24h') return mockJSONResponse(runtimeFacts('mi_b'))
+      if (path === '/api/settings') return mockJSONResponse({ incident_defaults: {} })
+      return mockJSONResponse({ error: `unexpected ${path}` }, 500)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const callCount = (path: string) => calls.filter((call) => call === path).length
+
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: '指标不可用' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'B 监控实例不可用' })).toBeInTheDocument()
+    })
+    const paneA = screen.getByRole('region', { name: 'A Tokyo Edge' })
+    const paneB = screen.getByRole('region', { name: 'B 监控实例' })
+
+    // Runtime retry: the healthy identity stays mounted and is not re-read.
+    runtimeAFails = false
+    fireEvent.click(within(paneA).getByRole('button', { name: '重试' }))
+    expect(await within(paneA).findByRole('heading', { name: '指标读取中' })).toBeInTheDocument()
+    expect(within(paneA).getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument()
+    await waitFor(() => expect(pendingRuntimeA.release).toBeDefined())
+    await act(async () => { pendingRuntimeA.release?.() })
+    await waitFor(() => expect(within(paneA).getByRole('heading', { name: 'CPU 使用率' })).toBeInTheDocument())
+    expect(callCount('/api/monitoring-instances/mi_a')).toBe(1)
+    expect(callCount('/api/monitoring-instances/mi_a/runtime-facts?window=24h')).toBe(2)
+
+    // Identity retry: the already loaded runtime snapshot is reused, not re-read.
+    identityBFails = false
+    fireEvent.click(within(paneB).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument())
+    const loadedPaneB = screen.getByRole('region', { name: 'B Osaka Core' })
+    expect(within(loadedPaneB).getByRole('heading', { name: 'CPU 使用率' })).toBeInTheDocument()
+    expect(callCount('/api/monitoring-instances/mi_b')).toBe(2)
+    expect(callCount('/api/monitoring-instances/mi_b/runtime-facts?window=24h')).toBe(1)
+  })
+
+  it('shares hoveredAt, loadYMax, and user settings thresholds across both panes', async () => {
+    const factsA = runtimeFacts('mi_a')
+    const firstA = factsA.host_metric_points[0]!
+    factsA.window = { ...factsA.window, started_at: '2026-05-15T08:00:00Z', ended_at: '2026-05-15T08:10:00Z', bucket_count: 2 }
+    factsA.host_metric_points = [
+      { ...firstA, observed_at: '2026-05-15T08:00:00Z', cpu_usage_pct: 55, load_1: 12, load_5: 10, load_15: 8 },
+      { ...firstA, observed_at: '2026-05-15T08:05:00Z', cpu_usage_pct: 22, load_1: 1, load_5: 0.3, load_15: 0.4 },
+    ]
+    const factsB = runtimeFacts('mi_b')
+    const firstB = factsB.host_metric_points[0]!
+    factsB.window = { ...factsB.window, started_at: '2026-05-15T08:00:00Z', ended_at: '2026-05-15T08:10:00Z', bucket_count: 2 }
+    factsB.host_metric_points = [
+      { ...firstB, observed_at: '2026-05-15T08:00:00Z', cpu_usage_pct: 66, load_1: 0.5, load_5: 0.4, load_15: 0.3 },
+      { ...firstB, observed_at: '2026-05-15T08:05:00Z', cpu_usage_pct: 33, load_1: 0.2, load_5: 0.2, load_15: 0.2 },
+    ]
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/api/monitoring-instances/mi_a') return mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge'))
+      if (path === '/api/monitoring-instances/mi_b') return mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core'))
+      if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h') return mockJSONResponse(factsA)
+      if (path === '/api/monitoring-instances/mi_b/runtime-facts?window=24h') return mockJSONResponse(factsB)
+      if (path === '/api/settings') {
+        return mockJSONResponse({
+          incident_defaults: {
+            cpu_warning_pct: 50,
+            cpu_alert_pct: 70,
+            cpu_critical_pct: 90,
+          },
+        })
+      }
+      return mockJSONResponse({ error: `unexpected ${path}` }, 500)
+    }))
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/monitoring/compare?id=mi_a&id=mi_b']}>
+        <Routes>
+          <Route path="/monitoring/compare" element={<MonitoringComparePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getAllByRole('heading', { name: '负载' })).toHaveLength(2))
+
+    // Both load charts share the same Y-axis scale derived from max(load_1/5/15) across both panes
+    const loadCharts = Array.from(container.querySelectorAll('[aria-label="负载"]'))
+    expect(loadCharts).toHaveLength(2)
+    const axisLabelsA = Array.from(loadCharts[0]!.querySelectorAll('.metric-chart__axis-text')).map((el) => el.textContent)
+    const axisLabelsB = Array.from(loadCharts[1]!.querySelectorAll('.metric-chart__axis-text')).map((el) => el.textContent)
+    expect(axisLabelsA).toEqual(axisLabelsB)
+    expect(axisLabelsA.length).toBeGreaterThan(0)
+
+    // Hovering pane A syncs tooltip/readout onto pane B
+    const cpuSvgA = container.querySelector('.monitoring-compare-pane svg')!
+    cpuSvgA.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    })
+    fireEvent.mouseMove(cpuSvgA, { clientX: 0 })
+    await waitFor(() => {
+      expect(container.querySelectorAll('.monitoring-compare-pane .metric-chart__tooltip').length).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('suppresses the peer readout when the shared hover time is outside its loaded snapshot', async () => {
+    const factsA = runtimeFacts('mi_a')
+    const firstA = factsA.host_metric_points[0]!
+    factsA.window = { ...factsA.window, started_at: '2026-05-15T08:00:00Z', ended_at: '2026-05-15T08:10:00Z', bucket_count: 2 }
+    factsA.host_metric_points = [
+      { ...firstA, observed_at: '2026-05-15T08:00:00Z', cpu_usage_pct: 55 },
+      { ...firstA, observed_at: '2026-05-15T08:05:00Z', cpu_usage_pct: 22 },
+    ]
+    // B's bucket boundaries are shifted four minutes later than A's.
+    const factsB = runtimeFacts('mi_b')
+    const firstB = factsB.host_metric_points[0]!
+    factsB.window = {
+      ...factsB.window,
+      started_at: '2026-05-15T08:04:00Z',
+      ended_at: '2026-05-15T08:14:00Z',
+      bucket_count: 2,
+      available_started_at: '2026-05-15T08:05:00Z',
+      available_ended_at: '2026-05-15T08:10:00Z',
+      sample_count: 2,
+    }
+    factsB.host_metric_points = [
+      { ...firstB, observed_at: '2026-05-15T08:04:00Z', cpu_usage_pct: 66 },
+      { ...firstB, observed_at: '2026-05-15T08:09:00Z', cpu_usage_pct: 33 },
+    ]
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/api/monitoring-instances/mi_a') return mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge'))
+      if (path === '/api/monitoring-instances/mi_b') return mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core'))
+      if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h') return mockJSONResponse(factsA)
+      if (path === '/api/monitoring-instances/mi_b/runtime-facts?window=24h') return mockJSONResponse(factsB)
+      if (path === '/api/settings') {
+        return mockJSONResponse({ incident_defaults: { cpu_warning_pct: 50, cpu_alert_pct: 70, cpu_critical_pct: 90 } })
+      }
+      return mockJSONResponse({ error: `unexpected ${path}` }, 500)
+    }))
+
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument())
+
+    const paneA = screen.getByRole('region', { name: 'A Tokyo Edge' })
+    const paneB = screen.getByRole('region', { name: 'B Osaka Core' })
+    const cpuTileA = within(paneA).getByRole('article', { name: 'CPU 使用率' })
+    const cpuTileB = within(paneB).getByRole('article', { name: 'CPU 使用率' })
+    const svgA = cpuTileA.querySelector('svg')!
+    svgA.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    })
+
+    // 08:00 is outside B's snapshot: B must not show its earliest bucket.
+    fireEvent.mouseMove(svgA, { clientX: 0 })
+    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(55)))
+    expect(cpuTileA).toHaveClass('monitoring-detail-chart--notice')
+    expect(cpuTileA.querySelector('.metric-chart__tooltip')).not.toBeNull()
+    expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('无对应数据')
+    expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).not.toHaveTextContent(formatPercent(66))
+    expect(cpuTileB.querySelector('.metric-chart__tooltip')).toBeNull()
+    expect(within(paneB).getAllByText('无对应数据')).toHaveLength(4)
+
+    // 08:05 lies in B's 08:04 bucket: each pane reads its own bucket.
+    fireEvent.mouseMove(svgA, { clientX: 360 })
+    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22)))
+    expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(66))
+    expect(cpuTileB.querySelector('.metric-chart__tooltip')).not.toBeNull()
+    const tooltipTime = (iso: string) => {
+      const d = new Date(iso)
+      const pad = (value: number) => String(value).padStart(2, '0')
+      return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    }
+    expect(cpuTileA.querySelector('.metric-chart__tooltip-time')).toHaveTextContent(tooltipTime('2026-05-15T08:05:00Z'))
+    expect(cpuTileB.querySelector('.metric-chart__tooltip-time')).toHaveTextContent(tooltipTime('2026-05-15T08:04:00Z'))
+    expect(within(paneB).queryByText('无对应数据')).not.toBeInTheDocument()
+
+    fireEvent.mouseLeave(svgA)
+    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(33)))
+    expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22))
+  })
+
+  it('uses sub-millisecond window boundaries and offsets for shared hover buckets', async () => {
+    const factsA = runtimeFacts('mi_a')
+    const firstA = factsA.host_metric_points[0]!
+    factsA.window = { ...factsA.window, started_at: '2026-05-15T08:00:00.100100900Z', ended_at: '2026-05-15T08:10:00.100100900Z', bucket_count: 2 }
+    factsA.host_metric_points = [
+      { ...firstA, observed_at: '2026-05-15T08:00:00.100100Z', cpu_usage_pct: 55 },
+      { ...firstA, observed_at: '2026-05-15T08:05:00.100100Z', cpu_usage_pct: 22 },
+    ]
+    const factsB = runtimeFacts('mi_b')
+    const firstB = factsB.host_metric_points[0]!
+    factsB.window = { ...factsB.window, started_at: '2026-05-15T10:00:00.100900300+02:00', ended_at: '2026-05-15T10:10:00.100900300+02:00', bucket_count: 2 }
+    factsB.host_metric_points = [
+      { ...firstB, observed_at: '2026-05-15T08:00:00.100900Z', cpu_usage_pct: 66 },
+      { ...firstB, observed_at: '2026-05-15T08:05:00.100900Z', cpu_usage_pct: 33 },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/api/monitoring-instances/mi_a') return mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge'))
+      if (path === '/api/monitoring-instances/mi_b') return mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core'))
+      if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h') return mockJSONResponse(factsA)
+      if (path === '/api/monitoring-instances/mi_b/runtime-facts?window=24h') return mockJSONResponse(factsB)
+      if (path === '/api/settings') return mockJSONResponse({})
+      return mockJSONResponse({ error: `unexpected ${path}` }, 500)
+    }))
+
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
+    const paneA = await screen.findByRole('region', { name: 'A Tokyo Edge' })
+    const paneB = await screen.findByRole('region', { name: 'B Osaka Core' })
+    const cpuTileA = await within(paneA).findByRole('article', { name: 'CPU 使用率' })
+    const cpuTileB = await within(paneB).findByRole('article', { name: 'CPU 使用率' })
+    const svgA = cpuTileA.querySelector('svg')!
+    svgA.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    })
+
+    fireEvent.mouseMove(svgA, { clientX: 0 })
+    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(55)))
+    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('无对应数据'))
+    fireEvent.mouseMove(svgA, { clientX: 360 })
+    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22)))
+    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(66)))
+    const svgB = cpuTileB.querySelector('svg')!
+    svgB.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    })
+    fireEvent.mouseMove(svgB, { clientX: 0 })
+    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(66)))
+    expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(55))
+    fireEvent.mouseMove(svgB, { clientX: 360 })
+    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(33)))
+    expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22))
+  })
+
+  it('uses SQL bucket boundaries and the inclusive window end without inventing missing buckets', () => {
+    const facts = runtimeFacts('mi_a')
+    const point = facts.host_metric_points[0]!
+    const window = { ...facts.window, started_at: '2026-05-15T10:00:00.100100900+02:00', ended_at: '2026-05-15T10:00:01.100100900+02:00', bucket_count: 3 }
+    const points = [
+      { ...point, observed_at: '2026-05-15T08:00:00.100100Z', cpu_usage_pct: 11 },
+      { ...point, observed_at: '2026-05-15T08:00:00.433433Z', cpu_usage_pct: 22 },
+      { ...point, observed_at: '2026-05-15T08:00:00.766767Z', cpu_usage_pct: 33 },
+    ]
+    const { rerender } = render(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:00:00.100100Z" />)
+    const current = () => screen.getByRole('article', { name: 'CPU 使用率' }).querySelector('.monitoring-detail-chart__current')
+    expect(current()).toHaveTextContent(formatPercent(11))
+    rerender(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:00:00.433432Z" />)
+    expect(current()).toHaveTextContent(formatPercent(11))
+    // The second SQL timestamp rounds below its exact fractional boundary.
+    rerender(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:00:00.433433Z" />)
+    expect(current()).toHaveTextContent(formatPercent(22))
+    rerender(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:00:01.100100Z" />)
+    expect(current()).toHaveTextContent(formatPercent(33))
+    rerender(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:00:01.100101Z" />)
+    expect(current()).toHaveTextContent('无对应数据')
+    rerender(<MonitoringCompareMetrics metricPoints={[points[0]!, points[2]!]} window={window} hoveredAt="2026-05-15T08:00:00.500000Z" />)
+    expect(current()).toHaveTextContent('无对应数据')
+    // Older responses without a window retain their bounded nearest-point fallback.
+    rerender(<MonitoringCompareMetrics metricPoints={points} hoveredAt="2026-05-15T08:00:00.500000Z" />)
+    expect(current()).toHaveTextContent(formatPercent(22))
+    rerender(<MonitoringCompareMetrics metricPoints={points} hoveredAt="2026-05-15T08:00:01.100100Z" />)
+    expect(current()).toHaveTextContent('无对应数据')
+
+    const narrowWindow = { ...window, ended_at: '2026-05-15T10:00:00.100102+02:00', bucket_count: 2 }
+    const adjacentOnly = [{ ...point, observed_at: '2026-05-15T08:00:00.100101Z', cpu_usage_pct: 44 }]
+    rerender(<MonitoringCompareMetrics metricPoints={adjacentOnly} window={narrowWindow} hoveredAt="2026-05-15T08:00:00.100100Z" />)
+    expect(current()).toHaveTextContent('无对应数据')
+  })
+
+  it('ignores out-of-order compare responses after switching compared instance IDs', async () => {
+    let resolveOldA: ((res: Response) => void) | null = null
+    let resolveOldB: ((res: Response) => void) | null = null
+    let resolveOldFactsA: ((res: Response) => void) | null = null
+    let resolveOldFactsB: ((res: Response) => void) | null = null
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/api/monitoring-instances/mi_old_a') return new Promise<Response>((r) => { resolveOldA = r })
+      if (path === '/api/monitoring-instances/mi_old_b') return new Promise<Response>((r) => { resolveOldB = r })
+      if (path === '/api/monitoring-instances/mi_old_a/runtime-facts?window=24h') return new Promise<Response>((r) => { resolveOldFactsA = r })
+      if (path === '/api/monitoring-instances/mi_old_b/runtime-facts?window=24h') return new Promise<Response>((r) => { resolveOldFactsB = r })
+      if (path === '/api/monitoring-instances/mi_new_c') return Promise.resolve(mockJSONResponse(monitoringInstanceRecord('mi_new_c', 'New Node C')))
+      if (path === '/api/monitoring-instances/mi_new_d') return Promise.resolve(mockJSONResponse(monitoringInstanceRecord('mi_new_d', 'New Node D')))
+      if (path === '/api/monitoring-instances/mi_new_c/runtime-facts?window=24h') return Promise.resolve(mockJSONResponse(runtimeFacts('mi_new_c')))
+      if (path === '/api/monitoring-instances/mi_new_d/runtime-facts?window=24h') return Promise.resolve(mockJSONResponse(runtimeFacts('mi_new_d')))
+      if (path === '/api/settings') return Promise.resolve(mockJSONResponse({ incident_defaults: {} }))
+      return Promise.resolve(mockJSONResponse({ error: `unexpected ${path}` }, 500))
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/monitoring/compare?id=mi_old_a&id=mi_old_b']}>
+        <Link to="/monitoring/compare?id=mi_new_c&id=mi_new_d">Switch Compare</Link>
+        <Routes>
+          <Route path="/monitoring/compare" element={<MonitoringComparePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole('link', { name: 'Switch Compare' }))
+    expect(await screen.findByRole('heading', { name: 'New Node C · New Node D' })).toBeInTheDocument()
+
+    await act(async () => {
+      resolveOldA?.(mockJSONResponse(monitoringInstanceRecord('mi_old_a', 'Stale Node A')))
+      resolveOldB?.(mockJSONResponse(monitoringInstanceRecord('mi_old_b', 'Stale Node B')))
+      resolveOldFactsA?.(mockJSONResponse(runtimeFacts('mi_old_a')))
+      resolveOldFactsB?.(mockJSONResponse(runtimeFacts('mi_old_b')))
+    })
+
+    expect(screen.getByRole('heading', { name: 'New Node C · New Node D' })).toBeInTheDocument()
+    expect(screen.queryByText(/Stale Node/)).not.toBeInTheDocument()
   })
 })

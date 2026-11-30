@@ -46,6 +46,9 @@ type Props = {
   onRetryIncidents?: () => void
   runtimeError: string | null
   projectionRefreshFailedAt: string | null
+  onRetryProjection?: () => void
+  windowError?: string | null
+  onRetryWindow?: () => void
   onOpenEvents: () => void
 }
 
@@ -57,8 +60,14 @@ export function TargetDetailNotices({
   onRetryIncidents,
   runtimeError,
   projectionRefreshFailedAt,
+  onRetryProjection,
+  windowError,
+  onRetryWindow,
   onOpenEvents,
 }: Props) {
+  const retryProjection = onRetryProjection
+  const resolvedWindowError = windowError ?? null
+  const retryWindow = onRetryWindow
   const rows: Array<{ key: string; node: ReactNode }> = []
   const firstIncident = [...incidents].sort(
     (a, b) => new Date(a.started_at).getTime() - new Date(b.started_at).getTime(),
@@ -199,6 +208,27 @@ export function TargetDetailNotices({
       ),
     })
   }
+  if (resolvedWindowError) {
+    rows.push({
+      key: 'window-error',
+      node: (
+        <NoticeRow
+          tone="alert"
+          mark="时间窗口"
+          title={resolvedWindowError}
+          detail="仍显示最近一次成功加载的观测数据。"
+          action={
+            retryWindow ? (
+              <Button variant="ghost" size="sm" onClick={retryWindow} aria-label="重试切换时间窗口">
+                重试
+              </Button>
+            ) : null
+          }
+          role="alert"
+        />
+      ),
+    })
+  }
   if (projectionRefreshFailedAt) {
     rows.push({
       key: 'projection-refresh',
@@ -211,6 +241,13 @@ export function TargetDetailNotices({
             <>
               <Timestamp value={projectionRefreshFailedAt} mode="absolute" />
             </>
+          }
+          action={
+            retryProjection ? (
+              <Button variant="ghost" size="sm" onClick={retryProjection} aria-label="重试刷新目标">
+                重试
+              </Button>
+            ) : null
           }
         />
       ),

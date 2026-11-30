@@ -17,10 +17,12 @@ import {
 } from './compare/comparisonQueryState'
 import {
   DEFAULT_RECORD_SEARCH_FILTERS,
+  recordSearchFilterChips,
   recordSearchFilterKey,
   recordSearchFiltersFromSearchParams,
   recordSearchParamsFromFilters,
   recordSearchToAPIQuery,
+  type RecordSearchFilterChip,
   type RecordSearchFilters,
 } from './searchFilterModel'
 
@@ -159,11 +161,12 @@ export function RecordSearchPage() {
     setReloadVersion((value) => value + 1)
   }, [])
 
-  function commitFilters(filters: RecordSearchFilters) {
+  /** `pending` 是提交后仍留在表单中的未提交编辑；缺省时表单与已应用查询一致。 */
+  function commitFilters(filters: RecordSearchFilters, pending?: RecordSearchFilters) {
     const params = recordSearchParamsFromFilters(filters)
     const normalized = recordSearchFiltersFromSearchParams(params)
     const nextKey = recordSearchFilterKey(normalized)
-    setDraftState({ filterKey: nextKey, filters: normalized })
+    setDraftState({ filterKey: nextKey, filters: pending ?? normalized })
     setAdvancedDraft(normalized)
     setRepublished(false)
     if (nextKey === appliedFilterKey) {
@@ -181,6 +184,15 @@ export function RecordSearchPage() {
 
   function updateDraft(filters: RecordSearchFilters) {
     setDraftState({ filterKey: appliedFilterKey, filters })
+  }
+
+  // 条目由表单草稿生成；只有已应用查询中的同一条目才立即重新搜索，且只从已应用查询中移除它，
+  // 关键词等其他未提交编辑继续留在表单里。仅存在于草稿中的条目只在本地移除。
+  function removeFilterChip(chip: RecordSearchFilterChip) {
+    const applied = recordSearchFilterChips(appliedFilters)
+      .find((candidate) => candidate.key === chip.key && candidate.label === chip.label)
+    if (applied) commitFilters(applied.next, chip.next)
+    else updateDraft(chip.next)
   }
 
   function loadMore() {
@@ -252,6 +264,7 @@ export function RecordSearchPage() {
             })}>横向比较</Link>
           ) : null}
           <Link className="btn md secondary" to="/records/drafts">草稿</Link>
+          <Link className="btn md secondary" to="/record-inbox">协作通知</Link>
           {portability ? (
             <Button type="button" size="md" variant="secondary" onClick={() => setImportOpen(true)}>导入</Button>
           ) : null}
@@ -262,6 +275,7 @@ export function RecordSearchPage() {
       <RecordSearchFilterPanel
         filters={draft}
         onChange={updateDraft}
+        onRemoveChip={removeFilterChip}
         onApply={() => commitFilters(draft)}
         onClear={() => commitFilters(DEFAULT_RECORD_SEARCH_FILTERS)}
         onOpenAdvanced={openAdvanced}
@@ -317,8 +331,8 @@ export function RecordSearchPage() {
             <p className="page-sub">{portability ? '点击结果行可切换导出对象；标题链接仍打开详情。' : '标题链接打开详情。'}</p>
             <RecordSearchResultsTable
               rows={visibleRecords}
-              {...(exportRecord ? { selectedRecordId: exportRecord.record_id } : {})}
-              onSelect={(record) => setExportRecordId(record.record_id)}
+              {...(portability && exportRecord ? { selectedRecordId: exportRecord.record_id } : {})}
+              {...(portability ? { onSelect: (record) => setExportRecordId(record.record_id) } : {})}
             />
             <div className="section-heading__actions record-search-results__footer">
               {visibleFailure ? <p role="alert">加载更多失败：{visibleFailure.message}</p> : null}

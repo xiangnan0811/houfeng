@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { RecordActionCreateValues, RecordActionUpdateValues } from '../../../components/RecordActionPanel'
-import type { RecordCommentSubmit } from '../../../components/RecordCommentThread'
+import type { RecordCommentSubmit, RecordCommentSubmitOutcome } from '../../../components/RecordCommentThread'
 import type { RecordCollaborationSurfaceState } from '../../../components/RecordCollaborationState'
 import { ApiError } from '../../../lib/apiRequest'
 import {
@@ -34,7 +34,7 @@ export type RecordCollaboration = {
   createAction: (values: RecordActionCreateValues, onDone?: () => void) => void
   updateAction: (action: RecordAction, values: RecordActionUpdateValues) => void
   transitionAction: (action: RecordAction, transition: RecordActionTransition) => void
-  submitComment: (input: RecordCommentSubmit) => void
+  submitComment: (input: RecordCommentSubmit) => Promise<RecordCommentSubmitOutcome>
   redactComment: (comment: RecordComment) => void
   setWatchPreference: (preference: RecordFollowerPreference) => void
 }
@@ -85,16 +85,30 @@ export function useRecordCollaboration(recordId: string | undefined, mode: Recor
     }
   }, [mode, recordId])
 
-  function run<T>(request: () => Promise<T>, apply: (result: T) => void) {
-    if (!recordId || recordId !== loadedRecordId || state !== 'ready') return
+  /**
+   * 执行一次写入并按代际丢弃过期结果。`recoverable` 识别可由作者就地修正的拒绝
+   * （例如评论校验失败的 422）：此时保持协作面就绪，由调用方保留本地草稿；
+   * 其余失败仍转为错误态，沿用拒绝/消失后的清理。
+   */
+  function run<T>(
+    request: () => Promise<T>,
+    apply: (result: T) => void,
+    recoverable?: (error: unknown) => boolean,
+  ): Promise<RecordCommentSubmitOutcome> {
+    if (!recordId || recordId !== loadedRecordId || state !== 'ready') return Promise.resolve('stale')
     const generation = generationRef.current
     setBusy(true)
-    void request()
-      .then((result) => {
-        if (generationRef.current === generation) apply(result)
+    return request()
+      .then((result): RecordCommentSubmitOutcome => {
+        if (generationRef.current !== generation) return 'stale'
+        apply(result)
+        return 'saved'
       })
-      .catch(() => {
-        if (generationRef.current === generation) setState('error')
+      .catch((error: unknown): RecordCommentSubmitOutcome => {
+        if (generationRef.current !== generation) return 'stale'
+        if (recoverable?.(error)) return 'invalid'
+        setState('error')
+        return 'failed'
       })
       .finally(() => {
         if (generationRef.current === generation) setBusy(false)
@@ -103,15 +117,15 @@ export function useRecordCollaboration(recordId: string | undefined, mode: Recor
 
   function refreshActions(mutate: () => Promise<unknown>, onDone?: () => void) {
     if (!recordId) return
-    run(() => mutate().then(() => listRecordActions(recordId)), (response) => {
+    void run(() => mutate().then(() => listRecordActions(recordId)), (response) => {
       setActions(response.items)
       onDone?.()
     })
   }
 
-  function refreshComments(mutate: () => Promise<unknown>) {
-    if (!recordId) return
-    run(() => mutate().then(() => listRecordComments(recordId)), (response) => setComments(response.comments))
+  function refreshComments(mutate: () => Promise<unknown>, recoverable?: (error: unknown) => boolean) {
+    if (!recordId) return Promise.resolve<RecordCommentSubmitOutcome>('stale')
+    return run(() => mutate().then(() => listRecordComments(recordId)), (response) => setComments(response.comments), recoverable)
   }
 
   return {
@@ -133,8 +147,8 @@ export function useRecordCollaboration(recordId: string | undefined, mode: Recor
       refreshActions(() => transitionRecordAction(recordId, action.action_id, transition, action.version, crypto.randomUUID()))
     },
     submitComment: (input) => {
-      if (!recordId) return
-      refreshComments(() => (input.mode === 'edit'
+      if (!recordId) return Promise.resolve('stale')
+      return refreshComments(() => (input.mode === 'edit'
         ? editRecordComment(recordId, input.comment_id, {
           body_markdown: input.body_markdown,
           mention_user_ids: input.mention_user_ids,
@@ -143,15 +157,17 @@ export function useRecordCollaboration(recordId: string | undefined, mode: Recor
           body_markdown: input.body_markdown,
           reply_to_comment_id: input.reply_to_comment_id,
           mention_user_ids: input.mention_user_ids,
-        }, crypto.randomUUID())))
+        }, crypto.randomUUID())),
+        // 只有评论内容/提及校验失败（422）可就地修正后重试；拒绝与消失仍走错误态清理。
+        (error) => error instanceof ApiError && error.status === 422)
     },
     redactComment: (comment) => {
       if (!recordId) return
-      refreshComments(() => redactRecordComment(recordId, comment.comment_id, comment.version, crypto.randomUUID()))
+      void refreshComments(() => redactRecordComment(recordId, comment.comment_id, comment.version, crypto.randomUUID()))
     },
     setWatchPreference: (preference) => {
       if (!recordId || !watch) return
-      run(() => setRecordWatch(recordId, preference, watch.version, crypto.randomUUID()), setWatch)
+      void run(() => setRecordWatch(recordId, preference, watch.version, crypto.randomUUID()), setWatch)
     },
   }
 }

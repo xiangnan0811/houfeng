@@ -1,4 +1,4 @@
-import type { RecordBusinessStatus, RecordDraftPayload, RecordSubjectReference, RecordType } from '../../lib/types'
+import type { RecordBusinessStatus, RecordDraftPayload, RecordSubjectKind, RecordSubjectReference, RecordType } from '../../lib/types'
 
 const TYPE_STATUSES: Record<RecordType, readonly RecordBusinessStatus[]> = {
   troubleshooting: ['pending_investigation', 'investigating', 'verifying', 'resolved', 'closed', 'cancelled'],
@@ -70,35 +70,32 @@ export function applyRecordTypeChange(
 
 export function patchPrimarySubject(
   subjects: readonly RecordSubjectReference[],
+  kind: RecordSubjectKind,
   sourceId: string,
 ): RecordSubjectReference[] {
+  const index = subjects.findIndex((subject) => subject.primary)
   if (subjects.length === 0) {
-    return [{
-      registry_version: 1,
-      kind: 'vps',
-      role: 'affected',
-      source_id: sourceId,
-      primary: true,
-    }]
+    return [{ registry_version: 1, kind, role: 'affected', source_id: sourceId, primary: true }]
   }
-  let replaced = false
-  const next = subjects.map((subject) => {
-    if (!subject.primary) return subject
-    replaced = true
-    return { ...subject, source_id: sourceId }
-  })
-  if (replaced) return next
-  const [first, ...rest] = subjects
-  if (!first) {
-    return [{
-      registry_version: 1,
-      kind: 'vps',
-      role: 'affected',
-      source_id: sourceId,
-      primary: true,
-    }]
-  }
-  return [{ ...first, source_id: sourceId, primary: true }, ...rest]
+  const primaryIndex = index < 0 ? 0 : index
+  return subjects.map((subject, position) => position === primaryIndex
+    ? { ...subject, kind, source_id: sourceId, primary: true }
+    : subject)
+}
+
+// Go's strings.ToLower applies simple Unicode mappings, without context-sensitive
+// or multi-codepoint mappings. Apply the same rule to each code point.
+function normalizedTag(value: string): string {
+  const trimmed = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  return Array.from(trimmed, (character) => character === '\u0130' ? 'i' : character.toLowerCase()).join('')
+}
+
+export function tagValidationError(value: string, existing: readonly string[]): string | null {
+  const normalized = normalizedTag(value)
+  if (!normalized) return '标签不能为空'
+  if (Array.from(normalized).length > 64) return '标签不能超过 64 个字符'
+  if (existing.some((tag) => normalizedTag(tag) === normalized)) return '标签已存在'
+  return null
 }
 
 export function insertMarkdownAroundSelection(

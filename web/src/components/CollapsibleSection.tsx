@@ -28,6 +28,7 @@ export function CollapsibleSection({ title, defaultOpen = false, children, class
       <div
         className="collapsible-section__body-wrapper"
         aria-hidden={!open}
+        inert={!open ? true : undefined}
       >
         <div className="collapsible-section__body">
           {children}

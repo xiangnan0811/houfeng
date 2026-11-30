@@ -1,11 +1,22 @@
 import AxeBuilder from '@axe-core/playwright'
 
 import { expect, test } from './fixtures'
+import { apiRouteKey, type ApiRouteKey } from './fixtures/contracts'
 import { coreRouteProfile } from './fixtures/profiles'
 import { expectLocatorNotClipped, expectNoDocumentOverflow } from './support/geometry'
 
+const INBOX_LIST_PATH = '/api/record-notifications?limit=50'
+
 test('record inbox remains keyboard-operable, touch-reachable, and closed at 390px', async ({ api, page }) => {
-  api.useProfile(coreRouteProfile('/record-inbox'))
+  const active = coreRouteProfile('/record-inbox')
+  const dismissKey = (Object.keys(active) as ApiRouteKey[])
+    .find((key) => /^PUT \/api\/record-notifications\/[^/]+\/dismiss$/u.test(key))
+  if (!dismissKey) throw new Error('record inbox fixture must declare its dismiss route')
+  const dismissPath = dismissKey.slice('PUT '.length)
+  // 移除请求停在 fixture 服务端，直到测试把列表切换为移除后的状态，读回顺序因此确定。
+  let acknowledgeDismiss!: () => void
+  const dismissAcknowledged = new Promise<void>((resolve) => { acknowledgeDismiss = resolve })
+  api.useProfile({ ...active, [dismissKey]: { ...active[dismissKey]!, waitFor: dismissAcknowledged } })
   await page.setViewportSize({ width: 390, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/record-inbox')
@@ -23,9 +34,19 @@ test('record inbox remains keyboard-operable, touch-reachable, and closed at 390
   await read.click()
   await expect(page.getByText('已读', { exact: true })).toBeVisible()
 
+  const listReadsBeforeDismiss = api.requestCount('GET', INBOX_LIST_PATH)
+  expect(listReadsBeforeDismiss).toBeGreaterThan(0)
   const dismiss = page.getByRole('button', { name: '移除“评论提及”' })
   await dismiss.click()
+  await expect.poll(() => api.requestCount('PUT', dismissPath)).toBe(1)
+  // 服务端已接受移除：之后的列表读回不再包含该通知。
+  api.useProfile({ ...active, [apiRouteKey('GET', INBOX_LIST_PATH)]: { status: 200, body: { items: [] } } })
+  acknowledgeDismiss()
+
   await expect(page.getByRole('heading', { name: '当前没有待处理通知' })).toBeVisible()
+  await expect(dismiss).toHaveCount(0)
+  expect(api.requestCount('GET', INBOX_LIST_PATH)).toBe(listReadsBeforeDismiss + 1)
+  expect(api.requestCount('PUT', dismissPath)).toBe(1)
   await expectNoDocumentOverflow(page)
 })
 

@@ -103,6 +103,17 @@ function StaleObservationFacts({
   )
 }
 
+function renderAttentionMeta(meta: string) {
+  const match = meta.match(/^(.+)(:\d+)$/)
+  if (!match) return meta
+  return (
+    <>
+      {match[1]}
+      <span className="dashboard-attention-link__port">{match[2]}</span>
+    </>
+  )
+}
+
 export function DashboardCommandSurface({
   model,
   incidentTrend,
@@ -115,6 +126,12 @@ export function DashboardCommandSurface({
 }: DashboardCommandSurfaceProps) {
   const observation = model.observability
   const billingUnavailable = model.billingEvidence.status === 'unavailable'
+  const allSourcesClean =
+    !overviewRefreshFailed &&
+    model.assetEvidence.status === 'available' &&
+    (model.assetEvidence.vpsCount ?? 0) > 0 &&
+    model.billingEvidence.status === 'available' &&
+    model.billingEvidence.completeness === '订阅摘要金额已完整折算'
 
   return (
     <section
@@ -132,9 +149,6 @@ export function DashboardCommandSurface({
                   <span className="visually-hidden">{ZERO_ANOMALY_SPOKEN}</span>
                 </>
               ) : signalLabel(model)}
-            </span>
-            <span className="dashboard-decision-surface__generated">
-              摘要生成 <Timestamp value={model.snapshotGeneratedAt} mode="absolute" />
             </span>
           </div>
           <h1>工作台</h1>
@@ -202,12 +216,6 @@ export function DashboardCommandSurface({
             <h2 id="dashboard-observation-title">观测证据</h2>
             <Link className="text-link text-link--action" to={DASHBOARD_LINKS.events24h}>查看事件流</Link>
           </div>
-          <p className="dashboard-evidence-lane__provenance">
-            来源：工作台摘要
-            {' · '}
-            摘要生成 <Timestamp value={model.snapshotGeneratedAt} mode="absolute" />
-          </p>
-          <p>已有历史观测不推断当前健康。</p>
           {model.monitoringCoverage ? <MonitoringCoverageFact coverage={model.monitoringCoverage} /> : null}
           {observation.unobservedTargetCount > 0 && model.mode !== 'stable' ? (
             <Link to={DASHBOARD_LINKS.targetsUnobserved}>
@@ -240,7 +248,9 @@ export function DashboardCommandSurface({
                       <strong>{item.name}</strong>
                       <span>{item.detail}</span>
                     </span>
-                    <span className="dashboard-attention-link__meta">{item.meta}</span>
+                    <span className="dashboard-attention-link__meta" title={item.meta}>
+                      {renderAttentionMeta(item.meta)}
+                    </span>
                   </Link>
                 </li>
               ))}
@@ -248,46 +258,57 @@ export function DashboardCommandSurface({
           )}
         </section>
 
-        <section className="dashboard-evidence-lane" aria-labelledby="dashboard-assets-title">
-          <div className="dashboard-evidence-lane__header">
-            <h2 id="dashboard-assets-title">资产与账单证据</h2>
-            <Link className="text-link text-link--action" to={DASHBOARD_LINKS.assetDecisionsNeedsDecision}>
-              进入资产决策
-            </Link>
-          </div>
-          <div className="dashboard-source-list">
-            <article className={`dashboard-source dashboard-source--${model.assetEvidence.status}`}>
-              <div className="dashboard-source__header">
-                <h3>{model.assetEvidence.status === 'available' && (model.assetEvidence.vpsCount ?? 0) > 0 ? 'VPS 清单已读取' : model.assetEvidence.title}</h3>
-                <span>VPS 清单</span>
+        <details className="dashboard-provenance-disclosure" open={!allSourcesClean}>
+          <summary className="dashboard-provenance-disclosure__summary">数据来源与核对口径</summary>
+          <div className="dashboard-provenance-disclosure__body">
+            <p className="dashboard-evidence-lane__provenance">
+              来源：工作台摘要
+              {' · '}
+              摘要生成 <Timestamp value={model.snapshotGeneratedAt} mode="absolute" />
+            </p>
+            <p className="dashboard-provenance-disclosure__note">已有历史观测不推断当前健康。</p>
+            <section className="dashboard-evidence-lane" aria-labelledby="dashboard-assets-title">
+              <div className="dashboard-evidence-lane__header">
+                <h2 id="dashboard-assets-title">资产与账单证据</h2>
+                <Link className="text-link text-link--action" to={DASHBOARD_LINKS.assetDecisionsNeedsDecision}>
+                  进入资产决策
+                </Link>
               </div>
-              {model.assetEvidence.status === 'available' && (model.assetEvidence.vpsCount ?? 0) > 0 ? (
-                <p>来源为 VPS 清单。</p>
-              ) : (
-                <p>{model.assetEvidence.detail}</p>
-              )}
-              {model.assetEvidence.loadedAt ? (
-                <small>读取于 <Timestamp value={model.assetEvidence.loadedAt} mode="absolute" /></small>
-              ) : null}
-            </article>
-            <article className={`dashboard-source dashboard-source--${model.billingEvidence.status}`}>
-              <div className="dashboard-source__header">
-                <h3>{billingUnavailable ? '订阅摘要不可用' : model.billingEvidence.status === 'available' ? '订阅金额完整性' : model.billingEvidence.title}</h3>
-                <span>
-                  {model.billingEvidence.source === 'subscription-overview'
-                    ? '订阅摘要'
-                    : 'Dashboard 聚合摘要'}
-                </span>
+              <div className="dashboard-source-list">
+                <article className={`dashboard-source dashboard-source--${model.assetEvidence.status}`}>
+                  <div className="dashboard-source__header">
+                    <h3>{model.assetEvidence.status === 'available' && (model.assetEvidence.vpsCount ?? 0) > 0 ? 'VPS 清单已读取' : model.assetEvidence.title}</h3>
+                    <span>VPS 清单</span>
+                  </div>
+                  {model.assetEvidence.status === 'available' && (model.assetEvidence.vpsCount ?? 0) > 0 ? (
+                    <p>来源为 VPS 清单。</p>
+                  ) : (
+                    <p>{model.assetEvidence.detail}</p>
+                  )}
+                  {model.assetEvidence.loadedAt ? (
+                    <small>读取于 <Timestamp value={model.assetEvidence.loadedAt} mode="absolute" /></small>
+                  ) : null}
+                </article>
+                <article className={`dashboard-source dashboard-source--${model.billingEvidence.status}`}>
+                  <div className="dashboard-source__header">
+                    <h3>{billingUnavailable ? '订阅摘要不可用' : model.billingEvidence.status === 'available' ? '订阅金额完整性' : model.billingEvidence.title}</h3>
+                    <span>
+                      {model.billingEvidence.source === 'subscription-overview'
+                        ? '订阅摘要'
+                        : 'Dashboard 聚合摘要'}
+                    </span>
+                  </div>
+                  {billingUnavailable ? <strong>{model.billingEvidence.title}</strong> : null}
+                  <p>{model.billingEvidence.completeness}</p>
+                  {model.billingEvidence.status === 'available' ? null : <p>{model.billingEvidence.detail}</p>}
+                  <small>
+                    生成于 <Timestamp value={model.billingEvidence.generatedAt} mode="absolute" />
+                  </small>
+                </article>
               </div>
-              {billingUnavailable ? <strong>{model.billingEvidence.title}</strong> : null}
-              <p>{model.billingEvidence.completeness}</p>
-              {model.billingEvidence.status === 'available' ? null : <p>{model.billingEvidence.detail}</p>}
-              <small>
-                生成于 <Timestamp value={model.billingEvidence.generatedAt} mode="absolute" />
-              </small>
-            </article>
+            </section>
           </div>
-        </section>
+        </details>
       </div>
       <div className="dashboard-workspace__activity">
         <DashboardActivityPanel items={activity} />

@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 
 import { ObservabilityNotice } from '../components/observability'
 import { Hostname } from '../components/atoms'
 import { PageState } from '../components/PageState'
+import { DEFAULT_THRESHOLDS, resolveThresholds, type MetricThresholds } from '../config/thresholds'
 import { READ_ONLY_PREVIEW } from '../lib/readOnlyPreview'
-import { ApiError, getMonitoringInstance, getMonitoringInstanceRuntimeFacts } from '../lib/api'
+import { ApiError, getMonitoringInstance, getMonitoringInstanceRuntimeFacts, getSettings } from '../lib/api'
 import type { MonitoringInstanceRecord, MonitoringInstanceRuntimeFacts } from '../lib/types'
 import { MonitoringCompareMetrics } from './monitoring-compare/MonitoringCompareMetrics'
+import { niceMax } from './monitoring-detail/monitoringDetailScale'
 import {
   monitoringInstanceAttentionBadges,
   monitoringInstanceHasHeartbeatEvidence,
@@ -21,77 +23,154 @@ import {
 } from './monitoring-detail/monitoringDetailHelpers'
 import './monitoring-detail/MonitoringDetailWorkspace.css'
 
-type MonitoringInstanceState = {
+type SourceState<T> = {
   loading: boolean
   error: string | null
-  monitoringInstance: MonitoringInstanceRecord | null
-  runtimeFacts: MonitoringInstanceRuntimeFacts | null
+  value: T | null
 }
 
-type StoredMonitoringInstanceState = MonitoringInstanceState & {
-  monitoringInstanceId: string | null
+type MonitoringInstanceState = {
+  identityLoading: boolean
+  identityError: string | null
+  monitoringInstance: MonitoringInstanceRecord | null
+  runtimeLoading: boolean
+  runtimeError: string | null
+  runtimeFacts: MonitoringInstanceRuntimeFacts | null
+  retryIdentity: () => void
+  retryRuntime: () => void
 }
+
+type StoredSource<T> = SourceState<T> & { monitoringInstanceId: string }
+
+const LOADING_SOURCE = { loading: true, error: null, value: null } as const
 
 type CompareSide = 'left' | 'right'
 
-function useMonitoringInstanceData(monitoringInstanceId: string | null): MonitoringInstanceState {
-  const [state, setState] = useState<StoredMonitoringInstanceState>(() => ({
-    monitoringInstanceId,
-    loading: !!monitoringInstanceId,
-    error: monitoringInstanceId ? null : '缺少监控实例 ID',
-    monitoringInstance: null,
-    runtimeFacts: null,
-  }))
+function formatMonitoringLoadError(error: unknown): string {
+  if (error instanceof ApiError && error.status === 404) return '监控实例不存在'
+  if (error instanceof Error) return error.message
+  return '加载失败'
+}
+
+// Identity and the 24h runtime snapshot load and retry independently: a runtime retry never
+// re-reads or unmounts a healthy identity, and an identity retry never discards loaded metrics.
+function useMonitoringSource<T>(
+  monitoringInstanceId: string | null,
+  load: (monitoringInstanceId: string) => Promise<T>,
+): SourceState<T> & { retry: () => void } {
+  const [reloadKey, setReloadKey] = useState(0)
+  const [state, setState] = useState<StoredSource<T> | null>(null)
+
+  const retry = useCallback(() => {
+    setState((current) => (current ? { ...current, loading: true, error: null } : current))
+    setReloadKey((current) => current + 1)
+  }, [])
 
   useEffect(() => {
     if (!monitoringInstanceId) return
     let cancelled = false
-
-    Promise.all([getMonitoringInstance(monitoringInstanceId), getMonitoringInstanceRuntimeFacts(monitoringInstanceId)])
-      .then(([monitoringInstance, runtimeFacts]) => {
+    load(monitoringInstanceId).then(
+      (value) => {
         if (cancelled) return
-        setState({ monitoringInstanceId, loading: false, error: null, monitoringInstance, runtimeFacts })
-      })
-      .catch((error: unknown) => {
+        setState({ monitoringInstanceId, loading: false, error: null, value })
+      },
+      (error: unknown) => {
         if (cancelled) return
-        const message =
-          error instanceof ApiError && error.status === 404
-            ? '监控实例不存在'
-            : error instanceof Error
-              ? error.message
-              : '加载失败'
-        setState({ monitoringInstanceId, loading: false, error: message, monitoringInstance: null, runtimeFacts: null })
-      })
-
+        setState({ monitoringInstanceId, loading: false, error: formatMonitoringLoadError(error), value: null })
+      },
+    )
     return () => { cancelled = true }
-  }, [monitoringInstanceId])
+  }, [monitoringInstanceId, reloadKey, load])
+
+  if (!monitoringInstanceId || state?.monitoringInstanceId !== monitoringInstanceId) {
+    return { ...LOADING_SOURCE, retry }
+  }
+  return { loading: state.loading, error: state.error, value: state.value, retry }
+}
+
+function useMonitoringInstanceData(monitoringInstanceId: string | null): MonitoringInstanceState {
+  const identity = useMonitoringSource(monitoringInstanceId, getMonitoringInstance)
+  const runtime = useMonitoringSource(monitoringInstanceId, getMonitoringInstanceRuntimeFacts)
 
   if (!monitoringInstanceId) {
-    return { loading: false, error: '缺少监控实例 ID', monitoringInstance: null, runtimeFacts: null }
-  }
-  if (state.monitoringInstanceId !== monitoringInstanceId) {
-    return { loading: true, error: null, monitoringInstance: null, runtimeFacts: null }
+    return {
+      identityLoading: false,
+      identityError: '缺少监控实例 ID',
+      monitoringInstance: null,
+      runtimeLoading: false,
+      runtimeError: null,
+      runtimeFacts: null,
+      retryIdentity: identity.retry,
+      retryRuntime: runtime.retry,
+    }
   }
 
-  return state
+  return {
+    identityLoading: identity.loading,
+    identityError: identity.error,
+    monitoringInstance: identity.value,
+    runtimeLoading: runtime.loading,
+    runtimeError: runtime.error,
+    runtimeFacts: runtime.value,
+    retryIdentity: identity.retry,
+    retryRuntime: runtime.retry,
+  }
 }
 
 export function MonitoringComparePage() {
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const ids = searchParams.getAll('id')
-  const idA = ids[0] ?? null
-  const idB = ids[1] ?? null
+  const rawIds = searchParams.getAll('id').map((id) => id.trim()).filter(Boolean)
+  const uniqueIds = Array.from(new Set(rawIds))
+  const hasEnoughRawIds = rawIds.length >= 2
+  const selfComparison = hasEnoughRawIds && uniqueIds.length < 2
+  const idsReady = !selfComparison && uniqueIds.length >= 2
+  const idA = idsReady ? (uniqueIds[0] ?? null) : null
+  const idB = idsReady ? (uniqueIds[1] ?? null) : null
   const listHref = resolveMonitoringListHref(location.state)
 
-  const idsReady = ids.length >= 2
-  const monitoringInstanceA = useMonitoringInstanceData(idsReady ? idA : null)
-  const monitoringInstanceB = useMonitoringInstanceData(idsReady ? idB : null)
+  const [hoveredAt, setHoveredAt] = useState<string | null>(null)
+  const [thresholds, setThresholds] = useState<MetricThresholds>(DEFAULT_THRESHOLDS)
+
+  const monitoringInstanceA = useMonitoringInstanceData(idA)
+  const monitoringInstanceB = useMonitoringInstanceData(idB)
+
+  useEffect(() => {
+    if (!idsReady) return
+    let cancelled = false
+    getSettings()
+      .then((settings) => {
+        if (cancelled) return
+        setThresholds(resolveThresholds(settings.incident_defaults))
+      })
+      .catch(() => {
+        if (cancelled) return
+        setThresholds(DEFAULT_THRESHOLDS)
+      })
+    return () => { cancelled = true }
+  }, [idsReady])
+
+  const sharedLoadYMax = useMemo(() => {
+    const points = [
+      ...(monitoringInstanceA.runtimeFacts?.host_metric_points ?? []),
+      ...(monitoringInstanceB.runtimeFacts?.host_metric_points ?? []),
+    ]
+    let maxVal: number | undefined
+    for (const point of points) {
+      for (const value of [point.load_1, point.load_5, point.load_15]) {
+        if (value != null && Number.isFinite(value)) {
+          maxVal = maxVal === undefined ? value : Math.max(maxVal, value)
+        }
+      }
+    }
+    return maxVal === undefined ? undefined : niceMax(maxVal * 1.15)
+  }, [monitoringInstanceA.runtimeFacts, monitoringInstanceB.runtimeFacts])
+
   const nameA = monitoringInstanceA.monitoringInstance?.display_name
   const nameB = monitoringInstanceB.monitoringInstance?.display_name
   const title = nameA && nameB ? `${nameA} · ${nameB}` : '监控实例对比'
 
-  if (ids.length < 2) {
+  if (!hasEnoughRawIds) {
     return (
       <PageState
         kind="empty"
@@ -103,8 +182,20 @@ export function MonitoringComparePage() {
     )
   }
 
+  if (selfComparison) {
+    return (
+      <PageState
+        kind="empty"
+        eyebrow="监控实例对比"
+        title="请选择两个不同的监控实例"
+        description="不能将同一监控实例与自身对比，请返回监控实例列表重新选择两个不同的监控实例。"
+        action={<Link className="btn md secondary" to={listHref} state={location.state}>返回监控实例列表</Link>}
+      />
+    )
+  }
+
   return (
-    <div className="monitoring-compare">
+    <div className="page monitoring-compare">
       <header className="monitoring-compare__head">
         <div>
           <h1>{title}</h1>
@@ -116,8 +207,22 @@ export function MonitoringComparePage() {
         <Link className="btn sm ghost" to={listHref} state={location.state}>返回监控实例列表</Link>
       </header>
       <div className="monitoring-compare__columns">
-        <ComparePane state={monitoringInstanceA} side="left" />
-        <ComparePane state={monitoringInstanceB} side="right" />
+        <ComparePane
+          state={monitoringInstanceA}
+          side="left"
+          hoveredAt={hoveredAt}
+          onHoverAtChange={setHoveredAt}
+          thresholds={thresholds}
+          loadYMax={sharedLoadYMax}
+        />
+        <ComparePane
+          state={monitoringInstanceB}
+          side="right"
+          hoveredAt={hoveredAt}
+          onHoverAtChange={setHoveredAt}
+          thresholds={thresholds}
+          loadYMax={sharedLoadYMax}
+        />
       </div>
     </div>
   )
@@ -127,13 +232,27 @@ function sideLabel(side: CompareSide): 'A' | 'B' {
   return side === 'left' ? 'A' : 'B'
 }
 
-function ComparePane({ state, side }: { state: MonitoringInstanceState; side: CompareSide }) {
+function ComparePane({
+  state,
+  side,
+  hoveredAt,
+  onHoverAtChange,
+  thresholds,
+  loadYMax,
+}: {
+  state: MonitoringInstanceState
+  side: CompareSide
+  hoveredAt: string | null
+  onHoverAtChange: (at: string | null) => void
+  thresholds: MetricThresholds
+  loadYMax: number | undefined
+}) {
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const label = sideLabel(side)
   const listHref = resolveMonitoringListHref(location.state)
 
-  if (state.loading) {
+  if (!state.monitoringInstance && state.identityLoading) {
     return (
       <section className="monitoring-compare-pane" aria-label={`${label} 监控实例`}>
         <PageState
@@ -147,17 +266,22 @@ function ComparePane({ state, side }: { state: MonitoringInstanceState; side: Co
     )
   }
 
-  if (state.error || !state.monitoringInstance) {
+  if (state.identityError || !state.monitoringInstance) {
     return (
       <section className="monitoring-compare-pane" aria-label={`${label} 监控实例`}>
         <PageState
           kind="error"
           title={`${label} 监控实例不可用`}
-          description="当前监控实例无法参与对比，请返回监控实例列表重新选择。"
-          technicalSummary={state.error ?? '监控实例不可用'}
+          description="当前监控实例无法参与对比，请重试或返回监控实例列表重新选择。"
+          technicalSummary={state.identityError ?? '监控实例不可用'}
           surface="empty"
           compact
-          action={<Link className="btn sm ghost" to={listHref} state={location.state}>返回监控实例列表重新选择</Link>}
+          action={(
+            <>
+              <button type="button" className="btn sm secondary" onClick={state.retryIdentity}>重试</button>
+              <Link className="btn sm ghost" to={listHref} state={location.state}>返回监控实例列表重新选择</Link>
+            </>
+          )}
         />
       </section>
     )
@@ -181,7 +305,6 @@ function ComparePane({ state, side }: { state: MonitoringInstanceState; side: Co
           <Link className="text-link monitoring-compare-pane__name" to={detailTo} state={location.state}>
             {monitoringInstance.display_name}
           </Link>
-          <Link className="text-link" to={detailTo} state={location.state}>监控实例详情</Link>
         </div>
         <dl className="monitoring-compare-pane__facts">
           {provider ? (
@@ -208,8 +331,8 @@ function ComparePane({ state, side }: { state: MonitoringInstanceState; side: Co
           </div>
         </dl>
       </header>
-      <div className="monitoring-compare-pane__notice">
-        {notice ? (
+      {notice ? (
+        <div className="monitoring-compare-pane__notice">
           <ObservabilityNotice
             tone={notice.tone}
             mark={notice.mark}
@@ -219,21 +342,34 @@ function ComparePane({ state, side }: { state: MonitoringInstanceState; side: Co
               <Link className="btn sm secondary" to={detailTo} state={location.state}>打开详情</Link>
             )}
           />
-        ) : null}
-      </div>
-      {facts ? (
+        </div>
+      ) : null}
+      {facts && !state.runtimeError ? (
         <MonitoringCompareMetrics
           metricPoints={facts.host_metric_points ?? []}
+          hoveredAt={hoveredAt}
+          onHoverAtChange={onHoverAtChange}
+          thresholds={thresholds}
+          {...(loadYMax === undefined ? {} : { loadYMax })}
           {...(facts.window === undefined ? {} : { window: facts.window })}
+        />
+      ) : state.runtimeLoading ? (
+        <PageState
+          kind="loading"
+          title="指标读取中"
+          description="正在读取近 24h 运行事实。"
+          surface="empty"
+          compact
         />
       ) : (
         <PageState
           kind="error"
           title="指标不可用"
           description="当前监控实例没有可用于对比的主机指标。"
-          technicalSummary={state.error ?? '指标不可用'}
+          technicalSummary={state.runtimeError ?? '指标不可用'}
           surface="empty"
           compact
+          action={<button type="button" className="btn sm ghost" onClick={state.retryRuntime}>重试</button>}
         />
       )}
     </section>

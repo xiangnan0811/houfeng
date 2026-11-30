@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -182,6 +182,11 @@ describe('SettingsPage', () => {
     switchTab('通知')
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram 通知设置' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+  }
+
+  async function enterTelegramOverride() {
+    await expandTelegram()
+    fireEvent.click(screen.getByRole('button', { name: '页面覆盖' }))
   }
 
   it('hides the save bar on the appearance tab until another section has unsaved edits', async () => {
@@ -813,7 +818,7 @@ describe('SettingsPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
-    await expandTelegram()
+    await enterTelegramOverride()
     fireEvent.change(screen.getByLabelText('新的 Telegram Bot Token'), {
       target: { value: 'replacement-token' },
     })
@@ -1026,7 +1031,7 @@ describe('SettingsPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
-    await expandTelegram()
+    await enterTelegramOverride()
     fireEvent.change(screen.getByLabelText('Telegram Chat ID'), {
       target: { value: 'new-chat-id' },
     })
@@ -1569,7 +1574,7 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    await expandTelegram()
+    await enterTelegramOverride()
     fireEvent.change(screen.getByLabelText('Telegram Chat ID'), { target: { value: 'kept-chat' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('invalid input'))
@@ -1587,7 +1592,7 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    await expandTelegram()
+    await enterTelegramOverride()
     fireEvent.change(screen.getByLabelText('Telegram Chat ID'), { target: { value: 'mid-chat' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     fireEvent.change(screen.getByLabelText('Telegram Chat ID'), { target: { value: 'newer-chat' } })
@@ -1918,5 +1923,107 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: '部署配置' })).toHaveAttribute('aria-selected', 'true'))
     expect(await screen.findByText('监听地址')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
+  })
+
+  it('expanding an inherited Telegram channel does not immediately dirty the form', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody)))
+    renderSettingsPage()
+    await expandTelegram()
+
+    expect(screen.getByRole('button', { name: '继承部署配置' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByLabelText('新的 Telegram Bot Token')).not.toBeInTheDocument()
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    expect(screen.getByText(/在“配置方式”中选择“页面覆盖”/)).toBeInTheDocument()
+    expect(screen.queryByText(/点编辑/)).not.toBeInTheDocument()
+
+    switchTab('监控策略')
+    expect(screen.queryByRole('dialog', { name: '未保存的修改' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '监控策略' })).toHaveAttribute('aria-selected', 'true')
+
+    switchTab('通知')
+    fireEvent.click(screen.getByRole('button', { name: '页面覆盖' }))
+    expect(screen.getByLabelText('新的 Telegram Bot Token')).toBeInTheDocument()
+    expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
+  })
+
+  it('keeps appearance, subscriptions, deployment, and access accessible while settings fail and allows retrying inside dependent panels', async () => {
+    let failSettings = true
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/settings') {
+        return failSettings
+          ? Promise.resolve(mockJSONResponse({ error: 'settings down' }, 500))
+          : Promise.resolve(mockJSONResponse(settingsResponseBody))
+      }
+      if (url === '/api/settings/deployment') return Promise.resolve(mockJSONResponse(deploymentSnapshot))
+      if (url === '/api/admin/users' || url === '/api/admin/record-access-groups') return Promise.resolve(mockJSONResponse({ items: [] }))
+      if (url === '/api/subscriptions/settings') return Promise.resolve(mockJSONResponse(settingsResponseBody.subscription_cost_settings))
+      if (url === '/api/subscription-monthly-budgets') return Promise.resolve(mockJSONResponse([]))
+      return Promise.resolve(mockJSONResponse({ error: `unexpected ${url}` }, 500))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderSettingsPage('/settings', { user: sessionUser(true) })
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/settings', expect.any(Object)))
+    expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: '系统设置分区' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '主题风格' })).toBeInTheDocument()
+
+    switchTab('订阅')
+    expect(await screen.findByRole('heading', { name: '成本基准与汇率' })).toBeInTheDocument()
+
+    switchTab('部署配置')
+    expect(await screen.findByText('监听地址')).toBeInTheDocument()
+
+    switchTab('用户与权限')
+    expect(await screen.findByRole('heading', { name: '账号' })).toBeInTheDocument()
+
+    switchTab('监控策略')
+    expect(await screen.findByRole('heading', { name: '设置不可用' })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: '系统设置分区' })).toBeInTheDocument()
+
+    failSettings = false
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByLabelText('当前监控实例主机样本频率')).toHaveValue('5s')
+  })
+
+  it('renders loading state only inside settings-dependent tabs without blocking appearance', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    renderSettingsPage()
+
+    expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: '系统设置分区' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '主题风格' })).toBeInTheDocument()
+    expect(screen.queryByText('正在加载设置…')).not.toBeInTheDocument()
+
+    switchTab('通知')
+    expect(screen.getByText('正在加载设置…')).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: '系统设置分区' })).toBeInTheDocument()
+  })
+
+  it('shares one in-flight settings read across tab switches and lands it on the selected panel', async () => {
+    let resolveSettings: (response: Response) => void = () => {}
+    const fetchMock = vi.fn((url: string) => {
+      if (url === '/api/settings') return new Promise<Response>((resolve) => { resolveSettings = resolve })
+      if (url === '/api/settings/deployment') return Promise.resolve(mockJSONResponse(deploymentSnapshot))
+      return Promise.resolve(mockJSONResponse({ error: `unexpected ${url}` }, 500))
+    })
+    const settingsReads = () => fetchMock.mock.calls.filter(([url]) => url === '/api/settings').length
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings', { user: sessionUser(true) })
+
+    await waitFor(() => expect(settingsReads()).toBe(1))
+    switchTab('通知')
+    switchTab('高级')
+    switchTab('部署配置')
+    expect(await screen.findByText('监听地址')).toBeInTheDocument()
+    switchTab('监控策略')
+    expect(screen.getByText('正在加载设置…')).toBeInTheDocument()
+    expect(settingsReads()).toBe(1)
+
+    await act(async () => { resolveSettings(mockJSONResponse(settingsResponseBody)) })
+    expect(await screen.findByLabelText('当前监控实例主机样本频率')).toHaveValue('5s')
+    expect(screen.getByRole('tab', { name: '监控策略' })).toHaveAttribute('aria-selected', 'true')
+    expect(settingsReads()).toBe(1)
   })
 })

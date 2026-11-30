@@ -22,10 +22,11 @@ export const PRIMARY_NAV_GROUPS: NavGroup[] = [
   {
     label: '资产',
     items: [
-      { to: '/asset-decisions', label: '资产决策' },
       { to: '/vps', label: 'VPS' },
-      { to: '/providers', label: '服务商' },
       { to: '/subscriptions', label: '订阅' },
+      { to: '/providers', label: '服务商' },
+      { to: '/asset-decisions', label: '资产决策' },
+      { to: '/archive', label: '归档' },
     ],
   },
   {
@@ -34,6 +35,13 @@ export const PRIMARY_NAV_GROUPS: NavGroup[] = [
       { to: '/monitoring', label: '监控' },
       { to: '/targets', label: '入口探测' },
       { to: '/events', label: '事件' },
+    ],
+  },
+  {
+    label: '记录',
+    items: [
+      { to: '/records', label: '运维记录' },
+      { to: '/command-audit', label: '命令审计' },
     ],
   },
   {

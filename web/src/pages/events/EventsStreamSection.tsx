@@ -67,6 +67,35 @@ export function EventsStreamSection({
   }
 
   if (events.length === 0) {
+    if (!exhausted) {
+      return (
+        <div className="events-stream">
+          <PageState
+            kind="empty"
+            surface="empty"
+            title="当前已加载区间暂无匹配项，仍有更早事件未载入"
+            description={loadMoreError || '可继续加载更早事件，或调整筛选条件。'}
+            action={(
+              <>
+                <button
+                  type="button"
+                  className="btn sm secondary"
+                  disabled={loadingMore}
+                  onClick={onLoadMore}
+                >
+                  {loadingMore ? '正在加载后续…' : '加载后续'}
+                </button>
+                {hasActiveFilters ? (
+                  <button type="button" className="btn sm ghost" onClick={onClearFilters}>
+                    清空筛选
+                  </button>
+                ) : null}
+              </>
+            )}
+          />
+        </div>
+      )
+    }
     return (
       <PageState
         kind="empty"

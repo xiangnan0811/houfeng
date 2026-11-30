@@ -4,11 +4,11 @@ import { Button, Input } from '../../components/atoms'
 import { requestJSON } from '../../lib/apiRequest'
 
 type Review = { vps_id: string; active_action_id: string; preview_digest: string; resources: Array<{ kind: string; resource_id: string; name: string; control: string; shared: boolean; shared_vps_ids?: string[]; eligible: boolean }> }
-export function VPSMaintenancePanel({ vpsId, onChanged }: { vpsId: string; onChanged: () => void }) {
+export function VPSMaintenancePanel({ vpsId, onChanged, onClose }: { vpsId: string; onChanged: () => void; onClose?: () => void }) {
   if (READ_ONLY_PREVIEW) return null
-  return <OwnedMaintenance key={vpsId} vpsId={vpsId} onChanged={onChanged} />
+  return <OwnedMaintenance key={vpsId} vpsId={vpsId} onChanged={onChanged} {...(onClose ? { onClose } : {})} />
 }
-function OwnedMaintenance({ vpsId, onChanged }: { vpsId: string; onChanged: () => void }) {
+function OwnedMaintenance({ vpsId, onChanged, onClose }: { vpsId: string; onChanged: () => void; onClose?: () => void }) {
   const [review, setReview] = useState<Review | null>(null)
   const [shared, setShared] = useState<string[]>([])
   const [reason, setReason] = useState('')
@@ -42,13 +42,21 @@ function OwnedMaintenance({ vpsId, onChanged }: { vpsId: string; onChanged: () =
   return <section>
     <p>维护期间继续采集并接收最小心跳，抑制相关告警。结束维护只解除本次操作，保留其他暂停和维护设置。</p>
     {error ? <p role="alert">{error}</p> : null}
-    {!review ? <Button onClick={() => setRevision((value) => value + 1)}>重新加载维护范围</Button> : <>
+    {!review ? (
+      <div className="vps-object__actions">
+        <Button onClick={() => setRevision((value) => value + 1)}>重新加载维护范围</Button>
+        {onClose ? <Button type="button" variant="secondary" onClick={onClose}>取消</Button> : null}
+      </div>
+    ) : <>
       {review.resources.map((resource) => <p key={`${resource.kind}:${resource.resource_id}`}>
         {resource.shared && resource.eligible && !review.active_action_id ? <input aria-label={`同时维护共享探测 ${resource.name}`} type="checkbox" checked={shared.includes(resource.resource_id)} disabled={busy} onChange={(event) => setShared((values) => event.target.checked ? [...values, resource.resource_id] : values.filter((value) => value !== resource.resource_id))} /> : null}
         {resource.name} · {resource.control} {resource.shared ? `（共享，需单独确认；涉及 VPS：${(resource.shared_vps_ids ?? []).join('、')}）` : '（专属）'}
       </p>)}
       <Input label="维护原因" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} />
-      <Button disabled={busy || !reason.trim()} onClick={() => void submit()}>{review.active_action_id ? '结束本次维护' : '开始维护'}</Button>
+      <div className="vps-object__actions">
+        <Button disabled={busy || !reason.trim()} onClick={() => void submit()}>{review.active_action_id ? '结束本次维护' : '开始维护'}</Button>
+        {onClose ? <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>取消</Button> : null}
+      </div>
     </>}
   </section>
 }

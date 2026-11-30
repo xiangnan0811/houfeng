@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { Badge } from '../../../components/atoms'
 import type {
   AssetDecisionEvidenceChip,
@@ -38,11 +40,13 @@ export function RecordDraftMemberRows({
   onEditMember,
   onUpdateMember,
 }: RecordDraftMemberRowsProps) {
+  const [showAll, setShowAll] = useState(false)
   const memberPreview = previewItems(members)
+  const visibleMembers = showAll ? members : memberPreview.visible
 
   return (
     <div className="asset-decision-save-members" aria-label="保存决定前的成员复核">
-      {memberPreview.visible.map((member) => {
+      {visibleMembers.map((member) => {
         const memberDraft = draft.members[member.vpsID]
         const decidedRole = memberDraft?.decidedRole ?? member.fallbackRole
         const decidedAction = memberDraft?.decidedAction ?? member.fallbackAction
@@ -122,7 +126,15 @@ export function RecordDraftMemberRows({
       })}
       {memberPreview.hiddenCount > 0 && (
         <div className="asset-decision-preview-more" role="note">
-          另有 {memberPreview.hiddenCount} 台成员保留在完整明细中
+          {!showAll ? <span>另有 {memberPreview.hiddenCount} 台成员保留在完整明细中</span> : null}
+          <button
+            type="button"
+            className="btn-text sm secondary"
+            aria-expanded={showAll}
+            onClick={() => setShowAll((current) => !current)}
+          >
+            {showAll ? '收起' : `展开全部（共 ${members.length} 台）`}
+          </button>
         </div>
       )}
     </div>

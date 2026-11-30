@@ -18,16 +18,8 @@ type VPSMonitoringInstanceLinksSectionProps = {
   monitoring: VPSMonitoringInstanceSummary[]
   readOnly?: boolean
   writeBlocked?: boolean
-  unlinkingMonitoringInstanceId: string | null
-  pendingUnlinkMonitoringInstance: VPSMonitoringInstanceSummary | null
-  linkFeedback: string | null
-  linkFeedbackIsError: boolean
   onCreateMonitoringInstance: () => void
-  onOpenLink: () => void
   onUpgradeMonitoringInstance: (monitoringInstance: VPSMonitoringInstanceSummary) => void
-  onRequestUnlinkMonitoringInstance: (monitoringInstance: VPSMonitoringInstanceSummary) => void
-  onCancelUnlinkMonitoringInstance: () => void
-  onConfirmUnlinkMonitoringInstance: (monitoringInstance: VPSMonitoringInstanceSummary) => void
 }
 
 export function VPSMonitoringInstanceLinksSection({
@@ -35,9 +27,6 @@ export function VPSMonitoringInstanceLinksSection({
   monitoring,
   readOnly = false,
   writeBlocked = false,
-  unlinkingMonitoringInstanceId,
-  linkFeedback,
-  linkFeedbackIsError,
   onCreateMonitoringInstance,
   onUpgradeMonitoringInstance,
 }: VPSMonitoringInstanceLinksSectionProps) {
@@ -53,17 +42,6 @@ export function VPSMonitoringInstanceLinksSection({
         <div>
           <Button variant="primary" size="sm" disabled={writeBlocked} onClick={onCreateMonitoringInstance}>接入/升级 agent</Button>
         </div>
-      ) : null}
-      {!readOnly && linkFeedback ? (
-        <p
-          className={[
-            'asset-operation-feedback',
-            linkFeedbackIsError && 'asset-operation-feedback--error',
-          ].filter(Boolean).join(' ')}
-          role={linkFeedbackIsError ? 'alert' : 'status'}
-        >
-          {linkFeedback}
-        </p>
       ) : null}
       {monitoring.length > 0 ? (
         <ul className="vps-object-list">
@@ -92,17 +70,14 @@ export function VPSMonitoringInstanceLinksSection({
                       查看监控实例
                     </Link>
                     {!readOnly ? (
-                      <>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={writeBlocked || unlinkingMonitoringInstanceId !== null}
-                          onClick={() => onUpgradeMonitoringInstance(monitoringInstance)}
-                        >
-                          接入/升级 agent
-                        </Button>
-
-                      </>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={writeBlocked}
+                        onClick={() => onUpgradeMonitoringInstance(monitoringInstance)}
+                      >
+                        接入/升级 agent
+                      </Button>
                     ) : null}
                   </div>
                 }

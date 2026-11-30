@@ -191,17 +191,23 @@ setExpandedChannels((prev) => new Set(Array.from(prev).filter((channel) => reset
 
 ## 跨组件 / 跨页状态
 
-当前有三条 Context：
+当前有四条 Context：
 
 | Context | 文件 | 提供值 | 消费方式 |
 |---------|------|--------|----------|
 | Auth | `web/src/lib/auth-context.tsx` | `{ user, loading, status, error, login, logout, refresh, retry }` | `useAuth()`，必须在 `<AuthProvider>` 内调用，否则抛错；能力未知不能默认启用 |
 | Theme | `web/src/lib/theme-context.tsx` | `{ preset, mode, setPreset, setMode }` | `useTheme()`（必须在 Provider 内）/ `useThemeOptional()`（测试便利） |
 | VPS write registry | `web/src/lib/vpsWriteRegistry-context.tsx` | user-scoped `VPSWriteOwnerStore` | `useVPSWriteRegistry()`；direct page/component tests 可使用 optional hook + injected/local fallback |
+| Dashboard summary | `web/src/lib/dashboardSummary-context.tsx`（状态与读取在 `web/src/lib/dashboardSummary.ts`） | `{ summary, loadedAt, retryOverview }`（`DashboardSummarySource`） | `useDashboardSummaryOptional()`；`AuthenticatedAppShell` 调用 `useDashboardSummarySource(user.user_id)` 后经 Provider 下发，与顶栏 `SyncStatus` 共享唯一 `/api/dashboard` 流，避免 `/` 双重轮询 |
 
-Auth/Theme 在 `web/src/main.tsx` 根链挂载；VPS registry 在 `AuthenticatedAppShell key={user.user_id}` 内包住 `<Outlet />`，保证跨受保护路由延续、用户切换销毁。
+Auth/Theme 在 `web/src/main.tsx` 根链挂载；Dashboard summary 与 VPS registry 在 `AuthenticatedAppShell key={user.user_id}` 内包住受保护内容，保证跨受保护路由延续、用户切换销毁；独立渲染 `<DashboardPage />` 的组件测试在无 Provider 时回退到本地 `useVisibleRefresh`。`DashboardSummaryState`、`INITIAL_DASHBOARD_SUMMARY` 与读取 hook 归 `lib/dashboardSummary.ts`；`app/layout/shellSummaryModel.ts` 只把它投影为顶栏五态与 nav 计数。依赖方向固定为 `app → pages → lib`：`lib` 与 `pages` 不得 import `app/layout/*`。
 
-**新增第四个 Context 的判断标准**：
+会话外壳状态同样归 app 层而不是各入口自管：
+
+- `RequireAuth` 在会话读取（`loading` 或 `status === 'loading'`）期间渲染可见的 `PageState` loading（“正在确认登录状态…”），不挂 AppShell，也不启动任何 lazy 页面模块；读取失败为可重试 `CapabilityReadError`，确认匿名才跳 `/login`。
+- 侧栏用户菜单与顶栏账户菜单共用 `AuthenticatedAppShell` 的同一个退出命令：菜单命令先把焦点交回各自触发按钮再关闭；请求期间显示“正在退出登录…”并忽略重复触发；`logout()` 拒绝时会话保持，主内容顶部以 `role="alert"` 显示失败原因与“重试退出”，焦点若已落到 body 则还给发起处。成功时身份清空，外壳随之卸载。
+
+**新增第五个 Context 的判断标准**：
 
 1. 数据真的需要被树形多个子树消费（如多 page、多 layout 子树）。
 2. 不是纯服务端数据缓存（那种应在引入 React Query 之类时再统一）。
@@ -213,7 +219,7 @@ Auth/Theme 在 `web/src/main.tsx` 根链挂载；VPS registry 在 `Authenticated
 
 ## 数据拉取时机（实读约束）
 
-- 当前 page 数据拉取以 **mount 时拉一次** + **用户操作触发重拉** 为主。`useEffect` 触发条件主要是 page 入参（`useParams` 拿到的 `monitoringInstanceId` / `targetId`）或筛选条件（如 `EventsPage` 的 `appliedFilters`）。AppShell 的 Dashboard 摘要是明确例外：mount 后还会在 document 重新可见 / window focus 时保守刷新，并做 in-flight 去重；仍不启用常驻轮询。
+- 当前 page 数据拉取以 **mount 时拉一次** + **用户操作触发重拉** 为主。`useEffect` 触发条件主要是 page 入参（`useParams` 拿到的 `monitoringInstanceId` / `targetId`）或筛选条件（如 `EventsPage` 的 `appliedFilters`）。`AuthenticatedAppShell` 内的 `GET /api/dashboard`（通过 `DashboardSummaryProvider` 复用给 `SyncStatus` 与 `/`）以及观测列表页的 `useVisibleRefresh` 是明确例外：页面可见时按 30 秒间隔与可见/focus 唤醒刷新并做 in-flight 去重，页面隐藏时暂停计时并取消非必要唤醒。
 
 - **没有跨 page 的请求缓存**：从 `/monitoring` 进 `/monitoring/:id` 会再发一次 `getMonitoringInstance`。当前体量可以接受；如果未来要去抖 / 缓存，再考虑 React Query。
 

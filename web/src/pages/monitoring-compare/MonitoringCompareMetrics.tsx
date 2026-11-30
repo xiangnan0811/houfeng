@@ -11,7 +11,7 @@ import {
   toSeries,
   type HostMetricSeriesPoint,
 } from '../../components/monitoring-detail/metricSeries'
-import { DEFAULT_THRESHOLDS, type MetricThreshold } from '../../config/thresholds'
+import { DEFAULT_THRESHOLDS, type MetricThreshold, type MetricThresholds } from '../../config/thresholds'
 import { formatNumber, formatPercent } from '../../lib/format'
 import type { MonitoringRuntimeWindow } from '../../lib/types'
 import { niceMax } from '../monitoring-detail/monitoringDetailScale'
@@ -56,14 +56,102 @@ function valueClass(tone: TileTone): string {
 
 const CHART_HEIGHT = 120
 const PLOT_GUTTER = 34
+const OUTSIDE_WINDOW_LABEL = '无对应数据'
+const OUTSIDE_WINDOW_TITLE = '悬停时刻不在该监控实例已加载的数据范围内'
+
+// Parse the RFC3339 wire timestamp without truncating its fractional seconds.
+function timestampNanos(value: string): bigint | null {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?([zZ]|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match) return null
+  const seconds = Date.parse(`${match[1]}${match[3]}`)
+  if (!Number.isFinite(seconds)) return null
+  return BigInt(seconds) * 1_000_000n + BigInt((match[2] ?? '').padEnd(9, '0'))
+}
+
+// pgx truncates timestamptz parameters to PostgreSQL's microsecond precision.
+function postgresTimestampNanos(value: string): bigint | null {
+  const nanos = timestampNanos(value)
+  if (nanos === null) return null
+  return nanos - ((nanos % 1_000n + 1_000n) % 1_000n)
+}
+
+/** Map a shared time to the bucket containing it in this pane's own runtime window. */
+function coveredObservedAt(
+  points: readonly HostMetricSeriesPoint[],
+  hoveredAt: string,
+  runtimeWindow: MonitoringRuntimeWindow | undefined,
+): string | null {
+  const target = timestampNanos(hoveredAt)
+  if (target === null || points.length === 0) return null
+  if (runtimeWindow && runtimeWindow.bucket_count > 0 && Number.isInteger(runtimeWindow.bucket_count)) {
+    const start = postgresTimestampNanos(runtimeWindow.started_at)
+    const end = postgresTimestampNanos(runtimeWindow.ended_at)
+    if (start === null || end === null || end <= start || target < start || target > end) return null
+    const count = BigInt(runtimeWindow.bucket_count)
+    const duration = end - start
+    const index = (target - start) * count / duration
+    const bucket = index < count ? index : count - 1n
+
+    // SQL generates every bucket index, but legacy or incomplete responses may
+    // omit points. Match a point to a single expected index, never a neighbor.
+    // to_timestamp uses floating-point epoch seconds and can round by a
+    // microsecond; the half-width guard prevents ambiguous adjacent matches.
+    const pointForBucket = (candidate: bigint): string | null => {
+      if (candidate < 0n || candidate >= count) return null
+      const matches = points.filter((point) => {
+        const observed = timestampNanos(point.observed_at)
+        if (observed === null) return false
+        const delta = (observed - start) * count - candidate * duration
+        const distance = delta < 0n ? -delta : delta
+        return distance <= 1_000n * count && distance * 2n < duration
+      })
+      return matches.length === 1 ? matches[0]!.observed_at : null
+    }
+    // A rounded SQL timestamp can fall just before its mathematical boundary.
+    // A hover on that actual point belongs to it, not the preceding bucket.
+    const next = pointForBucket(bucket + 1n)
+    if (next !== null && timestampNanos(next) === target) return next
+    return pointForBucket(bucket)
+  }
+  const first = timestampNanos(points[0]!.observed_at)
+  const last = timestampNanos(points[points.length - 1]!.observed_at)
+  if (first === null || last === null || target < first || target > last) return null
+  let nearest: string | null = null
+  let distance: bigint | null = null
+  for (const point of points) {
+    const observed = timestampNanos(point.observed_at)
+    if (observed === null) continue
+    const difference = observed - target
+    const nextDistance = difference < 0n ? -difference : difference
+    if (distance === null || nextDistance < distance) {
+      nearest = point.observed_at
+      distance = nextDistance
+    }
+  }
+  return nearest
+}
 
 type Props = {
   metricPoints: HostMetricSeriesPoint[]
   window?: MonitoringRuntimeWindow
+  hoveredAt?: string | null
+  onHoverAtChange?: (at: string | null) => void
+  thresholds?: MetricThresholds
+  loadYMax?: number
 }
 
-export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }: Props) {
-  const [hoveredAt, setHoveredAt] = useState<string | null>(null)
+export function MonitoringCompareMetrics({
+  metricPoints,
+  window: runtimeWindow,
+  hoveredAt: controlledHoveredAt,
+  onHoverAtChange,
+  thresholds,
+  loadYMax: sharedLoadYMax,
+}: Props) {
+  const [localHoveredAt, setLocalHoveredAt] = useState<string | null>(null)
+  const hoveredAt = controlledHoveredAt !== undefined ? controlledHoveredAt : localHoveredAt
+  const setHoveredAt = onHoverAtChange ?? setLocalHoveredAt
+  const activeThresholds = thresholds ?? DEFAULT_THRESHOLDS
   const ascending = useMemo(() => toAscending(metricPoints), [metricPoints])
   const cpuSeries = useMemo(() => toSeries(ascending, (s) => s.cpu_usage_pct), [ascending])
   const memSeries = useMemo(() => toSeries(ascending, (s) => s.mem_used_pct), [ascending])
@@ -77,22 +165,29 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
     ascending.length === 0 ||
     (runtimeWindow !== undefined ? runtimeWindow.sample_count === 0 : false)
 
+  // Each runtime point represents the bucket beginning at its observed timestamp.
+  const paneHoveredAt = hoveredAt == null ? null : coveredObservedAt(ascending, hoveredAt, runtimeWindow)
+  const hoverOutside = hoveredAt != null && paneHoveredAt == null
+  const readoutAt = (series: Parameters<typeof seriesValueAt>[0]) =>
+    hoverOutside ? null : seriesValueAt(series, paneHoveredAt)
+
   const cpuHostPoint = lastHostSamplePoint(ascending)
-  const cpuReadout = hoveredAt ? seriesValueAt(cpuSeries, hoveredAt) : currentCPUMetricValue(ascending, 'cpu_usage_pct')
+  const cpuReadout = hoveredAt != null ? readoutAt(cpuSeries) : currentCPUMetricValue(ascending, 'cpu_usage_pct')
   const cpuUnavailable = hoveredAt == null && cpuHostPoint != null && cpuReadout == null
-  const memReadout = seriesValueAt(memSeries, hoveredAt)
-  const swapReadout = seriesValueAt(swapSeries, hoveredAt)
-  const diskReadout = seriesValueAt(diskSeries, hoveredAt)
-  const loadReadout = seriesValueAt(loadSeries, hoveredAt)
-  const cpuTone = tileTone(cpuReadout, DEFAULT_THRESHOLDS.cpu)
-  const memTone = tileTone(memReadout, DEFAULT_THRESHOLDS.mem)
-  const diskTone = tileTone(diskReadout, DEFAULT_THRESHOLDS.disk)
-  const loadTone = tileTone(loadReadout, DEFAULT_THRESHOLDS.load5)
+  const memReadout = readoutAt(memSeries)
+  const swapReadout = readoutAt(swapSeries)
+  const diskReadout = readoutAt(diskSeries)
+  const loadReadout = readoutAt(loadSeries)
+  const cpuTone = tileTone(cpuReadout, activeThresholds.cpu)
+  const memTone = tileTone(memReadout, activeThresholds.mem)
+  const diskTone = tileTone(diskReadout, activeThresholds.disk)
+  const loadTone = tileTone(loadReadout, activeThresholds.load5)
   const loadDataMax = seriesMax([...load1Series, ...loadSeries, ...load15Series])
-  const loadYMax = loadDataMax === undefined ? undefined : niceMax(loadDataMax * 1.15)
+  const localLoadYMax = loadDataMax === undefined ? undefined : niceMax(loadDataMax * 1.15)
+  const loadYMax = sharedLoadYMax !== undefined ? sharedLoadYMax : localLoadYMax
 
   const shared = {
-    hoveredAt,
+    hoveredAt: paneHoveredAt,
     onHoverAtChange: setHoveredAt,
     allowSinglePoint: true,
     height: CHART_HEIGHT,
@@ -112,7 +207,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             <h3 className="monitoring-detail-chart__title">CPU 使用率</h3>
             <span className="monitoring-detail-chart__current">
               <span className={valueClass(cpuTone)}>
-                <MonoDigits>{formatPercent(cpuReadout)}</MonoDigits>
+                {hoverOutside ? <span title={OUTSIDE_WINDOW_TITLE}>{OUTSIDE_WINDOW_LABEL}</span> : <MonoDigits>{formatPercent(cpuReadout)}</MonoDigits>}
                 {cpuUnavailable ? <span className="monitoring-detail-chart__cpu-unavailable">CPU 采样不可用</span> : null}
               </span>
             </span>
@@ -121,7 +216,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             samples={cpuSeries}
             {...shared}
             yMax={100}
-            alertBandFrom={DEFAULT_THRESHOLDS.cpu.warning}
+            alertBandFrom={activeThresholds.cpu.warning}
             formatValue={(v) => formatPercent(v)}
             formatAxisValue={(v) => formatPercent(v, 0)}
             ariaLabel="CPU 使用率近 24h趋势"
@@ -135,10 +230,12 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             </span>
             <span className="monitoring-detail-chart__current">
               <span className={valueClass(memTone)}>
-                <MonoDigits>
-                  {formatPercent(memReadout)}
-                  {swapReadout != null ? ` · ${formatPercent(swapReadout)}` : ''}
-                </MonoDigits>
+                {hoverOutside ? <span title={OUTSIDE_WINDOW_TITLE}>{OUTSIDE_WINDOW_LABEL}</span> : (
+                  <MonoDigits>
+                    {formatPercent(memReadout)}
+                    {swapReadout != null ? ` · ${formatPercent(swapReadout)}` : ''}
+                  </MonoDigits>
+                )}
               </span>
             </span>
           </header>
@@ -148,7 +245,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             secondaryTone="accent-2"
             {...shared}
             yMax={100}
-            alertBandFrom={DEFAULT_THRESHOLDS.mem.warning}
+            alertBandFrom={activeThresholds.mem.warning}
             formatValue={(v) => formatPercent(v)}
             formatAxisValue={(v) => formatPercent(v, 0)}
             ariaLabel="内存使用率近 24h趋势"
@@ -159,7 +256,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             <h3 className="monitoring-detail-chart__title">磁盘使用率</h3>
             <span className="monitoring-detail-chart__current">
               <span className={valueClass(diskTone)}>
-                <MonoDigits>{formatPercent(diskReadout)}</MonoDigits>
+                {hoverOutside ? <span title={OUTSIDE_WINDOW_TITLE}>{OUTSIDE_WINDOW_LABEL}</span> : <MonoDigits>{formatPercent(diskReadout)}</MonoDigits>}
               </span>
             </span>
           </header>
@@ -167,7 +264,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             samples={diskSeries}
             {...shared}
             yMax={100}
-            alertBandFrom={DEFAULT_THRESHOLDS.disk.warning}
+            alertBandFrom={activeThresholds.disk.warning}
             formatValue={(v) => formatPercent(v)}
             formatAxisValue={(v) => formatPercent(v, 0)}
             ariaLabel="磁盘使用率近 24h趋势"
@@ -185,7 +282,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             </span>
             <span className="monitoring-detail-chart__current">
               <span className={valueClass(loadTone)}>
-                <MonoDigits>{formatNumber(loadReadout)}</MonoDigits>
+                {hoverOutside ? <span title={OUTSIDE_WINDOW_TITLE}>{OUTSIDE_WINDOW_LABEL}</span> : <MonoDigits>{formatNumber(loadReadout)}</MonoDigits>}
               </span>
             </span>
           </header>
@@ -197,7 +294,7 @@ export function MonitoringCompareMetrics({ metricPoints, window: runtimeWindow }
             tertiaryTone="muted"
             {...shared}
             {...(loadYMax === undefined ? {} : { yMax: loadYMax })}
-            {...(loadYMax === undefined ? {} : { thresholds: scaledThresholdLines(DEFAULT_THRESHOLDS.load5, loadYMax) })}
+            {...(loadYMax === undefined ? {} : { thresholds: scaledThresholdLines(activeThresholds.load5, loadYMax) })}
             formatValue={(v) => formatNumber(v)}
             formatAxisValue={(v) => formatNumber(v)}
             ariaLabel="1 / 5 / 15 分钟负载近 24h趋势"

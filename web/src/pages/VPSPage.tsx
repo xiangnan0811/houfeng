@@ -60,6 +60,7 @@ import './vps-detail/VPSDetailWorkspace.css'
 const WORKSPACE_STORAGE_KEY = 'houfeng.vps.workspace'
 
 type VPSWorkspace = 'workbench' | 'ledger'
+type VPSGroupBy = 'flat' | 'provider' | 'region'
 
 type VPSQuickView =
   | 'all'
@@ -148,6 +149,11 @@ const WORKSPACE_ITEMS = [
   { value: 'workbench' as const, label: '表格视图' },
   { value: 'ledger' as const, label: '目录视图' },
 ]
+const GROUP_BY_ITEMS = [
+  { value: 'flat' as const, label: '平铺' },
+  { value: 'provider' as const, label: '按厂商' },
+  { value: 'region' as const, label: '按地区' },
+]
 
 function describeError(error: unknown, fallback: string): string {
   if (error instanceof ApiError) return error.message
@@ -184,6 +190,10 @@ function writeFilters(params: URLSearchParams, filters: FilterState) {
 
 function parseWorkspace(value: string | null): VPSWorkspace | null {
   return value === 'workbench' || value === 'ledger' ? value : null
+}
+
+function parseGroupBy(value: string | null): VPSGroupBy {
+  return value === 'provider' || value === 'region' ? value : 'flat'
 }
 
 function readStoredWorkspace(): VPSWorkspace {
@@ -234,6 +244,11 @@ function providerFilterOptions(providers: ProviderRecord[]): FilterSelectOption[
     value: provider.provider_id,
     label: provider.name,
   }))
+}
+
+/** 与订阅总览的缺订阅口径一致：没有任何 active 订阅即缺订阅；历史主订阅仍保留用于展示。 */
+function lacksActiveSubscription(row: InventoryRow): boolean {
+  return row.subscriptionEvidence === 'ready' && row.subscription?.status !== 'active'
 }
 
 function buildInventoryRows(
@@ -288,7 +303,7 @@ function matchesQuickView(row: InventoryRow, view: VPSQuickView): boolean {
   if (view === 'unreviewed') return row.vps.renewal_decision === 'unreviewed'
   if (view === 'unlinked') return row.vps.active_monitoring_instance_link_count <= 0
   if (view === 'cancellation_attention') return hasCancellationAttention(row)
-  if (view === 'missing_subscription') return row.subscriptionEvidence === 'ready' && !row.subscription
+  if (view === 'missing_subscription') return lacksActiveSubscription(row)
   if (view === 'missing_facts') return hasMissingVPSFacts(row.vps)
   return true
 }
@@ -310,7 +325,7 @@ function inventoryRank(row: InventoryRow): number {
   if (hasCancellationAttention(row)) rank += 160
   if (row.vps.renewal_decision === 'unreviewed') rank += 120
   if (row.renewalDue) rank += 100
-  if (row.subscriptionEvidence === 'ready' && !row.subscription) rank += 80
+  if (lacksActiveSubscription(row)) rank += 80
   if (row.vps.active_monitoring_instance_link_count <= 0) rank += 60
   if (hasMissingVPSFacts(row.vps)) rank += 30
   return rank
@@ -323,7 +338,7 @@ function quickViewLabel(value: VPSQuickView): string {
   if (value === 'unlinked') return '未关联'
   if (value === 'cancellation_attention') return '自动续费待核对'
   if (value === 'missing_subscription') return '缺订阅'
-  if (value === 'missing_facts') return '缺基础信息'
+  if (value === 'missing_facts') return '缺信息'
   return '全部'
 }
 
@@ -381,7 +396,49 @@ function providerName(providerID: string | null, providers: ProviderRecord[]): s
   return providers.find((provider) => provider.provider_id === providerID)?.name ?? providerID
 }
 
-function matchesSearch(row: InventoryRow, query: string): boolean {
+type InventoryGroup = {
+  key: string
+  label: string
+  rows: InventoryRow[]
+}
+
+const UNSPECIFIED_GROUP_LABELS = new Set(['未指定服务商', '位置缺失'])
+
+function groupInventoryRows(
+  rows: InventoryRow[],
+  groupBy: VPSGroupBy,
+  providers: ProviderRecord[],
+): InventoryGroup[] {
+  if (groupBy === 'flat') return [{ key: 'flat', label: '', rows }]
+  const groups = new Map<string, InventoryGroup>()
+  for (const row of rows) {
+    let key: string
+    let label: string
+    if (groupBy === 'provider') {
+      const providerID = row.vps.provider_id ?? null
+      // 已知 provider_id 以服务商目录为准；未解析的资产才回退到 VPS 兼容名称。
+      const catalogName = providerID
+        ? providers.find((provider) => provider.provider_id === providerID)?.name.trim() ?? ''
+        : ''
+      label = catalogName || row.vps.provider_name.trim() || providerID || '未指定服务商'
+      key = providerID ? `provider:${providerID}` : `provider-name:${label}`
+    } else {
+      label = vpsLocationLabel(row.vps)
+      key = `region:${label}`
+    }
+    const existing = groups.get(key)
+    if (existing) existing.rows.push(row)
+    else groups.set(key, { key, label, rows: [row] })
+  }
+  return Array.from(groups.values()).sort((a, b) => {
+    const aMissing = UNSPECIFIED_GROUP_LABELS.has(a.label)
+    const bMissing = UNSPECIFIED_GROUP_LABELS.has(b.label)
+    if (aMissing !== bMissing) return aMissing ? 1 : -1
+    return a.label.localeCompare(b.label, 'zh-CN')
+  })
+}
+
+function matchesSearch(row: InventoryRow, query: string, providers: ProviderRecord[]): boolean {
   const needle = query.trim().toLowerCase()
   if (!needle) return true
   const vps = row.vps
@@ -390,6 +447,7 @@ function matchesSearch(row: InventoryRow, query: string): boolean {
     vps.ipv4,
     vps.ipv6,
     vps.ssh_host,
+    providers.find((provider) => provider.provider_id === vps.provider_id)?.name ?? '',
     vps.provider_name,
     vps.country,
     vps.region,
@@ -812,6 +870,7 @@ export function VPSPage() {
   const selectedID = searchParams.get('selected')
   const urlWorkspace = parseWorkspace(searchParams.get('workspace'))
   const workspace = urlWorkspace ?? readStoredWorkspace()
+  const groupBy = parseGroupBy(searchParams.get('group'))
   const [draftFilters, setDraftFilters] = useState<FilterState>(filters)
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false)
   const [state, setState] = useState<PageState>(INITIAL_PAGE_STATE)
@@ -950,8 +1009,12 @@ export function VPSPage() {
     [inventoryRows, filters],
   )
   const visibleRows = useMemo(
-    () => filteredRows.filter((row) => matchesSearch(row, searchQuery)),
-    [filteredRows, searchQuery],
+    () => filteredRows.filter((row) => matchesSearch(row, searchQuery, state.providers)),
+    [filteredRows, searchQuery, state.providers],
+  )
+  const groupedRows = useMemo(
+    () => groupInventoryRows(visibleRows, groupBy, state.providers),
+    [visibleRows, groupBy, state.providers],
   )
   const selectedRow = visibleRows.find((row) => row.vps.vps_id === selectedID) ?? null
   const providerSelectOptions = providerFilterOptions(state.providers)
@@ -959,7 +1022,7 @@ export function VPSPage() {
   const subscriptionDependentView = filters.view === 'renewal' || filters.view === 'missing_subscription'
   const subscriptionViewBlocked = subscriptionDependentView && subscriptionEvidence !== 'ready' && state.vps.length > 0
   const missingSubscriptionCount = subscriptionEvidence === 'ready'
-    ? inventoryRows.filter((row) => !row.subscription).length
+    ? inventoryRows.filter(lacksActiveSubscription).length
     : null
   const unreviewedCount = inventoryRows.filter((row) => row.vps.renewal_decision === 'unreviewed').length
   const unlinkedCount = inventoryRows.filter((row) => row.vps.active_monitoring_instance_link_count <= 0).length
@@ -993,6 +1056,13 @@ export function VPSPage() {
     writeStoredWorkspace(next)
     patchSearchParams((params) => {
       params.set('workspace', next)
+    })
+  }
+
+  function setGroupBy(next: VPSGroupBy) {
+    patchSearchParams((params) => {
+      if (next === 'flat') params.delete('group')
+      else params.set('group', next)
     })
   }
 
@@ -1058,6 +1128,12 @@ export function VPSPage() {
           items={WORKSPACE_ITEMS}
           value={workspace}
           onChange={setWorkspace}
+        />
+        <SegmentedControl
+          label="分组方式"
+          items={GROUP_BY_ITEMS}
+          value={groupBy}
+          onChange={setGroupBy}
         />
         <input
           className="vps-page__search"
@@ -1183,8 +1259,17 @@ export function VPSPage() {
                       <th scope="col">监控与证据</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {visibleRows.map((row) => {
+                  {groupedRows.map((group) => (
+                    <tbody key={group.key}>
+                      {groupBy !== 'flat' ? (
+                        <tr className="vps-workbench__group-row">
+                          <th colSpan={5} scope="rowgroup">
+                            <span className="vps-workbench__group-title">{group.label}</span>
+                            <span className="vps-workbench__group-count">{group.rows.length} 台</span>
+                          </th>
+                        </tr>
+                      ) : null}
+                      {group.rows.map((row) => {
                       const selected = row.vps.vps_id === selectedID
                       const expanded = selected && accordionOpen
                       const attention = cancellationAttentionReason(row)
@@ -1223,10 +1308,18 @@ export function VPSPage() {
                                   </svg>
                                   <span className="vps-workbench__name-text">{row.vps.display_name}</span>
                                 </button>
+                                <Link
+                                  className="vps-direct-detail-link text-link text-link--action"
+                                  to={detailHref}
+                                  state={{ vpsInventoryHref: currentInventoryHref }}
+                                  aria-label={`查看 ${row.vps.display_name} 详情`}
+                                >
+                                  详情
+                                </Link>
                               </div>
                               <div className="vps-workbench__meta">
                                 <span className={address === '—' ? 'vps-mono vps-quiet-fact' : 'vps-mono'}>{address}</span>
-                                {row.vps.provider_name.trim() ? ' · ' + row.vps.provider_name : ''}
+                                {groupBy !== 'provider' && row.vps.provider_name.trim() ? ' · ' + row.vps.provider_name : ''}
                               </div>
                             </td>
                             <td>
@@ -1254,8 +1347,7 @@ export function VPSPage() {
                                 ) : null}
                               </div>
                               {row.subscription ? (
-                                // 手机紧凑卡片才显示续费价；宽屏的价格在展开区与目录检查器里。
-                                <div className="vps-workbench__meta vps-workbench__compact-only">
+                                <div className="vps-workbench__meta vps-workbench__compact-only vps-workbench__row-price">
                                   {compactParts([
                                     formatMoney(row.subscription.price, row.subscription.currency),
                                     periodLabel(row.subscription.billing_period_unit, row.subscription.billing_period_length, row.subscription.billing_months),
@@ -1288,8 +1380,9 @@ export function VPSPage() {
                           ) : null}
                         </Fragment>
                       )
-                    })}
-                  </tbody>
+                        })}
+                    </tbody>
+                  ))}
                 </table>
               )}
             </div>
@@ -1304,31 +1397,57 @@ export function VPSPage() {
                 {visibleRows.length === 0 ? (
                   <p className="vps-canvas__empty">{listEmptyMessage.title} {listEmptyMessage.detail}</p>
                 ) : (
-                  visibleRows.map((row) => {
-                    const selected = row.vps.vps_id === selectedID
-                    const attention = cancellationAttentionReason(row)
-                    return (
-                      <button
-                        key={row.vps.vps_id}
-                        type="button"
-                        className="vps-ledger__item"
-                        aria-label={`选择 ${row.vps.display_name}`}
-                        aria-pressed={selected}
-                        onClick={() => setSelected(row.vps.vps_id)}
-                      >
-                        <span className="vps-ledger__item-name">{row.vps.display_name}</span>
-                        <span className="vps-ledger__item-line">
-                          <span className="vps-mono">{vpsPrimaryAddress(row.vps)}</span>
-                          {compactLine(['', row.vps.provider_name, vpsPlaceLabel(row.vps)]) ? ` · ${compactLine([row.vps.provider_name, vpsPlaceLabel(row.vps)])}` : ''}
-                        </span>
-                        <span className="vps-ledger__item-st">
-                          <LifecycleBadge value={row.vps.lifecycle_status} />
-                          <RenewalBadge value={row.vps.renewal_decision} />
-                          {attention ? <span className="vps-ledger__item-attention">{attention}</span> : null}
-                        </span>
-                      </button>
-                    )
-                  })
+                  groupedRows.map((group) => (
+                    <Fragment key={group.key}>
+                      {groupBy !== 'flat' ? (
+                        <div className="vps-ledger__group-head">
+                          <span className="vps-ledger__group-title">{group.label}</span>
+                          <span className="vps-ledger__group-count">{group.rows.length} 台</span>
+                        </div>
+                      ) : null}
+                      {group.rows.map((row) => {
+                        const selected = row.vps.vps_id === selectedID
+                        const attention = cancellationAttentionReason(row)
+                        const detailHref = vpsDetailHref(row.vps.vps_id, filters.view)
+                        return (
+                          <div key={row.vps.vps_id} className="vps-ledger__row">
+                            <button
+                              type="button"
+                              className="vps-ledger__item"
+                              aria-label={`选择 ${row.vps.display_name}`}
+                              aria-pressed={selected}
+                              onClick={() => setSelected(row.vps.vps_id)}
+                            >
+                              <span className="vps-ledger__item-name">{row.vps.display_name}</span>
+                              <span className="vps-ledger__item-line">
+                                <span className="vps-mono">{vpsPrimaryAddress(row.vps)}</span>
+                                {(() => {
+                                  const parts = groupBy === 'provider'
+                                    ? [vpsPlaceLabel(row.vps)]
+                                    : [row.vps.provider_name, vpsPlaceLabel(row.vps)]
+                                  const suffix = compactLine(parts)
+                                  return suffix ? ` · ${suffix}` : ''
+                                })()}
+                              </span>
+                              <span className="vps-ledger__item-st">
+                                <LifecycleBadge value={row.vps.lifecycle_status} />
+                                <RenewalBadge value={row.vps.renewal_decision} />
+                                {attention ? <span className="vps-ledger__item-attention">{attention}</span> : null}
+                              </span>
+                            </button>
+                            <Link
+                              className="vps-direct-detail-link text-link text-link--action"
+                              to={detailHref}
+                              state={{ vpsInventoryHref: currentInventoryHref }}
+                              aria-label={`查看 ${row.vps.display_name} 详情`}
+                            >
+                              详情
+                            </Link>
+                          </div>
+                        )
+                      })}
+                    </Fragment>
+                  ))
                 )}
               </div>
             </aside>

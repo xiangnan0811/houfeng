@@ -100,6 +100,14 @@ describe('RecordWorkspaceHeader', () => {
     expect(screen.queryByRole('button', { name: '导出' })).not.toBeInTheDocument()
   })
 
+  it('disables manual draft saves while publishing after the draft save finishes', () => {
+    const callbacks = renderHeader(workspaceState({ mode: 'edit', saving: false, publishing: true }))
+    const save = screen.getByRole('button', { name: '保存草稿' })
+    expect(save).toBeDisabled()
+    save.click()
+    expect(callbacks.onSave).not.toHaveBeenCalled()
+  })
+
   it('marks historical revisions and offers current version plus comparison', () => {
     const revision = recordRevisionFixture({ revision_no: 2 })
     renderHeader(workspaceState({

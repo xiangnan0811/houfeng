@@ -202,7 +202,7 @@ test('Dashboard supporting retry does not reload its successful overview', async
   await page.goto('/')
   await expect(page.getByRole('button', { name: '重试局部数据' })).toBeVisible()
 
-  expect(api.requestCount('GET', '/api/dashboard')).toBe(2)
+  expect(api.requestCount('GET', '/api/dashboard')).toBe(1)
   expect(api.requestCount('GET', '/api/vps')).toBe(1)
   expect(api.requestCount('GET', '/api/subscriptions/overview')).toBe(1)
 
@@ -210,7 +210,7 @@ test('Dashboard supporting retry does not reload its successful overview', async
   await page.getByRole('button', { name: '重试局部数据' }).click()
   await expect(page.getByRole('heading', { name: '当前没有紧急处理项' })).toBeVisible()
 
-  expect(api.requestCount('GET', '/api/dashboard')).toBe(2)
+  expect(api.requestCount('GET', '/api/dashboard')).toBe(1)
   expect(api.requestCount('GET', '/api/vps')).toBe(2)
   expect(api.requestCount('GET', '/api/subscriptions/overview')).toBe(2)
 })

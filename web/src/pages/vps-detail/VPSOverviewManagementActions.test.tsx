@@ -10,11 +10,9 @@ import type {
   AssetDomainRecord,
   AssetServiceRecord,
   LifecycleActionResult,
-  MonitoringInstanceRecord,
   SubscriptionRecord,
   TargetRecord,
   VPSAssetDetail,
-  VPSMonitoringInstanceLinkRecord,
   VPSMonitoringInstanceSummary,
 } from '../../lib/types'
 import { targetObservationFixture } from '../../lib/targetObservationFixture'
@@ -135,29 +133,6 @@ function subscriptionRecord(overrides: Partial<SubscriptionRecord> = {}): Subscr
   }
 }
 
-function monitoringRecord(overrides: Partial<MonitoringInstanceRecord> = {}): MonitoringInstanceRecord {
-  return {
-    monitoring_instance_id: 'mon_1',
-    display_name: 'Tokyo Mon 1',
-    group: '',
-    region: 'Tokyo',
-    city: 'Tokyo',
-    provider: 'AWS',
-    lifecycle_status: '在用',
-    monitoring_status: '启用',
-    binding_status: '已绑定',
-    labels: [],
-    note: '',
-    current_health_status: '正常',
-    current_active_incident_count: 0,
-    current_primary_issue_summary: '',
-    created_at: '2026-08-20T00:00:00Z',
-    updated_at: '2026-08-20T00:00:00Z',
-    metadata_updated_at: '2026-08-20T00:00:00Z',
-    ...overrides,
-  }
-}
-
 function linkedMonitoring(overrides: Partial<VPSMonitoringInstanceSummary> = {}): VPSMonitoringInstanceSummary {
   return {
     monitoring_instance_id: 'mon_linked',
@@ -223,18 +198,6 @@ function domainRecord(overrides: Partial<AssetDomainRecord> = {}): AssetDomainRe
   }
 }
 
-function linkRecord(overrides: Partial<VPSMonitoringInstanceLinkRecord> = {}): VPSMonitoringInstanceLinkRecord {
-  return {
-    link_id: 'link_1',
-    vps_id: 'vps_a',
-    monitoring_instance_id: 'mon_1',
-    linked_at: '2026-08-20T00:00:00Z',
-    note: '',
-    ...overrides,
-  }
-}
-
-
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -267,7 +230,9 @@ function Harness({
       <button type="button" onClick={() => management.openPanel('service')}>打开服务</button>
       <button type="button" onClick={() => management.openPanel('domain')}>打开域名</button>
       <button type="button" onClick={() => management.openPanel('validity-extension')}>打开延长有效期</button>
-      <button type="button" onClick={() => management.openPanel('monitoring-instance-link')}>打开关联监控</button>
+      {management.panel === null ? (
+        <button type="button" onClick={() => management.openPanel('decision')}>临时续费入口</button>
+      ) : null}
       <button type="button" onClick={() => management.openPanel('monitoring-instance-evidence')}>打开已关联监控</button>
       <button type="button" onClick={() => management.openPanel('archive')}>打开归档</button>
       <button type="button" onClick={() => setVpsId('vps_b')}>切换 VPS</button>
@@ -1185,35 +1150,6 @@ describe('VPSOverviewManagementActions', () => {
     expect(screen.getByText(/有效期已延长/)).toBeInTheDocument()
   })
 
-  it('links an existing unlinked monitoring instance and refreshes overview', async () => {
-    const detail = detailFixture('vps_a', '东京边缘')
-    vi.spyOn(api, 'getVPSAsset').mockResolvedValue(detail)
-    vi.spyOn(api, 'listMonitoringInstances').mockResolvedValue([monitoringRecord()])
-    const linkInstance = vi.spyOn(api, 'linkVPSMonitoringInstance').mockResolvedValue(linkRecord())
-    const refresh = vi.fn().mockResolvedValue(true)
-
-    render(
-      <MemoryRouter>
-        <Harness onRefresh={refresh} />
-      </MemoryRouter>,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: '打开关联监控' }))
-    const select = await screen.findByRole('combobox', { name: '选择监控实例' })
-    fireEvent.change(select, { target: { value: 'mon_1' } })
-    fireEvent.click(screen.getByRole('button', { name: '关联监控实例' }))
-
-    await waitFor(() => expect(linkInstance).toHaveBeenCalledTimes(1))
-    expect(linkInstance).toHaveBeenCalledWith('vps_a', {
-      monitoring_instance_id: 'mon_1',
-      note: '',
-    })
-    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
-    expect(screen.queryByRole('dialog', { name: '关联监控实例' })).not.toBeInTheDocument()
-    expect(screen.getByText('监控实例关联已更新，概览已刷新。')).toBeInTheDocument()
-  })
-
-
   it('keeps the same service idempotency key after a transport failure and rotates on 409', async () => {
     const detail = detailFixture('vps_a', '东京边缘')
     vi.spyOn(api, 'getVPSAsset').mockResolvedValue(detail)
@@ -1331,13 +1267,12 @@ describe('VPSOverviewManagementActions', () => {
     expect(screen.getByTestId('archive-location')).toHaveAttribute('data-state', JSON.stringify(inventoryState))
   })
 
-  it('keeps relation reads visible but blocks unlink until non-terminal authority is ready', async () => {
+  it('keeps relation reads visible without exposing unsupported link or unlink writes', async () => {
     vi.spyOn(api, 'getVPSAsset').mockResolvedValue({
       ...detailFixture('vps_a', '东京边缘'),
       lifecycle_status: 'archived',
     })
     vi.spyOn(api, 'listVPSMonitoringInstances').mockResolvedValue([linkedMonitoring()])
-    const unlinkInstance = vi.spyOn(api, 'unlinkVPSMonitoringInstance')
     const refresh = vi.fn().mockResolvedValue(true)
 
     render(
@@ -1352,7 +1287,34 @@ describe('VPSOverviewManagementActions', () => {
     fireEvent.click(screen.getByRole('button', { name: '打开已关联监控' }))
     expect(await screen.findByText('Tokyo Mon Linked')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '解除关联' })).not.toBeInTheDocument()
-    expect(unlinkInstance).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '关联已有监控实例' })).not.toBeInTheDocument()
+  })
+
+  it('returns focus to a retained dialog opener and falls back to the management trigger when the opener is gone', async () => {
+    vi.spyOn(api, 'getVPSAsset').mockResolvedValue(detailFixture('vps_a', '东京边缘'))
+
+    render(
+      <MemoryRouter>
+        <Harness onRefresh={vi.fn().mockResolvedValue(true)} />
+      </MemoryRouter>,
+    )
+
+    const retainedOpener = screen.getByRole('button', { name: '打开续费' })
+    retainedOpener.focus()
+    fireEvent.click(retainedOpener)
+    const decisionDialog = await screen.findByRole('dialog', { name: '续费决策' })
+    fireEvent.click(within(decisionDialog).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '续费决策' })).not.toBeInTheDocument())
+    expect(retainedOpener).toHaveFocus()
+
+    const transientOpener = screen.getByRole('button', { name: '临时续费入口' })
+    transientOpener.focus()
+    fireEvent.click(transientOpener)
+    const reopened = await screen.findByRole('dialog', { name: '续费决策' })
+    expect(transientOpener).not.toBeInTheDocument()
+    fireEvent.click(within(reopened).getByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '续费决策' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '打开事实' })).toHaveFocus()
   })
 
   it('does not treat a failed service catalog as an empty association list', async () => {

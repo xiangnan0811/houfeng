@@ -97,17 +97,32 @@ export function buildMonitoringInstancesTableColumns({
       label: '监控实例',
       width: 180,
       sortable: true,
-      render: (monitoringInstance) => (
-        <Link
-          className="text-link monitoring-table__name"
-          to={`/monitoring/${monitoringInstance.monitoring_instance_id}`}
-          state={detailState}
-          title={monitoringInstance.display_name}
-          onClick={(event) => event.stopPropagation()}
-        >
-          {monitoringInstance.display_name}
-        </Link>
-      ),
+      render: (monitoringInstance) => {
+        const meta = [
+          monitoringInstance.provider,
+          monitoringInstance.region,
+          monitoringInstance.city,
+          monitoringInstance.group,
+        ].filter(Boolean).join(' · ')
+        return (
+          <div className="monitoring-table__identity">
+            <Link
+              className="text-link monitoring-table__name"
+              to={`/monitoring/${monitoringInstance.monitoring_instance_id}`}
+              state={detailState}
+              title={monitoringInstance.display_name}
+              onClick={(event) => event.stopPropagation()}
+            >
+              {monitoringInstance.display_name}
+            </Link>
+            {meta ? (
+              <span className="monitoring-table__meta" title={meta}>
+                {meta}
+              </span>
+            ) : null}
+          </div>
+        )
+      },
     },
     {
       key: 'health',

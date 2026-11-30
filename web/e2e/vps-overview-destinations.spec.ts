@@ -528,6 +528,8 @@ for (const contract of RELATION_PANELS) {
     }
 
     if ('route' in contract.entry) {
+      // 监控归属不可改：既不提供关联已有实例，也不提供解除关联。
+      await expect(dialog.getByRole('button', { name: '关联已有监控实例', exact: true })).toHaveCount(0)
       await expect(dialog.getByRole('button', { name: '解除关联', exact: true })).toHaveCount(0)
       await dialog.getByRole('button', { name: contract.entry.action, exact: true }).click()
       await expectLocation(page, contract.entry.route)
@@ -537,6 +539,7 @@ for (const contract of RELATION_PANELS) {
         (socket) => socket.monitoringInstanceId === 'mi_001' && socket.phase === 'open',
       ).length).toBe(1)
       await api.assertRuntimeStreamConnected('mi_001', false)
+      expect(api.requestCount('POST', '/api/vps/vps_001/link-monitoring-instance')).toBe(0)
       expect(api.requestCount('POST', '/api/vps/vps_001/unlink-monitoring-instance')).toBe(0)
     } else {
       await dialog.getByRole('button', { name: contract.entry.action, exact: true }).click()

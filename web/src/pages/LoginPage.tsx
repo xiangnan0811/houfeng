@@ -5,6 +5,12 @@ import { useAuth } from '../lib/auth-context'
 import { SourceLinks } from '../components/SourceLinks'
 import './LoginPage.css'
 
+function safeNextPath(raw: string | null): string {
+  if (!raw) return '/'
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/'
+  return raw
+}
+
 export function LoginPage() {
   const { login } = useAuth()
   const [username, setUsername] = useState('')
@@ -21,7 +27,7 @@ export function LoginPage() {
     setSubmitting(true)
     try {
       await login(username, password)
-      const next = params.get('next') ?? '/'
+      const next = safeNextPath(params.get('next'))
       navigate(next, { replace: true })
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
