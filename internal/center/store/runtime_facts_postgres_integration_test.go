@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 
 	"houfeng/internal/center/runtimefacts"
 	storemigrate "houfeng/internal/center/store/migrate"
+	"houfeng/internal/contracts/agentapi"
 )
 
 func TestPostgresIntegrationRuntimeFactsUsesReadAtReceiptCutoffForAllHostSections(t *testing.T) {
@@ -91,6 +93,99 @@ func TestPostgresIntegrationRuntimeFactsUsesReadAtReceiptCutoffForAllHostSection
 		facts.RecentHostSamples[0].Fingerprint != "fp-old" ||
 		facts.RecentHostSamples[1].SyncBatchID != "receipt-cutoff-live" {
 		t.Fatalf("recent host samples = %#v, want retained cross-binding history plus live sample", facts.RecentHostSamples)
+	}
+}
+
+func TestPostgresIntegrationRuntimeFactsNetworkRateScopes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	db := openTemporaryRuntimeFactsPostgresDatabase(t, ctx)
+	const id = "mi_runtime_network_scopes"
+	start := time.Now().UTC().Truncate(time.Microsecond).Add(-20 * time.Minute)
+	insertRuntimeFactsMonitoringInstance(t, ctx, db, id, "fp-network", start.Add(-time.Hour))
+
+	uplink := "dev" + agentapi.HostNetworkUplinkVersionSuffix
+	legacy := "v1.27.4"
+	valid, invalid := true, false
+	samples := []struct {
+		bucket  int
+		version string
+		valid   *bool
+		in, out int64
+		cpu     int64
+	}{
+		{0, legacy, &valid, 20, 40, 10},
+		{0, uplink + ".extra", &valid, 60, 80, 30},
+		{1, uplink, &valid, 100, 200, 20},
+		{1, "v1.30.0" + agentapi.HostNetworkUplinkVersionSuffix, &valid, 300, 400, 40},
+		{2, legacy, &valid, 1000, 2000, 10},
+		{2, uplink, &valid, 10, 20, 30},
+		{3, uplink, &valid, 7, 9, 10},
+		{3, legacy, &invalid, 9999, 9999, 30},
+		{4, legacy, nil, 1000, 1000, 10},
+		{4, uplink, &invalid, 1000, 1000, 30},
+		{5, legacy, &valid, 0, 0, 10},
+		{5, uplink, &invalid, 9999, 9999, 30},
+	}
+	for index, sample := range samples {
+		observedAt := start.Add(time.Duration(sample.bucket)*time.Minute + time.Duration(index+1)*time.Second)
+		batchID := fmt.Sprintf("network-scope-%d", index)
+		insertRuntimeFactsHostSample(t, ctx, db, id, observedAt, observedAt.Add(time.Second), "fp-network", sample.cpu, sample.in, false, batchID)
+		if _, err := db.Exec(ctx, `update host_samples set agent_version = $1, network_rates_valid = $2,
+			net_out_bytes_per_sec = $3 where monitoring_instance_id = $4 and sync_batch_id = $5`,
+			sample.version, sample.valid, sample.out, id, batchID); err != nil {
+			t.Fatalf("set network sample %s: %v", batchID, err)
+		}
+	}
+
+	facts, err := NewPostgresRuntimeFactsRepository(db).GetMonitoringInstanceRuntimeFacts(ctx, id, runtimefacts.WindowRequest{
+		Key: "24h", StartedAt: start, EndedAt: start.Add(7 * time.Minute), BucketCount: 7,
+	})
+	if err != nil {
+		t.Fatalf("GetMonitoringInstanceRuntimeFacts: %v", err)
+	}
+	if len(facts.HostMetricPoints) != 7 || facts.Window.SampleCount != len(samples) {
+		t.Fatalf("points/count = %d/%d, want 7/%d", len(facts.HostMetricPoints), facts.Window.SampleCount, len(samples))
+	}
+	wants := []struct {
+		count   int
+		scope   string
+		in, out *float64
+	}{
+		{2, "legacy", new(float64(40)), new(float64(60))},
+		{2, "uplink", new(float64(200)), new(float64(300))},
+		{2, "", nil, nil},
+		{2, "uplink", new(float64(7)), new(float64(9))},
+		{2, "", nil, nil},
+		{2, "legacy", new(float64(0)), new(float64(0))},
+		{0, "", nil, nil},
+	}
+	equalRate := func(got, want *float64) bool {
+		return got == nil && want == nil || got != nil && want != nil && *got == *want
+	}
+	for index, want := range wants {
+		point := facts.HostMetricPoints[index]
+		if point.SampleCount != want.count || point.NetworkRateScope != want.scope ||
+			!equalRate(point.NetInBytesPerSec, want.in) || !equalRate(point.NetOutBytesPerSec, want.out) {
+			t.Errorf("bucket %d = %#v, want count %d scope %q in %v out %v", index, point, want.count, want.scope, want.in, want.out)
+		}
+		encoded, err := json.Marshal(point)
+		if err != nil {
+			t.Fatalf("marshal bucket %d: %v", index, err)
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &object); err != nil {
+			t.Fatalf("unmarshal bucket %d: %v", index, err)
+		}
+		scope, present := object["network_rate_scope"]
+		if present != (want.scope != "") || present && string(scope) != fmt.Sprintf("%q", want.scope) {
+			t.Errorf("bucket %d JSON scope = %s (present %t), want %q", index, scope, present, want.scope)
+		}
+	}
+	mixed := facts.HostMetricPoints[2]
+	if mixed.CPUUsagePct == nil || *mixed.CPUUsagePct != 20 || mixed.MemUsedPct == nil || *mixed.MemUsedPct != 0 {
+		t.Errorf("mixed-scope bucket lost non-network metrics: %#v", mixed)
 	}
 }
 

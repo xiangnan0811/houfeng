@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { MetricChart, type MetricChartThreshold } from '../../components/atoms/MetricChart'
 import { MonoDigits } from '../../components/atoms/Mono'
 import {
-  currentCPUMetricValue,
+  currentHostMetricValue,
   lastHostSamplePoint,
   seriesMax,
   seriesValueAt,
@@ -172,7 +172,7 @@ export function MonitoringCompareMetrics({
     hoverOutside ? null : seriesValueAt(series, paneHoveredAt)
 
   const cpuHostPoint = lastHostSamplePoint(ascending)
-  const cpuReadout = hoveredAt != null ? readoutAt(cpuSeries) : currentCPUMetricValue(ascending, 'cpu_usage_pct')
+  const cpuReadout = hoveredAt != null ? readoutAt(cpuSeries) : currentHostMetricValue(ascending, 'cpu_usage_pct')
   const cpuUnavailable = hoveredAt == null && cpuHostPoint != null && cpuReadout == null
   const memReadout = readoutAt(memSeries)
   const swapReadout = readoutAt(swapSeries)

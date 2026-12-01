@@ -310,6 +310,12 @@ export type MonitoringRuntimeWindow = {
   sample_count: number
 }
 
+/**
+ * Which network accounting produced a rate. `uplink`: the Agent's selected
+ * default-route interface; `legacy`: older Agents' sum over every interface.
+ */
+export type NetworkRateScope = 'uplink' | 'legacy'
+
 export type HostMetricPoint = {
   observed_at: string
   sample_count: number
@@ -327,6 +333,8 @@ export type HostMetricPoint = {
   disk_busy_pct?: number | null
   disk_read_bytes_per_sec?: number | null
   disk_write_bytes_per_sec?: number | null
+  /** Present only when every valid network row in the bucket shares one scope; mixed buckets null the rates and omit it. */
+  network_rate_scope?: NetworkRateScope
 }
 
 export type HostSampleStreamMessage = {

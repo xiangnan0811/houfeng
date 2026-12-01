@@ -4331,6 +4331,113 @@ describe('MonitoringDetailPage', () => {
     )
   })
 
+  it('drops the previous window network rate while the next window is held and after it fails', async () => {
+    const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
+    const held7d = deferred.withResolvers<Response>()
+    let requested7d = false
+    const uplink = hostSampleRecord('mi_net', {
+      agent_version: 'v1.30.0+houfeng.net-uplink',
+      net_in_bytes_per_sec: 20 * 1024 * 1024,
+      net_out_bytes_per_sec: 20 * 1024 * 1024,
+    })
+    vi.stubGlobal('fetch', detailFetch('mi_net', activeMonitoringRecord('mi_net'), (path) => {
+      if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=24h') {
+        return Promise.resolve(mockJSONResponse({ ...emptyRuntimeFacts('mi_net'), latest_host_sample: uplink }))
+      }
+      if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=7d') {
+        requested7d = true
+        return held7d.promise
+      }
+      return null
+    }))
+
+    renderMonitoringDetail('mi_net')
+    const network = await screen.findByRole('region', { name: '网络' })
+    const value = () => network.querySelector('.monitoring-detail-chart__current') as HTMLElement
+    const scope = () => within(network).getByText('口径').parentElement as HTMLElement
+    await waitFor(() => expect(value()).toHaveTextContent('↓ 20.0 MB/s ↑ 20.0 MB/s'))
+    expect(scope()).toHaveTextContent('出口网卡')
+
+    fireEvent.click(screen.getByRole('button', { name: '7d' }))
+    await waitFor(() => expect(requested7d).toBe(true))
+    expect(value()).toHaveTextContent('↓ — ↑ —')
+    expect(scope()).toHaveTextContent('—')
+    expect(scope()).not.toHaveTextContent('出口网卡')
+
+    await act(async () => {
+      held7d.resolve(mockJSONResponse({ error: 'controlled metrics failure' }, 503))
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: '重试运行指标' })).toBeInTheDocument())
+    expect(value()).toHaveTextContent('↓ — ↑ —')
+    expect(scope()).not.toHaveTextContent('出口网卡')
+  })
+
+  it.each(['pending', 'failed'] as const)(
+    'does not carry the historical raw network rate into realtime while the realtime read is %s',
+    async (realtimeRead) => {
+      MockRuntimeWebSocket.instances = []
+      const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
+      const heldRealtime = deferred.withResolvers<Response>()
+      let requestedRealtime = false
+      const historical = hostSampleRecord('mi_net', {
+        agent_version: 'v1.30.0+houfeng.net-uplink',
+        net_in_bytes_per_sec: 20 * 1024 * 1024,
+        net_out_bytes_per_sec: 20 * 1024 * 1024,
+      })
+      vi.stubGlobal('WebSocket', MockRuntimeWebSocket)
+      vi.stubGlobal('fetch', detailFetch('mi_net', activeMonitoringRecord('mi_net'), (path) => {
+        if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=24h') {
+          return Promise.resolve(mockJSONResponse({ ...emptyRuntimeFacts('mi_net'), latest_host_sample: historical }))
+        }
+        if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=realtime') {
+          requestedRealtime = true
+          return realtimeRead === 'pending'
+            ? heldRealtime.promise
+            : Promise.resolve(mockJSONResponse({ error: 'controlled metrics failure' }, 503))
+        }
+        return null
+      }))
+
+      renderMonitoringDetail('mi_net')
+      const network = await screen.findByRole('region', { name: '网络' })
+      const value = () => network.querySelector('.monitoring-detail-chart__current') as HTMLElement
+      const scope = () => within(network).getByText('口径').parentElement as HTMLElement
+      await waitFor(() => expect(value()).toHaveTextContent('↓ 20.0 MB/s ↑ 20.0 MB/s'))
+      expect(scope()).toHaveTextContent('出口网卡')
+
+      fireEvent.click(screen.getByRole('button', { name: '实时' }))
+      await waitFor(() => expect(requestedRealtime).toBe(true))
+      if (realtimeRead === 'failed') {
+        await waitFor(() => expect(screen.getByRole('button', { name: '重试运行指标' })).toBeInTheDocument())
+      }
+      await waitFor(() => expect(MockRuntimeWebSocket.instances).toHaveLength(2))
+      const socket = MockRuntimeWebSocket.instances[1]!
+      act(() => {
+        socket.emitOpen()
+      })
+      expect(within(network).getByText('等待实时样本')).toBeInTheDocument()
+      expect(value()).toHaveTextContent('↓ — ↑ —')
+      expect(scope()).not.toHaveTextContent('出口网卡')
+
+      act(() => {
+        socket.emitMessage({
+          type: 'host_sample',
+          monitoring_instance_id: 'mi_net',
+          sample: hostSampleRecord('mi_net', {
+            observed_at: '2026-04-24T10:00:30Z',
+            received_at: '2026-04-24T10:00:31Z',
+            agent_version: 'v1.29.0',
+            net_in_bytes_per_sec: 1024,
+            net_out_bytes_per_sec: 2048,
+          }),
+          received_at: '2026-04-24T10:00:31Z',
+        })
+      })
+      await waitFor(() => expect(value()).toHaveTextContent('↓ 1.0 KB/s ↑ 2.0 KB/s'))
+      expect(scope()).toHaveTextContent('旧版汇总')
+    },
+  )
+
   it('opens a realtime runtime stream, renders host samples, and closes it when leaving realtime', async () => {
     MockRuntimeWebSocket.instances = []
     const fetchMock = vi

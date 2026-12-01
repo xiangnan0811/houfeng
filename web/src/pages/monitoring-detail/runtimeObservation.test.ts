@@ -5,6 +5,7 @@ import {
   compareHostSampleRecency,
   hostCPURate,
   hostNetworkRate,
+  hostSampleNetworkRateScope,
   hostSampleToMetricPoint,
   isEligibleHostSample,
   mergeLatestHostSample,
@@ -156,6 +157,25 @@ describe('runtimeObservation', () => {
     expect(point.load_1).toBe(0.9)
     expect(point.disk_busy_pct).toBe(6)
     expect(hostSampleToMetricPoint(sample({ net_in_bytes_per_sec: 8, network_rates_valid: false })).net_in_bytes_per_sec).toBeNull()
+  })
+
+  it('derives network scope from the unmodified agent_version suffix, independent of validity', () => {
+    expect(hostSampleNetworkRateScope(sample({ agent_version: 'v1.30.0+houfeng.net-uplink' }))).toBe('uplink')
+    expect(hostSampleNetworkRateScope(sample({ agent_version: 'dev+houfeng.net-uplink' }))).toBe('uplink')
+    expect(hostSampleNetworkRateScope(sample({ agent_version: 'v1.27.4' }))).toBe('legacy')
+    expect(hostSampleNetworkRateScope(sample({ agent_version: 'v1.30.0+houfeng.net-uplink.extra' }))).toBe('legacy')
+    expect(hostSampleNetworkRateScope(sample({ agent_version: '' }))).toBeUndefined()
+    const unversioned = sample()
+    delete (unversioned as Partial<HostSample>).agent_version
+    expect(hostSampleNetworkRateScope(unversioned)).toBeUndefined()
+    expect(hostSampleToMetricPoint(unversioned)).not.toHaveProperty('network_rate_scope')
+
+    const raw = sample({ agent_version: 'v1.30.0+houfeng.net-uplink', net_in_bytes_per_sec: 7_876, network_rates_valid: false })
+    const point = hostSampleToMetricPoint(raw)
+    expect(point.network_rate_scope).toBe('uplink')
+    expect(point.net_in_bytes_per_sec).toBeNull()
+    expect(raw.agent_version).toBe('v1.30.0+houfeng.net-uplink')
+    expect(hostSampleToMetricPoint(sample({ agent_version: 'v1.27.4' })).network_rate_scope).toBe('legacy')
   })
 
   it('nulls only the CPU group when rates are unusable and keeps the raw sample count', () => {

@@ -94,6 +94,8 @@ export function useMonitoringDetailSources({
   const [settingsResolved, setSettingsResolved] = useState(false)
   const [settingsError, setSettingsError] = useState<string | null>(null)
   const [latestSample, setLatestSample] = useState<HostSample | null>(null)
+  // Latest raw sample produced by the realtime window only (its HTTP snapshot or its stream); never a historical read.
+  const [realtimeLatestSample, setRealtimeLatestSample] = useState<HostSample | null>(null)
   const [snapshotReadAt, setSnapshotReadAt] = useState<Date | null>(null)
   const [loadedTimeWindow, setLoadedTimeWindow] = useState<TimeWindow | null>(null)
   const [runtimeFactsError, setRuntimeFactsError] = useState<string | null>(null)
@@ -102,6 +104,7 @@ export function useMonitoringDetailSources({
   const [eventsRetrying, setEventsRetrying] = useState(false)
   const runtimeRequestRef = useRef(0)
   const latestSampleRef = useRef<HostSample | null>(null)
+  const realtimeLatestSampleRef = useRef<HostSample | null>(null)
   const currentRouteMonitoringInstanceIdRef = useRef<string | null>(monitoringInstanceId ?? null)
   const isMountedRef = useRef(true)
 
@@ -131,6 +134,12 @@ export function useMonitoringDetailSources({
     setLoadedTimeWindow(null)
     setRuntimeFactsError(null)
   }, [monitoringInstanceId])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- window identity reset: a realtime readout must come from this realtime visit, not an earlier window; rereads of the same window keep it
+    setRealtimeLatestSample(null)
+    realtimeLatestSampleRef.current = null
+  }, [monitoringInstanceId, timeWindow])
 
   useEffect(() => {
     let cancelled = false
@@ -219,6 +228,14 @@ export function useMonitoringDetailSources({
         latestSampleRef.current = nextLatest
         setLatestSample(nextLatest)
         if (requestedWindow === 'realtime') {
+          const nextRealtimeLatest = applyHttpLatestSample(
+            realtimeLatestSampleRef.current,
+            runtimeFacts.latest_host_sample,
+            monitoringInstanceId,
+            runtimeFacts.read_at,
+          )
+          realtimeLatestSampleRef.current = nextRealtimeLatest
+          setRealtimeLatestSample(nextRealtimeLatest)
           if (nextLatest == null) setRealtimeSamples([])
           else if (nextLatest === currentLatest && currentLatest != null) {
             // The stream can arrive before the initial HTTP history. Keep its
@@ -331,6 +348,11 @@ export function useMonitoringDetailSources({
           setLatestSample((current) => {
             const next = mergeLatestHostSample(current, sample, monitoringInstanceId, { allowBackfilled: false })
             latestSampleRef.current = next
+            return next
+          })
+          setRealtimeLatestSample((current) => {
+            const next = mergeLatestHostSample(current, sample, monitoringInstanceId, { allowBackfilled: false })
+            realtimeLatestSampleRef.current = next
             return next
           })
           setRealtimeSamples((current) => {
@@ -464,6 +486,8 @@ export function useMonitoringDetailSources({
     runtimeRequestRef.current += 1
     latestSampleRef.current = null
     setLatestSample(null)
+    realtimeLatestSampleRef.current = null
+    setRealtimeLatestSample(null)
     setRealtimeSamples([])
     setLoadedTimeWindow(null)
     setRuntimeFactsError(null)
@@ -476,6 +500,7 @@ export function useMonitoringDetailSources({
     state,
     setState,
     latestSample,
+    realtimeLatestSample,
     snapshotReadAt,
     loadedTimeWindow,
     runtimeFactsError,

@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// HostNetworkUplinkVersionSuffix identifies host facts collected with single-uplink accounting.
+const HostNetworkUplinkVersionSuffix = "+houfeng.net-uplink"
+
 const (
 	BindingStatusUnbound             = "未绑定"
 	BindingStatusBound               = "已绑定"

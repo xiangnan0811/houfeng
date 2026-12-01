@@ -21,6 +21,7 @@ type AgentConfig struct {
 	TokenFile          string
 	BufferFile         string
 	IPQualityStateFile string
+	NetworkInterface   string
 	BufferMaxEntries   int
 	BufferMaxAge       time.Duration
 	BufferMaxBytes     int
@@ -51,12 +52,17 @@ func LoadAgentConfig() (AgentConfig, error) {
 	if err != nil {
 		return AgentConfig{}, err
 	}
+	networkInterface := os.Getenv("HOUFENG_AGENT_NETWORK_INTERFACE")
+	if networkInterface != "" && (networkInterface == "lo" || len(networkInterface) > 15 || strings.ContainsAny(networkInterface, "/:\x00\t\n\r\v\f ") || networkInterface == "." || networkInterface == "..") {
+		return AgentConfig{}, fmt.Errorf("HOUFENG_AGENT_NETWORK_INTERFACE must be one non-loopback interface name")
+	}
 
 	return AgentConfig{
 		ServerURL:          serverURL,
 		TokenFile:          tokenFile,
 		BufferFile:         optionalEnv("HOUFENG_AGENT_BUFFER_FILE", DefaultBufferFile),
 		IPQualityStateFile: optionalEnv("HOUFENG_AGENT_IP_QUALITY_STATE_FILE", DefaultIPQualityStateFile),
+		NetworkInterface:   networkInterface,
 		BufferMaxEntries:   bufferMaxEntries,
 		BufferMaxAge:       bufferMaxAge,
 		BufferMaxBytes:     bufferMaxBytes,

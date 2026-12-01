@@ -68,6 +68,7 @@ type HostMetricPoint struct {
 	CPUIOWaitPct         *float64  `json:"cpu_iowait_pct"`
 	NetInBytesPerSec     *float64  `json:"net_in_bytes_per_sec"`
 	NetOutBytesPerSec    *float64  `json:"net_out_bytes_per_sec"`
+	NetworkRateScope     string    `json:"network_rate_scope,omitempty"`
 	Load1                *float64  `json:"load_1"`
 	Load15               *float64  `json:"load_15"`
 	SwapUsedPct          *float64  `json:"swap_used_pct"`

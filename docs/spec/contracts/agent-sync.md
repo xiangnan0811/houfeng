@@ -313,17 +313,17 @@ if ok {
    - 目标：`agent/runtime` 只依赖 `hostsample.Provider.Collect`，平台差异必须收敛在 `agent/hostsample/` 内。
 
 2. **Signatures**
-   - 生产入口：`hostsample.New() *Provider`，按 `runtime.GOOS` 选择采集路径。
+   - 生产入口：`hostsample.NewWithNetworkInterface(name, logger) *Provider`，按 `runtime.GOOS` 选择采集路径。
    - 测试入口：`hostsample.NewWithDeps(readFile, statFS) *Provider`，固定走 Linux/procfs collector，便于注入 `/proc/*` fixture。
    - `Provider.Collect(observedAt time.Time) (agentapi.HostSamplePayload, error)` 是唯一对外采样方法。
 
 3. **Contracts**
    - Linux: 读取 `/proc/loadavg`、`/proc/meminfo`、`/proc/uptime`、`/proc/stat`、`/proc/net/dev`、`/proc/diskstats`，并用 `statfs("/")` 计算磁盘/inode。
    - Darwin: 不读取 `/proc/*`；用 `sysctl -n vm.loadavg`、`sysctl -n hw.memsize`、`sysctl -n vm.swapusage`、`sysctl -n kern.boottime` 和 `vm_stat` 生成本地开发可用的 host sample。
-   - 不新增 agent env key。CPU usage/iowait/steal 共用 `cpu_rates_valid`；新 Agent 每次明确发送 true/false，原百分比 JSON 键不变。
+   - CPU usage/iowait/steal 共用 `cpu_rates_valid`；新 Agent 每次明确发送 true/false，原百分比 JSON 键不变。网络采样的本地配置及口径见下节。
 
 4. **Validation & Error Matrix**
-   - 除 `/proc/stat` 外的必需来源读取失败 -> `Collect` 返回带上下文的 wrapped error，例如 `darwin sysctl vm.loadavg: %w` 或 `read /proc/loadavg: %w`。CPU 文件缺失或解析失败只令 CPU 组不可用，保留同条样本的其他观测。
+   - Linux CPU 或网络来源不可用时，仅将对应速率组标记为不可用，保留其他观测。其余必需来源读取失败时 `Collect` 返回带上下文的 wrapped error，例如 `darwin sysctl vm.loadavg: %w` 或 `read /proc/loadavg: %w`。
    - Darwin `vm.swapusage` 读取失败 -> `swap_used_pct=0`，不得阻塞整条 host sample，因为部分 macOS 环境可能禁用 swap。
    - Darwin 没有真实 CPU 采集，`cpu_rates_valid=false`，CPU 零值仅为占位，不是观测；其他 rate-based 字段保持既有行为。
 
@@ -339,7 +339,7 @@ if ok {
 
 7. **Wrong vs Correct**
    - Wrong: 在 `agent/runtime` 里按 OS 分支，或让 runtime 感知 `sysctl` / `/proc` 文件名。
-   - Correct: 在 `hostsample.New()` / `Provider.Collect` 内选择平台 collector，runtime 只消费 `HostSamplePayload`。
+   - Correct: 在 `agent/hostsample` 内选择 collector，runtime 只传入配置并消费 `HostSamplePayload`。
 
 
 ### CPU 速率与升级边界
@@ -350,6 +350,12 @@ if ok {
 - v2 queue 持久化和重放必须保留 CPU marker=false，不能删除 marker 或重发伪零；
   历史 DB 中缺失 marker 的事实仍按上述 legacy 值语义读取。
 - 本节不提供混合 wire 版本支持；所有 Agent/Center 必须遵循上方 v2 能力检查、旧队列排空及协调升级屏障。
+
+### 主机网络速率与升级边界
+
+- Linux 每条样本的上下行来自同一个接口。`HOUFENG_AGENT_NETWORK_INTERFACE` 可显式指定一个非回环接口名，未设置或为空时自动选择当前网络命名空间内可确认的默认出口：按内核标准规则的优先级依次查 local、main、default 表，IPv4 和 IPv6 共用一个出口时只计一次。无可确认出口、等价多路径、带源前缀或 TOS 条件的默认路由、两个地址族的生效出口不同、自定义策略路由、默认出口为 veth 或已选接口不可用时，自动模式缺测。复杂选路可显式选择一个逻辑或物理接口；读数包含该接口承载的全部字节。
+- 速率用读取计数时的本机单调时钟差值计算。首个快照、接口身份变化、计数回退、读取失败或无可用速率区间时 `network_rates_valid=false`。同一接口连续可比快照可以产生有效零值。接口选择模式、名称及失效原因可从 Agent 日志诊断。Darwin 继续报告网络速率缺测。
+- 新采集主机样本的 `agent_version` 带保留后缀 `+houfeng.net-uplink`，包括该口径下的缺测样本。未带后缀的历史事实沿用旧版采集口径。同步 JSON 和队列格式不变，Agent 只在采集时添加标记；已有 v2 队列的 payload、producer、sequence 和 digest 保持原样，包括发送失败后的回放。其余 Agent 版本载体维持实际构建版本。此兼容性适用于已支持 v2 的 Center 和 Agent。
 
 ## Scenario: Agent one-command install contract
 

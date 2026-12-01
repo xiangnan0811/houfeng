@@ -90,6 +90,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
     state,
     setState,
     latestSample,
+    realtimeLatestSample,
     onlineEvidence,
     onlineEvidenceStatus,
     retryOnlineEvidence,
@@ -1202,6 +1203,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
       monitoringInstance={monitoringInstance}
       runtimeFacts={runtimeFacts}
       latestSample={latestSample}
+      realtimeLatestSample={realtimeLatestSample}
       snapshotReadAt={onlineEvidence ? new Date(onlineEvidence.read_at) : null}
       onlineEvidenceStatus={onlineEvidenceStatus}
       onRetryOnlineEvidence={retryOnlineEvidence}

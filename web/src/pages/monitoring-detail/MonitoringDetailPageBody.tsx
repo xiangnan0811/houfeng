@@ -9,7 +9,7 @@ import { Button } from '../../components/atoms/Button'
 import { COMMAND_LABELS, COMMAND_LIST } from '../../config/commands'
 import type { MetricThresholds } from '../../config/thresholds'
 import type { HeartbeatFreshness } from '../monitoring/types'
-import { hostSampleToMetricPoint } from './runtimeObservation'
+import { hostSampleToMetricPoint, isEligibleHostSample } from './runtimeObservation'
 import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
 import type {
   ActiveIncidentRecord,
@@ -98,6 +98,8 @@ type MonitoringDetailPageBodyProps = {
   monitoringInstance: MonitoringInstanceRecord
   runtimeFacts: MonitoringInstanceRuntimeFacts | null
   latestSample: HostSample | null
+  /** Latest raw sample from the realtime window's own snapshot or stream; null until this realtime visit produces one. */
+  realtimeLatestSample: HostSample | null
   snapshotReadAt: Date | null
   heartbeatFreshness: HeartbeatFreshness
   onlineEvidenceStatus: OnlineEvidenceStatus
@@ -193,6 +195,7 @@ export function MonitoringDetailPageBody({
   monitoringInstance,
   runtimeFacts,
   latestSample,
+  realtimeLatestSample,
   snapshotReadAt,
   heartbeatFreshness,
   onlineEvidenceStatus,
@@ -291,6 +294,15 @@ export function MonitoringDetailPageBody({
     timeWindow === 'realtime'
       ? realtimeSamples.map(hostSampleToMetricPoint)
       : runtimeFacts?.host_metric_points ?? []
+  // The current network rate reads only the displayed window's own raw sample: realtime's snapshot or stream, or the
+  // window-gated historical snapshot. A sample retained from another window must not outlive its charts.
+  const snapshotSample = runtimeFacts?.latest_host_sample
+  const networkSample =
+    timeWindow === 'realtime'
+      ? realtimeLatestSample
+      : isEligibleHostSample(snapshotSample, monitoringInstance.monitoring_instance_id, { allowBackfilled: true })
+        ? snapshotSample
+        : null
   const isMaintenance = monitoringInstance.monitoring_status === '维护中'
   const archived = Boolean(monitoringInstance.archived_at) || monitoringInstance.vps_lifecycle_status === 'archived'
   const showBindingConflict = !archived && monitoringInstance.lifecycle_status !== '已退役' && monitoringInstance.binding_status === MONITORING_INSTANCE_BINDING_CONFLICT_STATUS
@@ -404,6 +416,7 @@ export function MonitoringDetailPageBody({
           />
         }
         sample={sample}
+        networkSample={networkSample}
         metricPoints={metricPoints}
         timeWindow={timeWindow}
         {...(runtimeFacts?.window === undefined ? {} : { window: runtimeFacts.window })}

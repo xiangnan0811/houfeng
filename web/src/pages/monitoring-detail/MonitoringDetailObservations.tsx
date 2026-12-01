@@ -10,12 +10,16 @@ import {
   formatNumber,
   formatPercent,
 } from '../../lib/format'
-import type { HostSample, MonitoringRuntimeWindow } from '../../lib/types'
+import type { HostSample, MonitoringRuntimeWindow, NetworkRateScope } from '../../lib/types'
 import {
-  currentCPUMetricValue,
+  currentHostMetricValue,
   formatCapacityBytes,
   formatCompactRateAxis,
+  hostPointAt,
+  isPresentValue,
   lastHostSamplePoint,
+  networkRateScope,
+  networkRateScopeChanged,
   seriesMax,
   seriesValueAt,
   thresholdLevelsText,
@@ -28,7 +32,7 @@ import {
   OBSERVATION_CHART_HEIGHT,
   type ObservationLayout,
 } from './monitoringDetailScale'
-import { hostCPURate } from './runtimeObservation'
+import { hostCPURate, hostNetworkRate, hostSampleNetworkRateScope } from './runtimeObservation'
 import type { TimeWindow } from './types'
 
 type Layout = ObservationLayout
@@ -46,6 +50,8 @@ type ObservationsProps = {
   /** Page-level window control, rendered in this section's head so it never owns an empty row. */
   timeRangeControl?: ReactNode
   sample: HostSample | null
+  /** Raw latest sample behind the current network readout: live in realtime, the displayed snapshot's otherwise. */
+  networkSample: HostSample | null
   metricPoints: HostMetricSeriesPoint[]
   timeWindow: TimeWindow
   window?: MonitoringRuntimeWindow
@@ -173,9 +179,28 @@ function windowKindLabel(timeWindow: TimeWindow): string {
   return '近 30d'
 }
 
+const NETWORK_SCOPE_LABEL: Record<NetworkRateScope, string> = {
+  uplink: '出口网卡',
+  legacy: '旧版汇总',
+}
+
+const NETWORK_SCOPE_DETAIL: Record<NetworkRateScope, string> = {
+  uplink: '统计 Agent 选定的一个上联接口。',
+  legacy: '旧版 Agent 汇总所有非回环接口，包括容器接口。',
+}
+
+/** Scope note for the value being read: a known scope, 未知 for a rate without one, — when there is no rate and no scope. */
+function networkScopeNote(scope: NetworkRateScope | null, hasRate: boolean): { text: string; title: string } {
+  if (scope) return { text: NETWORK_SCOPE_LABEL[scope], title: `统计口径：${NETWORK_SCOPE_DETAIL[scope]}` }
+  return hasRate
+    ? { text: '未知', title: '统计口径：该数据未标注口径。' }
+    : { text: '—', title: '统计口径：该时刻没有可用的网络速率。' }
+}
+
 export function MonitoringDetailObservations({
   timeRangeControl,
   sample,
+  networkSample,
   metricPoints,
   timeWindow,
   window: runtimeWindow,
@@ -233,8 +258,8 @@ export function MonitoringDetailObservations({
   const load15Series = useMemo(() => toSeries(ascending, (s) => s.load_15 ?? null), [ascending])
   const iowaitSeries = useMemo(() => toSeries(ascending, (s) => s.cpu_iowait_pct), [ascending])
   const diskBusySeries = useMemo(() => toSeries(ascending, (s) => s.disk_busy_pct ?? null), [ascending])
-  const netInSeries = useMemo(() => toSeries(ascending, (s) => s.net_in_bytes_per_sec), [ascending])
-  const netOutSeries = useMemo(() => toSeries(ascending, (s) => s.net_out_bytes_per_sec), [ascending])
+  const netInSeries = useMemo(() => toSeries(ascending, (s) => s.net_in_bytes_per_sec, networkRateScopeChanged), [ascending])
+  const netOutSeries = useMemo(() => toSeries(ascending, (s) => s.net_out_bytes_per_sec, networkRateScopeChanged), [ascending])
   const diskReadSeries = useMemo(() => toSeries(ascending, (s) => s.disk_read_bytes_per_sec ?? null), [ascending])
   const diskWriteSeries = useMemo(() => toSeries(ascending, (s) => s.disk_write_bytes_per_sec ?? null), [ascending])
 
@@ -290,22 +315,29 @@ export function MonitoringDetailObservations({
     thresholds ? thresholdLevelsText(thresholds.iowait, '%') : '',
     'I/O 等待是 CPU 在等 I/O；磁盘繁忙是盘本身的利用率。共用按数据缩放的纵轴：繁忙远大于等待时，等待线会贴近底轴，读右上角和图例。',
   )
-  const netHint = '下行与上行速率（B/s），两条都为正、共用纵轴。无效速率显示为缺口，不画成 0。'
+  const netHint = '下行与上行共用纵轴，单位为 B/s。新版按选定上联接口计数，旧版汇总所有非回环接口。口径变化或速率缺测时曲线断开，同一时间桶有两种口径时留空。'
   const diskIOHint = '磁盘读与写速率（B/s），两条都为正、共用纵轴。'
 
-  const cpuHostPoint = lastHostSamplePoint(ascending)
-  const cpuReadout = hoveredAt ? seriesValueAt(cpuSeries, hoveredAt) : currentCPUMetricValue(ascending, 'cpu_usage_pct')
+  const currentHostPoint = lastHostSamplePoint(ascending)
+  const cpuReadout = hoveredAt ? seriesValueAt(cpuSeries, hoveredAt) : currentHostMetricValue(ascending, 'cpu_usage_pct')
   const memReadout = seriesValueAt(memSeries, hoveredAt)
   const swapReadout = seriesValueAt(swapSeries, hoveredAt)
   const diskReadout = seriesValueAt(diskSeries, hoveredAt)
   const inodeReadout = seriesValueAt(inodeSeries, hoveredAt)
   const loadReadout = seriesValueAt(loadSeries, hoveredAt)
-  const iowaitReadout = hoveredAt ? seriesValueAt(iowaitSeries, hoveredAt) : currentCPUMetricValue(ascending, 'cpu_iowait_pct')
-  const cpuUnavailable = hoveredAt == null && cpuHostPoint != null && cpuReadout == null
-  const iowaitUnavailable = hoveredAt == null && cpuHostPoint != null && iowaitReadout == null
+  const iowaitReadout = hoveredAt ? seriesValueAt(iowaitSeries, hoveredAt) : currentHostMetricValue(ascending, 'cpu_iowait_pct')
+  const cpuUnavailable = hoveredAt == null && currentHostPoint != null && cpuReadout == null
+  const iowaitUnavailable = hoveredAt == null && currentHostPoint != null && iowaitReadout == null
   const diskBusyReadout = seriesValueAt(diskBusySeries, hoveredAt)
-  const netInReadout = seriesValueAt(netInSeries, hoveredAt)
-  const netOutReadout = seriesValueAt(netOutSeries, hoveredAt)
+  // Unhovered network reads the displayed snapshot's raw latest sample (validity flag, agent_version scope), never a
+  // bucket average: an older valid row sharing the latest bucket is history. Hover keeps reading the bucket lines.
+  const netInReadout = hoveredAt ? seriesValueAt(netInSeries, hoveredAt) : networkSample ? hostNetworkRate(networkSample, 'in') : null
+  const netOutReadout = hoveredAt ? seriesValueAt(netOutSeries, hoveredAt) : networkSample ? hostNetworkRate(networkSample, 'out') : null
+  const hoveredNetPoint = hoveredAt ? hostPointAt(ascending, hoveredAt) : null
+  const netScope = hoveredAt
+    ? hoveredNetPoint ? networkRateScope(hoveredNetPoint) : null
+    : networkSample ? hostSampleNetworkRateScope(networkSample) ?? null : null
+  const netScopeNote = networkScopeNote(netScope, isPresentValue(netInReadout) || isPresentValue(netOutReadout))
   const diskReadReadout = seriesValueAt(diskReadSeries, hoveredAt)
   const diskWriteReadout = seriesValueAt(diskWriteSeries, hoveredAt)
 
@@ -550,6 +582,8 @@ export function MonitoringDetailObservations({
               <MonoDigits>↓ {formatBytesPerSecond(netInReadout)} ↑ {formatBytesPerSecond(netOutReadout)}</MonoDigits>
             </span>
           }
+          notes={<Note label="口径">{netScopeNote.text}</Note>}
+          notesTitle={netScopeNote.title}
         >
           {placeholder ?? (
             <MetricChart

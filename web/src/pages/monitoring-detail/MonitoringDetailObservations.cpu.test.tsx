@@ -76,6 +76,7 @@ function renderObservations(metricPoints: HostMetricSeriesPoint[], sample: HostS
   return render(
     <MonitoringDetailObservations
       sample={sample}
+      networkSample={sample}
       metricPoints={metricPoints}
       timeWindow="24h"
       window={runtimeWindow}
