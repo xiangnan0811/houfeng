@@ -333,6 +333,8 @@ describe('TopBar monitoring breadcrumb', () => {
     { pathname: '/targets/tg_001/records', title: '记录' },
     { pathname: '/targets/tg_001/evidence', title: '证据' },
     { pathname: '/evidence/evs_9', title: '证据' },
+    { pathname: '/monitoring/upgrades', title: 'Agent 升级记录' },
+    { pathname: '/monitoring/upgrades/batch_1', title: 'Agent 升级批次' },
   ])('titles nested $pathname as $title', ({ pathname, title }) => {
     renderTopBar(pathname)
     expect(screen.getByText(title)).toBeInTheDocument()

@@ -5,8 +5,13 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/recordauthority"
+	"houfeng/internal/center/recordplatform"
+	"houfeng/internal/center/store/migrate"
 )
 
 func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
@@ -55,6 +65,167 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 	prior := f.coldIntent(t)
 	if prior.Version != 3 || prior.Previous != nil {
 		t.Fatal("released controller did not write the v3 journal")
+	}
+	oldContract, err := ordinaryDecodeTargetContract(prior.Target.ContractWire)
+	if err != nil || oldContract.SchemaVersion != 81 || oldContract.SourceIdentitySHA256 != prior.Target.C81Identity {
+		t.Fatal("released v1.28.0 intent did not bind its C81 source contract")
+	}
+	oldMigrations, err := migrate.ParseCanonicalMigrationSetBodyV1(oldContract.CanonicalMigrationSet)
+	if err != nil || len(oldMigrations) == 0 || oldMigrations[len(oldMigrations)-1].Filename != "0081_record_deletion_successor.sql" {
+		t.Fatal("released target does not contain the exact C81 migration prefix")
+	}
+	query := func(sql string) string {
+		return strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", priorRequest.DatabaseContainerID, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", sql)))
+	}
+	manifestRows := func() []json.RawMessage {
+		var rows []json.RawMessage
+		if err := json.Unmarshal([]byte(query(`select coalesce(json_agg(row_to_json(r) order by r.manifest_revision),'[]'::json)::text from public.app_acl_manifest_revisions r`)), &rows); err != nil || len(rows) == 0 {
+			t.Fatal("could not capture immutable manifest revisions")
+		}
+		return rows
+	}
+	oldManifests := manifestRows()
+	oldReceipt := query(`select row_to_json(t)::text from record_platform_internal.compose_membership_transition t`)
+	if oldReceipt == "" {
+		t.Fatal("released operation did not persist its original SQL receipt")
+	}
+	oldMigrationDigest := sha256.Sum256(oldContract.CanonicalMigrationSet)
+	oldPrivilegeDigest := sha256.Sum256(oldContract.CanonicalPrivilegeSet)
+	oldRotationReceipt := recordplatform.ProjectionCASReceiptDigestV1(prior.Target.RotationCommand)
+	if query(fmt.Sprintf(`select coalesce((t.activation_command=decode('%x','hex') and t.rotation_command=decode('%x','hex')
+		and t.rotation_receipt=decode('%x','hex') and t.manifest_digest=m.manifest_digest
+		and t.migration_set_digest=m.sorted_migration_set_digest and m.sorted_migration_set_digest=decode('%x','hex')
+		and m.privilege_set_digest=decode('%x','hex'))::text,'false')
+		from record_platform_internal.compose_membership_transition t join public.app_acl_manifest_head h on h.singleton
+		join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest
+		where t.singleton`, prior.Target.ActivationCommand, prior.Target.RotationCommand, oldRotationReceipt, oldMigrationDigest, oldPrivilegeDigest)) != "true" {
+		t.Fatal("C81 receipt does not bind the released signed commands and source manifest")
+	}
+	oldLedger := query(`select coalesce(json_agg(row_to_json(m) order by m.name collate "C"),'[]'::json)::text from public.schema_migrations m`)
+	var oldLedgerRows []json.RawMessage
+	if json.Unmarshal([]byte(oldLedger), &oldLedgerRows) != nil || len(oldLedgerRows) != len(oldMigrations) {
+		t.Fatal("released C81 migration ledger is incomplete")
+	}
+	authorityRoot := filepath.Join(f.work, "data", "records-authority")
+	authority, err := recordauthority.LoadComposeState(authorityRoot)
+	if err != nil || authority.MembershipVersion != 2 || authority.MembershipRotation == nil || recordauthority.VerifyActivationReceipt(authorityRoot, authority) != nil || recordauthority.VerifyMembershipRotationReceipt(authorityRoot, authority) != nil {
+		t.Fatal("released operation did not retain the authenticated authority chain")
+	}
+	authorityFiles := map[string][]byte{}
+	for _, name := range []string{"authority-key", "database-secret", "activation-ledger.jsonl", "activation-receipt.json", "membership-successor.json", "membership-rotation-receipt.json"} {
+		path := filepath.Join(authorityRoot, "private", name)
+		authorityFiles[path] = coldSuccessorRead(t, path)
+	}
+	oldMembership := query(`select coalesce(json_agg(json_build_array(instance_id,deployment_id,project_id,instance_kind,capability,deployment_epoch,fence_contract_version,load_balancer_admitted,queue_admitted) order by instance_id),'[]'::json)::text from public.deployment_membership`)
+	if f.coldRotationFacts(t) != "2|0" {
+		t.Fatal("released operation did not retain the V2 membership projection")
+	}
+	// Model a clean ordinary startup guard against the actual released C81
+	// database. The live operation guard must remain committed to its first hop.
+	cleanWork := filepath.Join(f.work, "clean-init-fixture")
+	if err := os.Mkdir(cleanWork, 0o750); err != nil || os.Chown(cleanWork, 0, 10001) != nil || os.Chmod(cleanWork, 0o750) != nil {
+		t.Fatal("cannot prepare separate clean initializer guard")
+	}
+	if err := ordinaryWithControllerLock(ctx, cleanWork, func() error { return ordinaryBootstrapGuard(cleanWork) }); err != nil {
+		t.Fatalf("provision clean initializer guard: %v", err)
+	}
+	cleanGuard := filepath.Join(cleanWork, "maintenance", "ordinary")
+	if state, err := ordinaryObserveDisposition(cleanGuard); err != nil || state.State != "CLEAN" {
+		t.Fatal("initializer fixture guard is not clean")
+	}
+	password := func(path string) string { return string(coldSuccessorRead(t, path)) }
+	initConfig, err := NewComposeInitConfig(ComposeInitPasswords{
+		Bootstrap: password(priorRequest.Secrets.Bootstrap), Runtime: password(priorRequest.Secrets.Runtime),
+		PlatformAdmin: password(priorRequest.Secrets.PlatformAdmin), DeletionWorker: password(priorRequest.Secrets.DeletionWorker),
+		Migrator: password(priorRequest.Secrets.Migrator),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initConfig.AuthorityStateRoot = authorityRoot
+	initConfig.CenterDeploymentIDPath = filepath.Join(f.work, "data", "center-config", "deployment-id")
+	address := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", priorRequest.DatabaseContainerID)))
+	if net.ParseIP(address) == nil {
+		t.Fatal("cannot locate the released database on its fixture network")
+	}
+	observer, _, err := ordinaryOpenControlObserver(ctx, address, password(priorRequest.Secrets.Bootstrap), priorRequest.OperationID)
+	if err != nil {
+		t.Fatal("cannot observe the released C81 predecessor")
+	}
+	defer ordinaryCloseControlObserver(observer)
+	_, predecessor, err := ordinaryCapturePredecessorAuthority(authorityRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := ordinaryObservePredecessorCatalog(ctx, observer)
+	if err != nil || catalog.class != ordinaryPredecessorC81Exact {
+		t.Fatal("expected the released C81 catalog")
+	}
+	predecessor.CatalogClass = catalog.class
+	predecessor.CatalogManifestSHA256 = hex.EncodeToString(catalog.head[:])
+	if err := ordinaryCaptureLaunchPredecessor(ctx, observer, f.work, &predecessor); err != nil {
+		t.Fatal(err)
+	}
+	verifyPredecessor := func(fenced bool) error {
+		return ordinaryVerifyC81Predecessor(ctx, observer, f.work, predecessor, prior.Target.ActivationCommand, prior.Target.RotationCommand, fenced)
+	}
+	if err := verifyPredecessor(false); err != nil {
+		t.Fatalf("rejecting the released C81 membership: %v", err)
+	}
+	query(`update public.deployment_membership set queue_admitted=false where instance_id='compose-processor'`)
+	preflightErr, fencedErr := verifyPredecessor(false), verifyPredecessor(true)
+	query(`update public.deployment_membership set queue_admitted=true where instance_id='compose-processor'`)
+	if preflightErr == nil || fencedErr == nil {
+		t.Fatal("mixed predecessor membership was accepted")
+	}
+	query(`alter table record_platform_internal.compose_membership_transition disable trigger compose_membership_transition_immutable;
+		update record_platform_internal.compose_membership_transition set rotation_receipt=decode(repeat('00',32),'hex');
+		alter table record_platform_internal.compose_membership_transition enable trigger compose_membership_transition_immutable`)
+	preflightErr, fencedErr = verifyPredecessor(false), verifyPredecessor(true)
+	query(fmt.Sprintf(`alter table record_platform_internal.compose_membership_transition disable trigger compose_membership_transition_immutable;
+		update record_platform_internal.compose_membership_transition set rotation_receipt=decode('%x','hex');
+		alter table record_platform_internal.compose_membership_transition enable trigger compose_membership_transition_immutable`, oldRotationReceipt))
+	if preflightErr == nil || fencedErr == nil {
+		t.Fatal("incorrect predecessor receipt was accepted")
+	}
+	query(`update record_platform_internal.record_birth_launch_state set opened=false where singleton;
+		update public.deployment_membership set heartbeat_expires_at=statement_timestamp()-interval '1 microsecond' where instance_id in ('compose-center','compose-processor')`)
+	preflightErr, fencedErr = verifyPredecessor(false), verifyPredecessor(true)
+	query(`update public.deployment_membership set heartbeat_expires_at=transaction_timestamp()+interval '60 seconds' where instance_id in ('compose-center','compose-processor');
+		update record_platform_internal.record_birth_launch_state set opened=true where singleton`)
+	if preflightErr == nil || fencedErr != nil {
+		t.Fatalf("closed predecessor with expired lease: preflight=%v fenced=%v", preflightErr, fencedErr)
+	}
+	if err := observer.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	open := func(ctx context.Context, endpoint composePostgresEndpoint) (*pgxpool.Pool, error) {
+		connection := &url.URL{Scheme: "postgres", User: url.UserPassword(endpoint.Role, endpoint.Password), Host: net.JoinHostPort(address, strconv.Itoa(int(endpoint.Port))), Path: "/" + endpoint.Database, RawQuery: "sslmode=disable"}
+		return pgxpool.New(ctx, connection.String())
+	}
+	deps := defaultComposeInitDependencies(open)
+	deps.withMaintenance = func(ctx context.Context, pool *pgxpool.Pool, fn func(*SourceMaintenanceConfig) error) error {
+		return withComposeManagementGuard(ctx, pool, filepath.Join(cleanWork, "source-authority.json"), cleanGuard, fn)
+	}
+	if err := initializeComposeWithDependencies(ctx, initConfig, deps); !errors.Is(err, ErrComposeColdUpgradeRequired) {
+		t.Fatalf("normal initialization of active C81 V2 = %v, want cold upgrade required", err)
+	}
+	if state, err := ordinaryObserveDisposition(cleanGuard); err != nil || state.State != "CLEAN" || query(`select row_to_json(t)::text from record_platform_internal.compose_membership_transition t`) != oldReceipt || query(`select coalesce(json_agg(row_to_json(m) order by m.name collate "C"),'[]'::json)::text from public.schema_migrations m`) != oldLedger || query(`select coalesce(json_agg(json_build_array(instance_id,deployment_id,project_id,instance_kind,capability,deployment_epoch,fence_contract_version,load_balancer_admitted,queue_admitted) order by instance_id),'[]'::json)::text from public.deployment_membership`) != oldMembership {
+		t.Fatal("rejected normal initialization changed the C81 database or guard")
+	}
+	if rows := manifestRows(); len(rows) != len(oldManifests) {
+		t.Fatal("rejected normal initialization changed the C81 manifest history")
+	} else {
+		for i := range rows {
+			if !bytes.Equal(rows[i], oldManifests[i]) {
+				t.Fatal("rejected normal initialization rewrote a C81 manifest")
+			}
+		}
+	}
+	for path, expected := range authorityFiles {
+		if !bytes.Equal(coldSuccessorRead(t, path), expected) {
+			t.Fatal("rejected normal initialization changed authority state")
+		}
 	}
 	priorDir := filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation)
 	guardRoot := filepath.Join(f.work, "maintenance", "ordinary")
@@ -105,6 +276,19 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 	}
 	f.targetAdminHash = adminDigest
 	f.targetCenterHash = f.extractImageBinary(t, candidate, "houfeng-center", filepath.Join(f.work, "successor-center"))
+	newContract, err := ordinaryDecodeTargetContract(f.probeContract(t, f.admin))
+	if err != nil || newContract.SchemaVersion != 82 || newContract.SourceIdentitySHA256 == oldContract.SourceIdentitySHA256 {
+		t.Fatal("C82 target must have a distinct source identity from the released C81 target")
+	}
+	newMigrations, err := migrate.ParseCanonicalMigrationSetBodyV1(newContract.CanonicalMigrationSet)
+	if err != nil || len(newMigrations) != len(oldMigrations)+1 || newMigrations[len(oldMigrations)].Filename != "0082_agent_online_upgrade.sql" {
+		t.Fatal("C82 target did not append exactly migration 0082")
+	}
+	for i := range oldMigrations {
+		if newMigrations[i] != oldMigrations[i] {
+			t.Fatal("C82 target changed the released migration prefix")
+		}
+	}
 	f.targetProcessorHash = f.extractImageBinary(t, candidate, "houfeng-content-processor", filepath.Join(f.work, "successor-processor"))
 	next := priorRequest
 	next.OperationID, next.TargetImageID = f.operation, candidate
@@ -159,9 +343,78 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 		refuse("intent", priorState)
 		writeRequest(next)
 	})
+	f.coldCutBeforeRetry(t, "successor-staged", func() {
+		if query(`select row_to_json(t)::text from record_platform_internal.compose_membership_transition t`) != oldReceipt {
+			t.Fatal("post-binding interruption rewrote the original SQL receipt")
+		}
+		if query(`select coalesce((b.original_manifest=t.manifest_digest and b.original_migrations=t.migration_set_digest
+			and b.current_manifest=m.manifest_digest and b.current_migrations=m.sorted_migration_set_digest
+			and m.previous_manifest_digest=t.manifest_digest and not l.opened and l.manifest_digest=m.manifest_digest)::text,'false')
+			from record_platform_internal.compose_membership_c82_binding b
+			join record_platform_internal.compose_membership_transition t on t.singleton join public.app_acl_manifest_head h on h.singleton
+			join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest
+			join record_platform_internal.record_birth_launch_state l on l.singleton where b.singleton`) != "true" {
+			t.Fatal("interruption did not observe the committed carry and closed target launch")
+		}
+	})
 	f.coldRunUpgrade(t, ctx, "successor-exact-retry")
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	verifySQL := func() {
+		if got := query(`select row_to_json(t)::text from record_platform_internal.compose_membership_transition t`); got != oldReceipt {
+			t.Fatal("successor rewrote the original SQL membership receipt")
+		}
+		rows := manifestRows()
+		if len(rows) != len(oldManifests)+1 {
+			t.Fatal("successor did not append exactly one manifest revision")
+		}
+		for i := range oldManifests {
+			if !bytes.Equal(rows[i], oldManifests[i]) {
+				t.Fatal("successor rewrote a prior manifest revision")
+			}
+		}
+		var ledger []json.RawMessage
+		if json.Unmarshal([]byte(query(`select coalesce(json_agg(row_to_json(m) order by m.name collate "C"),'[]'::json)::text from public.schema_migrations m`)), &ledger) != nil || len(ledger) != len(oldLedgerRows)+1 {
+			t.Fatal("successor did not append exactly one migration ledger row")
+		}
+		for i := range oldLedgerRows {
+			if !bytes.Equal(ledger[i], oldLedgerRows[i]) {
+				t.Fatal("successor rewrote the C81 migration ledger")
+			}
+		}
+		migrationDigest := sha256.Sum256(newContract.CanonicalMigrationSet)
+		privilegeDigest := sha256.Sum256(newContract.CanonicalPrivilegeSet)
+		if got := query(fmt.Sprintf(`select coalesce((m.sorted_migration_set_digest=decode('%x','hex') and m.privilege_set_digest=decode('%x','hex') and m.canonical_migration_set=(select convert_to('HOUFENG-APP-MIGRATION-SET-V1','UTF8') || string_agg(int4send(octet_length(name))||convert_to(name,'UTF8')||decode(checksum,'hex'),''::bytea order by name collate "C") from public.schema_migrations))::text,'false') from public.app_acl_manifest_head h join public.app_acl_manifest_revisions m using(manifest_revision,manifest_digest) where h.singleton`, migrationDigest, privilegeDigest)); got != "true" {
+			t.Fatal("current manifest does not bind the exact C82 source and migration ledger")
+		}
+		binding := query(`select coalesce((b.original_manifest=t.manifest_digest and b.original_migrations=t.migration_set_digest
+			and b.current_manifest=m.manifest_digest and b.current_migrations=m.sorted_migration_set_digest
+			and m.previous_manifest_digest=t.manifest_digest and m.manifest_revision=p.manifest_revision+1)::text,'false')
+			from record_platform_internal.compose_membership_c82_binding b
+			join record_platform_internal.compose_membership_transition t on t.singleton join public.app_acl_manifest_head h on h.singleton
+			join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest
+			join public.app_acl_manifest_revisions p on p.manifest_digest=t.manifest_digest where b.singleton`)
+		if binding != "true" {
+			t.Fatal("membership carry does not bind the original receipt to the immediate C82 manifest")
+		}
+		if query(`select coalesce(json_agg(json_build_array(instance_id,deployment_id,project_id,instance_kind,capability,deployment_epoch,fence_contract_version,load_balancer_admitted,queue_admitted) order by instance_id),'[]'::json)::text from public.deployment_membership`) != oldMembership || f.coldRotationFacts(t) != "2|0" {
+			t.Fatal("successor changed the signed V2 membership projection")
+		}
+	}
+	verifySQL()
+	carryReceipt := query(`select row_to_json(b)::text from record_platform_internal.compose_membership_c82_binding b`)
+	if carryReceipt == "" {
+		t.Fatal("successor did not persist its carry binding")
+	}
+	currentAuthority, err := recordauthority.LoadComposeState(authorityRoot)
+	if err != nil || currentAuthority.MembershipVersion != 2 || currentAuthority.MembershipRotation == nil || currentAuthority.ActivationCommand != authority.ActivationCommand || recordauthority.VerifyActivationReceipt(authorityRoot, currentAuthority) != nil || recordauthority.VerifyMembershipRotationReceipt(authorityRoot, currentAuthority) != nil {
+		t.Fatal("successor did not preserve the authenticated authority chain")
+	}
+	for path, expected := range authorityFiles {
+		if !bytes.Equal(coldSuccessorRead(t, path), expected) {
+			t.Fatal("successor rewrote an authority component")
+		}
+	}
 	got := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
 	current, ok := got["current"].(map[string]any)
 	if !ok || coldString(t, current, "body_markdown") != content {
@@ -181,15 +434,19 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 	legacyTarget := priorRequest
 	legacyTarget.OperationID = "legacy" + coldRandom(t, 8)
 	writeRequest(legacyTarget)
-	refuse("successor-target", finalState)
+	refuse("image-prepare", finalState)
 	if coldExists(filepath.Join(f.work, "maintenance", "ordinary-operations", legacyTarget.OperationID, "intent.json")) {
-		t.Fatal("v3-only target published a successor intent")
+		t.Fatal("released C81 target published a successor intent")
 	}
 	writeRequest(next)
 	before := f.coldStackSnapshot(t)
 	f.coldRunUpgrade(t, ctx, "successor-ready-replay")
 	if f.coldStackSnapshot(t) != before {
 		t.Fatal("exact replay after the successor started changed the stack")
+	}
+	verifySQL()
+	if query(`select row_to_json(b)::text from record_platform_internal.compose_membership_c82_binding b`) != carryReceipt {
+		t.Fatal("exact replay rewrote the C82 carry binding")
 	}
 }
 

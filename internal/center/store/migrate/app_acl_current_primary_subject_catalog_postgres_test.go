@@ -45,6 +45,8 @@ func TestPostgresIntegrationPrimarySubjectCatalogTampering(t *testing.T) {
 	for _, function := range []string{
 		`public.record_platform_compose_inventory_upgrade(bytea,bytea)`,
 		`public.record_platform_compose_membership_heartbeat_v2(bytea)`,
+		`record_platform_internal.bind_compose_membership_c82(bytea,bytea,bytea)`,
+		`record_platform_internal.compose_membership_matches_manifest(bytea,bytea,bytea,bytea)`,
 	} {
 		tampers = append(tampers,
 			tamper{function + "_owner", `alter function ` + function + ` owner to ` + pgx.Identifier{fixture.bootstrapOwner}.Sanitize()},
@@ -62,6 +64,29 @@ func TestPostgresIntegrationPrimarySubjectCatalogTampering(t *testing.T) {
 		tamper{"processor_guard_public", `grant execute on function ` + processorGuard + ` to public`},
 	)
 	tampers = append(tampers, tamper{"compose_transition_immutable_disabled", `alter table record_platform_internal.compose_membership_transition disable trigger compose_membership_transition_immutable`})
+	tampers = append(tampers, tamper{"compose_binding_immutable_disabled", `alter table record_platform_internal.compose_membership_c82_binding disable trigger compose_membership_c82_binding_immutable`})
+	tampers = append(tampers, tamper{"compose_binding_rls_enabled", `alter table record_platform_internal.compose_membership_c82_binding enable row level security`})
+	tampers = append(tampers,
+		tamper{"compose_binding_missing", `drop table record_platform_internal.compose_membership_c82_binding cascade`},
+		tamper{"compose_matcher_body", `create or replace function record_platform_internal.compose_membership_matches_manifest(
+		  original_manifest bytea, original_migrations bytea, current_manifest bytea, current_migrations bytea)
+		  returns boolean language sql security definer set search_path=pg_catalog as $$ select true $$`},
+		tamper{"compose_binding_trigger_body", `create or replace function record_platform_internal.reject_immutable_mutation()
+		  returns trigger language plpgsql security definer set search_path=pg_catalog as $$ begin return null; end $$`},
+		tamper{"compose_matcher_volatility", `alter function record_platform_internal.compose_membership_matches_manifest(bytea,bytea,bytea,bytea) stable`},
+	)
+	for _, check := range []struct{ column, replacement string }{
+		{"singleton", "true"},
+		{"original_manifest", "octet_length(original_manifest) >= 0"},
+		{"original_migrations", "octet_length(original_migrations) >= 0"},
+		{"current_manifest", "octet_length(current_manifest) >= 0"},
+		{"current_migrations", "octet_length(current_migrations) >= 0"},
+	} {
+		name := pgx.Identifier{"compose_membership_c82_binding_" + check.column + "_check"}.Sanitize()
+		tampers = append(tampers, tamper{"compose_binding_check_" + check.column,
+			`alter table record_platform_internal.compose_membership_c82_binding drop constraint ` + name +
+				`; alter table record_platform_internal.compose_membership_c82_binding add constraint ` + name + ` check (` + check.replacement + `)`})
+	}
 	tampers = append(tampers, tamper{"source_membership_guard_disabled", `alter table public.deployment_membership disable trigger source_membership_effect_guard`})
 	for _, table := range []string{"record_revisions", "record_revision_subjects"} {
 		qualified := `public.` + pgx.Identifier{table}.Sanitize()
@@ -112,13 +137,13 @@ func TestPostgresIntegrationPrimarySubjectCatalogTampering(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if err := verifyRecordDeletionAuthorityCatalog(ctx, tx, fixture.migrator); err != nil {
+			if err := verifyRecordDeletionAuthorityCatalog(ctx, tx, input); err != nil {
 				t.Fatalf("baseline authority catalog: %v", err)
 			}
 			if _, err := tx.Exec(ctx, tc.sql); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
-			if err := verifyRecordDeletionAuthorityCatalog(ctx, tx, fixture.migrator); err == nil {
+			if err := verifyRecordDeletionAuthorityCatalog(ctx, tx, input); err == nil {
 				t.Fatal("authority verifier accepted drift")
 			}
 			if _, err := readAppACLEffectiveCatalogSnapshotInTx(ctx, tx, input); err == nil {
@@ -132,7 +157,7 @@ func TestPostgresIntegrationPrimarySubjectCatalogTampering(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = check.Rollback(ctx) }()
-			if err := verifyRecordDeletionAuthorityCatalog(ctx, check, fixture.migrator); err != nil {
+			if err := verifyRecordDeletionAuthorityCatalog(ctx, check, input); err != nil {
 				t.Fatalf("rollback failed to restore authority catalog: %v", err)
 			}
 		})

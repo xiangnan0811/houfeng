@@ -64,21 +64,42 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		return intent, ordinaryUpgradePhase("predecessor-observer", err)
 	}
 	defer ordinaryCloseControlObserver(observer)
-	class, err := ordinaryObservePredecessorClass(ctx, observer)
+	catalog, err := ordinaryObservePredecessorCatalog(ctx, observer)
 	if err != nil {
 		return intent, ordinaryUpgradePhase("predecessor-catalog", err)
+	}
+	class := catalog.class
+	if class == ordinaryPredecessorC81Exact && image.Contract.SchemaVersion != 82 {
+		return intent, ordinaryUpgradePhase("predecessor-catalog", errOrdinaryUpgrade)
 	}
 	state, predecessor, err := ordinaryCapturePredecessorAuthority(filepath.Join(request.WorkingDirectory, "data", "records-authority"))
 	if err != nil {
 		return intent, ordinaryUpgradePhase("predecessor-authority", err)
 	}
 	predecessor.CatalogClass = class
+	if class == ordinaryPredecessorC81Exact {
+		predecessor.CatalogManifestSHA256 = hex.EncodeToString(catalog.head[:])
+	}
 	if err := ordinaryCaptureLaunchPredecessor(ctx, observer, request.WorkingDirectory, &predecessor); err != nil {
 		return intent, ordinaryUpgradePhase("launch-predecessor", err)
 	}
+	if class == ordinaryPredecessorC81Exact && predecessor.RegistryRevision > 0 && predecessor.RegistryManifestSHA256 != predecessor.CatalogManifestSHA256 {
+		return intent, ordinaryUpgradePhase("launch-predecessor", errOrdinaryUpgrade)
+	}
+	activation, err1 := state.ActivationCommand.MarshalBinary()
+	rotation, err2 := state.MembershipRotation.MarshalBinary()
+	if err1 != nil || err2 != nil {
+		return intent, ordinaryUpgradePhase("predecessor-authority", errOrdinaryUpgrade)
+	}
+	if class == ordinaryPredecessorC81Exact {
+		if err := ordinaryVerifyC81Predecessor(ctx, observer, request.WorkingDirectory, predecessor, activation, rotation, false); err != nil {
+			return intent, ordinaryUpgradePhase("c81-predecessor", err)
+		}
+	}
 	if previous != nil {
-		if predecessor.CatalogClass != ordinaryPredecessorC81 || !predecessor.RegistryOpened ||
-			image.Contract.SourceIdentitySHA256 != previous.intent.Target.C81Identity ||
+		priorContract, err := ordinaryDecodeTargetContract(previous.intent.Target.ContractWire)
+		if err != nil || !predecessor.RegistryOpened ||
+			!((class == ordinaryPredecessorC81 && image.Contract.SourceIdentitySHA256 == previous.intent.Target.C81Identity) || (class == ordinaryPredecessorC81Exact && priorContract.SchemaVersion == 81 && image.Contract.SchemaVersion == 82)) ||
 			!bytes.Equal(predecessor.CenterLaunch, previous.intent.Target.CenterLaunch) || !bytes.Equal(predecessor.ProcessorLaunch, previous.intent.Target.ProcessorLaunch) {
 			return intent, ordinaryUpgradePhase("ready-predecessor-launch", errOrdinaryUpgrade)
 		}
@@ -93,12 +114,10 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	if err != nil || state.MembershipRotation == nil {
 		return intent, ordinaryUpgradePhase("target-launch", errOrdinaryUpgrade)
 	}
-	activation, err1 := state.ActivationCommand.MarshalBinary()
-	rotation, err2 := state.MembershipRotation.MarshalBinary()
 	contract, err3 := json.Marshal(image.Contract)
 	recipe, err4 := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
 	override, err5 := ordinaryComposeOverride(request)
-	if err1 != nil || err2 != nil || err3 != nil {
+	if err3 != nil {
 		return intent, ordinaryUpgradePhase("target-manifest", errOrdinaryUpgrade)
 	}
 	if err4 != nil || err5 != nil {

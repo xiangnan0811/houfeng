@@ -21,6 +21,7 @@ import (
 
 	"houfeng/internal/center/accessadmin"
 	"houfeng/internal/center/activity"
+	"houfeng/internal/center/agentupgrade"
 	centerapp "houfeng/internal/center/app"
 	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/auth"
@@ -291,6 +292,11 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	snapshotReader := incidentservice.NewPostgresSnapshotReader(db.Pool())
 	enrollmentSvc := enrollment.NewService(monitoringInstanceRepo)
 	syncRepo := store.NewPostgresSyncRepositoryWithTokenHMACKey(db.Pool(), cfg.SessionHMACKey)
+	upgradeSvc, err := agentupgrade.New(db.Pool(), os.Getenv("HOUFENG_AGENT_UPGRADE_SIGNING_KEY_FILE"), os.Getenv("HOUFENG_AGENT_RELEASE_REPO"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("initialize agent upgrades: %w", err)
+	}
+	syncRepo.SetAgentUpgradeExchange(upgradeSvc.Exchange)
 	streamHub := runtimefacts.NewStreamHub()
 	notifier := deps.newIncidentNotifier(settingsRepo)
 	subscriptionDispatcher := incidentservice.NewSettingsAwareNotificationDispatcher(
@@ -441,6 +447,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		IncidentsHandler:                          handlers.Incidents(incidentRepo),
 		SettingsHandler:                           handlers.Settings(settingsRepo, exchangeRateWorker, deploymentDefaults),
 		DeploymentSettingsHandler:                 handlers.DeploymentSettings(accessAdminSvc, cfg.DeploymentSettings),
+		AgentUpgradesHandler:                      handlers.AgentUpgrades(upgradeSvc, os.Getenv("HOUFENG_AGENT_UPGRADE_OPERATOR_IDS")),
 		RecordsEnabled:                            runtimeCapabilities.Records,
 		ComparisonEnabled:                         runtimeCapabilities.Comparison,
 		PortabilityEnabled:                        runtimeCapabilities.Portability,
@@ -517,6 +524,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		MonitoringInstanceInstallCommandHandler: handlers.MonitoringInstanceInstallCommand(monitoringInstanceRepo, handlers.InstallCommandOptions{
 			PublicBaseURL: cfg.PublicBaseURL,
 			AgentVersion:  version,
+			ReleaseRepo:   os.Getenv("HOUFENG_AGENT_RELEASE_REPO"),
 		}),
 		MonitoringInstanceBindingConfirmRebindHandler: handlers.MonitoringInstanceBindingConfirmRebind(monitoringInstanceRepo),
 		MonitoringInstanceBindingRejectPendingHandler: handlers.MonitoringInstanceBindingRejectPending(monitoringInstanceRepo),

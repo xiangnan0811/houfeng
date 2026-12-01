@@ -114,7 +114,8 @@ func newInstallerRuntimeTestEnv(t *testing.T) installerRuntimeTestEnv {
 	}
 	mustMkdir(t, env.binDir)
 	mustMkdir(t, env.markers)
-	mustWriteExecutable(t, env.script, strings.ReplaceAll(Script, "for detector_dir in /usr/bin /bin;", "for detector_dir in "+env.binDir+";"))
+	script := strings.NewReplacer("for detector_dir in /usr/bin /bin;", "for detector_dir in "+env.binDir+";", "/run/houfeng-agent-retrofit.lock", filepath.Join(env.dir, "installer.lock"), "/var/lib/houfeng-agent-updater.lock", filepath.Join(env.dir, "updater.lock")).Replace(Script)
+	mustWriteExecutable(t, env.script, script)
 
 	env.writeCommand(t, "id", `#!/bin/sh
 if [ "$1" = "-u" ]; then
@@ -142,7 +143,7 @@ esac
 	env.writeFakeSHA256Sum(t)
 	env.writeFakeTar(t)
 
-	for _, name := range []string{"awk", "cat", "chmod", "cp", "grep", "mkdir", "mktemp", "mv", "rm", "touch", "tr"} {
+	for _, name := range []string{"awk", "cat", "chmod", "cp", "flock", "grep", "mkdir", "mktemp", "mv", "rm", "touch", "tr"} {
 		env.symlinkHostCommand(t, name)
 	}
 

@@ -40,7 +40,8 @@ func requiresComparisonInputTriggers(input appACLEffectiveCatalogVerifierInput) 
 	return false
 }
 
-func verifyComparisonInputTriggerCatalog(ctx context.Context, tx pgx.Tx, owner string) error {
+func verifyComparisonInputTriggerCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
+	owner := input.MigratorRole
 	for _, expected := range comparisonInputTriggers {
 		var matches bool
 		err := tx.QueryRow(ctx, `select exists (
@@ -75,7 +76,7 @@ func verifyComparisonInputTriggerCatalog(ctx context.Context, tx pgx.Tx, owner s
 	if err := verifyPortabilityGuardTriggerCatalog(ctx, tx, owner); err != nil {
 		return err
 	}
-	return verifyRecordDeletionAuthorityCatalog(ctx, tx, owner)
+	return verifyRecordDeletionAuthorityCatalog(ctx, tx, input)
 }
 
 func verifyPortabilityGuardTriggerCatalog(ctx context.Context, tx pgx.Tx, owner string) error {

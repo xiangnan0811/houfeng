@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"houfeng/internal/center/observations"
 	"houfeng/internal/center/syncing"
 	"houfeng/internal/contracts/agentapi"
+	"houfeng/internal/contracts/agentupgrade"
 )
 
 type AgentEnrollService interface {
@@ -331,6 +335,9 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		}
 		batch := syncBatchFromRequest(req)
 		batch.PayloadDigest = digest
+		if req.LiveSignal != nil {
+			batch.UpgradeReport = upgradeReportFromHeader(r.Header.Values(agentupgrade.ReportHeader))
+		}
 		values := r.Header.Values(agentapi.IPQualityCollectionRevisionHeader)
 		if req.LiveSignal != nil && len(values) == 1 && values[0] == "5" {
 			batch.IPQualityCollectionRevision = agentapi.IPQualitySelectiveCollectionRevision
@@ -382,8 +389,27 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			AcceptedAt:     result.AcceptedAt,
 			Status:         "accepted",
 			Plan:           plan,
+			Upgrade:        result.Upgrade,
 		})
 	})
+}
+
+// A malformed optional upgrade report must not poison an otherwise valid batch.
+func upgradeReportFromHeader(values []string) *agentupgrade.SignedHostReport {
+	if len(values) != 1 || len(values[0]) > agentupgrade.MaxReportHeader {
+		return nil
+	}
+	body, err := base64.RawURLEncoding.Strict().DecodeString(values[0])
+	if err != nil {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var report agentupgrade.SignedHostReport
+	if decoder.Decode(&report) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return nil
+	}
+	return &report
 }
 
 func syncTokenFromAuthorizationHeader(r *http.Request) (string, bool) {

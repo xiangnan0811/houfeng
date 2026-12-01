@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,12 +16,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/agentplan"
+	"houfeng/internal/center/agentupgrade"
 	"houfeng/internal/center/ids"
 	"houfeng/internal/center/ipquality"
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/observations"
 	"houfeng/internal/center/syncing"
 	"houfeng/internal/contracts/agentapi"
+	upgradeapi "houfeng/internal/contracts/agentupgrade"
 )
 
 type syncBatchTx interface {
@@ -36,6 +40,7 @@ type PostgresSyncRepository struct {
 	tokenHasher          agentTokenHasher
 	now                  func() time.Time
 	receptionFault       func(context.Context, error)
+	upgradeExchange      func(context.Context, pgx.Tx, agentupgrade.SyncInput) (*upgradeapi.SyncDirective, error)
 }
 
 func NewPostgresSyncRepository(db *pgxpool.Pool) *PostgresSyncRepository {
@@ -58,6 +63,10 @@ func NewPostgresSyncRepositoryWithTokenHMACKey(db *pgxpool.Pool, hmacKey []byte)
 			_ = MarkReceiverHealthFault(faultCtx, db, "sync_persistence_failure")
 		},
 	}
+}
+
+func (r *PostgresSyncRepository) SetAgentUpgradeExchange(exchange func(context.Context, pgx.Tx, agentupgrade.SyncInput) (*upgradeapi.SyncDirective, error)) {
+	r.upgradeExchange = exchange
 }
 
 var _ syncing.Repository = (*PostgresSyncRepository)(nil)
@@ -111,13 +120,32 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 		return syncing.Result{}, err
 	}
 	finish := func(disposition syncing.ResultDisposition, stop bool, plan agentplan.SyncPlan) (syncing.Result, error) {
+		digest := hex.EncodeToString(batch.PayloadDigest[:])
+		var upgrade *upgradeapi.SyncDirective
+		if r.upgradeExchange != nil && batch.UpgradeReport != nil && liveAdvanced &&
+			disposition != syncing.ResultDispositionExactDuplicate && disposition != syncing.ResultDispositionDeferred {
+			sampleVersion := ""
+			if disposition == syncing.ResultDispositionRecorded {
+				sampleVersion = recordedUpgradeSampleVersion(batch, receivedAt)
+			}
+			input := agentupgrade.SyncInput{
+				InstanceID: batch.MonitoringInstanceID, SessionID: batch.SessionID, ProducerID: batch.ProducerID,
+				LiveSequence: batch.LiveSignal.Sequence, BatchSequence: batch.BatchSequence, BatchDigest: digest,
+				SampleVersion: sampleVersion, FreshLive: true, RecordedSample: sampleVersion != "", Report: batch.UpgradeReport,
+				Eligible: !stop && syncState.Capability == "full" && syncState.LifecycleStatus == monitoringinstances.LifecycleInUse,
+			}
+			if active, ok := tx.(pgx.Tx); ok {
+				upgrade = r.exchangeUpgrade(ctx, active, input)
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return syncing.Result{}, fmt.Errorf("commit %s sync batch for monitoring instance %q: %w", disposition, batch.MonitoringInstanceID, err)
 		}
 		return syncing.Result{
 			SessionID: batch.SessionID, ProducerID: batch.ProducerID, BatchSequence: batch.BatchSequence,
-			BatchDigest: hex.EncodeToString(batch.PayloadDigest[:]), RetiredThrough: replay.retiredThrough,
+			BatchDigest: digest, RetiredThrough: replay.retiredThrough,
 			Disposition: disposition, StopCollection: stop, AcceptedAt: receivedAt, Plan: plan,
+			Upgrade: upgrade,
 			LiveCollectionAllowed: liveAdvanced && syncState.Capability == "full" && !syncState.SuppressWritesAndPlan() &&
 				(disposition == syncing.ResultDispositionRecorded || (batch.BatchSequence == 0 && disposition == syncing.ResultDispositionSuppressed)),
 		}, nil
@@ -191,6 +219,50 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 	plan.PendingAction = pendingAction
 
 	return finish(syncing.ResultDispositionRecorded, false, plan)
+}
+
+// Keep an optional upgrade exchange atomic with the accepted monitoring facts.
+// Its failure rolls back to a savepoint so collection can continue.
+func (r *PostgresSyncRepository) exchangeUpgrade(ctx context.Context, tx pgx.Tx, input agentupgrade.SyncInput) *upgradeapi.SyncDirective {
+	child, err := tx.Begin(ctx)
+	if err != nil {
+		return nil
+	}
+	defer child.Rollback(ctx)
+	directive, err := r.upgradeExchange(ctx, child, input)
+	if err == nil {
+		err = child.Commit(ctx)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "agent upgrade exchange failed", "instance_id", input.InstanceID)
+		return nil
+	}
+	if !input.Eligible {
+		return nil
+	}
+	return directive
+}
+
+func recordedUpgradeSampleVersion(batch syncing.Batch, receivedAt time.Time) string {
+	version := batch.UpgradeReport.Body.Version
+	if !upgradeapi.ValidVersion(version) {
+		return ""
+	}
+	for _, heartbeat := range batch.Heartbeats {
+		if heartbeat.IsBackfilled || heartbeat.AgentVersion != version ||
+			heartbeat.ObservedAt.Before(receivedAt.Add(-3*time.Minute)) || heartbeat.ObservedAt.After(receivedAt.Add(time.Minute)) {
+			continue
+		}
+		for _, sample := range batch.Observations.HostSamples {
+			if !sample.IsBackfilled && strings.TrimSuffix(sample.AgentVersion, agentapi.HostNetworkUplinkVersionSuffix) == version &&
+				sample.SyncBatchID == heartbeat.SyncBatchID && sample.ObservedAt.Equal(heartbeat.ObservedAt) &&
+				sample.MemTotalBytes > 0 && sample.MemAvailableBytes >= 0 && sample.MemAvailableBytes <= sample.MemTotalBytes {
+				return version
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 func recordIPQualityReports(ctx context.Context, tx syncBatchTx, newReportID func() (string, error), reports []ipquality.ReportWrite, receivedAt time.Time) error {

@@ -56,6 +56,7 @@ func TestPostgresIntegrationRecordDeletionSuccessorAuthority(t *testing.T) {
 		fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
 		db := fixture.openRolePool(t, ctx, fixture.migratorRole)
 		predecessor, _, oldInput := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, profile)
+		assertAgentUpgradeMaintenanceAdmission(t, ctx, db, true)
 		legacy, legacyCommand, successorCommand, _ := composeMembershipFixture(t)
 		if _, err := db.Exec(ctx, `select public.record_platform_cas_contract_activation_projection($1::bytea)`, legacyCommand); err != nil {
 			t.Fatal(err)
@@ -90,12 +91,13 @@ func TestPostgresIntegrationRecordDeletionSuccessorAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertAgentUpgradeMaintenanceAdmission(t, ctx, db, false)
 		if successor.ManifestRevision != predecessor.ManifestRevision+1 || successor.PreviousManifestDigest != predecessor.ManifestDigest {
 			t.Fatal("C81 lost C80 manifest linkage")
 		}
 		_, _, currentInput := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 		after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)
-		assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, recordDeletionSuccessorMigration)
+		assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration)
 		assertAppACLCurrentManifestHistoryPrefix(t, before.Manifest.Manifests, after.Manifest.Manifests)
 		if !reflect.DeepEqual(appACLCurrentCatalogBeforeDeletion(t, before.Catalog, after.Catalog), before.Catalog) {
 			t.Fatal("C81 changed catalog outside its exact delta")
@@ -330,6 +332,7 @@ func testPostgresComparisonTriggerAdmission(t *testing.T) {
 // checking their original deltas; this never filters arbitrary current objects.
 func appACLCurrentCatalogBeforeDeletion(t *testing.T, before, after AppACLEffectiveCatalogSnapshotR1) AppACLEffectiveCatalogSnapshotR1 {
 	t.Helper()
+	after = appACLCurrentCatalogBeforeAgentUpgrade(t, before, after)
 	present := false
 	for _, owner := range after.Owners {
 		present = present || owner.SchemaName == "public" && owner.ObjectIdentity == "record_deletion_gates"

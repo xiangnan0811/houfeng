@@ -1,0 +1,8 @@
+[Unit]
+Description=Recover Houfeng agent upgrade state before startup
+Before=houfeng-agent.service houfeng-agent-updater.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/houfeng-agent-updater recover
+RemainAfterExit=yes

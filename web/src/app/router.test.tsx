@@ -101,6 +101,19 @@ describe('subject activity routes', () => {
   })
 })
 
+describe('agent upgrade routes', () => {
+  it('resolves upgrade history and batches ahead of monitoring instance detail', () => {
+    for (const [path, expected] of [
+      ['/monitoring/upgrades', 'monitoring/upgrades'],
+      ['/monitoring/upgrades/batch_1', 'monitoring/upgrades/:batchId'],
+    ]) {
+      const matches = matchRoutes(appRoutes, path!)
+      expect(matches?.some(({ route }) => route.path === expected), path).toBe(true)
+      expect(matches?.some(({ route }) => route.path === 'monitoring/:monitoringInstanceId'), path).toBe(false)
+    }
+  })
+})
+
 describe('evidence snapshot route', () => {
   it('is protected and not swallowed by record or wildcard routes', () => {
     const matches = matchRoutes(appRoutes, '/evidence/evs_9')

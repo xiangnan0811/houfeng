@@ -1,0 +1,520 @@
+/* Agent online upgrade: plan dialog, host key pinning, batch history and batch detail. */
+
+.agent-upgrade-quiet {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-leading);
+}
+
+.agent-upgrade-eligible {
+  color: var(--color-state-normal);
+}
+
+.agent-upgrade-ineligible {
+  margin: 0;
+  color: var(--color-state-alert);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-success {
+  margin: 0;
+  color: var(--color-state-normal);
+  font-size: var(--type-small-size);
+}
+
+/* Plan dialog */
+
+.agent-upgrade-plan,
+.agent-upgrade-hostkey {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.agent-upgrade-plan__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-muted);
+}
+
+.agent-upgrade-plan__heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--type-body-size);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.agent-upgrade-plan__preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.agent-upgrade-plan__lookup,
+.agent-upgrade-plan__wave {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.agent-upgrade-plan__lookup .input-field,
+.agent-upgrade-plan__wave .input-field {
+  flex: 0 1 14rem;
+}
+
+.agent-upgrade-plan__lookup {
+  align-items: flex-start;
+}
+
+.agent-upgrade-plan__lookup .input-field__label {
+  line-height: 18px;
+}
+
+.agent-upgrade-plan__lookup > .btn {
+  margin-top: 26px;
+}
+
+.agent-upgrade-plan__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-plan__blocked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 4px solid var(--color-state-alert);
+  border-radius: var(--radius-2);
+  background: color-mix(in srgb, var(--color-state-alert) 8%, var(--surface));
+  color: var(--text-primary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-releases {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.agent-upgrade-release {
+  display: grid;
+  grid-template-columns: auto minmax(6rem, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  cursor: pointer;
+}
+
+.agent-upgrade-release:has(input:checked) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.agent-upgrade-release:has(input:focus-visible) {
+  outline: var(--border-w-strong) solid var(--accent);
+  outline-offset: 2px;
+}
+
+.agent-upgrade-release__version {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.agent-upgrade-release__meta {
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-scope {
+  display: flex;
+  flex-direction: column;
+  max-height: 14rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-2);
+}
+
+.agent-upgrade-scope__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3);
+}
+
+.agent-upgrade-scope__row + .agent-upgrade-scope__row {
+  border-top: 1px solid var(--border-muted);
+}
+
+.agent-upgrade-scope__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-upgrade-scope__canary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-table {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.agent-upgrade-row--blocked {
+  background: color-mix(in srgb, var(--color-state-alert) 6%, transparent);
+}
+
+/* Tables scroll inside their own well on narrow screens instead of wrapping cells per character. */
+.agent-upgrade-table .data-table {
+  min-width: 44rem;
+}
+
+.agent-upgrade-table--wave .data-table {
+  min-width: 59rem;
+  table-layout: fixed;
+}
+
+.agent-upgrade-table:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.action-confirm__body:has(> .agent-upgrade-quiet) .input-field__label--required {
+  display: block;
+}
+
+.agent-upgrade-attempts {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-attempts summary {
+  cursor: pointer;
+}
+
+.agent-upgrade-attempts ol {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+}
+
+.agent-upgrade-history__version {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Host key pinning */
+
+.agent-upgrade-keys {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.agent-upgrade-keys dt {
+  color: var(--text-muted);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-keys dd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+
+.agent-upgrade-keys__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: var(--type-code-size);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* History and batch pages */
+
+.agent-upgrade-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.agent-upgrade-page__title {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.agent-upgrade-page__title .page-panel__eyebrow,
+.agent-upgrade-page__title .page__title {
+  margin: 0;
+}
+
+.agent-upgrade-page__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.agent-upgrade-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-3);
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-band__counts {
+  color: var(--text-secondary);
+}
+
+.agent-upgrade-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.agent-upgrade-notices .observability-notice__mark,
+.agent-upgrade-notices .observability-notice__detail {
+  color: var(--text-primary);
+}
+
+.agent-upgrade-notices:empty {
+  display: none;
+}
+
+.agent-upgrade-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.agent-upgrade-waves {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.agent-upgrade-wave {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.agent-upgrade-wave__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.agent-upgrade-wave__title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-h2-size);
+  font-weight: var(--type-h2-weight);
+}
+
+.agent-upgrade-host {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.agent-upgrade-host:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.agent-upgrade-version {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.agent-upgrade-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.agent-upgrade-state__reason {
+  max-width: 24rem;
+  color: var(--text-muted);
+  font-size: var(--type-small-size);
+  overflow-wrap: anywhere;
+}
+
+.agent-upgrade-evidence {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-evidence div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.agent-upgrade-evidence dt {
+  flex: 0 0 2.5em;
+  color: var(--text-muted);
+}
+
+.agent-upgrade-evidence dd {
+  margin: 0;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.agent-upgrade-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+.agent-upgrade-blocked {
+  color: var(--text-muted);
+  font-size: var(--type-small-size);
+  text-align: right;
+}
+
+.agent-upgrade-blocked-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: calc(var(--space-2) * -1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-upgrade-blocked-list .agent-upgrade-blocked {
+  text-align: left;
+}
+
+.agent-upgrade-audit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.agent-upgrade-audit__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-left: 2px solid var(--border-muted);
+}
+
+.agent-upgrade-audit__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--type-small-size);
+}
+
+.agent-upgrade-audit__time {
+  color: var(--text-muted);
+}
+
+.agent-upgrade-audit__action {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.agent-upgrade-audit__reason {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .agent-upgrade-release {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .agent-upgrade-release__meta {
+    grid-column: 2;
+  }
+
+  .agent-upgrade-band {
+    gap: var(--space-2) var(--space-3);
+  }
+}

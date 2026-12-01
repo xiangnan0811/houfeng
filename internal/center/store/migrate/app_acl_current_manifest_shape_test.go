@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"houfeng/db/migrations"
@@ -55,7 +56,7 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 		}
 	})
 
-	findCompiledTransition := func(profile appACLCurrentProfileID) *appACLCurrentTransition {
+	findCompiledTransition := func(t *testing.T, profile appACLCurrentProfileID) *appACLCurrentTransition {
 		for index := range transitions {
 			if transitions[index].profile == profile {
 				return &transitions[index]
@@ -392,89 +393,115 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 	if len(allTestChains) != 196607 {
 		t.Fatalf("independent C81 predecessor chain cases = %d, want 196607", len(allTestChains))
 	}
+	c82Chains := append([]struct {
+		name     string
+		profiles []appACLCurrentProfileID
+	}(nil), allTestChains...)
+	allTestChains = append(allTestChains, struct {
+		name     string
+		profiles []appACLCurrentProfileID
+	}{name: "P81", profiles: []appACLCurrentProfileID{appACLCurrentProfileP81}})
+	for _, tc := range c82Chains {
+		profiles := make([]appACLCurrentProfileID, len(tc.profiles)+1)
+		copy(profiles, tc.profiles)
+		profiles[len(tc.profiles)] = appACLCurrentProfileP81
+		allTestChains = append(allTestChains, struct {
+			name     string
+			profiles []appACLCurrentProfileID
+		}{name: "C81-" + tc.name, profiles: profiles})
+	}
+	if len(allTestChains) != 393215 {
+		t.Fatalf("independent C82 predecessor chain cases = %d, want 393215", len(allTestChains))
+	}
 	if len(allTestChains) != len(appACLCurrentAcceptedPredecessorProfileChains) {
 		t.Fatalf("test chain cases = %d, production accepted chains = %d", len(allTestChains), len(appACLCurrentAcceptedPredecessorProfileChains))
 	}
 
-	for _, tc := range allTestChains {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			manifests := make([]AppACLManifestPersistedV1, 0, len(tc.profiles))
-			previous := [32]byte{}
-			for revision, profile := range tc.profiles {
-				transition := findCompiledTransition(profile)
-				manifest := appACLCurrentShapeManifest(
-					t,
-					uint64(revision+1),
-					previous,
-					transition.predecessor,
-					transition.predecessorPrivilegeBody,
-				)
-				manifests = append(manifests, manifest)
-				previous = manifest.ManifestDigest
-			}
-			lastProfile := tc.profiles[len(tc.profiles)-1]
-			lastTransition := findCompiledTransition(lastProfile)
-			appliedPredecessor := appACLCurrentShapeApplied(t, lastTransition.predecessor)
+	const shardCount = 32
+	for shard := range shardCount {
+		t.Run(fmt.Sprintf("shard_%02d", shard), func(t *testing.T) {
+			t.Parallel()
+			for index := shard; index < len(allTestChains); index += shardCount {
+				tc := allTestChains[index]
+				t.Run(tc.name, func(t *testing.T) {
+					manifests := make([]AppACLManifestPersistedV1, 0, len(tc.profiles))
+					previous := [32]byte{}
+					for revision, profile := range tc.profiles {
+						transition := findCompiledTransition(t, profile)
+						manifest := appACLCurrentShapeManifest(
+							t,
+							uint64(revision+1),
+							previous,
+							transition.predecessor,
+							transition.predecessorPrivilegeBody,
+						)
+						manifests = append(manifests, manifest)
+						previous = manifest.ManifestDigest
+					}
+					lastProfile := tc.profiles[len(tc.profiles)-1]
+					lastTransition := findCompiledTransition(t, lastProfile)
+					appliedPredecessor := appACLCurrentShapeApplied(t, lastTransition.predecessor)
 
-			predecessorShape, err := appACLCurrentClassifyShape(
-				t,
-				current,
-				transitions,
-				appliedPredecessor,
-				manifests,
-				"houfeng",
-				appACLCurrentTransitionBindings,
-				currentPrivileges,
-			)
-			if err != nil {
-				t.Fatalf("classify predecessor: %v", err)
-			}
-			if predecessorShape.kind != appACLCurrentManifestShapePredecessor ||
-				predecessorShape.latest.ManifestDigest != manifests[len(manifests)-1].ManifestDigest ||
-				predecessorShape.transition == nil ||
-				predecessorShape.transition.profile != lastProfile {
-				t.Fatalf(
-					"predecessor shape = %#v, want kind %d/latest %x/profile %d",
-					predecessorShape,
-					appACLCurrentManifestShapePredecessor,
-					manifests[len(manifests)-1].ManifestDigest,
-					lastProfile,
-				)
-			}
+					predecessorShape, err := appACLCurrentClassifyShape(
+						t,
+						current,
+						transitions,
+						appliedPredecessor,
+						manifests,
+						"houfeng",
+						appACLCurrentTransitionBindings,
+						currentPrivileges,
+					)
+					if err != nil {
+						t.Fatalf("classify predecessor: %v", err)
+					}
+					if predecessorShape.kind != appACLCurrentManifestShapePredecessor ||
+						predecessorShape.latest.ManifestDigest != manifests[len(manifests)-1].ManifestDigest ||
+						predecessorShape.transition == nil ||
+						predecessorShape.transition.profile != lastProfile {
+						t.Fatalf(
+							"predecessor shape = %#v, want kind %d/latest %x/profile %d",
+							predecessorShape,
+							appACLCurrentManifestShapePredecessor,
+							manifests[len(manifests)-1].ManifestDigest,
+							lastProfile,
+						)
+					}
 
-			successor := appACLCurrentShapeManifest(
-				t,
-				uint64(len(manifests)+1),
-				previous,
-				current,
-				currentPrivileges,
-			)
-			successorManifests := append(append([]AppACLManifestPersistedV1(nil), manifests...), successor)
-			successorShape, err := appACLCurrentClassifyShape(
-				t,
-				current,
-				transitions,
-				currentApplied,
-				successorManifests,
-				"houfeng",
-				appACLCurrentTransitionBindings,
-				currentPrivileges,
-			)
-			if err != nil {
-				t.Fatalf("classify C76 successor: %v", err)
-			}
-			if successorShape.kind != appACLCurrentManifestShapeSuccessor ||
-				successorShape.latest.ManifestDigest != successor.ManifestDigest ||
-				successorShape.transition == nil ||
-				successorShape.transition.profile != lastProfile {
-				t.Fatalf(
-					"C76 successor shape = %#v, want kind %d/latest %x/profile %d",
-					successorShape,
-					appACLCurrentManifestShapeSuccessor,
-					successor.ManifestDigest,
-					lastProfile,
-				)
+					successor := appACLCurrentShapeManifest(
+						t,
+						uint64(len(manifests)+1),
+						previous,
+						current,
+						currentPrivileges,
+					)
+					successorManifests := append(append([]AppACLManifestPersistedV1(nil), manifests...), successor)
+					successorShape, err := appACLCurrentClassifyShape(
+						t,
+						current,
+						transitions,
+						currentApplied,
+						successorManifests,
+						"houfeng",
+						appACLCurrentTransitionBindings,
+						currentPrivileges,
+					)
+					if err != nil {
+						t.Fatalf("classify C76 successor: %v", err)
+					}
+					if successorShape.kind != appACLCurrentManifestShapeSuccessor ||
+						successorShape.latest.ManifestDigest != successor.ManifestDigest ||
+						successorShape.transition == nil ||
+						successorShape.transition.profile != lastProfile {
+						t.Fatalf(
+							"C76 successor shape = %#v, want kind %d/latest %x/profile %d",
+							successorShape,
+							appACLCurrentManifestShapeSuccessor,
+							successor.ManifestDigest,
+							lastProfile,
+						)
+					}
+				})
 			}
 		})
 	}

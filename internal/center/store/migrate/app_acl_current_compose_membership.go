@@ -15,6 +15,19 @@ import (
 // and projects the signed Compose successor in the same serializable transaction.
 // A returned receipt is usable only because the transaction has committed.
 func ProjectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte) ([]byte, error) {
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, nil)
+}
+
+// ProjectOrdinaryComposeMembershipV2 binds the exact C81 predecessor to its
+// current C82 successor before projecting the ordinary Compose inventory.
+func ProjectOrdinaryComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest [32]byte) ([]byte, error) {
+	if predecessorManifest == ([32]byte{}) {
+		return nil, fmt.Errorf("ordinary Compose inventory requires a predecessor manifest")
+	}
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, &predecessorManifest)
+}
+
+func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest *[32]byte) ([]byte, error) {
 	if db == nil {
 		return nil, fmt.Errorf("Compose inventory has no PostgreSQL pool")
 	}
@@ -82,6 +95,15 @@ func ProjectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 		if shape.kind == appACLCurrentManifestShapePredecessor {
 			return fmt.Errorf("Compose inventory requires current successor manifest")
 		}
+		if predecessorManifest != nil {
+			if shape.kind != appACLCurrentManifestShapeSuccessor || shape.transition == nil ||
+				shape.transition.profile != appACLCurrentProfileP81 ||
+				len(shape.transition.successor.names) != 1 || shape.transition.successor.names[0] != agentOnlineUpgradeMigration ||
+				len(snapshot.Manifests) < 2 || snapshot.Manifests[len(snapshot.Manifests)-2].ManifestDigest != *predecessorManifest ||
+				shape.latest.PreviousManifestDigest != *predecessorManifest {
+				return fmt.Errorf("ordinary Compose inventory requires the exact C81 to C82 manifest edge")
+			}
+		}
 		input, err := newAppACLEffectiveCatalogVerifierInput(contract, roles.Migrator)
 		if err != nil {
 			return err
@@ -92,6 +114,11 @@ func ProjectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 		}
 		if err := verifyAppACLEffectiveCatalogSnapshot(catalog, input); err != nil {
 			return fmt.Errorf("verify Compose inventory catalog: %w", err)
+		}
+		if predecessorManifest != nil {
+			if _, err := tx.Exec(ctx, `select record_platform_internal.bind_compose_membership_c82($1::bytea,$2::bytea,$3::bytea)`, predecessorManifest[:], activation, rotation); err != nil {
+				return fmt.Errorf("bind ordinary Compose inventory: %w", err)
+			}
 		}
 		var tentative []byte
 		if err := tx.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activation, rotation).Scan(&tentative); err != nil {

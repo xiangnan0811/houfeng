@@ -8,6 +8,8 @@ VERSION ?= dev
 AGENT_RELEASE_DIR ?= ./dist
 AGENT_RELEASE_AMD64 := $(AGENT_RELEASE_DIR)/houfeng-agent_$(VERSION)_linux_amd64
 AGENT_RELEASE_ARM64 := $(AGENT_RELEASE_DIR)/houfeng-agent_$(VERSION)_linux_arm64
+AGENT_UPDATER_AMD64 := $(AGENT_RELEASE_DIR)/houfeng-agent-updater_$(VERSION)_linux_amd64
+AGENT_UPDATER_ARM64 := $(AGENT_RELEASE_DIR)/houfeng-agent-updater_$(VERSION)_linux_arm64
 AGENT_RELEASE_SOURCE := $(AGENT_RELEASE_DIR)/houfeng-agent_$(VERSION)_source.tar.gz
 AGENT_RELEASE_LICENSES := $(AGENT_RELEASE_DIR)/houfeng-agent_$(VERSION)_licenses.txt
 
@@ -109,16 +111,22 @@ build-agent-release:
 		trap 'rm -rf "$$build_dir"' EXIT; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -X houfeng/agent/runtime.agentVersion=$(VERSION)" -o "$$build_dir/houfeng-agent_$(VERSION)_linux_amd64" ./cmd/houfeng-agent; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "-s -w -X houfeng/agent/runtime.agentVersion=$(VERSION)" -o "$$build_dir/houfeng-agent_$(VERSION)_linux_arm64" ./cmd/houfeng-agent; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w" -o "$$build_dir/houfeng-agent-updater_$(VERSION)_linux_amd64" ./cmd/houfeng-agent-updater; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "-s -w" -o "$$build_dir/houfeng-agent-updater_$(VERSION)_linux_arm64" ./cmd/houfeng-agent-updater; \
+		$(GO) run ./cmd/houfeng-agent-upgrade-metadata --version "$(VERSION)" --directory "$$build_dir"; \
 		git archive --format=tar --prefix=houfeng-agent_$(VERSION)_source/ HEAD | gzip -n > "$$build_dir/houfeng-agent_$(VERSION)_source.tar.gz"; \
 		cp "$$build_dir/houfeng-agent_$(VERSION)_linux_amd64" $(AGENT_RELEASE_AMD64); \
 		cp "$$build_dir/houfeng-agent_$(VERSION)_linux_arm64" $(AGENT_RELEASE_ARM64); \
+		cp "$$build_dir/houfeng-agent-updater_$(VERSION)_linux_amd64" $(AGENT_UPDATER_AMD64); \
+		cp "$$build_dir/houfeng-agent-updater_$(VERSION)_linux_arm64" $(AGENT_UPDATER_ARM64); \
+		cp "$$build_dir/agent-upgrade.json" $(AGENT_RELEASE_DIR)/agent-upgrade.json; \
 		cp "$$build_dir/houfeng-agent_$(VERSION)_source.tar.gz" $(AGENT_RELEASE_SOURCE); \
 		cp web/public/licenses.txt $(AGENT_RELEASE_LICENSES); \
 		cd $(AGENT_RELEASE_DIR) && \
 			if command -v sha256sum >/dev/null 2>&1; then \
-				sha256sum houfeng-agent_$(VERSION)_linux_amd64 houfeng-agent_$(VERSION)_linux_arm64 houfeng-agent_$(VERSION)_source.tar.gz houfeng-agent_$(VERSION)_licenses.txt > sha256sums.txt; \
+				sha256sum houfeng-agent_$(VERSION)_linux_amd64 houfeng-agent_$(VERSION)_linux_arm64 houfeng-agent-updater_$(VERSION)_linux_amd64 houfeng-agent-updater_$(VERSION)_linux_arm64 agent-upgrade.json houfeng-agent_$(VERSION)_source.tar.gz houfeng-agent_$(VERSION)_licenses.txt > sha256sums.txt; \
 			else \
-				shasum -a 256 houfeng-agent_$(VERSION)_linux_amd64 houfeng-agent_$(VERSION)_linux_arm64 houfeng-agent_$(VERSION)_source.tar.gz houfeng-agent_$(VERSION)_licenses.txt > sha256sums.txt; \
+				shasum -a 256 houfeng-agent_$(VERSION)_linux_amd64 houfeng-agent_$(VERSION)_linux_arm64 houfeng-agent-updater_$(VERSION)_linux_amd64 houfeng-agent-updater_$(VERSION)_linux_arm64 agent-upgrade.json houfeng-agent_$(VERSION)_source.tar.gz houfeng-agent_$(VERSION)_licenses.txt > sha256sums.txt; \
 			fi; \
 	fi
 

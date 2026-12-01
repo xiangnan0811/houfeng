@@ -3,6 +3,8 @@ package agentapi
 import (
 	"encoding/json"
 	"time"
+
+	"houfeng/internal/contracts/agentupgrade"
 )
 
 // HostNetworkUplinkVersionSuffix identifies host facts collected with single-uplink accounting.
@@ -243,20 +245,22 @@ type IPQualityReportPayload struct {
 // CommandResults carries back outputs from pending actions that were executed
 // since the last sync.
 type SyncRequest struct {
-	ProtocolRevision     int                           `json:"protocol_revision"`
-	ProducerID           string                        `json:"producer_id"`
-	BatchSequence        int64                         `json:"batch_sequence"`
-	AllocatedThrough     int64                         `json:"allocated_through"`
-	RetiredThrough       int64                         `json:"retired_through"`
-	SessionID            string                        `json:"session_id"`
-	LiveSignal           *LiveSignal                   `json:"live_signal,omitempty"`
-	MonitoringInstanceID string                        `json:"monitoring_instance_id"`
-	SyncToken            string                        `json:"sync_token"`
-	Heartbeats           []MonitoringInstanceHeartbeat `json:"heartbeats,omitempty"`
-	HostSamples          []HostSamplePayload           `json:"host_samples,omitempty"`
-	ProbeObservations    []ProbeObservationPayload     `json:"probe_observations,omitempty"`
-	IPQualityReports     []IPQualityReportPayload      `json:"ip_quality_reports,omitempty"`
-	CommandResults       []CommandResult               `json:"command_results,omitempty"`
+	ProtocolRevision int         `json:"protocol_revision"`
+	ProducerID       string      `json:"producer_id"`
+	BatchSequence    int64       `json:"batch_sequence"`
+	AllocatedThrough int64       `json:"allocated_through"`
+	RetiredThrough   int64       `json:"retired_through"`
+	SessionID        string      `json:"session_id"`
+	LiveSignal       *LiveSignal `json:"live_signal,omitempty"`
+	// UpgradeReport is transient transport metadata, never a queued fact.
+	UpgradeReport        *agentupgrade.SignedHostReport `json:"-"`
+	MonitoringInstanceID string                         `json:"monitoring_instance_id"`
+	SyncToken            string                         `json:"sync_token"`
+	Heartbeats           []MonitoringInstanceHeartbeat  `json:"heartbeats,omitempty"`
+	HostSamples          []HostSamplePayload            `json:"host_samples,omitempty"`
+	ProbeObservations    []ProbeObservationPayload      `json:"probe_observations,omitempty"`
+	IPQualityReports     []IPQualityReportPayload       `json:"ip_quality_reports,omitempty"`
+	CommandResults       []CommandResult                `json:"command_results,omitempty"`
 }
 
 // LiveSignal is generated immediately before transmission. It is never queued,
@@ -319,14 +323,15 @@ type CommandResult struct {
 }
 
 type SyncResponse struct {
-	SessionID      string    `json:"session_id"`
-	ProducerID     string    `json:"producer_id"`
-	BatchSequence  int64     `json:"batch_sequence"`
-	BatchDigest    string    `json:"batch_digest"`
-	Disposition    string    `json:"disposition"`
-	RetiredThrough int64     `json:"retired_through"`
-	StopCollection bool      `json:"stop_collection"`
-	AcceptedAt     time.Time `json:"accepted_at"`
-	Status         string    `json:"status"`
-	Plan           *SyncPlan `json:"plan,omitempty"`
+	SessionID      string                      `json:"session_id"`
+	ProducerID     string                      `json:"producer_id"`
+	BatchSequence  int64                       `json:"batch_sequence"`
+	BatchDigest    string                      `json:"batch_digest"`
+	Disposition    string                      `json:"disposition"`
+	RetiredThrough int64                       `json:"retired_through"`
+	StopCollection bool                        `json:"stop_collection"`
+	AcceptedAt     time.Time                   `json:"accepted_at"`
+	Status         string                      `json:"status"`
+	Plan           *SyncPlan                   `json:"plan,omitempty"`
+	Upgrade        *agentupgrade.SyncDirective `json:"upgrade,omitempty"`
 }

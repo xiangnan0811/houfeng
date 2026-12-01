@@ -11,6 +11,11 @@ if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
   printf 'usage: %s\n' "$0" >&2
   exit 2
 fi
+successor_only=${HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY:-0}
+case "$successor_only" in
+  0|1) ;;
+  *) printf 'ordinary cold: HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY must be 0 or 1\n' >&2; exit 1 ;;
+esac
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 scratch="$root/tmp/agent"
 if [ ! -d "$scratch" ] || [ -L "$root/tmp" ] || [ -L "$scratch" ] || [ "$(realpath "$scratch")" != "$scratch" ]; then
@@ -79,7 +84,14 @@ persist_success_evidence() {
   local -a before files
   shopt -s nullglob
   before=("$workspace"/*-pre-kill.json)
-  if [ "${#before[@]}" -lt 10 ]; then
+  if [ "$successor_only" = 1 ]; then
+    local -a active=("$workspace"/*-successor-active-pre-kill.json)
+    local -a staged=("$workspace"/*-successor-staged-pre-kill.json)
+    if [ "${#active[@]}" -ne 1 ] || [ "${#staged[@]}" -ne 1 ]; then
+      printf 'ordinary cold: missing successful successor boundary witnesses\n' >&2
+      return 1
+    fi
+  elif [ "${#before[@]}" -lt 10 ]; then
     printf 'ordinary cold: missing successful pre-kill boundary witnesses\n' >&2
     return 1
   fi
@@ -91,7 +103,10 @@ persist_success_evidence() {
     fi
   done
   evidence_dir=$(mktemp -d "$scratch/ordinary-cold-evidence.XXXXXXXX") || return 1
-  files=("$workspace"/*-pre-kill.json "$workspace"/*-pre-retry.json "$workspace"/*-cli.log "$workspace"/*-timeout.json "$workspace"/test.log "$workspace"/fence-test.log "$workspace"/inner-docker-info.json "$workspace"/postgres-statements.log "$workspace"/released-image-id)
+  files=("$workspace"/*-pre-kill.json "$workspace"/*-pre-retry.json "$workspace"/*-cli.log "$workspace"/*-timeout.json "$workspace"/test.log "$workspace"/fence-test.log "$workspace"/inner-docker-info.json "$workspace"/released-image-id)
+  if [ "$successor_only" = 0 ]; then
+    files+=("$workspace"/postgres-statements.log)
+  fi
   for source in "${files[@]}"; do
     if [ ! -f "$source" ] || [ -L "$source" ] || ! cp -- "$source" "$evidence_dir/"; then
       printf 'ordinary cold: cannot preserve successful private evidence at %s\n' "$evidence_dir" >&2
@@ -207,7 +222,7 @@ for variant in old new; do
   printf 'FROM %s\nCOPY --chown=10001:10001 --chmod=0755 processor /usr/local/bin/houfeng-content-processor\n' "$base_tag" >"$workspace/$variant/Dockerfile"
   docker build --pull=false --network=none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" -t "$tag" "$workspace/$variant" >>"$workspace/build-$variant.log" 2>&1
 done
-released_tar="$scratch/workline00-ZUszrs4P/released-source/v1.27.5.tar"
+released_tar=${HOUFENG_ORDINARY_COLD_RELEASE_SOURCE:-"$scratch/workline00-ZUszrs4P/released-source/v1.27.5.tar"}
 released_image=
 released_save=()
 if [ -f "$released_tar" ] && [ ! -L "$released_tar" ] && [ "$(sha256sum "$released_tar" | cut -d ' ' -f 1)" = ab4ec6eb2256cb2dd893c4b29424dcf866f818e8007b29c845705eb6fc61c7a7 ]; then
@@ -306,20 +321,25 @@ fi
 printf 'PASS ordinary-fence Docker network restoration\n'
 printf 'RUN ordinary-cold e2e\n'
 cold_tests=(HTTPSegment ProxyOverlays InvalidComposeFileRefused WrongC81ChecksumRefused CrashRecovery ForeignOverrideRefused ReleasedPredecessor ConsecutiveUpgrades NamespacePreflightRefusesUnboundTree NamespaceMissingAndEmptyRefused NamespaceMarkerProcessKill NamespaceLocalRowsRefused NamespaceInterruptedInitializerReplay)
+if [ "$successor_only" = 1 ]; then
+  cold_tests=(ReleasedPredecessor ConsecutiveUpgrades)
+fi
 docker exec -e HOUFENG_ORDINARY_COLD_E2E=1 -e "HOUFENG_ORDINARY_COLD_OLD_IMAGE=$old_image" -e "HOUFENG_ORDINARY_COLD_TARGET_IMAGE=$new_image" -e "HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE=$old_base_image" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$new_base_image" -e "HOUFENG_ORDINARY_COLD_RELEASE_IMAGE=$released_image" -e "HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE=$committed_image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=90m -test.run "^TestOrdinaryCold($(IFS='|'; printf '%s' "${cold_tests[*]}"))\$" >"$workspace/test.log" 2>&1 || { grep -E '^[[:space:]]*(=== RUN|--- PASS:|--- FAIL:)' "$workspace/test.log" || true; printf 'ordinary cold: fixture failed; see private evidence\n' >&2; exit 1; }
 missing=0
 for name in "${cold_tests[@]}"; do
   grep -q "^--- PASS: TestOrdinaryCold$name " "$workspace/test.log" || missing=1
 done
-for case_name in override intent active fence participant staged mixed restoring ready runtime; do
-  grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdCrashRecovery/$case_name " "$workspace/test.log" || missing=1
-done
-for case_name in network host; do
-  grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdProxyOverlays/$case_name " "$workspace/test.log" || missing=1
-done
-for case_name in missing empty; do
-  grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdNamespaceMissingAndEmptyRefused/$case_name " "$workspace/test.log" || missing=1
-done
+if [ "$successor_only" = 0 ]; then
+  for case_name in override intent active fence participant staged mixed restoring ready runtime; do
+    grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdCrashRecovery/$case_name " "$workspace/test.log" || missing=1
+  done
+  for case_name in network host; do
+    grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdProxyOverlays/$case_name " "$workspace/test.log" || missing=1
+  done
+  for case_name in missing empty; do
+    grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdNamespaceMissingAndEmptyRefused/$case_name " "$workspace/test.log" || missing=1
+  done
+fi
 if [ "$missing" != 0 ] || grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log"; then
   printf 'ordinary cold: selected test did not pass\n' >&2
   exit 1

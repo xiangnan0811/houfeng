@@ -10,6 +10,7 @@ import (
 	"houfeng/internal/center/ipquality"
 	"houfeng/internal/center/observations"
 	"houfeng/internal/contracts/agentapi"
+	"houfeng/internal/contracts/agentupgrade"
 )
 
 // MaxBatchItems is the admitted per-collection item limit for one agent sync
@@ -50,6 +51,7 @@ type Batch struct {
 	PayloadDigest    [32]byte
 	SessionID        string
 	LiveSignal       *agentapi.LiveSignal
+	UpgradeReport    *agentupgrade.SignedHostReport
 	// Transient HTTP capability; never stored in heartbeat or queue JSON.
 	IPQualityCollectionRevision int
 	MonitoringInstanceID        string
@@ -82,6 +84,7 @@ type Result struct {
 	LiveCollectionAllowed bool
 	AcceptedAt            time.Time
 	Plan                  agentplan.SyncPlan
+	Upgrade               *agentupgrade.SyncDirective
 }
 
 type PostSyncProcessor interface {

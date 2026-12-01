@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
 import { Button, Input, MonoDigits, Timestamp, type ButtonSize, type ButtonVariant } from '../../components/atoms'
@@ -8,6 +8,9 @@ import { requiresSharedImpactConfirmation } from '../../lib/assetLifecycle'
 import type { MonitoringInstanceRuntimeAction } from '../../components/monitoring-detail'
 import { MONITORING_MANAGEMENT_REVIEW_STALE_MESSAGE } from './monitoringDetailConstants'
 import type { FrozenDestructiveSubject, ManagementActionOutcome } from './types'
+import { AgentUpgradeHostKeyDialog } from '../agent-upgrades/AgentUpgradeHostKeyDialog'
+import { AgentUpgradePlanDialog } from '../agent-upgrades/AgentUpgradePlanDialog'
+import { agentUpgradeBatchPath, agentUpgradeInstanceHistoryPath } from '../agent-upgrades/agentUpgradeRoutes'
 
 
 type ManagementConfirmation = { preview_digest: string; confirm_shared_impact: boolean; idempotency_key?: string }
@@ -98,10 +101,12 @@ export function MonitoringDetailManagementMenu({
   onRetire,
 }: Props) {
   const location = useLocation()
+  const navigate = useNavigate()
   const generatedId = useId()
   const menuId = `monitoring-detail-management-${generatedId}`
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLUListElement>(null)
   const mountedRef = useRef(true)
   const retireKeyRef = useRef('')
   const submissionRef = useRef(false)
@@ -112,6 +117,7 @@ export function MonitoringDetailManagementMenu({
   const [confirmedKey, setConfirmedKey] = useState<string | null>(null)
   const [versionError, setVersionError] = useState<string | null>(null)
   const [staleNotice, setStaleNotice] = useState<string | null>(null)
+  const [upgradeDialog, setUpgradeDialog] = useState<'plan' | 'host-key' | null>(null)
 
 
   const archived = Boolean(monitoringInstance.archived_at) || monitoringInstance.vps_lifecycle_status === 'archived'
@@ -150,6 +156,28 @@ export function MonitoringDetailManagementMenu({
 
   useEffect(() => {
     if (!open) return
+    const menu = menuRef.current
+    const trigger = triggerRef.current
+    const root = rootRef.current
+    if (!menu || !trigger || !root) return
+    const fitMenu = () => {
+      const { top, bottom } = trigger.getBoundingClientRect()
+      const roomBelow = window.innerHeight - bottom - 12
+      const roomAbove = top - 12
+      const openAbove = roomBelow < menu.scrollHeight && roomAbove > roomBelow
+      menu.dataset.placement = openAbove ? 'above' : 'below'
+      menu.style.maxHeight = `${Math.max(0, openAbove ? roomAbove : roomBelow)}px`
+
+      const leftEdge = Math.max(0, root.closest('main')?.getBoundingClientRect().left ?? 0) + 12
+      const rightEdge = document.documentElement.clientWidth - 12
+      menu.style.setProperty('--management-menu-max-width', `${Math.max(0, rightEdge - leftEdge)}px`)
+      const menuWidth = menu.offsetWidth
+      const preferredLeft = root.getBoundingClientRect().right - menuWidth
+      const fittedLeft = Math.min(Math.max(preferredLeft, leftEdge), rightEdge - menuWidth)
+      menu.style.transform = `translateX(${fittedLeft - preferredLeft}px)`
+    }
+    fitMenu()
+    window.addEventListener('resize', fitMenu)
     menuItems(rootRef.current)[0]?.focus()
 
     const onPointer = (event: MouseEvent) => {
@@ -196,6 +224,7 @@ export function MonitoringDetailManagementMenu({
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKeyDown)
     return () => {
+      window.removeEventListener('resize', fitMenu)
       document.removeEventListener('mousedown', onPointer)
       document.removeEventListener('keydown', onKeyDown)
     }
@@ -283,7 +312,7 @@ export function MonitoringDetailManagementMenu({
         管理
       </Button>
       {open ? (
-        <ul id={menuId} className="monitoring-detail-management__menu" role="menu" aria-label="管理" aria-orientation="vertical">
+        <ul ref={menuRef} id={menuId} className="monitoring-detail-management__menu" role="menu" aria-label="管理" aria-orientation="vertical">
           {retired ? null : (
             <li role="none" className="monitoring-detail-management__group">
               <p className="monitoring-detail-management__group-label">运行控制</p>
@@ -330,6 +359,41 @@ export function MonitoringDetailManagementMenu({
                 onClick={() => closeMenu()}
               >
                 查看命令审计
+              </Link>
+            </li>
+          )}
+          {retired ? null : (
+            <li role="none" className="monitoring-detail-management__group">
+              <p className="monitoring-detail-management__group-label">Agent 在线升级</p>
+              <button
+                type="button"
+                role="menuitem"
+                className="btn lg ghost monitoring-detail-management__item"
+                onClick={() => {
+                  closeMenu()
+                  setUpgradeDialog('plan')
+                }}
+              >
+                在线升级 agent…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="btn lg ghost monitoring-detail-management__item"
+                onClick={() => {
+                  closeMenu()
+                  setUpgradeDialog('host-key')
+                }}
+              >
+                登记主机升级公钥…
+              </button>
+              <Link
+                className="btn lg ghost monitoring-detail-management__item"
+                role="menuitem"
+                to={agentUpgradeInstanceHistoryPath(monitoringInstance.monitoring_instance_id)}
+                onClick={() => closeMenu()}
+              >
+                查看升级记录
               </Link>
             </li>
           )}
@@ -460,6 +524,21 @@ export function MonitoringDetailManagementMenu({
           ) : null}
         </ActionConfirmationModal>
       ) : null}
+      <AgentUpgradePlanDialog
+        open={upgradeDialog === 'plan'}
+        subjects={[{ instance_id: monitoringInstance.monitoring_instance_id, name: monitoringInstance.display_name }]}
+        onClose={() => setUpgradeDialog(null)}
+        onCreated={(batch) => {
+          setUpgradeDialog(null)
+          navigate(agentUpgradeBatchPath(batch.id))
+        }}
+      />
+      <AgentUpgradeHostKeyDialog
+        open={upgradeDialog === 'host-key'}
+        instanceId={monitoringInstance.monitoring_instance_id}
+        displayName={monitoringInstance.display_name}
+        onClose={() => setUpgradeDialog(null)}
+      />
     </div>
   )
 }

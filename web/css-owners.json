@@ -20,6 +20,7 @@
       "src/styles/partials/vps-overview-freshness.css"
     ],
     "observability": [
+      "src/pages/agent-upgrades/AgentUpgrade.css",
       "src/pages/monitoring-detail/MonitoringDetailWorkspace.css",
       "src/pages/target-detail/TargetDetailFreshness.css",
       "src/styles/partials/legacy-events.css",

@@ -48,6 +48,7 @@ interface TopBarBreadcrumb {
 const VPS_CHILD_ROUTES = ['/vps/:vpsId', '/vps/:vpsId/ip-quality', '/vps/:vpsId/activity', '/vps/:vpsId/records', '/vps/:vpsId/evidence']
 const MONITORING_CHILD_ROUTES = [
   '/monitoring/compare',
+  '/monitoring/upgrades/:batchId',
   '/monitoring/:monitoringInstanceId',
   '/monitoring/:monitoringInstanceId/activity',
   '/monitoring/:monitoringInstanceId/records',
@@ -527,6 +528,8 @@ function derivePageTitle(rawPathname: string): string {
   if (pathname.includes('/ip-quality')) return 'IP 质量'
   if (pathname.endsWith('/activity') || pathname.includes('/activity/')) return '活动'
   if (pathname.startsWith('/monitoring/compare')) return '监控实例对比'
+  if (pathname === '/monitoring/upgrades') return 'Agent 升级记录'
+  if (pathname.startsWith('/monitoring/upgrades/')) return 'Agent 升级批次'
   if (/^\/(?:monitoring|vps|targets)\/[^/]+\/records(?:\/|$)/.test(pathname)) return '记录'
   if (/^\/(?:monitoring|vps|targets)\/[^/]+\/evidence(?:\/|$)/.test(pathname)) return '证据'
   if (pathname.startsWith('/evidence/')) return '证据'

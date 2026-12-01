@@ -1,0 +1,15 @@
+[Unit]
+Description=Houfeng agent privileged upgrade helper
+After=network-online.target houfeng-agent-updater-recover.service
+Wants=network-online.target
+Requires=houfeng-agent-updater-recover.service
+Before=houfeng-agent.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/houfeng-agent-updater serve
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -261,6 +261,11 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	if err := ordinaryObserverRequireIntentSourceAbsent(ctx, observer, intent); err != nil {
 		return ordinaryUpgradePhase("predecessor-catalog", err)
 	}
+	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact {
+		if err := ordinaryVerifyC81Predecessor(ctx, observer, intent.Request.WorkingDirectory, intent.Predecessor, intent.Target.ActivationCommand, intent.Target.RotationCommand, true); err != nil {
+			return ordinaryUpgradePhase("c81-predecessor-recheck", err)
+		}
+	}
 	if err := ordinaryRecordNamespaceRecheck(ctx, operationDir, intent, digest, observer); err != nil {
 		return ordinaryUpgradePhase("namespace-recheck", err)
 	}

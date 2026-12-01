@@ -42,6 +42,9 @@ func TestPostgresIntegrationAppACLCurrent(t *testing.T) {
 	t.Run("missing_settings_concurrent_initialization", testPostgresIntegrationAppACLCurrentMissingSettingsConcurrentInitialization)
 	t.Run("missing_settings_snapshot_fence", testPostgresIntegrationAppACLCurrentMissingSettingsSnapshotFence)
 	t.Run("ordinary_membership", testPostgresIntegrationOrdinaryMembership)
+	t.Run("ordinary_c81_to_c82", TestPostgresIntegrationOrdinaryComposeC81ToC82)
+	t.Run("ordinary_c81_v1_inventory_retry", TestPostgresIntegrationOrdinaryComposeC81V1InventoryRetry)
+	t.Run("primary_subject_catalog_tampering", TestPostgresIntegrationPrimarySubjectCatalogTampering)
 	t.Run("agent_replay_migration", TestPostgresIntegrationAgentReplayMigration)
 }
 
@@ -1253,6 +1256,11 @@ func readAppACLCurrentPostgresDurableSnapshot(
 			}
 		}
 		fixture := appACLConvergencePostgresFixture{databaseName: input.Contract.DatabaseName, runtime: input.Contract.RoleBindings[0].CatalogRole, admin: input.Contract.RoleBindings[1].CatalogRole, migrator: input.MigratorRole}
+		for _, binding := range input.Contract.RoleBindings {
+			if binding.Subject == AppACLSubjectRecordDeletionWorker {
+				fixture.deletionWorker = binding.CatalogRole
+			}
+		}
 		_, _, input = appACLCurrentPostgresContract(t, fixture, vpsStateRepairMigrationFSThrough(t, last), fragments)
 	}
 	catalog, err := readAppACLEffectiveCatalogSnapshotInTx(ctx, tx, input)

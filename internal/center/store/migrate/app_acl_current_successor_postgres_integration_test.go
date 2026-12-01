@@ -578,7 +578,7 @@ func requireAppACLCurrentPostgres(t *testing.T) string {
 	return databaseURL
 }
 
-func newExactAppACLCurrentSuccessorPostgresFixtureWithNames(t *testing.T, ctx context.Context, databaseName, runtimeRole, adminRole, migratorRole string) exactAppACLCurrentSuccessorPostgresFixture {
+func newExactAppACLCurrentSuccessorPostgresFixtureWithNames(t *testing.T, ctx context.Context, databaseName, runtimeRole, adminRole, migratorRole string, workerRoles ...string) exactAppACLCurrentSuccessorPostgresFixture {
 	t.Helper()
 	databaseURL := requireAppACLCurrentPostgres(t)
 	adminConfig, err := pgxpool.ParseConfig(databaseURL)
@@ -590,11 +590,17 @@ func newExactAppACLCurrentSuccessorPostgresFixtureWithNames(t *testing.T, ctx co
 		t.Fatalf("open exact-successor admin PostgreSQL pool: %v", err)
 	}
 	t.Cleanup(adminPool.Close)
+	workerRole := appACLCurrentTransitionBindingsV2[2].CatalogRole
+	if len(workerRoles) == 1 {
+		workerRole = workerRoles[0]
+	} else if len(workerRoles) != 0 {
+		t.Fatal("expected at most one deletion worker role")
+	}
 	fixture := exactAppACLCurrentSuccessorPostgresFixture{
 		databaseName:       databaseName,
 		runtimeRole:        runtimeRole,
 		adminRole:          adminRole,
-		deletionWorkerRole: appACLCurrentTransitionBindingsV2[2].CatalogRole,
+		deletionWorkerRole: workerRole,
 		migratorRole:       migratorRole,
 		passwords:          make(map[string]string, 4),
 	}

@@ -147,8 +147,9 @@ func TestAppACLCurrentPrimarySubjectReplacementPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c81 := appACLCurrentSourceAtProfile(t, current, appACLCurrentProfileP81)
 	replacementCount := 0
-	for _, fragment := range current.fragments {
+	for _, fragment := range c81.fragments {
 		for _, replacement := range fragment.FunctionReplacements {
 			replacementCount++
 			primary := replacement.Before.SchemaName == "record_platform_internal" && replacement.Before.Identity == "validate_record_revision_primary_subject()" && !replacement.Before.SecurityDefiner && replacement.After.SecurityDefiner
@@ -174,7 +175,7 @@ func TestAppACLCurrentPrimarySubjectReplacementPrefixes(t *testing.T) {
 		source  appACLCurrentSourceContract
 		definer bool
 	}{
-		{"0052", first, false}, {"C80", c80, false}, {"C81", current, true},
+		{"0052", first, false}, {"C80", c80, false}, {"C81", c81, true}, {"C82", current, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contract, err := compileAppACLCurrentCatalogContract(tc.source, appACLCurrentTransitionDatabase, appACLCurrentTransitionBindingsV2, appACLCurrentTransitionMigrator)

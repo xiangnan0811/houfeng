@@ -412,3 +412,153 @@ func testPostgresLegacyHeartbeatFence(t *testing.T) {
 		t.Fatalf("legacy heartbeat expiry = %v", expiry)
 	}
 }
+
+func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
+	for _, launchInstalled := range []bool{false, true} {
+		name := "without_launch"
+		if launchInstalled {
+			name = "closed_predecessor_launch"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			profile := appACLCurrentReleasedPostgresProfile(t, recordDeletionSuccessorMigration)
+			fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
+			db := fixture.openRolePool(t, ctx, fixture.migratorRole)
+			previous, _, _ := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, profile)
+			roles := platformmigrate.AppRoleSetV2{CenterRuntime: fixture.runtimeRole, PlatformAdmin: fixture.adminRole, DeletionWorker: fixture.deletionWorkerRole, Migrator: fixture.migratorRole}
+
+			tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ordinary, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
+			if err != nil || !ordinary.LegacyC81 || ordinary.LegacyC80 || ordinary.Manifest.Head == nil || ordinary.Manifest.Head.ManifestDigest != previous.ManifestDigest {
+				t.Fatalf("ordinary C81 snapshot = %#v, %v", ordinary, err)
+			}
+			if _, err := ReadAppACLMaintenanceSnapshotInTransaction(ctx, tx, nil); err == nil {
+				t.Fatal("generic maintenance accepted C81")
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			writable, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, writable); err == nil {
+				t.Fatal("ordinary reader accepted a writable transaction")
+			}
+			_ = writable.Rollback(ctx)
+			if _, err := db.Exec(ctx, `grant delete on public.record_deletion_gates to `+pgx.Identifier{fixture.runtimeRole}.Sanitize()); err != nil {
+				t.Fatal(err)
+			}
+			drifted, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, drifted); err == nil {
+				t.Fatal("ordinary C81 reader accepted catalog privilege drift")
+			}
+			_ = drifted.Rollback(ctx)
+			if _, err := db.Exec(ctx, `revoke delete on public.record_deletion_gates from `+pgx.Identifier{fixture.runtimeRole}.Sanitize()); err != nil {
+				t.Fatal(err)
+			}
+
+			activation, activationBytes, rotationBytes, _ := composeMembershipFixture(t)
+			var oldReceipt []byte
+			if err := db.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activationBytes, rotationBytes).Scan(&oldReceipt); err != nil {
+				t.Fatal(err)
+			}
+			if launchInstalled {
+				center, processor := birthLaunchFixturePair(activation.DeploymentID, activation.ActivationBundleDigest, nil)
+				revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
+				birthLaunchOpen(t, ctx, db, revision)
+				birthLaunchClose(t, ctx, db, revision)
+			}
+			successor, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if successor.PreviousManifestDigest != previous.ManifestDigest {
+				t.Fatal("C82 successor lost its predecessor")
+			}
+			current, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			currentSnapshot, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, current)
+			if err != nil || currentSnapshot.LegacyC80 || currentSnapshot.LegacyC81 || currentSnapshot.Manifest.Head == nil || currentSnapshot.Manifest.Head.ManifestDigest != successor.ManifestDigest {
+				t.Fatalf("ordinary C82 snapshot = %#v, %v", currentSnapshot, err)
+			}
+			if err := current.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ProjectComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes); err == nil {
+				t.Fatal("standalone convergence allowed C81 inventory replay")
+			}
+			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, [32]byte{}); err == nil {
+				t.Fatal("zero predecessor accepted")
+			}
+			wrong := previous.ManifestDigest
+			wrong[0] ^= 1
+			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, wrong); err == nil {
+				t.Fatal("wrong predecessor accepted")
+			}
+			if !launchInstalled {
+				if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest); err == nil {
+					t.Fatal("binding without the predecessor launch succeeded")
+				}
+				return
+			}
+			other := append([]byte(nil), rotationBytes...)
+			other[348] ^= 1
+			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, other, previous.ManifestDigest); err == nil {
+				t.Fatal("binding accepted different rotation bytes")
+			}
+			receipt, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+			if err != nil || !bytes.Equal(receipt, oldReceipt) {
+				t.Fatalf("ordinary binding receipt = %x, error %v", receipt, err)
+			}
+			again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+			if err != nil || !bytes.Equal(again, receipt) {
+				t.Fatalf("ordinary binding replay = %x, error %v", again, err)
+			}
+		})
+	}
+}
+
+func TestPostgresIntegrationOrdinaryComposeC81V1InventoryRetry(t *testing.T) {
+	ctx := context.Background()
+	profile := appACLCurrentReleasedPostgresProfile(t, recordDeletionSuccessorMigration)
+	fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
+	db := fixture.openRolePool(t, ctx, fixture.migratorRole)
+	previous, _, _ := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, profile)
+	roles := platformmigrate.AppRoleSetV2{CenterRuntime: fixture.runtimeRole, PlatformAdmin: fixture.adminRole, DeletionWorker: fixture.deletionWorkerRole, Migrator: fixture.migratorRole}
+	activation, activationBytes, rotationBytes, _ := composeMembershipFixture(t)
+	if _, err := db.Exec(ctx, `select public.record_platform_cas_contract_activation_projection($1::bytea)`, activationBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `insert into public.deployment_membership(instance_id,deployment_id,project_id,instance_kind,capability,deployment_epoch,fence_contract_version,load_balancer_admitted,queue_admitted,heartbeat_expires_at) values ('compose-center',$1,'default','api','records.runtime',1,1,true,false,transaction_timestamp()+interval '90 seconds')`, activation.DeploymentID); err != nil {
+		t.Fatal(err)
+	}
+	center, processor := birthLaunchFixturePair(activation.DeploymentID, activation.ActivationBundleDigest, nil)
+	revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
+	birthLaunchOpen(t, ctx, db, revision)
+	birthLaunchClose(t, ctx, db, revision)
+	if _, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+	if err != nil {
+		t.Fatalf("first C82 inventory: %v", err)
+	}
+	assertProjectorCASReceipt(t, rotationBytes, receipt)
+	var closed bool
+	if err := db.QueryRow(ctx, `select not opened from record_platform_internal.record_birth_launch_state where singleton`).Scan(&closed); err != nil || !closed {
+		t.Fatalf("predecessor launch must remain closed before retry: closed=%t error=%v", closed, err)
+	}
+	again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+	if err != nil || !bytes.Equal(receipt, again) {
+		t.Fatalf("first C82 inventory retry = %x, error %v", again, err)
+	}
+}

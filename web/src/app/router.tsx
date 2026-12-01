@@ -38,6 +38,12 @@ const monitoringDetailPage = lazy(() =>
 const monitoringPage = lazy(() =>
   import('../pages/MonitoringPage').then((module) => ({ default: module.MonitoringPage })),
 )
+const agentUpgradesPage = lazy(() =>
+  import('../pages/agent-upgrades/AgentUpgradesPage').then((module) => ({ default: module.AgentUpgradesPage })),
+)
+const agentUpgradeBatchPage = lazy(() =>
+  import('../pages/agent-upgrades/AgentUpgradeBatchPage').then((module) => ({ default: module.AgentUpgradeBatchPage })),
+)
 const providersPage = lazy(() =>
   import('../pages/ProvidersPage').then((module) => ({ default: module.ProvidersPage })),
 )
@@ -163,6 +169,8 @@ export const appRoutes: RouteObject[] = [
             path: 'monitoring/compare',
             element: routeElement(monitoringComparePage, '正在加载监控实例对比'),
           },
+          { path: 'monitoring/upgrades', element: routeElement(agentUpgradesPage, '正在加载 Agent 升级记录') },
+          { path: 'monitoring/upgrades/:batchId', element: routeElement(agentUpgradeBatchPage, '正在加载升级批次') },
           {
             path: 'monitoring/:monitoringInstanceId/activity',
             element: guardedRecordsRoute(subjectActivityPage, '正在加载监控活动'),

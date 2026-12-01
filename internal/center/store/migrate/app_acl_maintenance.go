@@ -28,6 +28,13 @@ type AppACLMaintenanceSnapshot struct {
 	Catalog   AppACLEffectiveCatalogSnapshotR1
 }
 
+// OrdinaryComposeAppACLSnapshot adds the ordinary-only P81 classification
+// without changing the persisted maintenance snapshot format.
+type OrdinaryComposeAppACLSnapshot struct {
+	AppACLMaintenanceSnapshot
+	LegacyC81 bool
+}
+
 // ReadAppACLMaintenanceSnapshot admits only exact C80 or the compiled current
 // APP. A nil role inventory requires the complete normal catalog. A nonempty
 // inventory is trusted journal input, not a request to repair or relax drift.
@@ -50,14 +57,14 @@ func ReadAppACLMaintenanceSnapshot(ctx context.Context, db *pgxpool.Pool, states
 		return result, err
 	}
 	defer tx.Rollback(ctx)
-	result, err = readAppACLMaintenanceSnapshotInTransaction(ctx, tx, states, source, transitions)
+	observed, err := readAppACLMaintenanceSnapshotInTransaction(ctx, tx, states, source, transitions, false)
 	if err != nil {
 		return AppACLMaintenanceSnapshot{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return AppACLMaintenanceSnapshot{}, err
 	}
-	return result, nil
+	return observed.AppACLMaintenanceSnapshot, nil
 }
 
 // ReadAppACLMaintenanceSnapshotInTransaction admits the same exact catalog in
@@ -76,11 +83,30 @@ func ReadAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return result, err
 	}
-	return readAppACLMaintenanceSnapshotInTransaction(ctx, tx, states, source, transitions)
+	observed, err := readAppACLMaintenanceSnapshotInTransaction(ctx, tx, states, source, transitions, false)
+	return observed.AppACLMaintenanceSnapshot, err
 }
 
-func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, states []AppACLMaintenanceRoleState, source appACLCurrentSourceContract, transitions []appACLCurrentTransition) (AppACLMaintenanceSnapshot, error) {
-	var result AppACLMaintenanceSnapshot
+// ReadOrdinaryComposeAppACLSnapshotInTransaction also admits exact P81 for an
+// ordinary Compose upgrade. Its catalog must be unfenced. The caller owns the
+// read-only repeatable-read transaction and must discard a failed commit.
+func ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx context.Context, tx pgx.Tx) (OrdinaryComposeAppACLSnapshot, error) {
+	if ctx == nil || tx == nil {
+		return OrdinaryComposeAppACLSnapshot{}, fmt.Errorf("APP maintenance transaction unavailable")
+	}
+	source, err := compileAppACLCurrentSourceContract(migrations.FS, appACLCurrentMigrationFragments)
+	if err != nil {
+		return OrdinaryComposeAppACLSnapshot{}, err
+	}
+	transitions, err := compileAppACLCurrentTransitions(source, appACLCurrentTransitionDefinitions)
+	if err != nil {
+		return OrdinaryComposeAppACLSnapshot{}, err
+	}
+	return readAppACLMaintenanceSnapshotInTransaction(ctx, tx, nil, source, transitions, true)
+}
+
+func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, states []AppACLMaintenanceRoleState, source appACLCurrentSourceContract, transitions []appACLCurrentTransition, allowP81 bool) (OrdinaryComposeAppACLSnapshot, error) {
+	var result OrdinaryComposeAppACLSnapshot
 	var isolation, access string
 	if err := tx.QueryRow(ctx, `select pg_catalog.current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_read_only')`).Scan(&isolation, &access); err != nil {
 		return result, err
@@ -108,6 +134,15 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 	if bytes.Equal(latest.CanonicalMigrationSet, p80.predecessor.sources.canonicalSet) {
 		selected = p80.predecessor
 	}
+	if allowP81 {
+		p81 := appACLCurrentTransitionForProfile(transitions, appACLCurrentProfileP81)
+		if p81 == nil {
+			return result, fmt.Errorf("APP maintenance C81 registry unavailable")
+		}
+		if bytes.Equal(latest.CanonicalMigrationSet, p81.predecessor.sources.canonicalSet) {
+			selected = p81.predecessor
+		}
+	}
 	contract, err := compileAppACLCurrentCatalogContract(selected, manifest.DatabaseName, privileges.RoleBindings, latest.MigratorCatalogRole)
 	if err != nil {
 		return result, err
@@ -121,10 +156,20 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 		return result, err
 	}
 	if shape.kind == appACLCurrentManifestShapePredecessor {
-		if shape.transition == nil || shape.transition.profile != appACLCurrentProfileP80 {
+		if shape.transition == nil {
+			return result, fmt.Errorf("APP maintenance requires a registered predecessor or current APP")
+		}
+		switch shape.transition.profile {
+		case appACLCurrentProfileP80:
+			result.LegacyC80 = true
+		case appACLCurrentProfileP81:
+			if !allowP81 {
+				return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
+			}
+			result.LegacyC81 = true
+		default:
 			return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
 		}
-		result.LegacyC80 = true
 	}
 	input, err := newAppACLEffectiveCatalogVerifierInput(contract, latest.MigratorCatalogRole)
 	if err != nil {
