@@ -247,7 +247,7 @@ func New(cfg agentconfig.AgentConfig, logger *slog.Logger, tokenSource TokenSour
 	ipStateStore := agentipquality.NewFileStateStore(cfg.IPQualityStateFile)
 	ipCollector := agentipquality.NewHTTPCollector(agentipquality.HTTPCollectorOptions{})
 	ipProvider := agentipquality.NewManager(ipStateStore, ipCollector)
-	return NewWithRuntimeDeps(cfg, logger, enroll.NewClient(cfg.ServerURL), tokenSource, fingerprintSource, hostsample.New(), probe.New(), defaultInterval, queue, ipProvider)
+	return NewWithRuntimeDeps(cfg, logger, enroll.NewClient(cfg.ServerURL), tokenSource, fingerprintSource, hostsample.NewWithNetworkInterface(cfg.NetworkInterface, logger), probe.New(), defaultInterval, queue, ipProvider)
 }
 
 func NewWithDeps(cfg agentconfig.AgentConfig, logger *slog.Logger, client Client, tokenSource TokenSource, fingerprintSource FingerprintSource, interval time.Duration) *Runtime {
@@ -256,7 +256,7 @@ func NewWithDeps(cfg agentconfig.AgentConfig, logger *slog.Logger, client Client
 		MaxAge:     cfg.BufferMaxAge,
 		MaxBytes:   cfg.BufferMaxBytes,
 	})
-	return NewWithRuntimeDeps(cfg, logger, client, tokenSource, fingerprintSource, hostsample.New(), probe.New(), interval, queue)
+	return NewWithRuntimeDeps(cfg, logger, client, tokenSource, fingerprintSource, hostsample.NewWithNetworkInterface(cfg.NetworkInterface, logger), probe.New(), interval, queue)
 }
 
 func NewWithRuntimeDeps(
@@ -1067,7 +1067,7 @@ func (r *Runtime) collectHostSample(observedAt time.Time, fingerprint, syncBatch
 		return nil
 	}
 	sample.ObservedAt = observedAt
-	sample.AgentVersion = agentVersion
+	sample.AgentVersion = agentVersion + agentapi.HostNetworkUplinkVersionSuffix
 	sample.Fingerprint = fingerprint
 	sample.SyncBatchID = syncBatchID
 	sample.MaintenanceContext = r.currentPlan.HostSampleMaintenanceContext

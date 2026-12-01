@@ -96,6 +96,7 @@ const runtimeFactsHostMetricPointsSQL = `
 				net_in_bytes_per_sec,
 				net_out_bytes_per_sec,
 				network_rates_valid,
+				case when right(agent_version, length($7::text)) = $7 then 'uplink' else 'legacy' end as network_rate_scope,
 				load_1,
 				load_15,
 				swap_used_pct,
@@ -127,14 +128,18 @@ const runtimeFactsHostMetricPointsSQL = `
 					and bucketed.cpu_iowait_pct between 0 and 100
 					and bucketed.cpu_steal_pct between 0 and 100
 			)::double precision,
-			avg(bucketed.net_in_bytes_per_sec) filter (where bucketed.network_rates_valid is true)::double precision,
-			avg(bucketed.net_out_bytes_per_sec) filter (where bucketed.network_rates_valid is true)::double precision,
+			case when count(distinct bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) = 1
+				then avg(bucketed.net_in_bytes_per_sec) filter (where bucketed.network_rates_valid is true) end::double precision,
+			case when count(distinct bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) = 1
+				then avg(bucketed.net_out_bytes_per_sec) filter (where bucketed.network_rates_valid is true) end::double precision,
 			avg(bucketed.load_1)::double precision,
 			avg(bucketed.load_15)::double precision,
 			avg(bucketed.swap_used_pct)::double precision,
 			avg(bucketed.disk_busy_pct)::double precision,
 			avg(bucketed.disk_read_bytes_per_sec)::double precision,
-			avg(bucketed.disk_write_bytes_per_sec)::double precision
+			avg(bucketed.disk_write_bytes_per_sec)::double precision,
+			case when count(distinct bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) = 1
+				then min(bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) end
 		from generate_series(0, $4 - 1) as buckets(bucket)
 		left join bucketed on bucketed.bucket = buckets.bucket
 		group by buckets.bucket
@@ -313,7 +318,7 @@ func (r *PostgresRuntimeFactsRepository) GetMonitoringInstanceRuntimeFacts(ctx c
 	}
 
 	bucketSeconds := window.EndedAt.Sub(window.StartedAt).Seconds() / float64(window.BucketCount)
-	rows, err := r.db.Query(ctx, runtimeFactsHostMetricPointsSQL, monitoringInstanceID, window.StartedAt, window.EndedAt, window.BucketCount, bucketSeconds, readAt)
+	rows, err := r.db.Query(ctx, runtimeFactsHostMetricPointsSQL, monitoringInstanceID, window.StartedAt, window.EndedAt, window.BucketCount, bucketSeconds, readAt, agentapi.HostNetworkUplinkVersionSuffix)
 	if err != nil {
 		return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query host metric points for monitoring instance %q: %w", monitoringInstanceID, err)
 	}
@@ -438,6 +443,7 @@ func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMe
 		diskBusyPct          sql.NullFloat64
 		diskReadBytesPerSec  sql.NullFloat64
 		diskWriteBytesPerSec sql.NullFloat64
+		networkRateScope     sql.NullString
 	)
 	if err := scanner.Scan(
 		&point.ObservedAt,
@@ -456,6 +462,7 @@ func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMe
 		&diskBusyPct,
 		&diskReadBytesPerSec,
 		&diskWriteBytesPerSec,
+		&networkRateScope,
 	); err != nil {
 		return err
 	}
@@ -467,6 +474,9 @@ func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMe
 	point.CPUIOWaitPct = nullableFloat64Ptr(cpuIOWaitPct)
 	point.NetInBytesPerSec = nullableFloat64Ptr(netInBytesPerSec)
 	point.NetOutBytesPerSec = nullableFloat64Ptr(netOutBytesPerSec)
+	if networkRateScope.Valid {
+		point.NetworkRateScope = networkRateScope.String
+	}
 	point.Load1 = nullableFloat64Ptr(load1)
 	point.Load15 = nullableFloat64Ptr(load15)
 	point.SwapUsedPct = nullableFloat64Ptr(swapUsedPct)

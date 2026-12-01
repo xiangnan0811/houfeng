@@ -1,4 +1,4 @@
-import type { HostMetricPoint, HostSample, MonitoringInstanceRuntimeFacts } from '../../lib/types'
+import type { HostMetricPoint, HostSample, MonitoringInstanceRuntimeFacts, NetworkRateScope } from '../../lib/types'
 import type { TimeWindow } from './types'
 
 export const DEFAULT_TIME_WINDOW: TimeWindow = '24h'
@@ -49,6 +49,19 @@ export function hostNetworkRate(sample: Pick<HostSample, 'network_rates_valid' |
   if (sample.network_rates_valid !== true) return null
   const value = direction === 'in' ? sample.net_in_bytes_per_sec : sample.net_out_bytes_per_sec
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** Reserved build-metadata suffix the Agent stamps on host samples measured from the selected uplink interface. */
+export const NETWORK_UPLINK_AGENT_VERSION_SUFFIX = '+houfeng.net-uplink'
+
+/**
+ * Scope of a raw sample's network accounting, read from its unmodified `agent_version`.
+ * Independent of `network_rates_valid`. A missing version leaves the scope unknown.
+ */
+export function hostSampleNetworkRateScope(sample: Pick<HostSample, 'agent_version'>): NetworkRateScope | undefined {
+  const version: unknown = sample.agent_version
+  if (typeof version !== 'string' || version === '') return undefined
+  return version.endsWith(NETWORK_UPLINK_AGENT_VERSION_SUFFIX) ? 'uplink' : 'legacy'
 }
 
 /**
@@ -120,6 +133,7 @@ export function runtimeFactsMatchWindow(facts: MonitoringInstanceRuntimeFacts, t
 }
 
 export function hostSampleToMetricPoint(sample: HostSample): HostMetricPoint {
+  const networkRateScope = hostSampleNetworkRateScope(sample)
   return {
     observed_at: sample.observed_at,
     sample_count: 1,
@@ -137,5 +151,6 @@ export function hostSampleToMetricPoint(sample: HostSample): HostMetricPoint {
     disk_busy_pct: sample.disk_busy_pct,
     disk_read_bytes_per_sec: sample.disk_read_bytes_per_sec,
     disk_write_bytes_per_sec: sample.disk_write_bytes_per_sec,
+    ...(networkRateScope ? { network_rate_scope: networkRateScope } : {}),
   }
 }

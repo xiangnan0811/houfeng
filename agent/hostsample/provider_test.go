@@ -91,12 +91,6 @@ func TestCollectComputesRateBasedFieldsFromPreviousSnapshot(t *testing.T) {
 	if second.CPURatesValid == nil || !*second.CPURatesValid {
 		t.Fatalf("second CPURatesValid = %v, want true", second.CPURatesValid)
 	}
-	if second.NetInBytesPerSec != 200 {
-		t.Fatalf("NetInBytesPerSec = %d, want 200", second.NetInBytesPerSec)
-	}
-	if second.NetOutBytesPerSec != 200 {
-		t.Fatalf("NetOutBytesPerSec = %d, want 200", second.NetOutBytesPerSec)
-	}
 	if second.DiskReadBytesPerSec <= 0 || second.DiskWriteBytesPerSec <= 0 {
 		t.Fatalf("disk rates should be > 0: %#v", second)
 	}

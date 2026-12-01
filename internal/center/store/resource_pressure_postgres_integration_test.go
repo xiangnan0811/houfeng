@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/incidents"
-	"houfeng/internal/center/runtimefacts"
 	centersettings "houfeng/internal/center/settings"
 	"houfeng/internal/center/store"
 	"houfeng/internal/center/syncing"
@@ -368,22 +367,15 @@ func TestPostgresIntegrationResourcePressureWindows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListResourceWindowHostSamples() predecessor query: %v", err)
 		}
-		assertResourcePressureSampleIDs(t, window, []string{
-			"resource-sql-anchor",
-			"resource-sql-inside",
-			"resource-sql-predecessor-a",
-			"resource-sql-predecessor-b",
-		})
-		if containsResourcePressureSampleID(window, "resource-sql-future") {
-			t.Fatal("resource window included a future sample")
+		if len(window) != 4 || !window[0].ObservedAt.Equal(reference) || !window[1].ObservedAt.Equal(boundary.Add(2*time.Minute)) ||
+			!window[2].ObservedAt.Equal(boundary.Add(-5*time.Second)) || !window[3].ObservedAt.Equal(boundary.Add(-5*time.Second)) ||
+			window[2].CPURatesValid == nil || *window[2].CPURatesValid || window[3].CPURatesValid == nil || !*window[3].CPURatesValid {
+			t.Fatalf("resource window = %#v, want anchor, inside, and both ordered predecessor rows", window)
 		}
 
-		recent, err := reader.ListRecentHostSamples(ctx, runtimeStreamAuthMonitoringID, boundary)
-		if err != nil {
-			t.Fatalf("ListRecentHostSamples() isolation query: %v", err)
-		}
-		if containsResourcePressureSampleID(recent, "resource-sql-predecessor-a") || !containsResourcePressureSampleID(recent, "resource-sql-future") {
-			t.Fatalf("generic recent samples = %#v, want lower-bound-only range without predecessor and with future row", resourcePressureSampleIDs(recent))
+		latest, err := reader.GetLatestDiskSample(ctx, runtimeStreamAuthMonitoringID, boundary)
+		if err != nil || latest == nil || !latest.ObservedAt.Equal(reference.Add(time.Minute)) {
+			t.Fatalf("latest disk sample = %#v, error = %v, want future row from lower-bound-only range", latest, err)
 		}
 
 		// An exact boundary row suppresses the predecessor fallback. Duplicate
@@ -393,13 +385,8 @@ func TestPostgresIntegrationResourcePressureWindows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListResourceWindowHostSamples() exact-boundary query: %v", err)
 		}
-		assertResourcePressureSampleIDs(t, window, []string{
-			"resource-sql-anchor",
-			"resource-sql-inside",
-			"resource-sql-boundary-exact",
-		})
-		if containsResourcePressureSampleID(window, "resource-sql-predecessor-a") || containsResourcePressureSampleID(window, "resource-sql-predecessor-b") || containsResourcePressureSampleID(window, "resource-sql-future") {
-			t.Fatalf("exact-boundary resource window = %#v, want no predecessor/future", resourcePressureSampleIDs(window))
+		if len(window) != 3 || !window[0].ObservedAt.Equal(reference) || !window[1].ObservedAt.Equal(boundary.Add(2*time.Minute)) || !window[2].ObservedAt.Equal(boundary) {
+			t.Fatalf("exact-boundary resource window = %#v, want anchor, inside, and boundary", window)
 		}
 	})
 
@@ -745,43 +732,5 @@ func assertResourcePressureIowaitPersistence(t *testing.T, state resourcePressur
 		len(state.notificationStatuses) != 1 ||
 		state.notificationStatuses[0] != string(incidents.DeliveryStatusSent) {
 		t.Fatalf("persistent iowait notification identity/status = %#v/%#v, want one sent notification for original incident", state.notificationIncidentIDs, state.notificationStatuses)
-	}
-}
-
-func resourcePressureSampleIDs(samples []runtimefacts.HostSample) []string {
-	ids := make([]string, 0, len(samples))
-	for _, sample := range samples {
-		ids = append(ids, sample.SyncBatchID)
-	}
-	return ids
-}
-
-func containsResourcePressureSampleID(samples []runtimefacts.HostSample, want string) bool {
-	for _, sample := range samples {
-		if sample.SyncBatchID == want {
-			return true
-		}
-	}
-	return false
-}
-
-func assertResourcePressureSampleIDs(t *testing.T, samples []runtimefacts.HostSample, want []string) {
-	t.Helper()
-	got := resourcePressureSampleIDs(samples)
-	gotSet := make(map[string]int, len(got))
-	for _, id := range got {
-		gotSet[id]++
-	}
-	wantSet := make(map[string]int, len(want))
-	for _, id := range want {
-		wantSet[id]++
-	}
-	if len(gotSet) != len(wantSet) || len(got) != len(want) {
-		t.Fatalf("resource window IDs = %#v, want exactly %#v", got, want)
-	}
-	for id, count := range wantSet {
-		if gotSet[id] != count {
-			t.Fatalf("resource window IDs = %#v, want exactly %#v", got, want)
-		}
 	}
 }

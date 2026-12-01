@@ -6,7 +6,7 @@
  * layout, no JSX and no time-window controls.
  */
 import { formatBytes } from '../../lib/format'
-import type { HostMetricPoint } from '../../lib/types'
+import type { HostMetricPoint, NetworkRateScope } from '../../lib/types'
 import type { MetricThreshold } from '../../config/thresholds'
 import type { MetricChartSample } from '../atoms/MetricChart'
 import type { TimeWindow } from '../../pages/monitoring-detail/types'
@@ -31,6 +31,7 @@ export type HostMetricSeriesPoint = Pick<
   | 'disk_busy_pct'
   | 'disk_read_bytes_per_sec'
   | 'disk_write_bytes_per_sec'
+  | 'network_rate_scope'
 >
 
 export function toAscending(samples: HostMetricSeriesPoint[]): HostMetricSeriesPoint[] {
@@ -43,17 +44,24 @@ export function isPresentValue(value: number | null | undefined): value is numbe
   return value != null && Number.isFinite(value)
 }
 
+/**
+ * `breakBetween` starts a new line segment between two present values that
+ * must not be joined (e.g. a network accounting scope change).
+ */
 export function toSeries(
   samples: HostMetricSeriesPoint[],
   pick: (s: HostMetricSeriesPoint) => number | null,
+  breakBetween?: (previous: HostMetricSeriesPoint, current: HostMetricSeriesPoint) => boolean,
 ): MetricChartSample[] {
   return samples.map((s, index) => {
     const value = pick(s)
-    const previous = index > 0 ? pick(samples[index - 1]!) : value
+    const previousPoint = index > 0 ? samples[index - 1]! : null
+    const previous = previousPoint ? pick(previousPoint) : value
+    const gap = previousPoint != null && (value == null || previous == null || breakBetween?.(previousPoint, s) === true)
     return {
       value,
       observedAt: s.observed_at,
-      ...(index > 0 && (value == null || previous == null) ? { gapBefore: true } : {}),
+      ...(gap ? { gapBefore: true } : {}),
     }
   })
 }
@@ -75,19 +83,56 @@ export function lastHostSamplePoint(points: readonly HostMetricSeriesPoint[]): H
   return null
 }
 
+export type CurrentHostMetric = 'cpu_usage_pct' | 'cpu_iowait_pct'
+
 /**
- * CPU current value at the last host row. A null at that row stays null:
+ * Current value at the last host row. A null at that row stays null:
  * earlier finite rates are history, not a stand-in for the current sample.
  * Callers distinguish "no host row" with `lastHostSamplePoint`.
  */
-export function currentCPUMetricValue(
+export function currentHostMetricValue(
   points: readonly HostMetricSeriesPoint[],
-  metric: 'cpu_usage_pct' | 'cpu_iowait_pct',
+  metric: CurrentHostMetric,
 ): number | null {
   const point = lastHostSamplePoint(points)
   if (!point) return null
   const value = point[metric]
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** Known scope of a row's network rates; anything else, including an absent field, is unknown. */
+export function networkRateScope(point: Pick<HostMetricSeriesPoint, 'network_rate_scope'>): NetworkRateScope | null {
+  const scope = point.network_rate_scope
+  return scope === 'uplink' || scope === 'legacy' ? scope : null
+}
+
+/** Two rows whose network rates come from different known scopes are not one continuous line. */
+export function networkRateScopeChanged(previous: HostMetricSeriesPoint, current: HostMetricSeriesPoint): boolean {
+  const before = networkRateScope(previous)
+  const after = networkRateScope(current)
+  return before != null && after != null && before !== after
+}
+
+function nearestByObservedAt<T extends object>(items: readonly T[], observedAtOf: (item: T) => string, observedAt: string): T | null {
+  const target = new Date(observedAt).getTime()
+  if (Number.isNaN(target) || items.length === 0) return null
+  let nearest: T = items[0]!
+  let nearestDiff = Number.POSITIVE_INFINITY
+  for (const item of items) {
+    const ms = new Date(observedAtOf(item)).getTime()
+    if (Number.isNaN(ms)) continue
+    const diff = Math.abs(ms - target)
+    if (diff < nearestDiff) {
+      nearestDiff = diff
+      nearest = item
+    }
+  }
+  return nearest
+}
+
+/** Row nearest to a hovered timestamp, matching `seriesValueAt`'s pick. */
+export function hostPointAt(points: readonly HostMetricSeriesPoint[], observedAt: string): HostMetricSeriesPoint | null {
+  return nearestByObservedAt(points, (point) => point.observed_at, observedAt)
 }
 
 export function seriesValueAt(series: MetricChartSample[], observedAt: string | null): number | null {
@@ -98,20 +143,8 @@ export function seriesValueAt(series: MetricChartSample[], observedAt: string | 
     }
     return null
   }
-  const target = new Date(observedAt).getTime()
-  if (Number.isNaN(target) || series.length === 0) return null
-  let nearest = series[0]!
-  let nearestDiff = Number.POSITIVE_INFINITY
-  for (const point of series) {
-    const ms = new Date(point.observedAt).getTime()
-    if (Number.isNaN(ms)) continue
-    const diff = Math.abs(ms - target)
-    if (diff < nearestDiff) {
-      nearestDiff = diff
-      nearest = point
-    }
-  }
-  return isPresentValue(nearest.value) ? nearest.value : null
+  const nearest = nearestByObservedAt(series, (point) => point.observedAt, observedAt)
+  return nearest && isPresentValue(nearest.value) ? nearest.value : null
 }
 
 export function formatNetworkAxis(value: number): string {

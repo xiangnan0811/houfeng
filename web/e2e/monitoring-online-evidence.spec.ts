@@ -20,6 +20,16 @@ function sample(at: number, cpu = 12) {
   }
 }
 
+function bucket(at: number, sampleCount: number, rate: number, scope: 'legacy' | 'uplink') {
+  return {
+    observed_at: iso(at), sample_count: sampleCount,
+    cpu_usage_pct: 12, cpu_iowait_pct: 1, mem_used_pct: 40, disk_used_pct: 30, inode_used_pct: 5,
+    load_1: 0.2, load_5: 0.3, load_15: 0.4, swap_used_pct: 0, disk_busy_pct: 0,
+    net_in_bytes_per_sec: rate, net_out_bytes_per_sec: rate, network_rate_scope: scope,
+    disk_read_bytes_per_sec: 0, disk_write_bytes_per_sec: 0,
+  }
+}
+
 function profile(window: 'realtime' | '24h'): ApiFixtureProfile {
   const base = monitoringInstanceDetailProfile(INSTANCE)
   const key = apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=${window}`)
@@ -144,4 +154,129 @@ test('realtime chart reread failure retains old chart and exposes local retry', 
   api.useProfile(good)
   await page.getByRole('button', { name: '重试运行指标', exact: true }).click()
   await expect(page.getByText(/运行指标刷新失败，仍显示上次已标记窗口/)).toHaveCount(0)
+})
+
+test('network readout drops the old rate until the new uplink baseline is usable', async ({ page, api }) => {
+  await page.clock.install({ time: new Date(START) })
+  api.useProfile(profile('realtime'))
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}?window=realtime`)
+  await expect(page.getByRole('heading', { name: 'Tokyo Monitor', exact: true })).toBeVisible()
+  await expect.poll(async () => (await api.snapshotRuntimeStreamSockets()).filter((socket) => socket.phase === 'open')).toHaveLength(1)
+  await api.assertRuntimeStreamConnected(INSTANCE)
+  const network = page.locator('.monitoring-detail-chart--network')
+  const value = network.locator('.monitoring-detail-chart__value')
+  const send = async (offset: number, version: string, rate: number, valid: boolean) => {
+    const at = START + offset
+    await page.clock.setSystemTime(at)
+    await api.sendRuntimeStreamMessage(INSTANCE, {
+      type: 'host_sample', monitoring_instance_id: INSTANCE, received_at: iso(at),
+      sample: { ...sample(at), agent_version: version, network_rates_valid: valid, net_in_bytes_per_sec: rate },
+    })
+  }
+  await send(5_000, 'v1.29.0', 20 * 1024 * 1024, true)
+  await expect(value).toContainText('20.0 MB/s')
+  await expect(network).toContainText('旧版汇总')
+  await send(10_000, 'dev+houfeng.net-uplink', 0, false)
+  await expect(value).toHaveText('↓ — ↑ —')
+  await expect(network).toContainText('出口网卡')
+  await page.setViewportSize({ width: 390, height: 900 })
+  await send(15_000, 'dev+houfeng.net-uplink', 0, true)
+  await expect(value).toHaveText('↓ 0 B/s ↑ 0 B/s')
+})
+
+test('default window current network reads the raw latest sample while hover reads the bucket', async ({ page, api }) => {
+  const base = profile('24h')
+  const key = apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=24h`)
+  const facts = base[key]!.body as Record<string, unknown>
+  api.useProfile({
+    ...base,
+    [key]: { status: 200, body: {
+      ...facts,
+      window: {
+        ...(facts.window as Record<string, unknown>),
+        available_started_at: iso(START - 600_000), available_ended_at: iso(START - 300_000), sample_count: 3,
+      },
+      // The last 5-minute bucket keeps an older valid legacy row as history; the newer raw uplink baseline is invalid.
+      latest_host_sample: { ...sample(START - 180_000), agent_version: 'dev+houfeng.net-uplink', network_rates_valid: false },
+      host_metric_points: [
+        bucket(START - 600_000, 1, 10 * 1024 * 1024, 'legacy'),
+        bucket(START - 300_000, 2, 20 * 1024 * 1024, 'legacy'),
+      ],
+    } },
+  })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  await expect(page.getByRole('heading', { name: 'Tokyo Monitor', exact: true })).toBeVisible()
+  const network = page.locator('.monitoring-detail-chart--network')
+  const value = network.locator('.monitoring-detail-chart__value')
+  const scope = network.locator('.monitoring-detail-chart__notes')
+  await expect(scope).toContainText('出口网卡')
+  await expect(value).toHaveText('↓ — ↑ —')
+
+  const chart = network.getByRole('img', { name: /网络/ })
+  const box = await chart.boundingBox()
+  if (!box) throw new Error('network chart has no layout box')
+  await chart.hover({ position: { x: box.width - 1, y: box.height / 2 } })
+  await expect(value).toHaveText('↓ 20.0 MB/s ↑ 20.0 MB/s')
+  await expect(scope).toContainText('旧版汇总')
+
+  await page.mouse.move(0, 0)
+  await expect(value).toHaveText('↓ — ↑ —')
+  await expect(scope).toContainText('出口网卡')
+})
+
+test('a failed next window does not keep the previous window raw network rate', async ({ page, api }) => {
+  api.useProfile({
+    ...profile('24h'),
+    [apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=7d`)]: {
+      status: 503, body: { error: 'controlled metrics failure' },
+    },
+  })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  const network = page.locator('.monitoring-detail-chart--network')
+  const value = network.locator('.monitoring-detail-chart__value')
+  const scope = network.locator('.monitoring-detail-chart__notes')
+  await expect(scope).toContainText('旧版汇总')
+  await expect(value).toHaveText('↓ 0 B/s ↑ 0 B/s')
+
+  await page.getByRole('button', { name: '7d', exact: true }).click()
+  await expect(page.getByRole('button', { name: '重试运行指标', exact: true })).toBeVisible()
+  await expect(value).toHaveText('↓ — ↑ —')
+  await expect(scope).not.toContainText('旧版汇总')
+})
+
+test('realtime does not show the historical raw network rate until its own stream sample arrives', async ({ page, api }) => {
+  await page.clock.install({ time: new Date(START) })
+  api.useProfile({
+    ...profile('24h'),
+    [apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=realtime`)]: {
+      status: 503, body: { error: 'controlled metrics failure' },
+    },
+  })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  const network = page.locator('.monitoring-detail-chart--network')
+  const value = network.locator('.monitoring-detail-chart__value')
+  const scope = network.locator('.monitoring-detail-chart__notes')
+  await expect(scope).toContainText('旧版汇总')
+  await expect(value).toHaveText('↓ 0 B/s ↑ 0 B/s')
+
+  await page.getByRole('button', { name: '实时', exact: true }).click()
+  await expect(page.getByRole('button', { name: '重试运行指标', exact: true })).toBeVisible()
+  await expect.poll(async () => (await api.snapshotRuntimeStreamSockets())
+    .filter((socket) => socket.phase === 'open' && !socket.url.includes('include_samples=false'))).toHaveLength(1)
+  await expect(network.getByText('等待实时样本')).toBeVisible()
+  await expect(value).toHaveText('↓ — ↑ —')
+  await expect(scope).not.toContainText('旧版汇总')
+
+  const at = START + 5_000
+  await page.clock.setSystemTime(at)
+  await api.sendRuntimeStreamMessage(INSTANCE, {
+    type: 'host_sample', monitoring_instance_id: INSTANCE, received_at: iso(at),
+    sample: { ...sample(at), agent_version: 'dev+houfeng.net-uplink', net_in_bytes_per_sec: 1024, net_out_bytes_per_sec: 2048 },
+  })
+  await expect(value).toHaveText('↓ 1.0 KB/s ↑ 2.0 KB/s')
+  await expect(scope).toContainText('出口网卡')
 })

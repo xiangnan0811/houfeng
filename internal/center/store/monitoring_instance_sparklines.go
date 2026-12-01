@@ -15,8 +15,8 @@ import (
 
 // MonitoringInstanceSparklinesRepository provides downsampled metric time-series for all
 // active monitoring instances, grouped by monitoring_instance_id. Each metric returns exactly downSample
-// bucket-level average values spanning the window [since, now]. A nil bucket means no samples were
-// recorded in that bucket.
+// bucket-level average values spanning the window [since, now]. A nil bucket indicates
+// missing or incompatible data, including a network scope transition.
 type MonitoringInstanceSparklinesRepository interface {
 	GetMonitoringInstanceSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (map[string]map[string][]*float64, error)
 }
@@ -81,7 +81,9 @@ const monitoringSparklineSampleColumns = `
 			disk_write_bytes_per_sec,
 			disk_busy_pct,
 			uptime_seconds,
-			cpu_rates_valid`
+			cpu_rates_valid,
+			case when $2::boolean then network_rates_valid end as network_rates_valid,
+			case when $2::boolean then right(agent_version, length($3::text)) = $3 end as network_uplink`
 
 const getMonitoringInstanceSparklinesSQL = `
 	select monitoring_instance_id, ` + monitoringSparklineSampleColumns + `
@@ -107,6 +109,14 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 		return nil, fmt.Errorf("downsample must be positive, got %d", downsample)
 	}
 
+	wantsNetwork := false
+	for _, metric := range metrics {
+		if metric == "net_in_bytes_per_sec" || metric == "net_out_bytes_per_sec" {
+			wantsNetwork = true
+			break
+		}
+	}
+
 	query := getMonitoringInstanceSparklinesSQL
 	// The list requests 24 hours. Allow for elapsed time since the handler
 	// picked the cutoff. Keep the bulk scan for 7- and 30-day requests,
@@ -114,7 +124,7 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 	if time.Since(since) < 48*time.Hour {
 		query = getRecentMonitoringInstanceSparklinesSQL
 	}
-	rows, err := r.db.Query(ctx, query, since)
+	rows, err := r.db.Query(ctx, query, since, wantsNetwork, agentapi.HostNetworkUplinkVersionSuffix)
 	if err != nil {
 		return nil, fmt.Errorf("query host_samples for sparklines: %w", err)
 	}
@@ -180,8 +190,9 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 
 	// Accumulators: per-monitoring instance -> per-metric -> per-bucket -> (sum, count)
 	type bucketAcc struct {
-		sum   float64
-		count int
+		sum           float64
+		count         int
+		networkScopes uint8
 	}
 	type metricAcc map[string][]bucketAcc // metric name -> bucket slice
 	monitoringInstanceAcc := make(map[string]metricAcc)
@@ -190,6 +201,7 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 		var monitoringInstanceID string
 		var observedAt time.Time
 		var cpuRatesValid sql.NullBool
+		var networkRatesValid, networkUplink sql.NullBool
 		// 19 numeric columns matching the SELECT order.
 		var vals [19]float64
 		if err := rows.Scan(
@@ -215,6 +227,8 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 			&vals[17], // disk_busy_pct
 			&vals[18], // uptime_seconds
 			&cpuRatesValid,
+			&networkRatesValid,
+			&networkUplink,
 		); err != nil {
 			return nil, fmt.Errorf("scan host_sample row: %w", err)
 		}
@@ -253,6 +267,16 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 			if (m == "cpu_usage_pct" || m == "cpu_iowait_pct" || m == "cpu_steal_pct") && !cpuUsable {
 				continue
 			}
+			if m == "net_in_bytes_per_sec" || m == "net_out_bytes_per_sec" {
+				if !networkRatesValid.Valid || !networkRatesValid.Bool {
+					continue
+				}
+				scope := uint8(1)
+				if networkUplink.Bool {
+					scope = 2
+				}
+				ma[m][bucketIdx].networkScopes |= scope
+			}
 			v := vals[idx]
 			// Some integer columns come back as 0.0 when NULL; that's fine for
 			// aggregation (skipping NaN / Inf values).
@@ -278,7 +302,13 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 			buckets := make([]*float64, downsample)
 			acc := ma[m]
 			for b := range downsample {
-				if acc[b].count > 0 {
+				if acc[b].count > 0 && acc[b].networkScopes != 3 {
+					// Adjacent homogeneous network buckets of different scopes must
+					// not be joined by a line. Empty and mixed buckets already break it.
+					if b > 0 && acc[b].networkScopes != 0 && acc[b-1].count > 0 &&
+						acc[b-1].networkScopes != 3 && acc[b-1].networkScopes != acc[b].networkScopes {
+						continue
+					}
 					values[b] = math.Round(acc[b].sum/float64(acc[b].count)*10) / 10
 					buckets[b] = &values[b]
 				}

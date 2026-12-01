@@ -89,7 +89,7 @@ Houfeng's original code is licensed under [AGPL-3.0-only](../../LICENSE) by expl
 
 The login and sidebar footers offer source and license links. Official image builds set Docker `SOURCE_URL` to the exact checked-out GitHub revision; custom builds must set it to their own published corresponding source (`VITE_SOURCE_URL` for a direct web build). `/licenses.txt` contains the project license and complete third-party notice wording, with line endings and trailing whitespace normalized; the image also retains them under `/usr/share/licenses/houfeng/` and keeps OS-package notices under `/usr/share/doc`. After dependency or toolchain updates, regenerate the tracked bundle with `node scripts/collect-licenses.mjs` (installed npm dependencies and the go.mod toolchain required), then check it with `node scripts/collect-licenses.mjs --check`. Image publication waits for the signed source/license assets to upload successfully.
 
-The monitoring list’s upload/download rates use `network_rates_valid`. A missing valid sample shows an em dash rather than a guessed zero. The first Agent sample establishes a counter baseline; rates become available after a subsequent valid sample. System uptime remains sampled host uptime, not Agent process age.
+Monitoring upload and download rates come from the interface selected by the Agent. A missing or invalid current rate displays an em dash. The first reading establishes a counter baseline and a later comparable reading can produce a valid rate, including zero. System uptime uses the sampled host uptime.
 
 ## PostgreSQL pre-R1 provisioning
 
@@ -1029,6 +1029,21 @@ fi
 ```
 
 Adjust users, paths, PostgreSQL URL, TLS/reverse-proxy setup, public center URL, and token file ownership for the target host. Do not start or restart the agent until `/etc/houfeng-agent/token` contains a valid unexpired enrollment token or post-enrollment sync credentials.
+
+### Select and diagnose the Agent uplink
+
+The Linux Agent automatically uses a single identifiable default-route interface. For policy routing, equal-cost paths, different IPv4 and IPv6 uplinks, or a default route through a veth link, set `HOUFENG_AGENT_NETWORK_INTERFACE` to the exact interface name. Select the accounting layer that matches the traffic you want to monitor, such as a bond, VLAN, or physical uplink. The reading includes all bytes on that interface.
+
+For a systemd installation, use `sudo systemctl edit houfeng-agent` to keep the override in a drop-in across installer upgrades. Replace `ens3` with the actual uplink name.
+
+```ini
+[Service]
+Environment=HOUFENG_AGENT_NETWORK_INTERFACE=ens3
+```
+
+After applying an approved configuration change, restart `houfeng-agent` and inspect `journalctl -u houfeng-agent`. The Agent logs the selection mode, interface and changes or unavailable reasons. Check default routes with `ip -4 route show default` and `ip -6 route show default`. Compare successive `/proc/net/dev` counters for the chosen interface over the same interval as the Agent samples.
+
+Older Agents counted all non-loopback interfaces, including internal container traffic. Those stored readings retain their original meaning. A v2 replay keeps the collection-time meaning even if the Agent binary has since changed. Upgrade the Agent on the monitored host to start collecting uplink rates. A Center upgrade alone does not change the host's counters or reconstruct historical uplink traffic.
 
 ## Authentication
 

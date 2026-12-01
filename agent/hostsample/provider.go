@@ -2,10 +2,12 @@ package hostsample
 
 import (
 	"fmt"
+	"log/slog"
+	"math"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,31 +30,53 @@ type cpuCounters struct {
 }
 
 type snapshot struct {
-	observedAt    time.Time
-	cpu           cpuCounters
-	cpuPresent    bool
-	netInterfaces []networkInterfaceCounters
-	diskRead      uint64
-	diskWrite     uint64
-	diskBusyMS    uint64
+	observedAt time.Time
+	cpu        cpuCounters
+	cpuPresent bool
+	network    *networkSnapshot
+	diskRead   uint64
+	diskWrite  uint64
+	diskBusyMS uint64
 }
 
 type networkInterfaceCounters struct {
 	name   string
+	index  int
 	netIn  uint64
 	netOut uint64
 }
 
+type networkSnapshot struct {
+	counters networkInterfaceCounters
+	at       time.Time
+}
+
 type Provider struct {
-	readFile      func(string) ([]byte, error)
-	statFS        func(string) (FilesystemStats, error)
-	commandOutput func(string, ...string) ([]byte, error)
-	goos          string
-	previous      *snapshot
+	readFile         func(string) ([]byte, error)
+	statFS           func(string) (FilesystemStats, error)
+	commandOutput    func(string, ...string) ([]byte, error)
+	goos             string
+	networkInterface string
+	logger           *slog.Logger
+	now              func() time.Time
+	selectInterface  func(string) (string, int, error)
+	checkInterface   func(string, int) bool
+	networkState     string
+	previous         *snapshot
 }
 
 func New() *Provider {
 	return newWithPlatformDeps(runtime.GOOS, os.ReadFile, defaultStatFS, defaultCommandOutput)
+}
+
+// NewWithNetworkInterface configures a single accounting interface; empty selects automatically.
+func NewWithNetworkInterface(name string, logger *slog.Logger) *Provider {
+	p := New()
+	p.networkInterface = name
+	if logger != nil {
+		p.logger = logger
+	}
+	return p
 }
 
 // NewWithDeps builds a procfs collector with injected dependencies for tests.
@@ -74,10 +98,17 @@ func newWithPlatformDeps(goos string, readFile func(string) ([]byte, error), sta
 		goos = runtime.GOOS
 	}
 	return &Provider{
-		readFile:      readFile,
-		statFS:        statFS,
-		commandOutput: commandOutput,
-		goos:          goos,
+		readFile:        readFile,
+		statFS:          statFS,
+		commandOutput:   commandOutput,
+		goos:            goos,
+		logger:          slog.Default(),
+		now:             time.Now,
+		selectInterface: selectNetworkInterface,
+		checkInterface: func(name string, index int) bool {
+			iface, err := net.InterfaceByName(name)
+			return err == nil && iface.Index == index && iface.Flags&net.FlagLoopback == 0
+		},
 	}
 }
 
@@ -126,13 +157,9 @@ func (p *Provider) collectProcFS(observedAt time.Time) (agentapi.HostSamplePaylo
 		}
 	}
 
-	netRaw, err := p.readFile("/proc/net/dev")
-	if err != nil {
-		return agentapi.HostSamplePayload{}, fmt.Errorf("read /proc/net/dev: %w", err)
-	}
-	netInterfaces, err := parseNetDev(netRaw)
-	if err != nil {
-		return agentapi.HostSamplePayload{}, err
+	network := p.readNetworkSnapshot()
+	if network == nil && p.previous != nil {
+		p.previous.network = nil
 	}
 
 	diskRaw, err := p.readFile("/proc/diskstats")
@@ -168,13 +195,13 @@ func (p *Provider) collectProcFS(observedAt time.Time) (agentapi.HostSamplePaylo
 	cpuRatesValid := false
 
 	current := &snapshot{
-		observedAt:    observedAt,
-		cpu:           cpu,
-		cpuPresent:    cpuPresent,
-		netInterfaces: netInterfaces,
-		diskRead:      diskRead,
-		diskWrite:     diskWrite,
-		diskBusyMS:    diskBusyMS,
+		observedAt: observedAt,
+		cpu:        cpu,
+		cpuPresent: cpuPresent,
+		network:    network,
+		diskRead:   diskRead,
+		diskWrite:  diskWrite,
+		diskBusyMS: diskBusyMS,
 	}
 	if p.previous != nil {
 		elapsedSeconds := observedAt.Sub(p.previous.observedAt).Seconds()
@@ -189,12 +216,19 @@ func (p *Provider) collectProcFS(observedAt time.Time) (agentapi.HostSamplePaylo
 			sample.DiskReadBytesPerSec = rateBytesPerSecond(p.previous.diskRead, current.diskRead, elapsedSeconds)
 			sample.DiskWriteBytesPerSec = rateBytesPerSecond(p.previous.diskWrite, current.diskWrite, elapsedSeconds)
 			sample.DiskBusyPct = diskBusyPct(*p.previous, *current)
-			if netInBytesPerSec, netOutBytesPerSec, valid := networkRatesForSnapshot(*p.previous, *current, elapsedSeconds); valid {
-				networkRatesValid = true
-				sample.NetInBytesPerSec = netInBytesPerSec
-				sample.NetOutBytesPerSec = netOutBytesPerSec
-			}
 		}
+	}
+	reason := "selected"
+	if p.previous != nil {
+		if in, out, valid, invalidReason := networkRatesForSnapshot(p.previous.network, current.network); valid {
+			networkRatesValid = true
+			sample.NetInBytesPerSec, sample.NetOutBytesPerSec = in, out
+		} else if invalidReason != "baseline" {
+			reason = invalidReason
+		}
+	}
+	if current.network != nil {
+		p.logNetworkState(current.network.counters.name, reason)
 	}
 	sample.CPURatesValid = new(cpuRatesValid)
 	sample.NetworkRatesValid = new(networkRatesValid)
@@ -514,40 +548,65 @@ func parseCPUStat(raw []byte) (cpuCounters, error) {
 	return cpuCounters{}, fmt.Errorf("parse /proc/stat: cpu line missing")
 }
 
-func parseNetDev(raw []byte) ([]networkInterfaceCounters, error) {
-	var interfaces []networkInterfaceCounters
+func parseNetDev(raw []byte, selected string) (networkInterfaceCounters, error) {
 	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || !strings.Contains(line, ":") {
-			continue
-		}
 		parts := strings.SplitN(line, ":", 2)
-		iface := strings.TrimSpace(parts[0])
-		if iface == "lo" {
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) != selected {
 			continue
 		}
 		fields := strings.Fields(parts[1])
 		if len(fields) < 9 {
-			continue
+			return networkInterfaceCounters{}, fmt.Errorf("selected interface counters malformed")
 		}
 		recv, err := strconv.ParseUint(fields[0], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("parse net recv for %s: %w", iface, err)
+			return networkInterfaceCounters{}, fmt.Errorf("selected interface counters malformed")
 		}
 		transmit, err := strconv.ParseUint(fields[8], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("parse net transmit for %s: %w", iface, err)
+			return networkInterfaceCounters{}, fmt.Errorf("selected interface counters malformed")
 		}
-		interfaces = append(interfaces, networkInterfaceCounters{
-			name:   iface,
-			netIn:  recv,
-			netOut: transmit,
-		})
+		return networkInterfaceCounters{name: selected, netIn: recv, netOut: transmit}, nil
 	}
-	sort.Slice(interfaces, func(i, j int) bool {
-		return interfaces[i].name < interfaces[j].name
-	})
-	return interfaces, nil
+	return networkInterfaceCounters{}, fmt.Errorf("selected interface counters absent")
+}
+
+func (p *Provider) logNetworkState(name, reason string) {
+	source := "auto"
+	if p.networkInterface != "" {
+		source = "explicit"
+	}
+	state := source + "|" + name + "|" + reason
+	if state == p.networkState {
+		return
+	}
+	p.networkState = state
+	p.logger.Info("host network accounting", "source", source, "interface", name, "reason", reason)
+}
+
+func (p *Provider) readNetworkSnapshot() *networkSnapshot {
+	name, index, err := p.selectInterface(p.networkInterface)
+	if err != nil {
+		p.logNetworkState(p.networkInterface, err.Error())
+		return nil
+	}
+	raw, err := p.readFile("/proc/net/dev")
+	at := p.now()
+	if err != nil {
+		p.logNetworkState(name, "counters unavailable")
+		return nil
+	}
+	counters, err := parseNetDev(raw, name)
+	if err != nil {
+		p.logNetworkState(name, err.Error())
+		return nil
+	}
+	if !p.checkInterface(name, index) {
+		p.logNetworkState(name, "interface changed or disappeared")
+		return nil
+	}
+	counters.index = index
+	return &networkSnapshot{counters: counters, at: at}
 }
 
 func parseDiskStats(raw []byte) (uint64, uint64, uint64, error) {
@@ -717,29 +776,26 @@ func rateBytesPerSecond(previous, current uint64, elapsedSeconds float64) int64 
 	return int64(float64(current-previous) / elapsedSeconds)
 }
 
-func networkRatesForSnapshot(previous, current snapshot, elapsedSeconds float64) (int64, int64, bool) {
-	if elapsedSeconds <= 0 ||
-		previous.observedAt.IsZero() ||
-		current.observedAt.IsZero() ||
-		!current.observedAt.After(previous.observedAt) ||
-		len(previous.netInterfaces) != len(current.netInterfaces) {
-		return 0, 0, false
+func networkRatesForSnapshot(previous, current *networkSnapshot) (int64, int64, bool, string) {
+	if previous == nil || current == nil {
+		return 0, 0, false, "baseline"
 	}
-
-	var netInDelta, netOutDelta uint64
-	for index, previousInterface := range previous.netInterfaces {
-		currentInterface := current.netInterfaces[index]
-		if currentInterface.name != previousInterface.name ||
-			currentInterface.netIn < previousInterface.netIn ||
-			currentInterface.netOut < previousInterface.netOut {
-			return 0, 0, false
-		}
-		netInDelta += currentInterface.netIn - previousInterface.netIn
-		netOutDelta += currentInterface.netOut - previousInterface.netOut
+	if previous.counters.name != current.counters.name || previous.counters.index != current.counters.index {
+		return 0, 0, false, "interface changed"
 	}
-	return rateBytesPerSecond(0, netInDelta, elapsedSeconds),
-		rateBytesPerSecond(0, netOutDelta, elapsedSeconds),
-		true
+	if current.counters.netIn < previous.counters.netIn || current.counters.netOut < previous.counters.netOut {
+		return 0, 0, false, "counter reset"
+	}
+	elapsed := current.at.Sub(previous.at).Seconds()
+	if elapsed <= 0 {
+		return 0, 0, false, "invalid counter interval"
+	}
+	in := float64(current.counters.netIn-previous.counters.netIn) / elapsed
+	out := float64(current.counters.netOut-previous.counters.netOut) / elapsed
+	if in >= float64(math.MaxInt64) || out >= float64(math.MaxInt64) {
+		return 0, 0, false, "counter rate overflow"
+	}
+	return int64(in), int64(out), true, ""
 }
 
 func diskBusyPct(previous, current snapshot) float64 {

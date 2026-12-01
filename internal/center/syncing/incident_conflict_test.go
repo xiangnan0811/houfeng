@@ -112,15 +112,22 @@ func (*fixedIncidentSnapshotReader) ListRecentLiveHeartbeatReceipts(context.Cont
 	return nil, nil
 }
 
-func (*fixedIncidentSnapshotReader) ListRecentHostSamples(context.Context, string, time.Time) ([]runtimefacts.HostSample, error) {
+func (*fixedIncidentSnapshotReader) GetLatestDiskSample(context.Context, string, time.Time) (*runtimefacts.HostSample, error) {
 	return nil, nil
 }
+func (*fixedIncidentSnapshotReader) GetHostTrendSummary(context.Context, string, time.Time) (incidentservice.HostTrendSummary, error) {
+	return incidentservice.HostTrendSummary{}, nil
+}
+
 func (*fixedIncidentSnapshotReader) ListResourceWindowHostSamples(context.Context, string, time.Time) ([]runtimefacts.HostSample, error) {
 	return nil, nil
 }
 
-func (*fixedIncidentSnapshotReader) ListRecentProbeObservations(context.Context, string, time.Time) ([]runtimefacts.ProbeObservation, error) {
+func (*fixedIncidentSnapshotReader) ListProbeSeriesSummaries(context.Context, string, time.Time) ([]incidentservice.ProbeSeriesSummary, error) {
 	return nil, nil
+}
+func (*fixedIncidentSnapshotReader) GetTargetTrendSummary(context.Context, string, time.Time) (incidentservice.TargetTrendSummary, error) {
+	return incidentservice.TargetTrendSummary{}, nil
 }
 
 func (*fixedIncidentSnapshotReader) ListMonitoringInstanceHostDailyAggregates(context.Context, string, time.Time, time.Time) ([]incidentservice.MonitoringInstanceHostDailyAggregate, error) {

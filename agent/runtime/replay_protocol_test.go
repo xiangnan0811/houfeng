@@ -500,6 +500,71 @@ func TestRuntimeRestartReplaysLostAckWithSameDigestAndSkipsLiveReservation(t *te
 	}
 }
 
+func TestReplayPreservesLegacyAndUplinkHostFacts(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "queue.json")
+	queue := syncqueue.NewFileStore(path, syncqueue.Options{})
+	if err := queue.OpenSession(ctx, "session-current"); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"v1.27.4", "dev" + agentapi.HostNetworkUplinkVersionSuffix} {
+		req := cooldownTestRequest(time.Now().UTC())
+		req.HostSamples = []agentapi.HostSamplePayload{{ObservedAt: req.Heartbeats[0].ObservedAt, AgentVersion: version, Fingerprint: "fp-current"}}
+		if version != "v1.27.4" {
+			req.HostSamples[0].NetworkRatesValid = new(true)
+		}
+		if _, err := queue.Enqueue(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := queue.List(ctx)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("queue=%v error=%v", entries, err)
+	}
+	var digests [2][32]byte
+	for i := range entries {
+		digests[i], err = agentapi.CanonicalSyncBatchDigest(entries[i].Request)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := queue.Close(); err != nil {
+		t.Fatal(err)
+	}
+	queue = syncqueue.NewFileStore(path, syncqueue.Options{})
+	if err := queue.OpenSession(ctx, "session-current"); err != nil {
+		t.Fatal(err)
+	}
+	defer queue.Close()
+	var captured []agentapi.SyncRequest
+	client := &replayRuntimeClient{sync: func(request agentapi.SyncRequest) (*agentapi.SyncResponse, error) {
+		captured = append(captured, request)
+		if len(captured) <= 2 {
+			i := len(captured) - 1
+			digest, digestErr := agentapi.CanonicalSyncBatchDigest(request)
+			if digestErr != nil || digest != digests[i] || len(request.HostSamples) != 1 || request.HostSamples[0].AgentVersion != entries[i].Request.HostSamples[0].AgentVersion || !request.HostSamples[0].IsBackfilled {
+				// Metadata and digest must survive the on-disk queue and replay conversion.
+				t.Fatalf("replayed fact %d changed: %+v error=%v", i, request.HostSamples, digestErr)
+			}
+			if (request.HostSamples[0].NetworkRatesValid == nil) != (i == 0) || (i == 1 && !*request.HostSamples[0].NetworkRatesValid) {
+				t.Fatal("replay changed per-fact validity")
+			}
+			if i == 0 {
+				return replayTestAck(t, request, agentapi.SyncDispositionExactDuplicate), nil
+			}
+		}
+		return replayTestAck(t, request, agentapi.SyncDispositionRecorded), nil
+	}}
+	rt := replayRuntime(t, client, queue)
+	authority := syncAuthority{monitoringInstanceID: "instance-current", syncToken: "session-current.secret", fingerprint: "fp-current"}
+	if _, err := rt.enqueueAndFlush(ctx, cooldownTestRequest(time.Now()), authority); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured) != 3 {
+		t.Fatalf("captured %d requests", len(captured))
+	}
+}
+
 func TestRuntimeCapacityFailureRetainsPendingAuxiliaryPayloads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queue.json")
 	queue := syncqueue.NewFileStore(path, syncqueue.Options{MaxBytes: 800})

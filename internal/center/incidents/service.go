@@ -52,9 +52,11 @@ type SnapshotReader interface {
 	GetObjectRowVersion(context.Context, ObjectType, string) (string, error)
 	ListActiveIncidents(context.Context, ObjectType, string) ([]IncidentRecord, error)
 	ListRecentLiveHeartbeatReceipts(context.Context, string, time.Time) ([]LiveHeartbeatReceipt, error)
-	ListRecentHostSamples(context.Context, string, time.Time) ([]runtimefacts.HostSample, error)
+	GetLatestDiskSample(context.Context, string, time.Time) (*runtimefacts.HostSample, error)
+	GetHostTrendSummary(context.Context, string, time.Time) (HostTrendSummary, error)
 	ListResourceWindowHostSamples(context.Context, string, time.Time) ([]runtimefacts.HostSample, error)
-	ListRecentProbeObservations(context.Context, string, time.Time) ([]runtimefacts.ProbeObservation, error)
+	ListProbeSeriesSummaries(context.Context, string, time.Time) ([]ProbeSeriesSummary, error)
+	GetTargetTrendSummary(context.Context, string, time.Time) (TargetTrendSummary, error)
 	ListMonitoringInstanceHostDailyAggregates(context.Context, string, time.Time, time.Time) ([]MonitoringInstanceHostDailyAggregate, error)
 	ListTargetProbeDailyAggregates(context.Context, string, time.Time, time.Time) ([]TargetProbeDailyAggregate, error)
 }
@@ -526,12 +528,12 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list resource window host samples for %q: %w", monitoringInstanceID, err)}
 	}
-	hostSamples, err := s.snapshots.ListRecentHostSamples(ctx, monitoringInstanceID, now.Add(-30*time.Minute))
+	latest, err := s.snapshots.GetLatestDiskSample(ctx, monitoringInstanceID, now.Add(-30*time.Minute))
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list recent host samples for %q: %w", monitoringInstanceID, err)}
 	}
 	thresholds := policySnapshot.metrics
-	trendHostSamples, err := s.snapshots.ListRecentHostSamples(ctx, monitoringInstanceID, now.Add(-24*time.Hour))
+	hostTrend, err := s.snapshots.GetHostTrendSummary(ctx, monitoringInstanceID, now.Add(-24*time.Hour))
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list trend host samples for %q: %w", monitoringInstanceID, err)}
 	}
@@ -545,8 +547,7 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 		class:  IncidentMonitoringInstanceHeartbeatMissing,
 		result: heartbeatEvaluation,
 	}}
-	if len(hostSamples) > 0 {
-		latest := &hostSamples[0]
+	if latest != nil {
 		evaluations = append(evaluations,
 			classEvaluation{class: IncidentMonitoringInstanceDiskPressure, result: EvaluateMonitoringInstanceDiskPressure(previousByClass[IncidentMonitoringInstanceDiskPressure], monitoringInstanceID, latest, thresholds)},
 			classEvaluation{class: IncidentMonitoringInstanceInodePressure, result: EvaluateMonitoringInstanceInodePressure(previousByClass[IncidentMonitoringInstanceInodePressure], monitoringInstanceID, latest, thresholds)},
@@ -559,7 +560,7 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 		},
 		classEvaluation{
 			class:  IncidentMonitoringInstanceTrendDegradation,
-			result: EvaluateMonitoringInstanceTrendDegradation(previousByClass[IncidentMonitoringInstanceTrendDegradation], monitoringInstanceID, monitoringInstanceResourceSamplesFromHostSamples(trendHostSamples), monitoringInstanceBaselines),
+			result: evaluateMonitoringInstanceTrendSummary(previousByClass[IncidentMonitoringInstanceTrendDegradation], monitoringInstanceID, hostTrend, monitoringInstanceBaselines),
 		},
 	)
 
@@ -600,11 +601,11 @@ func (s *Service) evaluateTargetAttempt(ctx context.Context, targetID string, no
 		return s.applyEvaluationAttempt(ctx, mutation, nil, false)
 	}
 	previousByClass := incidentsByClass(previous)
-	observations, err := s.snapshots.ListRecentProbeObservations(ctx, targetID, now.Add(-6*time.Hour))
+	series, err := s.snapshots.ListProbeSeriesSummaries(ctx, targetID, now.Add(-6*time.Hour))
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list recent probe observations for %q: %w", targetID, err)}
 	}
-	trendObservations, err := s.snapshots.ListRecentProbeObservations(ctx, targetID, now.Add(-24*time.Hour))
+	trend, err := s.snapshots.GetTargetTrendSummary(ctx, targetID, now.Add(-24*time.Hour))
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list trend probe observations for %q: %w", targetID, err)}
 	}
@@ -614,13 +615,18 @@ func (s *Service) evaluateTargetAttempt(ctx context.Context, targetID string, no
 		return evaluationAttemptResult{err: fmt.Errorf("list target trend baselines for %q: %w", targetID, err)}
 	}
 
+	heads := make([]runtimefacts.ProbeObservation, 0, len(series))
+	for _, item := range series {
+		heads = append(heads, item.Head)
+	}
+
 	evaluations := []classEvaluation{
-		{class: IncidentTargetProbeFailure, result: evaluateTargetProbeFailureAcrossSeries(previousByClass[IncidentTargetProbeFailure], targetID, observations)},
-		{class: IncidentTargetTLSExpiry, result: evaluateTargetTLSExpiryAcrossSeries(previousByClass[IncidentTargetTLSExpiry], targetID, observations)},
+		{class: IncidentTargetProbeFailure, result: evaluateTargetProbeFailureSummaries(previousByClass[IncidentTargetProbeFailure], targetID, series)},
+		{class: IncidentTargetTLSExpiry, result: evaluateTargetTLSExpiryAcrossSeries(previousByClass[IncidentTargetTLSExpiry], targetID, heads)},
 	}
 	evaluations = append(evaluations, classEvaluation{
 		class:  IncidentTargetLatencyTrendDegradation,
-		result: EvaluateTargetLatencyTrendDegradationAcrossSeries(previousByClass[IncidentTargetLatencyTrendDegradation], targetID, trendObservations, targetBaselines),
+		result: evaluateTargetTrendSummary(previousByClass[IncidentTargetLatencyTrendDegradation], targetID, trend, targetBaselines),
 	})
 	mutation := buildMutation(ObjectTypeTarget, targetID, rowVersion, previous, evaluations)
 	return s.applyEvaluationAttempt(ctx, mutation, evaluations, true)
@@ -1283,7 +1289,10 @@ func uniqueTargetIDs(items []observations.ProbeObservationWrite) []string {
 }
 
 func evaluateTargetProbeFailureAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation) EvaluationResult {
-	grouped := groupProbeSeries(observations)
+	return evaluateTargetProbeFailureSummaries(previous, targetID, summarizeProbeSeries(observations))
+}
+
+func evaluateTargetProbeFailureSummaries(previous *IncidentRecord, targetID string, grouped []ProbeSeriesSummary) EvaluationResult {
 	activeResults := make([]EvaluationResult, 0)
 	recoveryEligibleCount := 0
 	recoverySuppressed := false
@@ -1293,23 +1302,29 @@ func evaluateTargetProbeFailureAcrossSeries(previous *IncidentRecord, targetID s
 	httpProbeItems := map[string]struct{}{}
 
 	for _, series := range grouped {
-		result := EvaluateTargetProbeFailure(nil, targetID, series)
-		if len(series) > 0 && series[0].ObservedAt.After(latestObservedAt) {
-			latestObservedAt = series[0].ObservedAt
+		head := series.Head
+		severity, active := probeFailureCountSeverity(head.ProbeKind, series.FailureCount)
+		if head.ObservedAt.After(latestObservedAt) {
+			latestObservedAt = head.ObservedAt
 		}
-		if result.Current != nil {
+		if active && !head.MaintenanceContext && !head.IsBackfilled {
+			summary := fmt.Sprintf("%s 探针连续失败 %d 次", head.ProbeKind, series.FailureCount)
+			if head.ErrorSummary != "" {
+				summary = fmt.Sprintf("%s（%s）", summary, head.ErrorSummary)
+			}
+			result := evaluateTransition(nil, ObjectTypeTarget, targetID, IncidentTargetProbeFailure, severity, head.ObservedAt, summary, MonitoringEventProvenanceAgentSync)
 			activeResults = append(activeResults, result)
-			if series[0].ProbeKind == agentapi.ProbeKindTCP && series[0].MonitoringInstanceID != "" {
-				tcpMonitoringInstances[series[0].MonitoringInstanceID] = struct{}{}
+			if head.ProbeKind == agentapi.ProbeKindTCP && head.MonitoringInstanceID != "" {
+				tcpMonitoringInstances[head.MonitoringInstanceID] = struct{}{}
 			}
-			if series[0].ProbeKind == agentapi.ProbeKindHTTP && series[0].ProbeItemID != "" {
-				httpProbeItems[series[0].ProbeItemID] = struct{}{}
+			if head.ProbeKind == agentapi.ProbeKindHTTP && head.ProbeItemID != "" {
+				httpProbeItems[head.ProbeItemID] = struct{}{}
 			}
 		}
-		if consecutiveResults(series, agentapi.ProbeResultSuccess) >= 2 {
+		if series.SuccessCount >= 2 {
 			recoveryEligibleCount++
-			recoveryBackfilled = recoveryBackfilled || series[0].IsBackfilled
-			if observationSeriesSuppressed(series) {
+			recoveryBackfilled = recoveryBackfilled || head.IsBackfilled
+			if head.MaintenanceContext || head.IsBackfilled {
 				recoverySuppressed = true
 			}
 		}
@@ -1464,18 +1479,6 @@ const incidentRecentLiveHeartbeatReceiptsSQL = `
 	order by received_at desc, id desc
 	limit 3`
 
-const incidentRecentHostSamplesSQL = `
-	select
-		monitoring_instance_id, observed_at, received_at, agent_version, fingerprint,
-		cpu_usage_pct, cpu_rates_valid, load_1, load_5, load_15, mem_used_pct, mem_available_bytes, mem_total_bytes,
-		swap_used_pct, disk_used_pct, disk_total_bytes, inode_used_pct, net_in_bytes_per_sec,
-		net_out_bytes_per_sec, cpu_iowait_pct, cpu_steal_pct, disk_read_bytes_per_sec,
-		disk_write_bytes_per_sec, disk_busy_pct, uptime_seconds,
-		maintenance_context, is_backfilled, sync_batch_id
-	from host_samples
-	where monitoring_instance_id = $1 and observed_at >= $2
-	order by observed_at desc, is_backfilled asc, received_at desc, id desc`
-
 const incidentResourceWindowHostSamplesSQL = `
 	with anchor as (
 		select observed_at as anchor_at
@@ -1487,7 +1490,9 @@ const incidentResourceWindowHostSamplesSQL = `
 		select anchor_at, anchor_at - interval '30 minutes' as boundary_at
 		from anchor
 	), window_rows as (
-		select hs.*
+		select hs.observed_at, hs.received_at, hs.cpu_usage_pct, hs.cpu_rates_valid,
+			hs.load_5, hs.mem_used_pct, hs.mem_available_bytes, hs.swap_used_pct,
+			hs.cpu_iowait_pct, hs.cpu_steal_pct, hs.maintenance_context, hs.is_backfilled, hs.id
 		from host_samples hs
 		join bounds b on hs.monitoring_instance_id = $1
 			and hs.observed_at >= b.boundary_at
@@ -1504,7 +1509,9 @@ const incidentResourceWindowHostSamplesSQL = `
 				and boundary_sample.observed_at = boundary_bounds.boundary_at
 		)
 	), predecessor_rows as (
-		select hs.*
+		select hs.observed_at, hs.received_at, hs.cpu_usage_pct, hs.cpu_rates_valid,
+			hs.load_5, hs.mem_used_pct, hs.mem_available_bytes, hs.swap_used_pct,
+			hs.cpu_iowait_pct, hs.cpu_steal_pct, hs.maintenance_context, hs.is_backfilled, hs.id
 		from host_samples hs
 		join bounds b on hs.monitoring_instance_id = $1
 		join predecessor_at p on p.observed_at = hs.observed_at
@@ -1515,26 +1522,11 @@ const incidentResourceWindowHostSamplesSQL = `
 		select * from predecessor_rows
 	)
 	select
-		monitoring_instance_id, observed_at, received_at, agent_version, fingerprint,
-		cpu_usage_pct, cpu_rates_valid, load_1, load_5, load_15, mem_used_pct, mem_available_bytes, mem_total_bytes,
-		swap_used_pct, disk_used_pct, disk_total_bytes, inode_used_pct, net_in_bytes_per_sec,
-		net_out_bytes_per_sec, cpu_iowait_pct, cpu_steal_pct, disk_read_bytes_per_sec,
-		disk_write_bytes_per_sec, disk_busy_pct, uptime_seconds,
-		maintenance_context, is_backfilled, sync_batch_id
+		observed_at, received_at, cpu_usage_pct, cpu_rates_valid, load_5, mem_used_pct,
+		mem_available_bytes, swap_used_pct, cpu_iowait_pct, cpu_steal_pct,
+		maintenance_context, is_backfilled
 	from all_rows
 	order by observed_at desc, is_backfilled asc, received_at desc, id desc`
-
-const incidentRecentProbeObservationsSQL = `
-	select
-		po.monitoring_instance_id, po.target_id, po.probe_item_id, pi.probe_kind,
-		po.observed_at, po.received_at, po.agent_version, po.fingerprint,
-		po.result_kind, po.latency_ms, po.http_status, po.tls_expiry_days,
-		coalesce(po.error_code, ''), coalesce(po.error_summary, ''),
-		po.maintenance_context, po.is_backfilled, po.sync_batch_id
-	from probe_observations po
-	join probe_items pi on pi.probe_item_id = po.probe_item_id
-	where po.target_id = $1 and po.observed_at >= $2
-	order by po.observed_at desc, po.is_backfilled asc, po.received_at desc, po.id desc`
 
 func NewPostgresSnapshotReader(db *pgxpool.Pool) *PostgresSnapshotReader {
 	return &PostgresSnapshotReader{db: db}
@@ -1617,40 +1609,22 @@ func (r *PostgresSnapshotReader) ListRecentLiveHeartbeatReceipts(ctx context.Con
 	return receipts, nil
 }
 
-func (r *PostgresSnapshotReader) ListRecentHostSamples(ctx context.Context, monitoringInstanceID string, since time.Time) ([]runtimefacts.HostSample, error) {
-	rows, err := r.db.Query(ctx, incidentRecentHostSamplesSQL, monitoringInstanceID, since)
-	if err != nil {
-		return nil, fmt.Errorf("query host samples for %q: %w", monitoringInstanceID, err)
-	}
-	defer rows.Close()
-	return scanIncidentHostSamples(rows)
-}
-
 func (r *PostgresSnapshotReader) ListResourceWindowHostSamples(ctx context.Context, monitoringInstanceID string, now time.Time) ([]runtimefacts.HostSample, error) {
 	rows, err := r.db.Query(ctx, incidentResourceWindowHostSamplesSQL, monitoringInstanceID, now)
 	if err != nil {
 		return nil, fmt.Errorf("query resource window host samples for %q: %w", monitoringInstanceID, err)
 	}
 	defer rows.Close()
-	return scanIncidentHostSamples(rows)
-}
-
-func scanIncidentHostSamples(rows pgx.Rows) ([]runtimefacts.HostSample, error) {
 	out := make([]runtimefacts.HostSample, 0)
 	for rows.Next() {
-		var (
-			sample        runtimefacts.HostSample
-			cpuRatesValid sql.NullBool
-		)
+		var sample runtimefacts.HostSample
+		var cpuRatesValid sql.NullBool
 		if err := rows.Scan(
-			&sample.MonitoringInstanceID, &sample.ObservedAt, &sample.ReceivedAt, &sample.AgentVersion, &sample.Fingerprint,
-			&sample.CPUUsagePct, &cpuRatesValid, &sample.Load1, &sample.Load5, &sample.Load15, &sample.MemUsedPct, &sample.MemAvailableBytes, &sample.MemTotalBytes,
-			&sample.SwapUsedPct, &sample.DiskUsedPct, &sample.DiskTotalBytes, &sample.InodeUsedPct, &sample.NetInBytesPerSec,
-			&sample.NetOutBytesPerSec, &sample.CPUIOWaitPct, &sample.CPUStealPct, &sample.DiskReadBytesPerSec,
-			&sample.DiskWriteBytesPerSec, &sample.DiskBusyPct, &sample.UptimeSeconds,
-			&sample.MaintenanceContext, &sample.IsBackfilled, &sample.SyncBatchID,
+			&sample.ObservedAt, &sample.ReceivedAt, &sample.CPUUsagePct, &cpuRatesValid,
+			&sample.Load5, &sample.MemUsedPct, &sample.MemAvailableBytes, &sample.SwapUsedPct,
+			&sample.CPUIOWaitPct, &sample.CPUStealPct, &sample.MaintenanceContext, &sample.IsBackfilled,
 		); err != nil {
-			return nil, fmt.Errorf("scan host sample: %w", err)
+			return nil, fmt.Errorf("scan resource window host sample: %w", err)
 		}
 		if cpuRatesValid.Valid {
 			value := cpuRatesValid.Bool
@@ -1659,33 +1633,7 @@ func scanIncidentHostSamples(rows pgx.Rows) ([]runtimefacts.HostSample, error) {
 		out = append(out, sample)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate host samples: %w", err)
-	}
-	return out, nil
-}
-
-func (r *PostgresSnapshotReader) ListRecentProbeObservations(ctx context.Context, targetID string, since time.Time) ([]runtimefacts.ProbeObservation, error) {
-	rows, err := r.db.Query(ctx, incidentRecentProbeObservationsSQL, targetID, since)
-	if err != nil {
-		return nil, fmt.Errorf("query probe observations for %q: %w", targetID, err)
-	}
-	defer rows.Close()
-	out := make([]runtimefacts.ProbeObservation, 0)
-	for rows.Next() {
-		var observation runtimefacts.ProbeObservation
-		if err := rows.Scan(
-			&observation.MonitoringInstanceID, &observation.TargetID, &observation.ProbeItemID, &observation.ProbeKind,
-			&observation.ObservedAt, &observation.ReceivedAt, &observation.AgentVersion, &observation.Fingerprint,
-			&observation.ResultKind, &observation.LatencyMS, &observation.HTTPStatus, &observation.TLSExpiryDays,
-			&observation.ErrorCode, &observation.ErrorSummary,
-			&observation.MaintenanceContext, &observation.IsBackfilled, &observation.SyncBatchID,
-		); err != nil {
-			return nil, fmt.Errorf("scan probe observation: %w", err)
-		}
-		out = append(out, observation)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate probe observations: %w", err)
+		return nil, fmt.Errorf("iterate resource window host samples: %w", err)
 	}
 	return out, nil
 }

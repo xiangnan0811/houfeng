@@ -1071,7 +1071,7 @@ func TestRuntimeUpdatesPlanAndAttachesDueHostSampleAndProbeObservations(t *testi
 	if len(secondSync.HostSamples) != 1 {
 		t.Fatalf("len(secondSync.HostSamples) = %d, want 1", len(secondSync.HostSamples))
 	}
-	if secondSync.HostSamples[0].AgentVersion != "dev" || secondSync.HostSamples[0].Fingerprint != "fp-001" || secondSync.HostSamples[0].SyncBatchID == "" {
+	if secondSync.HostSamples[0].AgentVersion != "dev"+agentapi.HostNetworkUplinkVersionSuffix || secondSync.HostSamples[0].Fingerprint != "fp-001" || secondSync.HostSamples[0].SyncBatchID == "" {
 		t.Fatal("host sample metadata was not populated")
 	}
 	if !secondSync.HostSamples[0].MaintenanceContext {

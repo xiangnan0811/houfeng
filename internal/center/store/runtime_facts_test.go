@@ -95,6 +95,7 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsLatestHostSampleAndHostMetricPo
 					setFakeRuntimeFactsFloat(dest[7], 0.3)
 					setFakeRuntimeFactsFloat(dest[8], 1024)
 					setFakeRuntimeFactsFloat(dest[9], 2048)
+					*(dest[16].(*stdsql.NullString)) = stdsql.NullString{String: "legacy", Valid: true}
 					return nil
 				}},
 				{scan: func(dest ...any) error {
@@ -108,6 +109,7 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsLatestHostSampleAndHostMetricPo
 					setFakeRuntimeFactsFloat(dest[7], 1.2)
 					setFakeRuntimeFactsFloat(dest[8], 1200)
 					setFakeRuntimeFactsFloat(dest[9], 900)
+					*(dest[16].(*stdsql.NullString)) = stdsql.NullString{String: "uplink", Valid: true}
 					return nil
 				}},
 			}}, nil
@@ -170,6 +172,9 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsLatestHostSampleAndHostMetricPo
 	}
 	if got := facts.HostMetricPoints[1].NetOutBytesPerSec; got == nil || *got != 900 {
 		t.Fatalf("HostMetricPoints[1].NetOutBytesPerSec = %v, want 900", got)
+	}
+	if got := facts.HostMetricPoints[1].NetworkRateScope; got != "uplink" {
+		t.Fatalf("HostMetricPoints[1].NetworkRateScope = %q, want uplink", got)
 	}
 }
 
@@ -764,9 +769,10 @@ func emptyFakeRuntimeFactsMetricRows(count int) []fakeRuntimeFactsScan {
 		rows[index] = fakeRuntimeFactsScan{scan: func(dest ...any) error {
 			*(dest[0].(*time.Time)) = time.Time{}
 			*(dest[1].(*int)) = 0
-			for _, value := range dest[2:] {
+			for _, value := range dest[2 : len(dest)-1] {
 				*(value.(*stdsql.NullFloat64)) = stdsql.NullFloat64{}
 			}
+			*(dest[len(dest)-1].(*stdsql.NullString)) = stdsql.NullString{}
 			return nil
 		}}
 	}

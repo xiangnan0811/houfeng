@@ -161,6 +161,19 @@ func (f *fakeSnapshotReader) ListRecentHostSamples(_ context.Context, monitoring
 	}
 	return append([]runtimefacts.HostSample(nil), f.hostSamples[monitoringInstanceID]...), nil
 }
+func (f *fakeSnapshotReader) GetLatestDiskSample(ctx context.Context, monitoringInstanceID string, since time.Time) (*runtimefacts.HostSample, error) {
+	samples, err := f.ListRecentHostSamples(ctx, monitoringInstanceID, since)
+	if err != nil || len(samples) == 0 {
+		return nil, err
+	}
+	return &samples[0], nil
+}
+
+func (f *fakeSnapshotReader) GetHostTrendSummary(ctx context.Context, monitoringInstanceID string, since time.Time) (HostTrendSummary, error) {
+	samples, err := f.ListRecentHostSamples(ctx, monitoringInstanceID, since)
+	return summarizeHostTrend(monitoringInstanceResourceSamplesFromHostSamples(samples)), err
+}
+
 func (f *fakeSnapshotReader) ListResourceWindowHostSamples(_ context.Context, monitoringInstanceID string, now time.Time) ([]runtimefacts.HostSample, error) {
 	appendIncidentTestTrace(f.trace, "host-window:"+monitoringInstanceID)
 	var samples []runtimefacts.HostSample
@@ -263,6 +276,15 @@ func (f *fakeSnapshotReader) ListRecentProbeObservations(_ context.Context, targ
 	}
 	return append([]runtimefacts.ProbeObservation(nil), f.probeObs[targetID]...), nil
 }
+func (f *fakeSnapshotReader) ListProbeSeriesSummaries(ctx context.Context, targetID string, since time.Time) ([]ProbeSeriesSummary, error) {
+	observations, err := f.ListRecentProbeObservations(ctx, targetID, since)
+	return summarizeProbeSeries(observations), err
+}
+func (f *fakeSnapshotReader) GetTargetTrendSummary(ctx context.Context, targetID string, since time.Time) (TargetTrendSummary, error) {
+	observations, err := f.ListRecentProbeObservations(ctx, targetID, since)
+	return summarizeTargetTrend(observations), err
+}
+
 func (f *fakeSnapshotReader) ListRecentLiveHeartbeatReceipts(_ context.Context, monitoringInstanceID string, _ time.Time) ([]LiveHeartbeatReceipt, error) {
 	appendIncidentTestTrace(f.trace, "heartbeat-receipts:"+monitoringInstanceID)
 	if f.liveHeartbeatReceiptCalls == nil {
@@ -447,16 +469,6 @@ func (r *tracedSettingsRepository) GetSettings(context.Context) (centersettings.
 	return r.settings, nil
 }
 
-func TestIncidentSnapshotSeriesSQLUsesReplaySafeLatestOrdering(t *testing.T) {
-	t.Parallel()
-
-	if !strings.Contains(incidentRecentHostSamplesSQL, "order by observed_at desc, is_backfilled asc, received_at desc, id desc") {
-		t.Fatalf("incidentRecentHostSamplesSQL = %q, want replay-safe host series ordering", incidentRecentHostSamplesSQL)
-	}
-	if !strings.Contains(incidentRecentProbeObservationsSQL, "order by po.observed_at desc, po.is_backfilled asc, po.received_at desc, po.id desc") {
-		t.Fatalf("incidentRecentProbeObservationsSQL = %q, want replay-safe probe series ordering", incidentRecentProbeObservationsSQL)
-	}
-}
 func TestPostgresSnapshotReaderCPURatesValidityAndDailyAggregateNullables(t *testing.T) {
 	t.Parallel()
 
@@ -466,18 +478,17 @@ func TestPostgresSnapshotReaderCPURatesValidityAndDailyAggregateNullables(t *tes
 			t.Fatalf("host sample SQL = %q, want cpu_rates_valid marker", sqlText)
 		}
 		return &fakeIncidentSnapshotRows{scans: []func(...any) error{func(dest ...any) error {
-			*(dest[0].(*string)) = "mi_cpu"
-			*(dest[1].(*time.Time)) = now
-			*(dest[5].(*float64)) = 20
-			marker := dest[6].(*sql.NullBool)
+			*(dest[0].(*time.Time)) = now
+			*(dest[2].(*float64)) = 20
+			marker := dest[3].(*sql.NullBool)
 			marker.Valid = true
 			marker.Bool = false
 			return nil
 		}}}, nil
 	}}
-	hostSamples, err := (&PostgresSnapshotReader{db: hostDB}).ListRecentHostSamples(context.Background(), "mi_cpu", now.Add(-time.Hour))
+	hostSamples, err := (&PostgresSnapshotReader{db: hostDB}).ListResourceWindowHostSamples(context.Background(), "mi_cpu", now)
 	if err != nil {
-		t.Fatalf("ListRecentHostSamples() error = %v", err)
+		t.Fatalf("ListResourceWindowHostSamples() error = %v", err)
 	}
 	if len(hostSamples) != 1 || hostSamples[0].CPURatesValid == nil || *hostSamples[0].CPURatesValid {
 		t.Fatalf("host samples = %#v, want explicit false CPU marker", hostSamples)

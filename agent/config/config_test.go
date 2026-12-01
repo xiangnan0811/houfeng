@@ -127,3 +127,20 @@ func TestLoadAgentConfigRejectsInvalidDurableBufferMaxBytes(t *testing.T) {
 		t.Fatalf("LoadAgentConfig() error = %q", err)
 	}
 }
+
+func TestLoadAgentConfigNetworkInterface(t *testing.T) {
+	t.Setenv("HOUFENG_AGENT_SERVER_URL", "http://center")
+	t.Setenv("HOUFENG_AGENT_TOKEN_FILE", "/tmp/token")
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{{"", true}, {"eth0", true}, {"br-prod.20", true}, {"lo", false}, {"a b", false}, {"../eth0", false}, {"eth0:1", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOUFENG_AGENT_NETWORK_INTERFACE", tc.name)
+			cfg, err := agentconfig.LoadAgentConfig()
+			if (err == nil) != tc.valid || (err == nil && cfg.NetworkInterface != tc.name) {
+				t.Fatalf("config=%+v error=%v", cfg, err)
+			}
+		})
+	}
+}

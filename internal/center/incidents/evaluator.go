@@ -224,38 +224,37 @@ func EvaluateTargetTLSExpiry(previous *IncidentRecord, targetID string, recent [
 }
 
 func EvaluateMonitoringInstanceTrendDegradation(previous *IncidentRecord, monitoringInstanceID string, samples []MonitoringInstanceResourceSample, baselines []MonitoringInstanceHostDailyAggregate) EvaluationResult {
-	samples = normalizeMonitoringInstanceResourceSamples(samples)
-	if len(samples) == 0 {
+	return evaluateMonitoringInstanceTrendSummary(previous, monitoringInstanceID, summarizeHostTrend(samples), baselines)
+}
+
+func evaluateMonitoringInstanceTrendSummary(previous *IncidentRecord, monitoringInstanceID string, current HostTrendSummary, baselines []MonitoringInstanceHostDailyAggregate) EvaluationResult {
+	if current.Head == nil {
 		return noop(previous)
 	}
-	if samples[0].MaintenanceContext || samples[0].IsBackfilled {
+	if current.Head.MaintenanceContext || current.Head.IsBackfilled {
 		return skip(previous)
 	}
-	usableCurrent := unsuppressedMonitoringInstanceResourceSamples(samples)
-	if len(usableCurrent) < 3 || !spansMonitoringInstanceResourceWindow(usableCurrent, time.Second) {
-		if previous != nil {
-			return noop(previous)
-		}
-		return EvaluationResult{Transition: TransitionNoop}
+	if current.Count < 3 || current.Newest.Sub(current.Oldest) < time.Second {
+		return noop(previous)
 	}
 
-	referenceTime := usableCurrent[0].ObservedAt
+	referenceTime := current.Newest
 	loadBaseline, iowaitBaseline, stealBaseline := weightedMonitoringInstanceTrendBaselines(baselines)
-	loadCurrent := averageMonitoringInstanceResourceMetric(usableCurrent, func(sample MonitoringInstanceResourceSample) float64 { return sample.NormalizedLoad5 })
-	cpuCurrentUsable := cpuWindowUsable(usableCurrent, time.Second)
+	loadCurrent := current.LoadTotal / float64(current.Count)
+	cpuCurrentUsable := current.CPUUsable
 
 	degradedMetrics := make([]string, 0, 3)
 	if loadBaseline != nil && nodeTrendMetricDegraded(loadCurrent, *loadBaseline, 1.6, 0.6) {
 		degradedMetrics = append(degradedMetrics, "load5")
 	}
 	if cpuCurrentUsable && iowaitBaseline != nil {
-		iowaitCurrent := averageMonitoringInstanceResourceMetric(usableCurrent, func(sample MonitoringInstanceResourceSample) float64 { return sample.CPUIOWaitPct })
+		iowaitCurrent := current.IOWaitTotal / float64(current.Count)
 		if nodeTrendMetricDegraded(iowaitCurrent, *iowaitBaseline, 8, 4) {
 			degradedMetrics = append(degradedMetrics, "iowait")
 		}
 	}
 	if cpuCurrentUsable && stealBaseline != nil {
-		stealCurrent := averageMonitoringInstanceResourceMetric(usableCurrent, func(sample MonitoringInstanceResourceSample) float64 { return sample.CPUStealPct })
+		stealCurrent := current.StealTotal / float64(current.Count)
 		if nodeTrendMetricDegraded(stealCurrent, *stealBaseline, 3, 2) {
 			degradedMetrics = append(degradedMetrics, "steal")
 		}
@@ -264,7 +263,7 @@ func EvaluateMonitoringInstanceTrendDegradation(previous *IncidentRecord, monito
 		if previous == nil {
 			return EvaluationResult{Transition: TransitionNoop}
 		}
-		if !spansMonitoringInstanceResourceWindow(usableCurrent, 30*time.Minute) || !cpuCurrentUsable || loadBaseline == nil || iowaitBaseline == nil || stealBaseline == nil {
+		if current.Newest.Sub(current.Oldest) < 30*time.Minute || !cpuCurrentUsable || loadBaseline == nil || iowaitBaseline == nil || stealBaseline == nil {
 			return noop(previous)
 		}
 		return recoverIfNeeded(previous, referenceTime, "监控实例趋势已恢复到安全区间", MonitoringEventProvenanceAgentSync, false)
@@ -281,58 +280,64 @@ func EvaluateMonitoringInstanceTrendDegradation(previous *IncidentRecord, monito
 }
 
 func EvaluateTargetLatencyTrendDegradationAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation, baselines []TargetProbeDailyAggregate) EvaluationResult {
-	observations = normalizeProbeObservations(observations)
-	if len(observations) == 0 {
+	return evaluateTargetTrendSummary(previous, targetID, summarizeTargetTrend(observations), baselines)
+}
+
+func evaluateTargetTrendSummary(previous *IncidentRecord, targetID string, current TargetTrendSummary, baselines []TargetProbeDailyAggregate) EvaluationResult {
+	if current.Head == nil {
 		return noop(previous)
 	}
-	if observations[0].MaintenanceContext || observations[0].IsBackfilled {
+	if current.Head.MaintenanceContext || current.Head.IsBackfilled {
 		return skip(previous)
 	}
 	usableBaselines := weightedTargetLatencyBaselines(baselines)
-	series := usableLatencyObservationSeries(observations)
-	if len(usableBaselines) == 0 || len(series) == 0 {
-		if previous != nil {
-			return noop(previous)
-		}
-		return EvaluationResult{Transition: TransitionNoop}
+	if len(usableBaselines) == 0 || len(current.Items) == 0 {
+		return noop(previous)
 	}
-
-	referenceTime := observations[0].ObservedAt
 	degradedProbeItems := make([]string, 0)
 	degradedMonitoringInstances := map[string]struct{}{}
 	comparableSeries := 0
-	for probeItemID, currentSeries := range series {
-		baseline, ok := usableBaselines[probeItemID]
-		if !ok || len(currentSeries) < 3 {
+	recoveryUsable := true
+	for _, item := range current.Items {
+		baseline, ok := usableBaselines[item.ProbeItemID]
+		if !ok {
+			continue
+		}
+		if item.Count < 3 {
+			recoveryUsable = false
 			continue
 		}
 		comparableSeries++
-		currentAvg := averageProbeLatencyMS(currentSeries)
-		degradedMonitoringInstancesForProbe := degradedTargetLatencyMonitoringInstances(currentSeries, baseline)
-		if !targetLatencySeriesDegraded(currentAvg, baseline) && len(degradedMonitoringInstancesForProbe) == 0 {
-			continue
+		currentAvg := item.Total / float64(item.Count)
+		itemDegraded := targetLatencySeriesDegraded(currentAvg, baseline)
+		if item.Newest.Sub(item.Oldest) < 30*time.Minute || itemDegraded {
+			recoveryUsable = false
 		}
-		degradedProbeItems = append(degradedProbeItems, probeItemID)
-		for _, monitoringInstanceID := range degradedMonitoringInstancesForProbe {
-			degradedMonitoringInstances[monitoringInstanceID] = struct{}{}
+		for _, executor := range current.Executors {
+			if executor.ProbeItemID == item.ProbeItemID && executor.MonitoringInstanceID != "" && executor.Count >= 3 && targetLatencySeriesDegraded(executor.Total/float64(executor.Count), baseline) {
+				itemDegraded = true
+				degradedMonitoringInstances[executor.MonitoringInstanceID] = struct{}{}
+			}
+		}
+		if itemDegraded {
+			degradedProbeItems = append(degradedProbeItems, item.ProbeItemID)
 		}
 	}
 	if comparableSeries == 0 {
 		return noop(previous)
 	}
 	if len(degradedProbeItems) == 0 {
-		if previous != nil && !hasSustainedTargetLatencyRecoveryEvidence(series, usableBaselines, 30*time.Minute) {
+		if previous != nil && !recoveryUsable {
 			return noop(previous)
 		}
-		return recoverIfNeeded(previous, referenceTime, "目标延迟趋势已恢复到安全区间", MonitoringEventProvenanceAgentSync, false)
+		return recoverIfNeeded(previous, current.Head.ObservedAt, "目标延迟趋势已恢复到安全区间", MonitoringEventProvenanceAgentSync, false)
 	}
-
 	severity := SeverityNotice
 	if len(degradedProbeItems) >= 2 || len(degradedMonitoringInstances) >= 2 {
 		severity = SeverityAlert
 	}
 	sort.Strings(degradedProbeItems)
-	return evaluateTransition(previous, ObjectTypeTarget, targetID, IncidentTargetLatencyTrendDegradation, severity, referenceTime, fmt.Sprintf("目标延迟趋势劣化：%s", joinMetricLabels(degradedProbeItems)), MonitoringEventProvenanceAgentSync)
+	return evaluateTransition(previous, ObjectTypeTarget, targetID, IncidentTargetLatencyTrendDegradation, severity, current.Head.ObservedAt, fmt.Sprintf("目标延迟趋势劣化：%s", joinMetricLabels(degradedProbeItems)), MonitoringEventProvenanceAgentSync)
 }
 
 func noop(previous *IncidentRecord) EvaluationResult {
@@ -698,7 +703,11 @@ func probeFailureSeverity(failures []runtimefacts.ProbeObservation) (Severity, b
 	if probeKind == agentapi.ProbeKindHTTP && uniqueNonEmptyProbeItemCount(failures) >= 2 {
 		return SeverityCritical, true
 	}
-	severeThreshold := 5
+	return probeFailureCountSeverity(probeKind, int64(failureCount))
+}
+
+func probeFailureCountSeverity(probeKind string, failureCount int64) (Severity, bool) {
+	severeThreshold := int64(5)
 	if probeKind == agentapi.ProbeKindTCP {
 		severeThreshold = 6
 	}
