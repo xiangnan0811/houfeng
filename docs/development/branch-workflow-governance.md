@@ -191,6 +191,8 @@ When the user asks to continue through delivery, or task requirements include PR
 8. Verify the final release artifact before declaring completion. For this repository, `publish-images` publishes `docker.io/linnea7171/houfeng` and its success evidence must include the successful workflow run and image inspection/published tag evidence from that run.
 9. Sync or clean up the local working location after merge. Do not directly commit, merge, reset, or push local/remote `main` as a shortcut.
 
+Use a long-running background monitor for delivery automation, reporting meaningful stage transitions, failures and decisions; report the status as pending when there is no conclusion. After an ambiguous GitHub mutation timeout, such as a merge timeout, query authoritative PR and ref state tied to the exact head SHA before retrying, and retry only if the action is still valid and has not already occurred.
+
 Use concrete GitHub checks instead of assumptions:
 
 ```bash
