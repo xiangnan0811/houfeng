@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/recordbirth"
 	"houfeng/internal/center/recordplatform"
 )
@@ -62,19 +63,22 @@ type ordinaryIntentLink struct {
 }
 
 type ordinaryUpgradeIntent struct {
-	Version                int                       `json:"version"`
-	Request                ordinaryUpgradeRequest    `json:"request"`
-	RequestSHA256          string                    `json:"request_sha256"`
-	Secrets                []ordinarySecretIdentity  `json:"secrets"`
-	OldCenterContainerID   string                    `json:"old_center_container_id"`
-	SecretCommitmentSHA256 string                    `json:"secret_commitment_sha256"`
-	Recipe                 ordinaryComposeRecipe     `json:"recipe"`
-	Namespace              ordinaryNamespaceBaseline `json:"namespace"`
-	Physical               ordinaryPhysicalDatabase  `json:"physical"`
-	Predecessor            ordinaryPredecessorIntent `json:"predecessor"`
-	Target                 ordinaryTargetIntent      `json:"target"`
-	Fence                  fenceJournal              `json:"fence"`
-	Previous               *ordinaryIntentLink       `json:"previous,omitempty"`
+	Version                int                             `json:"version"`
+	Request                ordinaryUpgradeRequest          `json:"request"`
+	RequestSHA256          string                          `json:"request_sha256"`
+	Secrets                []ordinarySecretIdentity        `json:"secrets"`
+	OldCenterContainerID   string                          `json:"old_center_container_id"`
+	SecretCommitmentSHA256 string                          `json:"secret_commitment_sha256"`
+	Recipe                 ordinaryComposeRecipe           `json:"recipe"`
+	Namespace              ordinaryNamespaceBaseline       `json:"namespace"`
+	Physical               ordinaryPhysicalDatabase        `json:"physical"`
+	Predecessor            ordinaryPredecessorIntent       `json:"predecessor"`
+	Target                 ordinaryTargetIntent            `json:"target"`
+	Fence                  fenceJournal                    `json:"fence"`
+	Previous               *ordinaryIntentLink             `json:"previous,omitempty"`
+	LocalBootContinuity    attachments.LocalBootContinuity `json:"local_boot_continuity,omitzero"`
+	ContinuityRoot         string                          `json:"continuity_root,omitempty"`
+	ContinuityIdentityDir  string                          `json:"continuity_identity_dir,omitempty"`
 }
 
 func ordinaryDigestHex(body []byte) string {
@@ -108,6 +112,18 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	default:
 		return errOrdinaryUpgrade
 	}
+	// Only linked historical READY operations may contain the incident flag.
+	if intent.Request.RecoverLocalBoot && (intent.Version != 4 || intent.Previous == nil || intent.Namespace.Check || intent.Request.AcceptRecoveredLocalBoot) {
+		return errOrdinaryUpgrade
+	}
+	continuity := intent.LocalBootContinuity
+	if continuity != (attachments.LocalBootContinuity{}) {
+		if !continuity.Valid() || intent.Version != 4 || intent.Previous == nil || intent.Request.RecoverLocalBoot || intent.Namespace.Check || !filepath.IsAbs(intent.ContinuityRoot) || filepath.Clean(intent.ContinuityRoot) != intent.ContinuityRoot || !filepath.IsAbs(intent.ContinuityIdentityDir) || filepath.Clean(intent.ContinuityIdentityDir) != intent.ContinuityIdentityDir {
+			return errOrdinaryUpgrade
+		}
+	} else if intent.ContinuityRoot != "" || intent.ContinuityIdentityDir != "" || intent.Request.AcceptRecoveredLocalBoot {
+		return errOrdinaryUpgrade
+	}
 	if _, err := decodeOrdinaryUpgradeRequest(requestBytes); err != nil || len(intent.Secrets) != 7 {
 		return errOrdinaryUpgrade
 	}
@@ -123,7 +139,7 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if !ordinaryNamespaceBaselineMatches(intent.Namespace) {
 		return errOrdinaryUpgrade
 	}
-	override, err := ordinaryComposeOverride(intent.Request)
+	override, err := ordinaryComposeOverride(intent.Request, intent.LocalBootContinuity.Valid())
 	if err != nil || ordinaryDigestHex(override) != intent.Recipe.OverrideSHA256 {
 		return errOrdinaryUpgrade
 	}

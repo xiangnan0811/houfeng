@@ -84,3 +84,30 @@ func TestOrdinaryCenterNetworksMatchMergedProxy(t *testing.T) {
 		t.Fatal("missing proxy alias accepted")
 	}
 }
+
+func TestOrdinaryContinuityMountMatchesDockerInspect(t *testing.T) {
+	const source = "/srv/houfeng/maintenance/ordinary-operations/op/local-boot-continuity.json"
+	for _, tc := range []struct {
+		name, mounts string
+		want         bool
+	}{
+		{"exact", `[{"Type":"bind","Source":"` + source + `","Destination":"/run/houfeng-local-boot-continuity.json","RW":false}]`, true},
+		{"missing", `[]`, false},
+		{"wrong source", `[{"Type":"bind","Source":"/other","Destination":"/run/houfeng-local-boot-continuity.json","RW":false}]`, false},
+		{"wrong destination", `[{"Type":"bind","Source":"` + source + `","Destination":"/run/wrong","RW":false}]`, false},
+		{"writable", `[{"Type":"bind","Source":"` + source + `","Destination":"/run/houfeng-local-boot-continuity.json","RW":true}]`, false},
+		{"missing mode", `[{"Type":"bind","Source":"` + source + `","Destination":"/run/houfeng-local-boot-continuity.json"}]`, false},
+		{"volume", `[{"Type":"volume","Source":"` + source + `","Destination":"/run/houfeng-local-boot-continuity.json","RW":false}]`, false},
+		{"duplicate", `[{"Type":"bind","Source":"` + source + `","Destination":"/run/houfeng-local-boot-continuity.json","RW":false},{"Type":"bind","Source":"` + source + `","Destination":"/run/houfeng-local-boot-continuity.json","RW":false}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mounts []fenceRuntimeMount
+			if err := json.Unmarshal([]byte(tc.mounts), &mounts); err != nil {
+				t.Fatal(err)
+			}
+			if got := ordinaryContinuityMountMatches(mounts, source); got != tc.want {
+				t.Fatalf("mount match = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

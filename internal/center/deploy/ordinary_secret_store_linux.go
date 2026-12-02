@@ -150,6 +150,9 @@ func ordinaryStageOneSecret(parent int, name string, expected []byte) error {
 	}
 	file := os.NewFile(uintptr(fd), "ordinary secret staging")
 	defer file.Close()
+	if unix.Fchown(fd, 0, 0) != nil {
+		return errOrdinaryUpgrade
+	}
 	if n, err := file.Write(expected); err != nil || n != len(expected) || file.Sync() != nil || unix.Fchmod(fd, 0o444) != nil || file.Sync() != nil || unix.Fsync(parent) != nil || unix.Renameat2(parent, temp, parent, name, unix.RENAME_NOREPLACE) != nil || unix.Fsync(parent) != nil {
 		return errOrdinaryUpgrade
 	}

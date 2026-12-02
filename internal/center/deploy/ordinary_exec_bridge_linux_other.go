@@ -14,3 +14,6 @@ func ordinaryStartLocked(*exec.Cmd) (<-chan error, error) { return nil, errOrdin
 func ordinaryProbeTargetContract(context.Context, string, [32]byte) ([]byte, error) {
 	return nil, errOrdinaryUpgrade
 }
+func ordinaryProbeRecoveryPins(context.Context, string, [32]byte) ([]byte, error) {
+	return nil, errOrdinaryUpgrade
+}

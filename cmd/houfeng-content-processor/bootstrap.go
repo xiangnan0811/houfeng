@@ -722,7 +722,7 @@ func (runtime *contentProcessorRuntime) runContinuousReconciliation(ctx context.
 func newProcessorBlobStore(ctx context.Context, config contentProcessorConfig, repository attachments.LocalNamespaceRepository) (attachments.BlobStore, error) {
 	switch config.BlobBackend {
 	case attachments.BackendKindLocal:
-		return attachments.NewLocalBlobStore(ctx, config.BlobRoot, repository)
+		return attachments.NewComposeLocalBlobStore(ctx, config.BlobRoot, repository)
 	case attachments.BackendKindS3:
 		client, err := minio.New(config.S3Endpoint, &minio.Options{
 			Creds:  credentials.NewStaticV4(config.S3AccessKey, config.S3SecretKey, ""),

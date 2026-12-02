@@ -28,13 +28,15 @@ type ordinaryUpgradeSecrets struct {
 }
 
 type ordinaryUpgradeRequest struct {
-	Version             int                    `json:"version"`
-	OperationID         string                 `json:"operation_id"`
-	Project             string                 `json:"project"`
-	WorkingDirectory    string                 `json:"working_directory"`
-	DatabaseContainerID string                 `json:"database_container_id"`
-	TargetImageID       string                 `json:"target_image_id"`
-	Secrets             ordinaryUpgradeSecrets `json:"secrets"`
+	Version                  int                    `json:"version"`
+	OperationID              string                 `json:"operation_id"`
+	Project                  string                 `json:"project"`
+	WorkingDirectory         string                 `json:"working_directory"`
+	DatabaseContainerID      string                 `json:"database_container_id"`
+	TargetImageID            string                 `json:"target_image_id"`
+	Secrets                  ordinaryUpgradeSecrets `json:"secrets"`
+	RecoverLocalBoot         bool                   `json:"recover_local_boot,omitempty"`
+	AcceptRecoveredLocalBoot bool                   `json:"accept_recovered_local_boot,omitempty"`
 }
 
 // Canonical compact JSON with a final newline also rules out duplicate keys,

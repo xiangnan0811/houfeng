@@ -32,9 +32,9 @@ type ordinaryUpgradeServiceRecipes struct {
 
 // The DB service is unaffected by the target-image/secret override. Read the
 // pinned recipe directly before intent publication; never retain config output.
-func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgradeRequest, expected ordinaryComposeRecipe, commitment string) (fenceRestart, ordinaryUpgradeServiceRecipes, error) {
+func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgradeRequest, expected ordinaryComposeRecipe, commitment string, continuity bool) (fenceRestart, ordinaryUpgradeServiceRecipes, error) {
 	before, err := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
-	if err != nil || before.Compose != expected.Compose || before.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, before.Environment.SHA256) || before.ProxyName != expected.ProxyName || before.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(ordinaryUpgradeIntent{Request: request, Recipe: expected}) {
+	if err != nil || before.Compose != expected.Compose || before.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, before.Environment.SHA256) || before.ProxyName != expected.ProxyName || before.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(ordinaryUpgradeIntent{Request: request, Recipe: expected}, continuity) {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	override := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID, "compose-override.yaml")
@@ -56,7 +56,7 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 	}
 	policy, valid := ordinaryRecipeRestart(config.Services.Database.Restart)
 	after, err := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
-	if err != nil || after.Compose != expected.Compose || after.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, after.Environment.SHA256) || after.ProxyName != expected.ProxyName || after.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(ordinaryUpgradeIntent{Request: request, Recipe: expected}) || !valid || policy.Name == "no" {
+	if err != nil || after.Compose != expected.Compose || after.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, after.Environment.SHA256) || after.ProxyName != expected.ProxyName || after.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(ordinaryUpgradeIntent{Request: request, Recipe: expected}, continuity) || !valid || policy.Name == "no" {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	return policy, config.Services, nil

@@ -5,9 +5,14 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/attachments"
 )
 
 var ordinaryLongRunningServices = [...]string{"clamav", "houfeng-record-authority", "houfeng", "houfeng-content-processor"}
@@ -142,6 +147,12 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 		if found[item.anchor.Service] || item.anchor.WorkingDirectory != intent.Request.WorkingDirectory || item.anchor.Image != image || item.anchor.Restart != expectedRestart[item.anchor.Service] || item.scheduler {
 			return errOrdinaryUpgrade
 		}
+		if intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng-local-namespace-init" || item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") {
+			source := filepath.Join(intent.Request.WorkingDirectory, "maintenance", "ordinary-operations", intent.Request.OperationID, ordinaryBootContinuityName)
+			if item.anchor.Image != intent.Request.TargetImageID || !ordinaryContinuityMountMatches(item.mounts, source) {
+				return errOrdinaryUpgrade
+			}
+		}
 		if item.anchor.Service == "houfeng" && ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services["houfeng"], config.Networks) != nil {
 			return errOrdinaryUpgrade
 		}
@@ -155,6 +166,9 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 			if err != nil || item.state != "running" || pid <= 0 || (health != "" && health != "healthy") {
 				return errOrdinaryUpgrade
 			}
+			if intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") && ordinaryVerifyContinuityProcessMount(ctx, intent, id, pid, item.anchor) != nil {
+				return errOrdinaryUpgrade
+			}
 		}
 		observedHash, err := fenceDocker(ctx, "inspect", "--format", `{{index .Config.Labels "com.docker.compose.config-hash"}}`, id)
 		if err != nil || strings.TrimSpace(string(observedHash)) != hashes[item.anchor.Service] {
@@ -166,6 +180,70 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 		return errOrdinaryUpgrade
 	}
 	return nil
+}
+
+func ordinaryContinuityMountMatches(mounts []fenceRuntimeMount, source string) bool {
+	found := false
+	for _, mount := range mounts {
+		if mount.Destination != attachments.ComposeLocalBootContinuityPath {
+			continue
+		}
+		if found || mount.Type != "bind" || mount.Source != source || mount.RW == nil || *mount.RW {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// Inspect the actual live mount as well as Docker's declared bind source.
+func ordinaryVerifyContinuityProcessMount(ctx context.Context, intent ordinaryUpgradeIntent, id string, pid int, anchor fenceContainer) error {
+	start, err := ledgerPredecessorStart(pid)
+	if err != nil {
+		return errOrdinaryUpgrade
+	}
+	path := filepath.Join(intent.Request.WorkingDirectory, "maintenance", "ordinary-operations", intent.Request.OperationID)
+	dirs, err := ordinaryImageDirectories(path)
+	if err != nil {
+		return errOrdinaryUpgrade
+	}
+	defer func() {
+		for _, dir := range dirs {
+			_ = unix.Close(dir.fd)
+		}
+	}()
+	parent := dirs[len(dirs)-1].fd
+	body, err := json.Marshal(intent.LocalBootContinuity)
+	if err != nil || !intent.LocalBootContinuity.Valid() {
+		return errOrdinaryUpgrade
+	}
+	proof, err := ordinaryOpenBootContinuity(parent, append(body, '\n'))
+	if err != nil {
+		return errOrdinaryUpgrade
+	}
+	defer proof.Close()
+	host := int(proof.Fd())
+	mounted, err := unix.Open(fmt.Sprintf("/proc/%d/root%s", pid, attachments.ComposeLocalBootContinuityPath), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return errOrdinaryUpgrade
+	}
+	defer unix.Close(mounted)
+	var source, actual, named, after unix.Stat_t
+	if unix.Fstat(host, &source) != nil || unix.Fstat(mounted, &actual) != nil || !ordinaryContinuityFileIdentityMatches(source, actual) || unix.Fstatat(parent, ordinaryBootContinuityName, &named, unix.AT_SYMLINK_NOFOLLOW) != nil || !sameSourceFile(source, named) || unix.Fstat(host, &after) != nil || !sameSourceFile(source, after) || !composeLaunchDirectoriesUnchanged(dirs) {
+		return errOrdinaryUpgrade
+	}
+	afterStart, err := ledgerPredecessorStart(pid)
+	afterPID, _, pidErr := ordinaryRuntimePIDAndHealth(ctx, id)
+	observed, inspectErr := fenceInspect(ctx, id)
+	sourcePath := filepath.Join(path, ordinaryBootContinuityName)
+	if err != nil || pidErr != nil || inspectErr != nil || afterStart != start || afterPID != pid || observed.state != "running" || !fenceSameAnchors(anchor, observed.anchor) || !ordinaryContinuityMountMatches(observed.mounts, sourcePath) {
+		return errOrdinaryUpgrade
+	}
+	return nil
+}
+
+func ordinaryContinuityFileIdentityMatches(source, mounted unix.Stat_t) bool {
+	return source.Mode&unix.S_IFMT == unix.S_IFREG && source.Mode&0o7777 == 0o444 && source.Uid == 0 && source.Gid == 0 && source.Nlink == 1 && sameSourceFile(source, mounted)
 }
 
 // Compare actual Center attachments and published bindings to the merged recipe.

@@ -744,6 +744,29 @@ If the preflight refuses at `predecessor-storage` with the previous READY
 still in force and no new intent, restore the existing storage settings and
 use a fresh operation ID. Keep the refused operation's records.
 
+To continue from a completed local attachment boot recovery, append the top-level
+field `"accept_recovered_local_boot":true` after `secrets` when creating the new
+canonical request. Start with the recovered services running and the previous
+operation READY. Keep its linked operation records and the exact retained admin,
+Center, and processor binaries under `maintenance/ordinary-targets`. The new
+controller authenticates that predecessor and verifies that the three binaries
+agree on the boot IDs and attachment marker. It checks the existing database
+incarnation and physical directory before and after fencing.
+
+The controller publishes the verified proof to the namespace initializer,
+Center, and processor through a read-only bind mount. Keep the operation files
+with the deployment. An exact retry uses the original request, proof, and
+target. To carry the proof into the next cold upgrade on the same boot, include
+the same request field and retain the previous operation. This procedure keeps
+the original namespace and blob identities. A different kernel boot or physical
+attachment directory requires a separate authorized recovery.
+Use the committed operation's Compose recipe, including its generated override,
+for any recreation of these three services. Starting the existing containers
+preserves their mounted proof. The password-rotation sequence below applies to
+ordinary installations that do not carry this proof. For a continued recovery,
+retain the current credentials until a controlled rotation that preserves the
+committed proof and its private secret inputs is available.
+
 In a root shell on the Docker host, first choose a unique stable operation ID
 containing only lowercase letters, digits, `_` or `-`, at most 128 characters.
 Prepare seven distinct root-owned, single-link `0400` or `0600` files in a
@@ -811,8 +834,9 @@ G2 remains NOT_READY and permanent-deletion HTTP remains CLOSED.
 Compose does not include the value behind an environment-sourced secret in its
 service configuration hash. A plain `docker compose up -d` therefore does not
 guarantee that a completed initializer or running application container will be
-recreated after a password-only edit. For a runtime, migrator, or
-platform-admin password rotation, use this controlled sequence:
+recreated after a password-only edit. For an ordinary installation without a
+local boot continuation proof, use this controlled sequence for a runtime,
+migrator, or platform-admin password rotation:
 
 ```bash
 docker compose stop houfeng houfeng-content-processor

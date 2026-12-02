@@ -85,12 +85,22 @@ func ordinaryNamespaceNoLocalReferences(ctx context.Context, db ordinaryNamespac
 
 // The DB stores the container path; physical checks must use the selected
 // initializer's bind source on the host. No data or identity is modified.
-func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRecipe, observer *pgx.Conn, physical ordinaryPhysicalDatabase, class string) error {
+func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRecipe, observer *pgx.Conn, physical ordinaryPhysicalDatabase, class string, continuity ...attachments.LocalBootContinuity) error {
 	mounts, err := ordinaryNamespaceMountsFromRecipe(recipe)
 	if err != nil || observer == nil {
 		return errOrdinaryUpgrade
 	}
+	var proof attachments.LocalBootContinuity
+	if len(continuity) == 1 {
+		proof = continuity[0]
+	}
+	if len(continuity) > 1 || (proof != (attachments.LocalBootContinuity{}) && !proof.Valid()) {
+		return errOrdinaryUpgrade
+	}
 	if mounts.backend == "s3" {
+		if proof.Valid() {
+			return errOrdinaryUpgrade
+		}
 		return nil
 	}
 	var tableExists, obligationsExist bool
@@ -108,8 +118,14 @@ func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRec
 		err := observer.QueryRow(ctx, `select exists(select 1 from public.local_blob_namespaces)`).Scan(&exists)
 		return exists, err
 	}
+	if proof.Valid() && !tableExists {
+		return errOrdinaryUpgrade
+	}
 	dir, err := unix.Openat2(unix.AT_FDCWD, mounts.identityDir, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW, Resolve: unix.RESOLVE_NO_SYMLINKS})
 	if errors.Is(err, unix.ENOENT) {
+		if proof.Valid() {
+			return errOrdinaryUpgrade
+		}
 		if !attachments.ColdReleasedLocalNamespaceRoot(mounts.blobRoot, composeNamespaceUID, composeNamespaceGID) {
 			return errOrdinaryUpgrade
 		}
@@ -122,21 +138,17 @@ func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRec
 	if !composeNamespaceStat(dir, unix.S_IFDIR, composeNamespaceUID, composeNamespaceGID, 0o700, false) {
 		return errOrdinaryUpgrade
 	}
-	lock, err := unix.Openat2(dir, "bootstrap.lock", &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
-	if err == nil {
-		if !composeNamespaceStat(lock, unix.S_IFREG, composeNamespaceUID, composeNamespaceGID, 0o600, true) {
-			unix.Close(lock)
-			return errOrdinaryUpgrade
-		}
-		unix.Close(lock)
-	} else if !errors.Is(err, unix.ENOENT) {
-		return errOrdinaryUpgrade
+	if err := ordinaryCheckNamespaceBootstrapLock(dir, proof.Valid()); err != nil {
+		return err
 	}
 	identity, absent, err := readComposeNamespaceIdentity(dir, composeNamespaceUID, composeNamespaceGID)
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
 	if absent {
+		if proof.Valid() {
+			return errOrdinaryUpgrade
+		}
 		if !attachments.ColdReleasedLocalNamespaceRoot(mounts.blobRoot, composeNamespaceUID, composeNamespaceGID) {
 			return errOrdinaryUpgrade
 		}
@@ -162,6 +174,12 @@ func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRec
 			return errOrdinaryUpgrade
 		}
 		repository := store.NewPostgresLocalBlobRepository(pool, nil, nil)
+		if proof.Valid() {
+			enrolled, err := repository.ComposeSourceEnrolled(ctx)
+			if err != nil || enrolled {
+				return errOrdinaryUpgrade
+			}
+		}
 		value, err := repository.LoadLocalNamespace(ctx, composeNamespaceRoot)
 		if err == nil {
 			value.RootPath = mounts.blobRoot
@@ -174,5 +192,44 @@ func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRec
 		return errOrdinaryNamespaceReplay
 	}
 	request := attachments.LocalProvisionRequest{Root: mounts.blobRoot, NamespaceID: identity.NamespaceID, IncarnationID: identity.IncarnationID, RequestID: identity.RequestID, OwnerUID: composeNamespaceUID, OwnerGID: composeNamespaceGID}
+	if proof.Valid() {
+		return attachments.PreflightLocalNamespaceWithBootContinuity(ctx, request, existing, proof)
+	}
 	return attachments.PreflightLocalNamespace(ctx, request, existing)
+}
+
+// Match the initializer's open and identity checks without creating the lock.
+func ordinaryCheckNamespaceBootstrapLock(dir int, required bool) error {
+	flags := uint64(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK)
+	if required {
+		flags = unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	}
+	lock, err := unix.Openat2(dir, "bootstrap.lock", &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	if err != nil {
+		if !required && errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return errOrdinaryUpgrade
+	}
+	defer unix.Close(lock)
+	if !composeNamespaceStat(lock, unix.S_IFREG, composeNamespaceUID, composeNamespaceGID, 0o600, true) {
+		return errOrdinaryUpgrade
+	}
+	if !required {
+		return nil
+	}
+	var opened, named unix.Stat_t
+	if unix.Fstat(lock, &opened) != nil || unix.Fstatat(dir, "bootstrap.lock", &named, unix.AT_SYMLINK_NOFOLLOW) != nil || opened.Dev != named.Dev || opened.Ino != named.Ino {
+		return errOrdinaryUpgrade
+	}
+	return nil
+}
+
+func ordinaryPreflightIntentContinuity(ctx context.Context, observer *pgx.Conn, physical ordinaryPhysicalDatabase, intent ordinaryUpgradeIntent) error {
+	if !intent.LocalBootContinuity.Valid() || !ordinarySamePhysical(physical, intent.Physical) {
+		return errOrdinaryUpgrade
+	}
+	backend := "local"
+	recipe := ordinaryNamespaceRecipe{Environment: map[string]*string{"HOUFENG_ATTACHMENT_BLOB_BACKEND": &backend}, Volumes: []ordinaryRecipeVolume{{Type: "bind", Source: intent.ContinuityRoot, Target: composeNamespaceRoot}, {Type: "bind", Source: intent.ContinuityIdentityDir, Target: composeNamespaceIdentityDir}}}
+	return ordinaryNamespacePreflight(ctx, recipe, observer, physical, intent.Predecessor.CatalogClass, intent.LocalBootContinuity)
 }

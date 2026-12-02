@@ -50,7 +50,7 @@ func PrepareOrdinaryTargetProcess() error {
 
 func ordinaryLauncherStdio(mode string) error {
 	for _, fd := range []int{0, 1, 2} {
-		if mode == "probe" && fd == 1 {
+		if (mode == "probe" || mode == "recovery-pins") && fd == 1 {
 			if ordinaryNativePipe(fd, unix.O_WRONLY) != nil {
 				return errOrdinaryUpgrade
 			}
@@ -67,7 +67,7 @@ func ordinaryLauncherStdio(mode string) error {
 // RunOrdinaryTargetLauncher is called only by the fixed private preparation
 // route. It cannot select a path or an arbitrary command or environment.
 func RunOrdinaryTargetLauncher(mode string, expectedSHA256 string) error {
-	if mode != "participant" && mode != "probe" {
+	if mode != "participant" && mode != "probe" && mode != "recovery-pins" {
 		return errOrdinaryUpgrade
 	}
 	if len(expectedSHA256) != 64 || strings.ToLower(expectedSHA256) != expectedSHA256 {
@@ -98,6 +98,9 @@ func RunOrdinaryTargetLauncher(mode string, expectedSHA256 string) error {
 		}
 	} else {
 		targetFD, first, argument = 3, 3, "_ordinary-target-contract"
+		if mode == "recovery-pins" {
+			argument = "_ordinary-recovery-pins"
+		}
 	}
 	file := os.NewFile(uintptr(targetFD), "ordinary-target")
 	defer file.Close()
@@ -166,7 +169,15 @@ func ordinaryStartLocked(command *exec.Cmd) (<-chan error, error) {
 
 // ordinaryProbeTargetContract executes only the fixed target contract route.
 func ordinaryProbeTargetContract(ctx context.Context, path string, digest [32]byte) ([]byte, error) {
-	if ctx == nil || ctx.Err() != nil || os.Getuid() != 0 || os.Geteuid() != 0 || digest == [32]byte{} {
+	return ordinaryProbeTarget(ctx, path, digest, "probe")
+}
+
+func ordinaryProbeRecoveryPins(ctx context.Context, path string, digest [32]byte) ([]byte, error) {
+	return ordinaryProbeTarget(ctx, path, digest, "recovery-pins")
+}
+
+func ordinaryProbeTarget(ctx context.Context, path string, digest [32]byte, mode string) ([]byte, error) {
+	if ctx == nil || ctx.Err() != nil || os.Getuid() != 0 || os.Geteuid() != 0 || digest == [32]byte{} || (mode != "probe" && mode != "recovery-pins") {
 		return nil, errOrdinaryUpgrade
 	}
 	file, err := ordinaryNativeOpenAdmin(path)
@@ -185,7 +196,7 @@ func ordinaryProbeTargetContract(ctx context.Context, path string, digest [32]by
 	defer readEnd.Close()
 	defer writeEnd.Close()
 	pidfd := -1
-	command := exec.Command("/proc/self/exe", "_ordinary-launch-target", "probe", hex.EncodeToString(digest[:]))
+	command := exec.Command("/proc/self/exe", "_ordinary-launch-target", mode, hex.EncodeToString(digest[:]))
 	command.Env = []string{}
 	command.Stdout = writeEnd
 	command.ExtraFiles = []*os.File{file}

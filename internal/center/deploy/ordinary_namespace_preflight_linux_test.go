@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestOrdinaryNamespaceRecipeResolvesExactWritableBindSources(t *testing.T) {
@@ -70,5 +72,45 @@ func TestOrdinaryNamespaceBaselinePinsReleasedSkeleton(t *testing.T) {
 	second, err := ordinaryCaptureNamespaceBaseline(recipe)
 	if err != nil || first == second {
 		t.Fatal("replacement digest identity was not detected")
+	}
+}
+
+func TestOrdinaryContinuityRequiresProtectedBootstrapLock(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to create UID10001 fixture")
+	}
+	dir := t.TempDir()
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if ordinaryCheckNamespaceBootstrapLock(fd, false) != nil || ordinaryCheckNamespaceBootstrapLock(fd, true) == nil {
+		t.Fatal("missing lock admission is incorrect")
+	}
+	path := filepath.Join(dir, "bootstrap.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, composeNamespaceUID, composeNamespaceGID); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryCheckNamespaceBootstrapLock(fd, true) != nil {
+		t.Fatal("protected lock rejected")
+	}
+	if err := os.Link(path, filepath.Join(dir, "extra")); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryCheckNamespaceBootstrapLock(fd, true) == nil {
+		t.Fatal("multiply linked lock accepted")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("extra", path); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryCheckNamespaceBootstrapLock(fd, true) == nil {
+		t.Fatal("symlink lock accepted")
 	}
 }

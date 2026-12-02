@@ -73,6 +73,11 @@ type fenceMount struct {
 	Name   string `json:"Name"`
 	Source string `json:"Source"`
 }
+type fenceRuntimeMount struct {
+	fenceMount
+	Destination string `json:"Destination"`
+	RW          *bool  `json:"RW"`
+}
 type fenceNetwork struct {
 	ID      string   `json:"NetworkID"`
 	Aliases []string `json:"Aliases"`
@@ -104,6 +109,7 @@ type fenceObservation struct {
 	pidMode     string
 	published   bool
 	networks    map[string]fenceNetwork
+	mounts      []fenceRuntimeMount
 	scheduler   bool
 }
 type fenceJournal struct {
@@ -132,7 +138,7 @@ func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 		return o, errComposeOfflineFence
 	}
 	var labels map[string]string
-	var mounts []fenceMount
+	var mounts []fenceRuntimeMount
 	var bindings, ports map[string]json.RawMessage
 	targets := []any{&o.anchor.ID, &o.anchor.Image, &o.anchor.Name, &labels, &o.anchor.Restart, &mounts, &o.networks, &o.state, &o.networkMode, &o.pidMode, &bindings, &ports}
 	for i := range targets {
@@ -151,6 +157,7 @@ func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 			o.scheduler = true
 		}
 	}
+	o.mounts = mounts
 	for _, m := range mounts {
 		if m.Type != "bind" && m.Type != "volume" && m.Type != "tmpfs" {
 			return fenceObservation{}, errComposeOfflineFence
@@ -161,7 +168,7 @@ func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 		if m.Type == "volume" && m.Name == "" {
 			return fenceObservation{}, errComposeOfflineFence
 		}
-		o.anchor.Mounts = append(o.anchor.Mounts, m)
+		o.anchor.Mounts = append(o.anchor.Mounts, m.fenceMount)
 	}
 	sort.Slice(o.anchor.Mounts, func(i, j int) bool {
 		a, b := o.anchor.Mounts[i], o.anchor.Mounts[j]

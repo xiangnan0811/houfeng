@@ -63,7 +63,8 @@ func ordinaryRecordParticipant(dir int, operationID string, intentHash [32]byte,
 
 // Called before ordinary EX while holding the controller-only lock. Only a
 // recorded exact participant may be pinned, signalled, and joined here.
-func ordinaryJoinRecordedParticipants(ctx context.Context, operationDir int, operationID, intentDigest, guardRoot string) error {
+func ordinaryJoinRecordedParticipants(ctx context.Context, operationDir int, request ordinaryUpgradeRequest, intentDigest, guardRoot string) error {
+	operationID := request.OperationID
 	if ctx == nil || !fenceRID.MatchString(operationID) || !fenceID.MatchString(intentDigest) {
 		return errOrdinaryUpgrade
 	}
@@ -90,6 +91,16 @@ func ordinaryJoinRecordedParticipants(ctx context.Context, operationDir int, ope
 		if ordinaryDrainEvidenceName.MatchString(name) {
 			var stat unix.Stat_t
 			if unix.Fstatat(operationDir, name, &stat, unix.AT_SYMLINK_NOFOLLOW) != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o7777 != 0o600 || stat.Uid != 0 || stat.Gid != 0 || stat.Nlink != 1 || stat.Size <= 0 || stat.Size > fenceOutputLimit {
+				return errOrdinaryUpgrade
+			}
+			continue
+		}
+		if name == ordinaryBootContinuityName {
+			// Permit only the artifact selected by this exact recorded request.
+			// The controller subsequently validates the entire intent and proof.
+			body, exists, err := ordinaryReadOperationFile(operationDir, "intent.json")
+			var intent ordinaryUpgradeIntent
+			if err != nil || !exists || ordinaryDigestHex(body) != intentDigest || fenceDecode(body, &intent) != nil || intent.Request != request || request.RecoverLocalBoot || !intent.LocalBootContinuity.Valid() {
 				return errOrdinaryUpgrade
 			}
 			continue
