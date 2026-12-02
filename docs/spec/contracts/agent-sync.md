@@ -377,8 +377,9 @@ if ok {
    - Generated command:
 
      ```sh
-     tmp_installer="$(mktemp)" && curl -fsSL '<public_base_url>/api/agent/install.sh' -o "$tmp_installer" && sudo sh "$tmp_installer" --server-url '<public_base_url>' --enrollment-token-stdin --install-missing-deps --version '<agent_version>' --release-repo '<owner/repo>' <<'HOUFENG_ENROLLMENT_TOKEN'
-     <token>
+     tmp_installer="$(mktemp)" && curl -fsSL '<public_base_url>/api/agent/install.sh' -o "$tmp_installer" && sudo sh "$tmp_installer" --server-url '<public_base_url>' --enrollment-token-stdin --reenroll --install-missing-deps --version '<agent_version>' --release-repo '<owner/repo>' --upgrade-setup-stdin <<'HOUFENG_ENROLLMENT_TOKEN'
+     <updater_setup_grant>
+     <enrollment_token>
      HOUFENG_ENROLLMENT_TOKEN
      status=$?; rm -f "$tmp_installer"; test "$status" -eq 0
      ```
@@ -386,6 +387,7 @@ if ok {
 3. **Contracts**
    - Production install commands must use `HOUFENG_PUBLIC_BASE_URL` as the authoritative externally reachable center URL; do not derive production commands from browser origin, request host, `Referer`, or SPA location.
    - `POST /api/monitoring-instances/{monitoring_instance_id}/install-command` issues a fresh short-lived one-time enrollment token for that MonitoringInstance; regeneration invalidates the previous active token.
+   - For standard HTTPS installations the same generated command also provisions the updater, with its short-lived setup grant on the first stdin line. Ordinary HTTP-only commands carry only the enrollment token. The separate binding-preserving preparation command for existing instances uses the current session and preserves existing credentials and the queue. See the [Agent Online Upgrade contract](agent-upgrade.md).
    - `agent_version` must be a real release version, not empty and not `dev`; the installer downloads `houfeng-agent_<version>_linux_<amd64|arm64>` from the configured release repo.
    - Installer server URLs default to HTTPS-only. `http://` is accepted only when the operator passes `--insecure-allow-http`, which the center includes for explicitly configured HTTP `HOUFENG_PUBLIC_BASE_URL` values.
    - Generated commands must not pass the one-time enrollment token as installer argv or as another command's argv. Use a quoted heredoc into installer stdin so token exposure is limited to the copied command text rather than `ps` output for the installer process.
@@ -393,7 +395,7 @@ if ok {
    - Detector preflight requires working Bash>=4 and jq in `/usr/bin` or `/bin` before downloads or existing Agent/systemd changes; only shell builtins and the private Agent fetch helper are otherwise needed. Missing/broken tools fail with manual repair instructions, even with `--install-missing-deps`; no detector dependencies are installed. Runtime loss is `detector_dependency_missing` for four script services/keyless geo, not monitoring exit or fallback to replaced algorithms.
    - Generated commands include `--install-missing-deps` so Debian 11 / older Ubuntu style hosts without a packaged `minisign` can recover without separate operator diagnosis. Manual installer invocations may omit the flag for an interactive `/dev/tty` prompt, or pass `--no-install-missing-deps` to fail closed when `minisign` is missing.
    - If `minisign` is missing and dependency recovery is allowed, the installer must download the pinned upstream static minisign tarball, verify its embedded SHA256 before extracting, install only the matching `amd64`/`arm64` verifier to `/usr/local/bin/minisign`, ensure the current script `PATH` can find it, then continue. Do not use apt/yum/dnf/apk or enable distro repositories in the installer path; package availability differs by distribution and version.
-   - Any installer prompt must read from `/dev/tty`, never stdin, because generated commands reserve stdin for `--enrollment-token-stdin`.
+   - Any installer prompt must read from `/dev/tty`. Generated commands reserve stdin for the setup grant and enrollment token as applicable.
    - The installer must require a working `minisign` before release verification, download `sha256sums.txt.minisig`, verify `sha256sums.txt` with the pinned public key, then verify the downloaded binary against the signed manifest before replacing `/usr/local/bin/houfeng-agent` or starting systemd. Missing signature, signature failure, missing checksum entry, checksum mismatch, denied dependency recovery, failed minisign bootstrap checksum, or failed bootstrap install must fail closed without checksum-only fallback.
    - Release workflow must sign `dist/sha256sums.txt` before uploading release assets. `HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY` must match the installer-pinned public key; encrypted keys require `HOUFENG_RELEASE_MINISIGN_PASSWORD`.
    - Source archive contains complete tracked release HEAD (project AGPL-3.0-only license, third-party notices, detector source/assets/license/upstream original/modifications/SHA256SUMS, Go source/modules and build workflow/Makefile), enters the same signed checksum/upload mechanism and is verified before publication. Clean binary VCS metadata and archive material/hash checks remain required. Dirty local builds do not prove correspondence; Houfeng's original code is explicitly owner-licensed under AGPL-3.0-only, not exempted through subprocess execution. Third-party licenses remain applicable and corresponding source must include the actual distributed modifications.

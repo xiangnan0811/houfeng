@@ -63,7 +63,11 @@ create table monitoring_agent_sessions(session_id text primary key,monitoring_in
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, string(migration)); err != nil {
+	upgradeSchema, _, found := strings.Cut(string(migration), "-- Preserve the original transition and authorize exactly one manifest edge.")
+	if !found {
+		t.Fatal("upgrade schema boundary missing")
+	}
+	if _, err = pool.Exec(ctx, upgradeSchema); err != nil {
 		t.Fatal(err)
 	}
 	return pool
@@ -111,35 +115,6 @@ func TestAgentUpgradePostgresConcurrentCreateAndProof(t *testing.T) {
 		}
 		if _, e = db.Exec(ctx, `insert into agent_upgrade_hosts(instance_id,public_key,last_report,last_report_at,last_session_id,last_producer_id,last_live_sequence,created_at,updated_at) values($1,$2,$3,$4,$5,'producer',1,$4,$4)`, id, pub, body, now, "session-"+id); e != nil {
 			t.Fatal(e)
-		}
-	}
-	pubA := base64.RawURLEncoding.EncodeToString(hostKeys["node-a"].Public().(ed25519.PublicKey))
-	if _, err = s.RegisterHost(ctx, "node-a", pubA, "admin"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.RegisterHost(ctx, "node-b", pubA, "admin"); !errors.Is(err, ErrConflict) {
-		t.Fatal("same host key accepted for different instance")
-	}
-	for _, change := range []struct{ table, column, value string }{{"monitoring_instances", "binding_status", "未绑定"}, {"monitoring_instances", "lifecycle_status", "已退役"}, {"vps_assets", "lifecycle_status", "archived"}} {
-		var sql string
-		if change.table == "vps_assets" {
-			sql = `update vps_assets set lifecycle_status=$1 where vps_id='vps-node-a'`
-		} else if change.column == "binding_status" {
-			sql = `update monitoring_instances set binding_status=$1 where monitoring_instance_id='node-a'`
-		} else {
-			sql = `update monitoring_instances set lifecycle_status=$1 where monitoring_instance_id='node-a'`
-		}
-		if _, err = db.Exec(ctx, sql, change.value); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = s.RegisterHost(ctx, "node-a", pubA, "admin"); !errors.Is(err, ErrConflict) {
-			t.Fatal("ineligible instance accepted host registration")
-		}
-		if _, err = db.Exec(ctx, `update monitoring_instances set binding_status='已绑定',lifecycle_status='已接入' where monitoring_instance_id='node-a'`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = db.Exec(ctx, `update vps_assets set lifecycle_status='active' where vps_id='vps-node-a'`); err != nil {
-			t.Fatal(err)
 		}
 	}
 	if _, err = db.Exec(ctx, `update agent_upgrade_hosts set last_session_id='old-session' where instance_id='node-a'`); err != nil {
@@ -204,17 +179,6 @@ func TestAgentUpgradePostgresConcurrentCreateAndProof(t *testing.T) {
 	batch := results[winner]
 	if batch.Targets[0].State != "authorized" || batch.Targets[1].State != "pending" {
 		t.Fatalf("bad wave state: %+v", batch.Targets)
-	}
-	_, otherKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherPub := base64.RawURLEncoding.EncodeToString(otherKey.Public().(ed25519.PublicKey))
-	if _, err = s.RegisterHost(ctx, "node-a", otherPub, "admin"); !errors.Is(err, ErrConflict) {
-		t.Fatal("host key changed during open batch")
-	}
-	if _, err = s.RegisterHost(ctx, "node-a", pubA, "admin"); err != nil {
-		t.Fatal("unchanged key should remain idempotent")
 	}
 	exchange := func(node, session string, seq int64, state, attempt, version, digest string, recorded bool) *au.SyncDirective {
 		t.Helper()

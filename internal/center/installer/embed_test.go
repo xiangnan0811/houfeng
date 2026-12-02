@@ -30,10 +30,11 @@ func TestScriptRestartsActiveServiceAfterInstall(t *testing.T) {
 		{name: "start inactive", want: "systemctl start houfeng-agent"},
 	}
 
+	tail := Script[strings.LastIndex(Script, "info \"installed houfeng-agent binary, config, token file, and systemd unit\""):]
 	previousIndex := -1
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			index := strings.Index(Script, tt.want)
+			index := strings.Index(tail, tt.want)
 			if index == -1 {
 				t.Fatalf("installer script missing %q", tt.want)
 			}

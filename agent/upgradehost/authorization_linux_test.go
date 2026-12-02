@@ -7,9 +7,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,5 +133,95 @@ func TestReconciliationRetiresPreparedAttemptWithoutActivation(t *testing.T) {
 	report = h.response(au.HostRequest{Challenge: "late", Offer: &o, Permit: &activation})
 	if report.Body.State != "not_started" || h.work {
 		t.Fatal("old activation permit reopened retired attempt")
+	}
+}
+
+func TestManagedPermitUsesCurrentHTTPSKey(t *testing.T) {
+	h, oldKey, o := testHost(t)
+	newPublic, newKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/prefix/api/agent/upgrade-key" {
+			http.NotFound(w, r)
+			return
+		}
+		if !h.mu.TryLock() {
+			t.Error("network lookup held state mutex")
+		} else {
+			h.mu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"center_public_key": base64.RawURLEncoding.EncodeToString(newPublic)})
+	}))
+	defer server.Close()
+	h.cfg.CenterOrigin = server.URL + "/prefix"
+	h.centerClient = server.Client()
+	h.centerClient.CheckRedirect = setupClient().CheckRedirect
+	body := au.Permit{Offer: o, InstanceID: "i", SessionID: "s", ProducerID: "p", HostKey: h.public, ExpiresAt: time.Now().Add(time.Minute).Unix(), ReconcileOnly: true}
+	oldPermit := au.SignPermit(oldKey, body)
+	report := h.response(au.HostRequest{Challenge: "old", Offer: &o, Permit: &oldPermit})
+	if report.Body.State != "recovery_blocked" || h.state.Consumed[o.AttemptID] {
+		t.Fatal("retired Center key accepted")
+	}
+	newPermit := au.SignPermit(newKey, body)
+	report = h.response(au.HostRequest{Challenge: "new", Offer: &o, Permit: &newPermit})
+	if report.Body.State != "not_started" || !h.state.Consumed[o.AttemptID] {
+		t.Fatal("current Center key rejected")
+	}
+}
+
+func TestManagedPermitRetriesTransientKeyLookup(t *testing.T) {
+	h, centerKey, o := testHost(t)
+	centerPublic := centerKey.Public().(ed25519.PublicKey)
+	var available atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !available.Load() {
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"center_public_key": base64.RawURLEncoding.EncodeToString(centerPublic)})
+	}))
+	defer server.Close()
+	h.cfg.CenterOrigin = server.URL
+	h.centerClient = server.Client()
+	h.prepared = &o
+	permit := au.SignPermit(centerKey, au.Permit{Offer: o, InstanceID: "i", SessionID: "s", ProducerID: "p", HostKey: h.public, ExpiresAt: time.Now().Add(time.Minute).Unix(), ReconcileOnly: true})
+	report := h.response(au.HostRequest{Challenge: "unavailable", Offer: &o, Permit: &permit})
+	pub, _ := base64.RawURLEncoding.DecodeString(h.public)
+	if !au.VerifyHostReport(ed25519.PublicKey(pub), report) || report.Body.Challenge != "unavailable" || report.Body.State != "running" || report.Body.AttemptID != o.AttemptID {
+		t.Fatalf("unexpected transient report: %+v", report.Body)
+	}
+	if h.prepared == nil || h.work || h.state.Pending != nil || h.state.Consumed[o.AttemptID] {
+		t.Fatal("transient lookup changed prepared attempt")
+	}
+	available.Store(true)
+	report = h.response(au.HostRequest{Challenge: "retry", Offer: &o, Permit: &permit})
+	if report.Body.State != "not_started" || !h.state.Consumed[o.AttemptID] {
+		t.Fatalf("verified retry did not reconcile attempt: %+v", report.Body)
+	}
+}
+
+func TestPendingRecoveryContinuesWhenKeyLookupFails(t *testing.T) {
+	h, centerKey, o := testHost(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	h.cfg.CenterOrigin = server.URL
+	h.centerClient = server.Client()
+	h.state.Consumed[o.AttemptID] = true
+	h.state.Pending = &pending{Attempt: o.AttemptID, Before: h.state.Installed, After: installed{Version: o.Release.Version, SHA256: o.TargetDigest}, Phase: "backup"}
+	called := make(chan struct{}, 1)
+	h.digest = func(string) (string, error) { called <- struct{}{}; return o.SourceDigest, nil }
+	permit := au.SignPermit(centerKey, au.Permit{Offer: o, InstanceID: "i", SessionID: "s", ProducerID: "p", HostKey: h.public, ExpiresAt: time.Now().Add(time.Minute).Unix()})
+	report := h.response(au.HostRequest{Challenge: "pending", Offer: &o, Permit: &permit})
+	if report.Body.State != "running" || report.Body.AttemptID != o.AttemptID {
+		t.Fatalf("pending activation reported incorrectly: %+v", report.Body)
+	}
+	select {
+	case <-called:
+	case <-time.After(time.Second):
+		t.Fatal("durable recovery did not progress")
 	}
 }

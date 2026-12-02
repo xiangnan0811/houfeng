@@ -72,7 +72,7 @@ export function auditActionLabel(action: string): string {
 const REASON_LABELS: Record<string, string> = {
   instance_not_found: '监控实例不存在',
   instance_ineligible: '实例未接入、已暂停、未绑定或所属 VPS 非管理中',
-  host_key_missing: '未登记主机升级公钥（在实例详情的管理菜单中登记）',
+  host_key_missing: '尚未准备在线升级：在实例详情的管理菜单中选择“准备在线升级…”，在主机上执行一次准备命令',
   host_offline: '主机在线证据或 updater 回报已超过 5 分钟',
   host_report_invalid: '主机 updater 回报与登记公钥不符或缺少版本',
   invalid_host_identity: '主机回报的版本或摘要无法识别',

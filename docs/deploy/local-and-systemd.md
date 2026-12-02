@@ -1065,14 +1065,13 @@ Adjust users, paths, PostgreSQL URL, TLS/reverse-proxy setup, public center URL,
 
 ### Enable Agent online upgrades
 
-Configure `HOUFENG_AGENT_UPGRADE_SIGNING_KEY_FILE` for Center with a persistent, restricted file containing an unpadded Base64URL Ed25519 seed. Generate a new key once using `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` and redirect the output to the protected file with `umask 077`. Configure the service user to read it. For Compose, set the variable on `houfeng` and mount the file read-only at that path in a local override. Retain the signing key in the deployment backup. It is separate from Center session credentials and the official release signing key. When the setting is absent, online upgrades are disabled.
+Agent online upgrades are available to existing Center administrators by default. A standard HTTPS Center uses its existing deployment credentials for a stable signing identity. An installation that already supplied `HOUFENG_AGENT_UPGRADE_SIGNING_KEY_FILE` retains that signer for its previously pinned updaters and unresolved attempts. Keep its file with the deployment backup while those updaters use it.
 
-Set `HOUFENG_AGENT_UPGRADE_OPERATOR_IDS` to the comma-separated stable Center user IDs authorized to operate Agent upgrades. An operator needs both an active administrator session and a listed ID. With an empty list, no account can operate the feature. For a currently authenticated operator, use the `user_id` returned by `/api/auth/me`.
+For a new Linux systemd host, run the standard installation command from Center. It installs the signed updater and registers its identity automatically alongside ordinary enrollment.
 
-1. In Center, open the monitored instance's Agent upgrade controls and obtain the Center upgrade public key over the trusted management origin.
-2. For new installations, add `--enable-online-upgrades --upgrade-center-key PUBLIC_KEY` to the installer invocation. For an already installed signed baseline, use `--enable-online-upgrades-existing --upgrade-center-key PUBLIC_KEY --version VERSION` with the configured release repository. To move a supported pre-updater v2 installation to that baseline in the same operation, add `--upgrade-from-version CURRENT_VERSION`. Neither existing-installation path takes an enrollment token or `--reenroll`.
-3. Register the updater public key printed on the trusted host for the corresponding monitoring instance in Center. The instance becomes eligible after its current Agent reports matching signed updater evidence.
-4. Choose a formal release and preview the selected instance or the selected fleet. For multiple hosts, confirm the canary and the explicit limits, then release subsequent waves once the preceding evidence has arrived.
+For a connected host installed before this behavior, open its monitoring instance, choose **管理 → 准备在线升级…**, and run the copied command once as the host administrator. It preserves the binding, credentials, and queued samples. For an older supported Agent it also moves to a compatible signed version in the same operation. After the instance supplies signed live evidence, choose **管理 → 在线升级 agent…** and preview the selected release. The monitoring list provides bulk upgrade, with canary confirmation and subsequent wave release.
+
+Automatic setup uses the configured HTTPS Center. An HTTP-only instance retains ordinary monitoring.
 
 An unreachable host without an updater needs a trusted host access channel to enable it. An issued activation permit can remain in progress during a disconnect. Wait for actual reconciliation before retrying the same host. For a locally committed target that cannot re-establish sync, use the trusted host management channel and follow the [recovery contract](../spec/contracts/agent-upgrade.md). Preserve the queue and credentials during recovery.
 

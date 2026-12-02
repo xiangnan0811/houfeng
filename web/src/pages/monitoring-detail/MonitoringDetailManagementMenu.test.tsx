@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -280,6 +280,18 @@ describe('MonitoringDetailManagementMenu', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('menu', { name: '管理' })).not.toBeInTheDocument()
     await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it('returns focus to 管理 when the setup dialog it opened closes', async () => {
+    renderMenu()
+    const trigger = openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: '准备在线升级…' }))
+    const dialog = await screen.findByRole('dialog', { name: '准备在线升级 · Tokyo Managed Edge' })
+    expect(trigger).not.toHaveFocus()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(trigger).toHaveFocus()
   })
 
   it('closes on Tab without preventing default', () => {

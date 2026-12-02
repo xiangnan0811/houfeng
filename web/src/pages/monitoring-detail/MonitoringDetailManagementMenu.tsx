@@ -8,7 +8,7 @@ import { requiresSharedImpactConfirmation } from '../../lib/assetLifecycle'
 import type { MonitoringInstanceRuntimeAction } from '../../components/monitoring-detail'
 import { MONITORING_MANAGEMENT_REVIEW_STALE_MESSAGE } from './monitoringDetailConstants'
 import type { FrozenDestructiveSubject, ManagementActionOutcome } from './types'
-import { AgentUpgradeHostKeyDialog } from '../agent-upgrades/AgentUpgradeHostKeyDialog'
+import { AgentUpgradeSetupDialog } from '../agent-upgrades/AgentUpgradeSetupDialog'
 import { AgentUpgradePlanDialog } from '../agent-upgrades/AgentUpgradePlanDialog'
 import { agentUpgradeBatchPath, agentUpgradeInstanceHistoryPath } from '../agent-upgrades/agentUpgradeRoutes'
 
@@ -117,7 +117,7 @@ export function MonitoringDetailManagementMenu({
   const [confirmedKey, setConfirmedKey] = useState<string | null>(null)
   const [versionError, setVersionError] = useState<string | null>(null)
   const [staleNotice, setStaleNotice] = useState<string | null>(null)
-  const [upgradeDialog, setUpgradeDialog] = useState<'plan' | 'host-key' | null>(null)
+  const [upgradeDialog, setUpgradeDialog] = useState<'plan' | 'setup' | null>(null)
 
 
   const archived = Boolean(monitoringInstance.archived_at) || monitoringInstance.vps_lifecycle_status === 'archived'
@@ -381,11 +381,13 @@ export function MonitoringDetailManagementMenu({
                 role="menuitem"
                 className="btn lg ghost monitoring-detail-management__item"
                 onClick={() => {
+                  // The menu item unmounts with the menu; park focus on 管理 so the dialog restores it on close.
+                  triggerRef.current?.focus()
                   closeMenu()
-                  setUpgradeDialog('host-key')
+                  setUpgradeDialog('setup')
                 }}
               >
-                登记主机升级公钥…
+                准备在线升级…
               </button>
               <Link
                 className="btn lg ghost monitoring-detail-management__item"
@@ -533,8 +535,8 @@ export function MonitoringDetailManagementMenu({
           navigate(agentUpgradeBatchPath(batch.id))
         }}
       />
-      <AgentUpgradeHostKeyDialog
-        open={upgradeDialog === 'host-key'}
+      <AgentUpgradeSetupDialog
+        open={upgradeDialog === 'setup'}
         instanceId={monitoringInstance.monitoring_instance_id}
         displayName={monitoringInstance.display_name}
         onClose={() => setUpgradeDialog(null)}

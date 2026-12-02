@@ -61,22 +61,40 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 
 // localAuthority runs only the verified installed source as the unprivileged
 // Agent. The signed Center permit must match its durable local identity.
-func localAuthority(ctx context.Context, p au.Permit) error {
-	if digest, err := digestFile(agentPath); err != nil || digest != p.Offer.SourceDigest {
-		return errors.New("installed source digest mismatch")
+func readLocalAuthority(ctx context.Context, expectedDigest string) (au.LocalAuthority, error) {
+	var authority au.LocalAuthority
+	if digest, err := digestFile(agentPath); err != nil || digest != expectedDigest {
+		return authority, errors.New("installed source digest mismatch")
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--uid=houfeng-agent", "--property=EnvironmentFile=/etc/houfeng-agent/agent.env", "--property=NoNewPrivileges=yes", agentPath, "upgrade-local-authority")
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
 	var out boundedOutput
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return errors.New("local authority unavailable")
+		return authority, errors.New("local authority unavailable")
 	}
-	if err := validateAuthority(&out.Buffer, p); err != nil {
+	dec := json.NewDecoder(&out.Buffer)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&authority); err != nil {
+		return authority, errors.New("invalid local authority")
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF || authority.InstanceID == "" || authority.SessionID == "" || authority.ProducerID == "" {
+		return au.LocalAuthority{}, errors.New("invalid local authority")
+	}
+	if digest, err := digestFile(agentPath); err != nil || digest != expectedDigest {
+		return au.LocalAuthority{}, errors.New("installed source digest changed")
+	}
+	return authority, nil
+}
+
+func localAuthority(ctx context.Context, p au.Permit) error {
+	a, err := readLocalAuthority(ctx, p.Offer.SourceDigest)
+	if err != nil {
 		return err
 	}
-	if digest, err := digestFile(agentPath); err != nil || digest != p.Offer.SourceDigest {
-		return errors.New("installed source digest changed")
+	if a.InstanceID != p.InstanceID || a.SessionID != p.SessionID || a.ProducerID != p.ProducerID {
+		return errors.New("permit does not match local authority")
 	}
 	return nil
 }

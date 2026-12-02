@@ -50,6 +50,7 @@ func imagePath(digest string) string {
 type config struct {
 	FormatVersion  int    `json:"format_version"`
 	CenterKey      string `json:"center_key"`
+	CenterOrigin   string `json:"center_origin,omitempty"`
 	HostPrivateKey string `json:"host_private_key"`
 	ReleaseRepo    string `json:"release_repo"`
 }
@@ -258,7 +259,7 @@ func load() (config, diskState, error) {
 	}
 	center, e1 := base64.RawURLEncoding.DecodeString(c.CenterKey)
 	priv, e2 := base64.RawURLEncoding.DecodeString(c.HostPrivateKey)
-	if c.FormatVersion != 1 || s.FormatVersion != 1 || e1 != nil || len(center) != ed25519.PublicKeySize || e2 != nil || len(priv) != ed25519.PrivateKeySize || !repoPattern.MatchString(c.ReleaseRepo) || !versionPattern.MatchString(s.Installed.Version) || !digestPattern.MatchString(s.Installed.SHA256) || s.Consumed == nil {
+	if c.FormatVersion != 1 || s.FormatVersion != 1 || (c.CenterKey != "" && (e1 != nil || len(center) != ed25519.PublicKeySize)) || (c.CenterKey == "" && !validCenterOrigin(c.CenterOrigin)) || (c.CenterOrigin != "" && !validCenterOrigin(c.CenterOrigin)) || e2 != nil || len(priv) != ed25519.PrivateKeySize || !repoPattern.MatchString(c.ReleaseRepo) || !versionPattern.MatchString(s.Installed.Version) || !digestPattern.MatchString(s.Installed.SHA256) || s.Consumed == nil {
 		return c, s, errors.New("invalid updater configuration or state")
 	}
 	if s.Previous != nil && (!versionPattern.MatchString(s.Previous.Version) || !digestPattern.MatchString(s.Previous.SHA256)) {
@@ -272,15 +273,32 @@ func load() (config, diskState, error) {
 
 // Init pins the Center key, release repository, host identity and installed binary.
 func Init(centerKey, repo, version, digest string) (string, error) {
+	return initHost(centerKey, "", repo, version, digest)
+}
+
+// InitHTTPS derives the Center origin from the root-owned Agent configuration.
+func InitHTTPS(repo, version, digest string) (string, error) {
+	origin, err := agentCenterOrigin()
+	if err != nil {
+		return "", err
+	}
+	return initHost("", origin, repo, version, digest)
+}
+
+func initHost(centerKey, centerOrigin, repo, version, digest string) (string, error) {
 	if err := requireRoot(); err != nil {
 		return "", err
 	}
 	if err := trustedParents(); err != nil {
 		return "", err
 	}
-	key, err := base64.RawURLEncoding.DecodeString(centerKey)
-	if err != nil || len(key) != ed25519.PublicKeySize || base64.RawURLEncoding.EncodeToString(key) != centerKey {
-		return "", errors.New("invalid Center public key")
+	if centerOrigin == "" {
+		key, err := base64.RawURLEncoding.DecodeString(centerKey)
+		if err != nil || len(key) != ed25519.PublicKeySize || base64.RawURLEncoding.EncodeToString(key) != centerKey {
+			return "", errors.New("invalid Center public key")
+		}
+	} else if !validCenterOrigin(centerOrigin) || centerKey != "" {
+		return "", errors.New("invalid Center origin")
 	}
 	if !repoPattern.MatchString(repo) || strings.Contains(repo, "..") || !versionPattern.MatchString(version) || !digestPattern.MatchString(digest) {
 		return "", errors.New("invalid release repository, version or digest")
@@ -313,7 +331,7 @@ func Init(centerKey, repo, version, digest string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if c.CenterKey != centerKey || c.ReleaseRepo != repo || s.Installed.Version != version || s.Installed.SHA256 != digest || s.Pending != nil {
+		if (centerOrigin == "" && c.CenterKey != centerKey) || c.CenterOrigin != centerOrigin || c.ReleaseRepo != repo || s.Installed.Version != version || s.Installed.SHA256 != digest || s.Pending != nil {
 			return "", errors.New("existing updater identity or baseline differs")
 		}
 		priv, _ := base64.RawURLEncoding.DecodeString(c.HostPrivateKey)
@@ -337,7 +355,7 @@ func Init(centerKey, repo, version, digest string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = writeJSON(configPath, config{FormatVersion: 1, CenterKey: centerKey, HostPrivateKey: base64.RawURLEncoding.EncodeToString(priv), ReleaseRepo: repo}); err != nil {
+	if err = writeJSON(configPath, config{FormatVersion: 1, CenterKey: centerKey, CenterOrigin: centerOrigin, HostPrivateKey: base64.RawURLEncoding.EncodeToString(priv), ReleaseRepo: repo}); err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(pub), nil

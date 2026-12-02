@@ -1,4 +1,4 @@
-/* Agent online upgrade: plan dialog, host key pinning, batch history and batch detail. */
+/* Agent online upgrade: plan dialog, batch history and batch detail. */
 
 .agent-upgrade-quiet {
   margin: 0;
@@ -23,16 +23,9 @@
   font-size: var(--type-small-size);
 }
 
-.agent-upgrade-success {
-  margin: 0;
-  color: var(--color-state-normal);
-  font-size: var(--type-small-size);
-}
-
 /* Plan dialog */
 
-.agent-upgrade-plan,
-.agent-upgrade-hostkey {
+.agent-upgrade-plan {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -245,40 +238,6 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-/* Host key pinning */
-
-.agent-upgrade-keys {
-  display: grid;
-  gap: var(--space-1);
-  margin: 0;
-}
-
-.agent-upgrade-keys dt {
-  color: var(--text-muted);
-  font-size: var(--type-small-size);
-}
-
-.agent-upgrade-keys dd {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-  min-width: 0;
-}
-
-.agent-upgrade-keys__value {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-2);
-  background: var(--surface-1);
-  color: var(--text-primary);
-  font-size: var(--type-code-size);
-  overflow-wrap: anywhere;
-  user-select: all;
 }
 
 /* History and batch pages */

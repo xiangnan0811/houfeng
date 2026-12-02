@@ -117,6 +117,7 @@ type RouterOptions struct {
 	TargetLifecycleReviewHandler                  stdhttp.Handler
 	TargetSparklinesHandler                       stdhttp.Handler
 	AgentEnrollHandler                            stdhttp.Handler
+	AgentUpgradeSetupHandler                      stdhttp.Handler
 	AgentSyncHandler                              stdhttp.Handler
 	InstallerScriptHandler                        stdhttp.Handler
 	AuthLoginHandler                              stdhttp.Handler
@@ -656,6 +657,10 @@ func New(opts RouterOptions) stdhttp.Handler {
 	}
 	if opts.TargetsCollectionHandler != nil {
 		mux.Handle("/api/targets", protect(opts.TargetsCollectionHandler))
+	}
+	if opts.AgentUpgradeSetupHandler != nil {
+		mux.Handle("/api/agent/upgrade-key", opts.AgentUpgradeSetupHandler)
+		mux.Handle("/api/agent/upgrade-setup", opts.AgentUpgradeSetupHandler)
 	}
 	if opts.AgentEnrollHandler != nil {
 		mux.Handle(agentapi.EnrollPath, opts.AgentEnrollHandler)

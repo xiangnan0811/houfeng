@@ -6,7 +6,7 @@ import {
   createAgentUpgradeBatch,
   decodeAgentUpgradeBatch,
   getAgentUpgradeBatch,
-  isAgentUpgradeHostKey,
+  issueAgentUpgradeSetupCommand,
   postAgentUpgradeAction,
 } from './agentUpgradeApi'
 import { ApiError } from './apiRequest'
@@ -89,6 +89,29 @@ describe('agent upgrade writes', () => {
     expect(path).toBe('/api/agent-upgrades/batches/batch%2F1/actions')
     expect(JSON.parse(String(init.body))).toEqual({ action: 'rollback', revision: 3, instance_id: 'mi_001', reason: 'bad' })
   })
+
+  it('requests a setup command for one instance with no body and decodes the command and expiry', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ command: 'curl … | sudo sh', expires_at: '2026-08-20T09:10:00Z' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(issueAgentUpgradeSetupCommand('mi/001')).resolves.toEqual({
+      command: 'curl … | sudo sh',
+      expires_at: '2026-08-20T09:10:00Z',
+    })
+    const [path, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(path).toBe('/api/agent-upgrades/hosts/mi%2F001/setup-command')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBeUndefined()
+  })
+
+  it('refuses a setup command without a usable command or expiry', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ command: ' ', expires_at: '2026-08-20T09:10:00Z' }))
+      .mockResolvedValueOnce(jsonResponse({ command: 'curl', expires_at: 'soon' })))
+
+    await expect(issueAgentUpgradeSetupCommand('mi_001')).rejects.toBeInstanceOf(AgentUpgradeResponseError)
+    await expect(issueAgentUpgradeSetupCommand('mi_001')).rejects.toBeInstanceOf(AgentUpgradeResponseError)
+  })
 })
 
 describe('classifyAgentUpgradeError', () => {
@@ -100,17 +123,5 @@ describe('classifyAgentUpgradeError', () => {
     })
     expect(classifyAgentUpgradeError(new ApiError(404, 'Request failed: 404')).kind).toBe('not_found')
     expect(classifyAgentUpgradeError(new TypeError('Failed to fetch')).kind).toBe('network')
-  })
-})
-
-describe('isAgentUpgradeHostKey', () => {
-  it('accepts only canonical 32-byte raw-url base64 keys', () => {
-    const key = Buffer.alloc(32, 7).toString('base64url')
-    expect(isAgentUpgradeHostKey(key)).toBe(true)
-    expect(isAgentUpgradeHostKey(`${key}=`)).toBe(false)
-    expect(isAgentUpgradeHostKey(key.slice(0, -1))).toBe(false)
-    // Same length, but the final symbol carries bits beyond 32 bytes.
-    expect(isAgentUpgradeHostKey(`${key.slice(0, -1)}B`)).toBe(false)
-    expect(isAgentUpgradeHostKey(Buffer.alloc(32, 7).toString('base64'))).toBe(false)
   })
 })

@@ -3,6 +3,8 @@ package agentupgrade
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,17 +27,17 @@ var (
 )
 
 type Service struct {
-	db          *pgxpool.Pool
-	key         ed25519.PrivateKey
-	repo        string
-	client      *http.Client
-	loadRelease func(context.Context, string) (au.Release, error)
-	now         func() time.Time
+	db              *pgxpool.Pool
+	key             ed25519.PrivateKey
+	repo            string
+	client          *http.Client
+	loadRelease     func(context.Context, string) (au.Release, error)
+	now             func() time.Time
+	verifySyncToken func(storedHash, token string) bool
 }
 
-// New constructs the upgrade service. An absent key deliberately leaves the
-// endpoints unavailable; a configured but invalid key fails startup.
-func New(db *pgxpool.Pool, keyFile, repo string) (*Service, error) {
+// New preserves a configured legacy signing key and otherwise derives one from the session key.
+func New(db *pgxpool.Pool, keyFile, repo string, sessionKey ...[]byte) (*Service, error) {
 	s := &Service{db: db, repo: strings.TrimSpace(repo), client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" {
 			return errors.New("unsafe release redirect")
@@ -53,6 +55,17 @@ func New(db *pgxpool.Pool, keyFile, repo string) (*Service, error) {
 		return nil, fmt.Errorf("invalid agent release repository: %w", err)
 	}
 	if strings.TrimSpace(keyFile) == "" {
+		if len(sessionKey) == 0 || len(sessionKey[0]) < 32 {
+			return s, nil
+		}
+		seed, err := hkdf.Key(sha256.New, sessionKey[0], nil, "houfeng/agent-upgrade/signing/v1", ed25519.SeedSize)
+		if err != nil {
+			return nil, err
+		}
+		s.key = ed25519.NewKeyFromSeed(seed)
+		s.loadRelease = func(ctx context.Context, version string) (au.Release, error) {
+			return au.DownloadRelease(ctx, s.client, s.repo, version)
+		}
 		return s, nil
 	}
 	data, err := os.ReadFile(keyFile)
@@ -78,6 +91,11 @@ func New(db *pgxpool.Pool, keyFile, repo string) (*Service, error) {
 		return au.DownloadRelease(ctx, s.client, s.repo, version)
 	}
 	return s, nil
+}
+
+// SetSyncTokenVerifier supplies the same session token verification used by sync.
+func (s *Service) SetSyncTokenVerifier(verify func(storedHash, token string) bool) {
+	s.verifySyncToken = verify
 }
 
 func (s *Service) enabled() bool {

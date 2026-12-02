@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"reflect"
 	"runtime"
@@ -18,38 +19,40 @@ import (
 )
 
 type host struct {
-	mu          sync.Mutex
-	cfg         config
-	state       diskState
-	public      string
-	private     ed25519.PrivateKey
-	center      ed25519.PublicKey
-	work        bool
-	prepared    *au.Offer
-	ready       bool
-	report      au.HostReport
-	poisoned    bool
-	persist     func(diskState) error
-	lastProof   time.Time
-	retryAfter  time.Time
-	confirmPID  func(context.Context, string) error
-	authority   func(context.Context, au.Permit) error
-	copyImage   func(string, string, string) error
-	stop        func(context.Context) error
-	start       func()
-	digest      func(string) (string, error)
-	readiness   func(context.Context, string, *pending) (bool, error)
-	clock       func() (string, uint64, error)
-	remove      func(string) error
-	startSource func(context.Context) error
-	retrySource func(func())
-	now         func() time.Time
+	mu           sync.Mutex
+	cfg          config
+	state        diskState
+	public       string
+	private      ed25519.PrivateKey
+	center       ed25519.PublicKey
+	centerClient *http.Client
+	work         bool
+	prepared     *au.Offer
+	ready        bool
+	report       au.HostReport
+	poisoned     bool
+	persist      func(diskState) error
+	lastProof    time.Time
+	retryAfter   time.Time
+	confirmPID   func(context.Context, string) error
+	authority    func(context.Context, au.Permit) error
+	copyImage    func(string, string, string) error
+	stop         func(context.Context) error
+	start        func()
+	digest       func(string) (string, error)
+	readiness    func(context.Context, string, *pending) (bool, error)
+	clock        func() (string, uint64, error)
+	remove       func(string) error
+	startSource  func(context.Context) error
+	retrySource  func(func())
+	now          func() time.Time
 }
 
 func newHost(c config, s diskState) *host {
 	priv, _ := base64.RawURLEncoding.DecodeString(c.HostPrivateKey)
 	center, _ := base64.RawURLEncoding.DecodeString(c.CenterKey)
 	h := &host{cfg: c, state: s, private: ed25519.PrivateKey(priv), center: ed25519.PublicKey(center), public: base64.RawURLEncoding.EncodeToString(ed25519.PrivateKey(priv).Public().(ed25519.PublicKey))}
+	h.centerClient = setupClient()
 	h.persist = func(s diskState) error { return writeJSON(statePath, s) }
 	h.confirmPID = mainPIDReady
 	h.authority = localAuthority
@@ -118,6 +121,19 @@ func (h *host) terminal(attempt, state, reason string) au.HostReport {
 }
 
 func (h *host) response(req au.HostRequest) au.SignedHostReport {
+	center := h.center
+	keyUnavailable := false
+	if req.Permit != nil && h.cfg.CenterOrigin != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		key, err := fetchCenterKey(ctx, h.centerClient, h.cfg.CenterOrigin)
+		cancel()
+		center = nil
+		if err != nil {
+			keyUnavailable = true
+		} else {
+			center, _ = base64.RawURLEncoding.DecodeString(key)
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.poisoned {
@@ -176,7 +192,10 @@ func (h *host) response(req au.HostRequest) au.SignedHostReport {
 			var permit *au.SignedPermit
 			if req.Permit != nil {
 				p := req.Permit
-				if !au.VerifyPermit(h.center, *p) || !reflect.DeepEqual(p.Body.Offer, o) || p.Body.HostKey != h.public || p.Body.InstanceID == "" || p.Body.SessionID == "" || p.Body.ProducerID == "" {
+				if keyUnavailable {
+					r.State = "running"
+					r.Reason = "Center key temporarily unavailable"
+				} else if !au.VerifyPermit(center, *p) || !reflect.DeepEqual(p.Body.Offer, o) || p.Body.HostKey != h.public || p.Body.InstanceID == "" || p.Body.SessionID == "" || p.Body.ProducerID == "" {
 					r.State = "recovery_blocked"
 					r.Reason = "unauthenticated permit"
 				} else {

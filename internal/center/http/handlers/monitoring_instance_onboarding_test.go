@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"houfeng/internal/center/http/handlers"
+	"houfeng/internal/center/http/sessionctx"
 	"houfeng/internal/center/monitoringinstances"
 )
 
@@ -270,6 +271,39 @@ func TestMonitoringInstanceInstallCommandHandlerReturnsCommand(t *testing.T) {
 	}
 	if strings.Contains(body.Command, "printf %s 'enroll_secret_001'") {
 		t.Fatalf("Command = %q, should not expose enrollment token as a printf argv value", body.Command)
+	}
+}
+
+type installGrantIssuer struct {
+	t      *testing.T
+	issued time.Time
+}
+
+func (f installGrantIssuer) EnrollmentGrant(_ context.Context, instance, actor string, issued time.Time, issuance string) (string, time.Time, error) {
+	f.t.Helper()
+	if instance != "mi_001" || actor != "admin" || !issued.Equal(f.issued) || issuance != "stored-token-hash" {
+		f.t.Fatal("grant did not bind enrollment issuance and actor")
+	}
+	return "opaque-grant", f.issued.Add(time.Minute), nil
+}
+
+func TestMonitoringInstanceInstallCommandHTTPSIncludesSetupGrant(t *testing.T) {
+	issued := time.Date(2026, time.May, 15, 8, 30, 0, 0, time.UTC)
+	repo := &fakeMonitoringInstanceOnboardingRepository{issueEnrollmentTokenResult: monitoringinstances.EnrollmentTokenIssue{Token: "enroll-secret", TokenHash: "stored-token-hash", IssuedAt: issued, ExpiresAt: issued.Add(time.Hour)}}
+	h := handlers.MonitoringInstanceInstallCommand(repo, handlers.InstallCommandOptions{PublicBaseURL: "https://center.example", AgentVersion: "v1.30.1", UpgradeService: installGrantIssuer{t, issued}})
+	req := httptest.NewRequest(http.MethodPost, "/api/monitoring-instances/mi_001/install-command", nil)
+	req = req.WithContext(sessionctx.WithUserID(req.Context(), "admin"))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	var result monitoringinstances.InstallCommandIssue
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("status=%d error=%v", w.Code, err)
+	}
+	if !strings.Contains(result.Command, "--enrollment-token-stdin --upgrade-setup-stdin") || !strings.Contains(result.Command, "\nopaque-grant\nenroll-secret\nHOUFENG_ENROLLMENT_TOKEN") {
+		t.Fatal("HTTPS command omitted or reordered setup grant and enrollment token")
+	}
+	if w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatal("command is cacheable")
 	}
 }
 

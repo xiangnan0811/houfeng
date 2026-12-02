@@ -21,6 +21,8 @@ func TestOnlineUpgradeInstallerRejectsUnsafeOptionsBeforeChanges(t *testing.T) {
 		{"retrofit enrollment", []string{"--enable-online-upgrades-existing", "--upgrade-center-key", "key", "--enrollment-token", "secret"}, "retrofit does not accept an enrollment token"},
 		{"retrofit reenroll", []string{"--enable-online-upgrades-existing", "--upgrade-center-key", "key", "--reenroll"}, "retrofit cannot reenroll"},
 		{"both modes", []string{"--enable-online-upgrades-existing", "--enable-online-upgrades", "--upgrade-center-key", "key"}, "online upgrade modes are mutually exclusive"},
+		{"missing retrofit instance", []string{"--enable-online-upgrades-existing", "--upgrade-setup-stdin"}, "instance, session and producer are required"},
+		{"instance without managed retrofit", []string{"--enable-online-upgrades-existing", "--upgrade-center-key", "key", "--upgrade-expected-instance", "mi_selected"}, "expected authority requires managed retrofit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

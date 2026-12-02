@@ -298,7 +298,7 @@ Expected installer behavior:
 - verifies the checksum manifest signature with the installer-pinned public key, then verifies the exact checksum entry before replacing `/usr/local/bin/houfeng-agent` or starting the service;
 - writes `/etc/houfeng-agent/agent.env` and `/etc/houfeng-agent/token` with restrictive permissions;
 - enables and starts `houfeng-agent` with systemd.
-- when online upgrades are enabled, verifies the corresponding updater binary and compatibility metadata before starting the updater. Follow the [online upgrade guide](../deploy/local-and-systemd.md#enable-agent-online-upgrades) for key registration and no-SSH acceptance.
+- for standard HTTPS onboarding, verifies the matching updater and compatibility metadata and prepares online upgrades as part of the same command. Verify that ordinary administrator access works with no extra upgrade settings and that the instance becomes eligible after its first signed live report. See the [online upgrade guide](../deploy/local-and-systemd.md#enable-agent-online-upgrades) for the existing-host preparation flow.
 
 Expected runtime behavior:
 

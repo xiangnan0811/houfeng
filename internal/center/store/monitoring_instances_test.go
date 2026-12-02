@@ -770,7 +770,7 @@ func TestApplyEnrollmentConsumesActiveUnexpiredToken(t *testing.T) {
 			t.Fatalf("ApplyEnrollment select SQL = %q, missing %q", selectSQL, snippet)
 		}
 	}
-	if !strings.Contains(updateSQL, "enrollment_token_consumed_at = now()") {
+	if !strings.Contains(updateSQL, "enrollment_token_consumed_at = clock_timestamp()") {
 		t.Fatalf("ApplyEnrollment update SQL = %q, want consumed marker write", updateSQL)
 	}
 	if !strings.Contains(updateSQL, "sync_token_hash = case when $9 <> '' then $9 else sync_token_hash end") {

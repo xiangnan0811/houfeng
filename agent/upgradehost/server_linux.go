@@ -148,6 +148,7 @@ func Serve(ctx context.Context) error {
 	}
 	h := newHost(c, s)
 	h.resume()
+	go h.runSetup(ctx)
 	go func() { <-ctx.Done(); listener.Close() }()
 	sem := make(chan struct{}, 32)
 	for {
