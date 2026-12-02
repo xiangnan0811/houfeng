@@ -30,6 +30,9 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 	if err != nil {
 		return ordinaryUpgradePhase("request-read", err)
 	}
+	if request.RecoverLocalBoot {
+		return ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
+	}
 	guardRoot := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary")
 	lockCtx, cancelLockWait := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancelLockWait()
@@ -62,7 +65,7 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 		}
 		if !initializing {
 			joinCtx, cancelJoin := context.WithTimeout(ctx, 30*time.Second)
-			err := ordinaryJoinRecordedParticipants(joinCtx, operationDir, request.OperationID, state.IntentSHA256, guardRoot)
+			err := ordinaryJoinRecordedParticipants(joinCtx, operationDir, request, state.IntentSHA256, guardRoot)
 			if err != nil && joinCtx.Err() != nil {
 				err = joinCtx.Err()
 			}
@@ -105,7 +108,15 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 					return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
 				}
 			}
-			expectedOverride, err := ordinaryComposeOverride(request)
+			continuitySelected := request.AcceptRecoveredLocalBoot || (previous != nil && previous.intent.LocalBootContinuity.Valid())
+			if exists {
+				var pending ordinaryUpgradeIntent
+				if fenceDecode(body, &pending) != nil {
+					return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
+				}
+				continuitySelected = pending.LocalBootContinuity.Valid()
+			}
+			expectedOverride, err := ordinaryComposeOverride(request, continuitySelected)
 			if err != nil {
 				return ordinaryUpgradePhase("compose-recipe", err)
 			}
@@ -163,7 +174,7 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 				return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
 			}
 			stored, present, err := ordinaryReadOperationFile(operationDir, "intent.json")
-			if err != nil || !present || fenceDecode(stored, &intent) != nil || ordinaryValidateIntent(intent) != nil || intent.Request != request || !ordinaryImageMatchesIntent(image, intent) || len(identities) != len(intent.Secrets) {
+			if err != nil || !present || fenceDecode(stored, &intent) != nil || ordinaryValidateIntent(intent) != nil || intent.Request != request || intent.Request.RecoverLocalBoot || !ordinaryImageMatchesIntent(image, intent) || len(identities) != len(intent.Secrets) {
 				return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
 			}
 			for i := range identities {
@@ -175,6 +186,9 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 				return ordinaryUpgradePhase("credentials", errOrdinaryUpgrade)
 			}
 			intentDigest = ordinaryDigestHex(stored)
+			if intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, initializing) != nil {
+				return ordinaryUpgradePhase("continuity-proof", errOrdinaryUpgrade)
+			}
 			if _, err := ordinaryStageSecretFiles(intent); err != nil {
 				return ordinaryUpgradePhase("secret-store", err)
 			}
@@ -186,6 +200,18 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 			cancelCompose()
 			if err != nil {
 				return ordinaryUpgradePhase("compose-preflight", err)
+			}
+			if initializing && intent.LocalBootContinuity.Valid() {
+				checkCtx, cancelCheck := context.WithTimeout(ctx, 30*time.Second)
+				observer, physical, checkErr := ordinaryOriginalObserver(checkCtx, request, intent.Fence, passwords.Bootstrap)
+				if checkErr == nil {
+					checkErr = ordinaryPreflightIntentContinuity(checkCtx, observer, physical, intent)
+				}
+				ordinaryCloseControlObserver(observer)
+				cancelCheck()
+				if checkErr != nil {
+					return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
+				}
 			}
 			guardDirs, err := openComposeLaunchDirectories(guardRoot)
 			if err != nil {
@@ -264,6 +290,11 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact {
 		if err := ordinaryVerifyC81Predecessor(ctx, observer, intent.Request.WorkingDirectory, intent.Predecessor, intent.Target.ActivationCommand, intent.Target.RotationCommand, true); err != nil {
 			return ordinaryUpgradePhase("c81-predecessor-recheck", err)
+		}
+	}
+	if intent.LocalBootContinuity.Valid() {
+		if err := ordinaryPreflightIntentContinuity(ctx, observer, physical, intent); err != nil {
+			return ordinaryUpgradePhase("namespace-recheck", err)
 		}
 	}
 	if err := ordinaryRecordNamespaceRecheck(ctx, operationDir, intent, digest, observer); err != nil {
@@ -421,6 +452,9 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 	if _, err := ordinaryStageSecretFiles(intent); err != nil {
 		return ordinaryUpgradePhase("secret-store", err)
 	}
+	if intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil {
+		return ordinaryUpgradePhase("continuity-proof", errOrdinaryUpgrade)
+	}
 	dbCtx, cancelDB := context.WithTimeout(ctx, 30*time.Second)
 	err = ordinaryRestoreDatabaseRestart(dbCtx, intent, digest, passwords.Bootstrap, operationDir)
 	cancelDB()
@@ -436,6 +470,13 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 		ordinaryCloseControlObserver(observer)
 		return ordinaryUpgradePhase("database-recheck", errOrdinaryUpgrade)
 	}
+	if intent.LocalBootContinuity.Valid() {
+		checkErr := ordinaryPreflightIntentContinuity(ctx, observer, physical, intent)
+		if checkErr != nil {
+			ordinaryCloseControlObserver(observer)
+			return ordinaryUpgradePhase("namespace-recheck", checkErr)
+		}
+	}
 	if ordinarySamePhysical(physical, intent.Physical) {
 		proofCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		proofErr := ordinaryRecordRuntimeProof(proofCtx, observer, operationDir, intent, digest)
@@ -443,6 +484,12 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 		if proofErr == nil {
 			ordinaryCloseControlObserver(observer)
 			return nil
+		}
+	}
+	if intent.LocalBootContinuity.Valid() {
+		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, physical, intent) != nil {
+			ordinaryCloseControlObserver(observer)
+			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
 		}
 	}
 	ordinaryCloseControlObserver(observer)

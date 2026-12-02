@@ -14,6 +14,14 @@ import (
 // creating a directory, lock, marker, database row, or namespace identity.
 // Root is the actual host path; existing, when non-nil, must use that same path.
 func PreflightLocalNamespace(ctx context.Context, request LocalProvisionRequest, existing *LocalNamespace) error {
+	return PreflightLocalNamespaceWithBootContinuity(ctx, request, existing, LocalBootContinuity{})
+}
+
+// PreflightLocalNamespaceWithBootContinuity permits only the specified boot transition of an existing active ordinary namespace.
+func PreflightLocalNamespaceWithBootContinuity(ctx context.Context, request LocalProvisionRequest, existing *LocalNamespace, proof LocalBootContinuity) error {
+	if proof != (LocalBootContinuity{}) && (!proof.Valid() || existing == nil) {
+		return ErrLocalIdentityChanged
+	}
 	if ctx == nil || !validLocalUUID(request.NamespaceID) || !validLocalUUID(request.IncarnationID) || !validLocalUUID(request.RequestID) || request.SourceRecoveryID != nil {
 		return ErrInvalidBlobStoreConfig
 	}
@@ -105,7 +113,11 @@ func PreflightLocalNamespace(ctx context.Context, request LocalProvisionRequest,
 	}
 	if known {
 		physical, err := inspectLocalNamespace(request.Root, files, request.OwnerUID, request.OwnerGID)
-		if err != nil || !sameLocalNamespaceIdentity(*existing, physical) {
+		matches := sameLocalNamespaceIdentity(*existing, physical)
+		if proof != (LocalBootContinuity{}) {
+			matches = sameLocalNamespaceWithBootContinuity(*existing, physical, proof)
+		}
+		if err != nil || !matches {
 			return errors.Join(ErrLocalIdentityChanged, err)
 		}
 	}

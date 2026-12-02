@@ -1369,7 +1369,7 @@ type attachmentBlobStore interface {
 func newAttachmentBlobStore(ctx context.Context, attachmentConfig config.AttachmentConfig, repository attachments.LocalNamespaceRepository) (attachmentBlobStore, error) {
 	switch attachmentConfig.BlobBackend {
 	case attachments.BackendKindLocal:
-		return attachments.NewLocalBlobStore(ctx, attachmentConfig.BlobRoot, repository)
+		return attachments.NewComposeLocalBlobStore(ctx, attachmentConfig.BlobRoot, repository)
 	case attachments.BackendKindS3:
 		client, err := minio.New(attachmentConfig.S3Endpoint, &minio.Options{
 			Creds:  credentials.NewStaticV4(attachmentConfig.S3AccessKey, attachmentConfig.S3SecretKey, ""),

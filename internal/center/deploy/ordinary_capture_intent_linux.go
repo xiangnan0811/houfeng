@@ -46,6 +46,13 @@ func ordinaryOriginalObserver(ctx context.Context, request ordinaryUpgradeReques
 // No raw credential or private authority material is put into the intent.
 func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRequest, dirs *ordinaryOperationDirectories, image ordinaryImageTarget, identities []ordinarySecretIdentity, passwords ComposeInitPasswords, commitment string, previous *ordinaryReadyPredecessor) (ordinaryUpgradeIntent, error) {
 	var intent ordinaryUpgradeIntent
+	continuitySelected := previous != nil && (previous.intent.LocalBootContinuity.Valid() || (request.AcceptRecoveredLocalBoot && previous.intent.Request.RecoverLocalBoot))
+	if request.AcceptRecoveredLocalBoot && !continuitySelected {
+		return intent, ordinaryUpgradePhase("ready-predecessor", errOrdinaryUpgrade)
+	}
+	if previous != nil && previous.intent.Request.RecoverLocalBoot && !request.AcceptRecoveredLocalBoot {
+		return intent, ordinaryUpgradePhase("ready-predecessor", errOrdinaryUpgrade)
+	}
 	requestBody, err := json.Marshal(request)
 	if err != nil || dirs == nil || len(identities) != len(ordinarySecretNames) {
 		return intent, ordinaryUpgradePhase("predecessor-capture", errOrdinaryUpgrade)
@@ -103,8 +110,12 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 			!bytes.Equal(predecessor.CenterLaunch, previous.intent.Target.CenterLaunch) || !bytes.Equal(predecessor.ProcessorLaunch, previous.intent.Target.ProcessorLaunch) {
 			return intent, ordinaryUpgradePhase("ready-predecessor-launch", errOrdinaryUpgrade)
 		}
-		if err := ordinaryVerifyReadyPredecessor(ctx, observer, physical, journal, previous.intent); err != nil {
+		processes, err := ordinaryVerifyReadyPredecessor(ctx, observer, physical, journal, previous.intent)
+		if err != nil {
 			return intent, ordinaryUpgradePhase("ready-predecessor", err)
+		}
+		if continuitySelected && ordinaryRequireHistoricalRuntimeReceipt(*previous, processes) != nil {
+			return intent, ordinaryUpgradePhase("ready-predecessor", errOrdinaryUpgrade)
 		}
 	}
 	if err := observer.Close(ctx); err != nil {
@@ -116,7 +127,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	}
 	contract, err3 := json.Marshal(image.Contract)
 	recipe, err4 := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
-	override, err5 := ordinaryComposeOverride(request)
+	override, err5 := ordinaryComposeOverride(request, continuitySelected)
 	if err3 != nil {
 		return intent, ordinaryUpgradePhase("target-manifest", errOrdinaryUpgrade)
 	}
@@ -135,11 +146,11 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		intent.Version = 4
 		intent.Previous = &previous.link
 	}
-	if err := ordinaryStageComposeOverride(dirs.dirs[len(dirs.dirs)-1].fd, request, recipe.OverrideSHA256); err != nil {
+	if err := ordinaryStageComposeOverride(dirs.dirs[len(dirs.dirs)-1].fd, request, recipe.OverrideSHA256, continuitySelected); err != nil {
 		return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("compose-recipe", err)
 	}
 	policyCtx, cancelPolicy := context.WithTimeout(ctx, 30*time.Second)
-	policy, services, err := ordinaryCaptureDatabaseRestart(policyCtx, request, recipe, commitment)
+	policy, services, err := ordinaryCaptureDatabaseRestart(policyCtx, request, recipe, commitment, continuitySelected)
 	if err == nil && previous != nil {
 		if err := ordinaryVerifySuccessorStorage(policyCtx, journal, services); err != nil {
 			cancelPolicy()
@@ -151,6 +162,21 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	if err != nil || !found || database.Restart != policy {
 		return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("database-restart-recipe", errOrdinaryUpgrade)
 	}
+	if continuitySelected {
+		mounts, mountErr := ordinaryNamespaceMountsFromRecipe(services.Namespace)
+		if mountErr != nil || mounts.backend != "local" {
+			return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("namespace-preflight", errOrdinaryUpgrade)
+		}
+		if previous.intent.Request.RecoverLocalBoot {
+			intent.LocalBootContinuity, err = ordinaryRetainedBootContinuity(ctx, *previous)
+		} else {
+			intent.LocalBootContinuity = previous.intent.LocalBootContinuity
+		}
+		if err != nil || !intent.LocalBootContinuity.Valid() {
+			return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("namespace-preflight", errOrdinaryUpgrade)
+		}
+		intent.ContinuityRoot, intent.ContinuityIdentityDir = mounts.blobRoot, mounts.identityDir
+	}
 	namespaceRecipe := services.Namespace
 	baseline, err := ordinaryCaptureNamespaceBaseline(namespaceRecipe)
 	if err != nil {
@@ -159,7 +185,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	namespaceCtx, cancelNamespace := context.WithTimeout(ctx, 30*time.Second)
 	namespaceObserver, namespacePhysical, err := ordinaryOriginalObserver(namespaceCtx, request, journal, passwords.Bootstrap)
 	if err == nil && ordinarySamePhysical(namespacePhysical, physical) {
-		err = ordinaryNamespacePreflight(namespaceCtx, namespaceRecipe, namespaceObserver, physical, class)
+		err = ordinaryNamespacePreflight(namespaceCtx, namespaceRecipe, namespaceObserver, physical, class, intent.LocalBootContinuity)
 	} else {
 		err = errOrdinaryUpgrade
 	}

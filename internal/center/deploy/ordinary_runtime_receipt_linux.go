@@ -37,6 +37,11 @@ func ordinaryRecordRuntimeProof(ctx context.Context, observer *pgx.Conn, operati
 	if _, present, err := ordinaryReadReady(operationDir, intent, intentDigest); err != nil || !present {
 		return errOrdinaryUpgrade
 	}
+	if intent.LocalBootContinuity.Valid() {
+		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, intent.Physical, intent) != nil {
+			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
+		}
+	}
 	if err := ordinaryVerifyTargetPostconditions(ctx, observer, intent, true); err != nil {
 		return err
 	}
@@ -49,6 +54,11 @@ func ordinaryRecordRuntimeProof(ctx context.Context, observer *pgx.Conn, operati
 	}
 	if err := ordinaryVerifyTargetPostconditions(ctx, observer, intent, true); err != nil {
 		return err
+	}
+	if intent.LocalBootContinuity.Valid() {
+		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, intent.Physical, intent) != nil {
+			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
+		}
 	}
 	if err := ordinaryVerifyComposeRuntime(ctx, intent); err != nil {
 		return ordinaryUpgradePhase("runtime-compose-proof", err)

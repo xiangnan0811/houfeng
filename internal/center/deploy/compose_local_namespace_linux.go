@@ -53,8 +53,15 @@ func InitializeComposeLocalNamespace(ctx context.Context, backend string) error 
 	if os.Getuid() != composeNamespaceUID || os.Geteuid() != composeNamespaceUID || os.Getgid() != composeNamespaceGID || os.Getegid() != composeNamespaceGID {
 		return ErrComposeLocalNamespace
 	}
+	proof, err := attachments.ReadComposeLocalBootContinuity()
+	if err != nil {
+		return ErrComposeLocalNamespace
+	}
 	switch backend {
 	case "s3":
+		if proof.Valid() {
+			return ErrComposeLocalNamespace
+		}
 		return nil
 	case "local":
 	default:
@@ -86,7 +93,7 @@ func InitializeComposeLocalNamespace(ctx context.Context, backend string) error 
 		err := pool.QueryRow(ctx, `select exists(select 1 from public.local_blob_namespaces)`).Scan(&exists)
 		return exists, err
 	}
-	if err := initializeComposeLocalNamespace(ctx, composeNamespaceIdentityDir, composeNamespaceRoot, composeNamespaceUID, composeNamespaceGID, repository, hasBinding); err != nil {
+	if err := initializeComposeLocalNamespace(ctx, composeNamespaceIdentityDir, composeNamespaceRoot, composeNamespaceUID, composeNamespaceGID, repository, hasBinding, proof); err != nil {
 		if errors.Is(err, errComposeNamespaceSourceAdoption) {
 			return errComposeNamespaceSourceAdoption
 		}
@@ -132,8 +139,15 @@ func sameComposeNamespaceFile(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid && a.Nlink == b.Nlink && a.Size == b.Size && a.Mtim == b.Mtim && a.Ctim == b.Ctim
 }
 
-func initializeComposeLocalNamespace(ctx context.Context, identityDir, root string, uid, gid uint32, repository composeLocalNamespaceRepository, hasBinding func(context.Context, string) (bool, error)) error {
+func initializeComposeLocalNamespace(ctx context.Context, identityDir, root string, uid, gid uint32, repository composeLocalNamespaceRepository, hasBinding func(context.Context, string) (bool, error), continuity ...attachments.LocalBootContinuity) error {
 	if ctx == nil || repository == nil || hasBinding == nil || !filepath.IsAbs(identityDir) || filepath.Clean(identityDir) != identityDir || !filepath.IsAbs(root) || filepath.Clean(root) != root || identityDir == root || strings.HasPrefix(identityDir, root+"/") {
+		return ErrComposeLocalNamespace
+	}
+	var proof attachments.LocalBootContinuity
+	if len(continuity) == 1 {
+		proof = continuity[0]
+	}
+	if len(continuity) > 1 || (proof != (attachments.LocalBootContinuity{}) && !proof.Valid()) {
 		return ErrComposeLocalNamespace
 	}
 	enrolled, err := repository.ComposeSourceEnrolled(ctx)
@@ -141,6 +155,9 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 		return ErrComposeLocalNamespace
 	}
 	if enrolled {
+		if proof.Valid() {
+			return errComposeNamespaceSourceAdoption
+		}
 		// Source-recovery bindings belong to the source recovery path, not workline 00.
 		binding, err := repository.LoadLocalNamespace(ctx, root)
 		if err != nil || binding.SourceRecoveryID != nil {
@@ -167,7 +184,13 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 	if !composeNamespaceStat(dir, unix.S_IFDIR, uid, gid, 0700, false) {
 		return ErrComposeLocalNamespace
 	}
-	lock, err := unix.Openat2(dir, "bootstrap.lock", &unix.OpenHow{Flags: unix.O_RDWR | unix.O_CREAT | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK, Mode: 0600, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	lockFlags := uint64(unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK)
+	var lockMode uint64
+	if !proof.Valid() {
+		lockFlags |= unix.O_CREAT
+		lockMode = 0600
+	}
+	lock, err := unix.Openat2(dir, "bootstrap.lock", &unix.OpenHow{Flags: lockFlags, Mode: lockMode, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
 	if err != nil {
 		return ErrComposeLocalNamespace
 	}
@@ -202,6 +225,9 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 	// recheck existing local references with the fenced bootstrap observer;
 	// this participant checks the physical tree under its existing guard.
 	if absent {
+		if proof.Valid() {
+			return ErrComposeLocalNamespace
+		}
 		if err := composeNamespaceRequireFresh(ctx, root, uid, gid, hasBinding); err != nil {
 			return ErrComposeLocalNamespace
 		}
@@ -218,6 +244,17 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 		if err := publishComposeNamespaceIdentity(dir, identity); err != nil {
 			return ErrComposeLocalNamespace
 		}
+	}
+	if proof.Valid() {
+		binding, err := repository.LoadLocalNamespace(ctx, root)
+		if err != nil || binding.SourceRecoveryID != nil {
+			return ErrComposeLocalNamespace
+		}
+		request := attachments.LocalProvisionRequest{Root: root, NamespaceID: identity.NamespaceID, IncarnationID: identity.IncarnationID, RequestID: identity.RequestID, OwnerUID: uid, OwnerGID: gid}
+		if attachments.PreflightLocalNamespaceWithBootContinuity(ctx, request, &binding, proof) != nil {
+			return ErrComposeLocalNamespace
+		}
+		return nil
 	}
 	_, err = attachments.ProvisionLocalNamespace(ctx, attachments.LocalProvisionRequest{Root: root, NamespaceID: identity.NamespaceID, IncarnationID: identity.IncarnationID, RequestID: identity.RequestID, OwnerUID: uid, OwnerGID: gid}, repository)
 	if err != nil {

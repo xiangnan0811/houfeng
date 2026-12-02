@@ -16,13 +16,15 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/attachments"
 )
 
 var ordinaryComposeVersion = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+].*)?$`)
 
 // The fixed override contains only image IDs and root-private file paths. It
 // explicitly replaces all environment-backed Compose secret definitions.
-func ordinaryComposeOverride(request ordinaryUpgradeRequest) ([]byte, error) {
+func ordinaryComposeOverride(request ordinaryUpgradeRequest, continuity ...bool) ([]byte, error) {
 	if !fenceRID.MatchString(request.OperationID) || !filepath.IsAbs(request.WorkingDirectory) || filepath.Clean(request.WorkingDirectory) != request.WorkingDirectory || !strings.HasPrefix(request.TargetImageID, "sha256:") || !fenceID.MatchString(strings.TrimPrefix(request.TargetImageID, "sha256:")) {
 		return nil, errOrdinaryUpgrade
 	}
@@ -39,6 +41,13 @@ func ordinaryComposeOverride(request ordinaryUpgradeRequest) ([]byte, error) {
 		body.WriteString(":\n    image: ")
 		body.WriteString(quote(request.TargetImageID))
 		body.WriteByte('\n')
+		if len(continuity) == 1 && continuity[0] && (service == "houfeng-local-namespace-init" || service == "houfeng" || service == "houfeng-content-processor") {
+			body.WriteString("    volumes:\n      - type: bind\n        source: ")
+			body.WriteString(quote(filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID, "local-boot-continuity.json")))
+			body.WriteString("\n        target: ")
+			body.WriteString(quote(attachments.ComposeLocalBootContinuityPath))
+			body.WriteString("\n        read_only: true\n        bind:\n          create_host_path: false\n")
+		}
 	}
 	body.WriteString("secrets:\n")
 	for _, name := range ordinarySecretNames {
@@ -55,7 +64,7 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	if ctx == nil || ordinaryValidateIntent(intent) != nil {
 		return "", errOrdinaryUpgrade
 	}
-	if err := ordinaryStageComposeOverride(operationDir, intent.Request, intent.Recipe.OverrideSHA256); err != nil {
+	if err := ordinaryStageComposeOverride(operationDir, intent.Request, intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid()); err != nil {
 		return "", errOrdinaryUpgrade
 	}
 	version, err := fenceDocker(ctx, "compose", "version", "--short")
@@ -69,8 +78,8 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	return override, nil
 }
 
-func ordinaryStageComposeOverride(operationDir int, request ordinaryUpgradeRequest, digest string) error {
-	body, err := ordinaryComposeOverride(request)
+func ordinaryStageComposeOverride(operationDir int, request ordinaryUpgradeRequest, digest string, continuity ...bool) error {
+	body, err := ordinaryComposeOverride(request, continuity...)
 	if err != nil || ordinaryDigestHex(body) != digest {
 		return errOrdinaryUpgrade
 	}
@@ -156,13 +165,17 @@ func ordinaryComposeCommand(ctx context.Context, intent ordinaryUpgradeIntent, o
 	return out.Bytes(), nil
 }
 
-func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent) bool {
+func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...bool) bool {
 	dirs, err := ordinaryOpenOperationDirectories(intent.Request.WorkingDirectory, intent.Request.OperationID, false)
 	if err != nil {
 		return false
 	}
 	defer dirs.Close()
 	body, exists, err := ordinaryReadOperationFile(dirs.dirs[len(dirs.dirs)-1].fd, "compose-override.yaml")
-	expected, encodeErr := ordinaryComposeOverride(intent.Request)
+	selected := intent.LocalBootContinuity.Valid()
+	if len(continuity) == 1 {
+		selected = continuity[0]
+	}
+	expected, encodeErr := ordinaryComposeOverride(intent.Request, selected)
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }
