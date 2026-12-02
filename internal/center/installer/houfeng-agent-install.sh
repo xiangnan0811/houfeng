@@ -655,6 +655,37 @@ if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ] && [ "$EXISTING_ONLINE_UPGRADES" = "0" 
   MINISIGN_PENDING_INSTALL=0
 fi
 
+AGENT_WAITS_REMAINING=29
+
+verify_agent_once() {
+  NEW_PID="$(systemctl show --property=MainPID --value houfeng-agent.service)" || return 1
+  case "$NEW_PID" in ''|*[!0-9]*) return 1 ;; esac
+  case "$NEW_PID" in *[1-9]*) ;; *) return 1 ;; esac
+  [ "$1" = "$($SHA256 "/proc/${NEW_PID}/exe" 2>/dev/null | awk '{print $1}')" ] || return 1
+  new_inode="$(stat -Lc '%d:%i' "/proc/${NEW_PID}/exe" 2>/dev/null)" || return 1
+  installed_inode="$(stat -c '%d:%i' /usr/local/bin/houfeng-agent 2>/dev/null)" || return 1
+  [ -n "$new_inode" ] && [ "$new_inode" = "$installed_inode" ] || return 1
+  agent_process_active "$NEW_PID"
+}
+
+agent_process_active() {
+  agent_state="$(systemctl show --property=MainPID --property=ActiveState houfeng-agent.service)" || return 1
+  printf '%s\n' "$agent_state" | awk -F= -v pid="$1" '
+    $1 == "MainPID" { p++; if ($2 != pid) bad = 1 }
+    $1 == "ActiveState" { a++; if ($2 != "active") bad = 1 }
+    END { exit !(p == 1 && a == 1 && !bad) }
+  '
+}
+
+wait_for_agent() {
+  while :; do
+    if verify_agent_once "$1"; then return 0; fi
+    [ "$AGENT_WAITS_REMAINING" -gt 0 ] || return 1
+    sleep 1 || return 1
+    AGENT_WAITS_REMAINING=$((AGENT_WAITS_REMAINING - 1))
+  done
+}
+
 if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
   for required_cmd in systemd-run flock stat sync wc; do
     command -v "$required_cmd" >/dev/null 2>&1 || fail "$required_cmd is required for retrofit"
@@ -746,6 +777,7 @@ if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
     [ "$OLD_SUM" = "$saved_old_sum" ] || fail "recorded source digest does not match signed manifest"
   fi
   RESUMED_BACKUP=0
+  STARTED_SOURCE=0
   if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ] && [ -d "$RETROFIT_BACKUP_DIR" ]; then
     [ ! -L "$RETROFIT_BACKUP_DIR" ] && [ "$(stat -c %u "$RETROFIT_BACKUP_DIR")" = 0 ] && [ "$((0$(stat -c %a "$RETROFIT_BACKUP_DIR") & 022))" -eq 0 ] || fail "untrusted retrofit backup"
     for saved in "$RETROFIT_BACKUP_DIR/previous-agent" "$RETROFIT_BACKUP_DIR/versions"; do
@@ -766,23 +798,31 @@ if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
       fi
       [ ! -e /var/lib/houfeng-agent-updater-decommission.json ] && [ ! -e /usr/local/bin/houfeng-agent-updater-decommission ] || fail "interrupted decommission requires its own recovery"
       systemctl is-active --quiet houfeng-agent-updater.service && fail "updater is active with incomplete configuration"
-      verify_resumed_agent() {
-        AGENT_PID="$(systemctl show --property=MainPID --value houfeng-agent.service)"
-        case "$AGENT_PID" in ''|*[!0-9]*|0) fail "resumed agent has no stable MainPID" ;; esac
-        [ "$EXPECTED_SUM" = "$($SHA256 "/proc/${AGENT_PID}/exe" | awk '{print $1}')" ] || fail "running agent does not match the recorded target"
-        running_inode="$(stat -Lc '%d:%i' "/proc/${AGENT_PID}/exe")" || fail "cannot identify running agent inode"
-        installed_inode="$(stat -c '%d:%i' /usr/local/bin/houfeng-agent)" || fail "cannot identify installed agent inode"
-        [ -n "$running_inode" ] && [ "$running_inode" = "$installed_inode" ] && [ "$(systemctl show --property=MainPID --value houfeng-agent.service)" = "$AGENT_PID" ] || fail "resumed agent process changed during verification"
+      RESUMED_TARGET_PID=""
+      if systemctl is-active --quiet houfeng-agent; then
+        verify_agent_once "$EXPECTED_SUM" || fail "running agent does not match the recorded target"
+        RESUMED_TARGET_PID="$NEW_PID"
+      fi
+      start_resumed_target_if_needed() {
+        if ! systemctl is-active --quiet houfeng-agent; then
+          systemctl start houfeng-agent || fail "agent could not start"
+          wait_for_agent "$EXPECTED_SUM" || fail "started agent did not verify as the recorded target"
+          RESUMED_TARGET_PID="$NEW_PID"
+        elif [ -z "$RESUMED_TARGET_PID" ] || ! agent_process_active "$RESUMED_TARGET_PID"; then
+          verify_agent_once "$EXPECTED_SUM" || fail "running agent does not match the recorded target"
+          RESUMED_TARGET_PID="$NEW_PID"
+        fi
       }
-      if systemctl is-active --quiet houfeng-agent; then verify_resumed_agent; fi
       if [ -f /etc/systemd/system/houfeng-agent.service.d/online-upgrade.conf ]; then
         install_online_updater
-        systemctl is-active --quiet houfeng-agent || systemctl start houfeng-agent || fail "agent could not start"
+        start_resumed_target_if_needed
       else
-        systemctl is-active --quiet houfeng-agent || systemctl start houfeng-agent || fail "agent could not start"
+        start_resumed_target_if_needed
         install_online_updater
+        if ! agent_process_active "$RESUMED_TARGET_PID"; then
+          verify_agent_once "$EXPECTED_SUM" || fail "running agent does not match the recorded target"
+        fi
       fi
-      verify_resumed_agent
       printf '%s\n' "$UPGRADE_SETUP_GRANT" | /usr/local/bin/houfeng-agent-updater setup || fail "could not queue upgrade setup grant"
       UPGRADE_SETUP_GRANT=""
       info "upgrade setup resumed for the existing helper"
@@ -794,7 +834,10 @@ if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
       install -o root -g root -m 0755 "$RETROFIT_BACKUP_DIR/previous-agent" "$restore_file"
       sync -f "$restore_file" && mv -f "$restore_file" /usr/local/bin/houfeng-agent && sync -f /usr/local/bin || fail "could not restore verified previous agent"
     fi
-    systemctl is-active --quiet houfeng-agent || systemctl start houfeng-agent || fail "could not restart verified previous agent"
+    if ! systemctl is-active --quiet houfeng-agent; then
+      systemctl start houfeng-agent || fail "could not restart verified previous agent"
+      STARTED_SOURCE=1
+    fi
     RESUMED_BACKUP=1
   fi
   for occupied in /etc/houfeng-agent-updater /var/lib/houfeng-agent-updater /var/lib/houfeng-agent-updater-decommission.json /usr/local/bin/houfeng-agent-updater /usr/local/bin/houfeng-agent-updater-decommission /etc/systemd/system/houfeng-agent-updater.service /etc/systemd/system/houfeng-agent-updater-recover.service /etc/systemd/system/houfeng-agent.service.d/online-upgrade.conf; do
@@ -804,13 +847,12 @@ if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
   [ -f /usr/local/bin/houfeng-agent ] && [ ! -L /usr/local/bin/houfeng-agent ] || fail "existing agent binary is missing or ambiguous"
   [ -f /etc/houfeng-agent/agent.env ] || fail "existing agent configuration is missing"
   [ "$OLD_SUM" = "$($SHA256 /usr/local/bin/houfeng-agent | awk '{print $1}')" ] || fail "installed agent does not match the signed existing version"
-  systemctl is-active --quiet houfeng-agent || fail "existing agent service must be active for unambiguous retrofit"
-  AGENT_PID="$(systemctl show --property=MainPID --value houfeng-agent.service)"
-  case "$AGENT_PID" in ''|*[!0-9]*|0) fail "existing agent service has no stable MainPID" ;; esac
-  [ "$OLD_SUM" = "$($SHA256 "/proc/${AGENT_PID}/exe" | awk '{print $1}')" ] || fail "running agent does not match the signed existing version"
-  running_inode="$(stat -Lc '%d:%i' "/proc/${AGENT_PID}/exe")" || fail "cannot identify running agent inode"
-  installed_inode="$(stat -c '%d:%i' /usr/local/bin/houfeng-agent)" || fail "cannot identify installed agent inode"
-  [ -n "$running_inode" ] && [ "$running_inode" = "$installed_inode" ] || fail "running agent does not use the installed agent inode"
+  if [ "$STARTED_SOURCE" = "1" ]; then
+    wait_for_agent "$OLD_SUM" || fail "started agent did not verify as the signed existing version"
+  else
+    verify_agent_once "$OLD_SUM" || fail "running agent does not match the signed existing version"
+  fi
+  AGENT_PID="$NEW_PID"
   if [ -z "$RETROFIT_CANDIDATE" ]; then
     RETROFIT_CANDIDATE="$(mktemp /usr/local/bin/.houfeng-agent-candidate.XXXXXX)"
     install -o root -g root -m 0755 "${TMPDIR}/${ASSET}" "$RETROFIT_CANDIDATE"
@@ -842,13 +884,7 @@ if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
   RETROFIT_CANDIDATE=""
   sync -f /usr/local/bin
   systemctl start "houfeng-agent"
-  systemctl is-active --quiet houfeng-agent || fail "upgraded agent did not start"
-  NEW_PID="$(systemctl show --property=MainPID --value houfeng-agent.service)"
-  case "$NEW_PID" in ''|*[!0-9]*|0) fail "upgraded agent has no stable MainPID" ;; esac
-  [ "$EXPECTED_SUM" = "$($SHA256 "/proc/${NEW_PID}/exe" | awk '{print $1}')" ] || fail "running agent does not match the signed candidate"
-  new_inode="$(stat -Lc '%d:%i' "/proc/${NEW_PID}/exe")" || fail "cannot identify upgraded agent inode"
-  installed_inode="$(stat -c '%d:%i' /usr/local/bin/houfeng-agent)" || fail "cannot identify installed agent inode"
-  [ -n "$new_inode" ] && [ "$new_inode" = "$installed_inode" ] && [ "$(systemctl show --property=MainPID --value houfeng-agent.service)" = "$NEW_PID" ] || fail "upgraded agent process changed during verification"
+  wait_for_agent "$EXPECTED_SUM" || fail "upgraded agent did not start with the signed candidate"
   RETROFIT_ACTIVE=0
   install_online_updater
   if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ]; then
