@@ -14,7 +14,7 @@ import (
 )
 
 func TestRetrofitLegacySignedAgent(t *testing.T) {
-	for _, scenario := range []string{"success", "separate-updater", "updater-digest", "managed-match", "wrong-host", "wrong-session", "wrong-producer", "resume-match", "resume-wrong", "interrupted-source", "interrupted-target", "interrupted-helper", "interrupted-helper-legacy", "interrupted-state", "regenerated-target", "regenerated-helper", "regenerated-tampered", "regenerated-later", "regenerated-later-source", "regenerated-later-independent", "regenerated-later-real", "regenerated-later-real-bad-signature", "regenerated-later-real-bad-bytes", "regenerated-later-bad-helper", "regenerated-later-bad-source", "regenerated-later-bad-target", "regenerated-later-bad-repo", "bad-backup", "old-signature", "old-digest", "duplicate-old", "downgrade", "metadata", "candidate-check", "start-failure"} {
+	for _, scenario := range []string{"success", "same-version-start-delay", "same-version-start-wrong", "same-version-start-wrong-inode", "same-version-start-unstable", "same-version-start-inactive", "separate-updater", "updater-digest", "managed-match", "wrong-host", "wrong-session", "wrong-producer", "resume-match", "resume-wrong", "interrupted-source", "interrupted-source-delay", "interrupted-source-budget", "interrupted-target", "interrupted-target-delay", "interrupted-target-wrong", "interrupted-target-init-exit", "interrupted-target-init-wrong", "interrupted-target-init-wrong-dropin", "interrupted-target-init-valid", "interrupted-target-init-exit-dropin", "interrupted-helper", "interrupted-helper-legacy", "interrupted-state", "regenerated-target", "regenerated-helper", "regenerated-tampered", "regenerated-later", "regenerated-later-source", "regenerated-later-independent", "regenerated-later-real", "regenerated-later-real-bad-signature", "regenerated-later-real-bad-bytes", "regenerated-later-bad-helper", "regenerated-later-bad-source", "regenerated-later-bad-target", "regenerated-later-bad-repo", "bad-backup", "old-signature", "old-digest", "duplicate-old", "downgrade", "metadata", "candidate-check", "start-failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			env := newInstallerRuntimeTestEnv(t)
 			realSignatures := strings.HasPrefix(scenario, "regenerated-later-real")
@@ -32,10 +32,23 @@ func TestRetrofitLegacySignedAgent(t *testing.T) {
 			}
 			old := "#!/bin/sh\necho old-agent-must-not-run >&2\nexit 44\n"
 			candidate := "#!/bin/sh\ncase \"$1\" in upgrade-local-check) echo houfeng-upgrade-local-check: ready;; upgrade-local-authority) case \"$FAKE_SCENARIO\" in wrong-host|resume-wrong) id=mi_other;; *) id=mi_selected;; esac; printf '{\"instance_id\":\"%s\",\"session_id\":\"session\",\"producer_id\":\"producer\"}\\n' \"$id\";; *) exit 44;; esac\n"
-			if scenario == "separate-updater" || scenario == "updater-digest" || strings.HasPrefix(scenario, "resume-") {
+			if scenario == "separate-updater" || scenario == "updater-digest" || strings.HasPrefix(scenario, "resume-") || strings.HasPrefix(scenario, "same-version-") {
 				old = candidate
 			}
-			helper := "#!/bin/sh\ncase \"$1\" in init) echo host-public-key;; setup) IFS= read -r grant; printf '%s' \"$grant\" > \"$FAKE_SETUP\";; esac\nexit 0\n"
+			helper := `#!/bin/sh
+case "$1" in
+  init)
+    touch "$FAKE_INIT"
+    case "$FAKE_SCENARIO" in
+      interrupted-target-init-exit|interrupted-target-init-exit-dropin) rm -f "$FAKE_AGENT_ACTIVE";;
+      interrupted-target-init-wrong|interrupted-target-init-wrong-dropin) ln -sfn "$FAKE_WRONG_EXE" "$FAKE_PROCESS_EXE"; touch "$FAKE_REPLACED";;
+      interrupted-target-init-valid) touch "$FAKE_REPLACED";;
+    esac
+    echo host-public-key;;
+  setup) IFS= read -r grant; printf '%s' "$grant" > "$FAKE_SETUP";;
+esac
+exit 0
+`
 			agent := filepath.Join(root, "usr/local/bin/houfeng-agent")
 			mustWriteExecutable(t, agent, old)
 			if strings.HasPrefix(scenario, "resume-") {
@@ -50,6 +63,13 @@ func TestRetrofitLegacySignedAgent(t *testing.T) {
 					t.Fatal(err)
 				}
 				mustWriteExecutable(t, filepath.Join(root, "usr/local/bin/houfeng-agent-updater"), helper)
+			}
+			if strings.HasSuffix(scenario, "-dropin") {
+				dropin := filepath.Join(root, "etc/systemd/system/houfeng-agent.service.d")
+				mustMkdir(t, dropin)
+				if err := os.WriteFile(filepath.Join(dropin, "online-upgrade.conf"), []byte("existing"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for path, contents := range map[string]string{"etc/houfeng-agent/agent.env": "existing config", "etc/houfeng-agent/token": "existing token", "var/lib/houfeng-agent/sync-buffer.json": "existing queue", "etc/systemd/system/houfeng-agent.service": "existing unit"} {
 				if err := os.WriteFile(filepath.Join(root, path), []byte(contents), 0600); err != nil {
@@ -153,7 +173,7 @@ func TestRetrofitLegacySignedAgent(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(backup, "versions"), []byte(versions), 0600); err != nil {
 					t.Fatal(err)
 				}
-				if scenario == "interrupted-target" {
+				if strings.HasPrefix(scenario, "interrupted-target") {
 					mustWriteExecutable(t, agent, candidate)
 				}
 			}
@@ -201,8 +221,23 @@ func TestRetrofitLegacySignedAgent(t *testing.T) {
 				}
 			}
 			parentList := "for parent in /usr /usr/local /usr/local/bin /var /var/lib /run;"
-			script := strings.NewReplacer(parentList, "for parent in "+filepath.Join(root, "usr")+" "+filepath.Join(root, "usr/local")+" "+filepath.Join(root, "usr/local/bin")+" "+filepath.Join(root, "var")+" "+filepath.Join(root, "var/lib")+" "+filepath.Join(root, "run")+";", "/usr/local/bin", filepath.Join(root, "usr/local/bin"), "/etc/systemd/system", filepath.Join(root, "etc/systemd/system"), "/etc/houfeng-agent", filepath.Join(root, "etc/houfeng-agent"), "/var/lib", filepath.Join(root, "var/lib"), "/run/systemd/system", filepath.Join(root, "run/systemd/system"), "/run/houfeng-agent-retrofit.lock", filepath.Join(root, "run/houfeng-agent-retrofit.lock"), "/proc/${AGENT_PID}/exe", agent, "for detector_dir in /usr/bin /bin;", "for detector_dir in "+env.binDir+";").Replace(Script)
-			script = strings.ReplaceAll(script, "/proc/${NEW_PID}/exe", agent)
+			script := strings.NewReplacer(parentList, "for parent in "+filepath.Join(root, "usr")+" "+filepath.Join(root, "usr/local")+" "+filepath.Join(root, "usr/local/bin")+" "+filepath.Join(root, "var")+" "+filepath.Join(root, "var/lib")+" "+filepath.Join(root, "run")+";", "/usr/local/bin", filepath.Join(root, "usr/local/bin"), "/etc/systemd/system", filepath.Join(root, "etc/systemd/system"), "/etc/houfeng-agent", filepath.Join(root, "etc/houfeng-agent"), "/var/lib", filepath.Join(root, "var/lib"), "/run/systemd/system", filepath.Join(root, "run/systemd/system"), "/run/houfeng-agent-retrofit.lock", filepath.Join(root, "run/houfeng-agent-retrofit.lock"), "for detector_dir in /usr/bin /bin;", "for detector_dir in "+env.binDir+";").Replace(Script)
+			processExe := filepath.Join(env.dir, "process-exe")
+			wrongExe := filepath.Join(env.dir, "wrong-exe")
+			wrongContents := "#!/bin/sh\nexit 99\n"
+			if scenario == "same-version-start-wrong-inode" {
+				wrongContents = candidate
+			}
+			mustWriteExecutable(t, wrongExe, wrongContents)
+			initialExe := agent
+			if scenario == "interrupted-target-delay" || scenario == "interrupted-target-wrong" || scenario == "interrupted-source-delay" || scenario == "interrupted-source-budget" {
+				initialExe = wrongExe
+			}
+			if err := os.Symlink(initialExe, processExe); err != nil {
+				t.Fatal(err)
+			}
+			timingScenario := strings.HasPrefix(scenario, "same-version-start-") || strings.HasPrefix(scenario, "interrupted-target") || scenario == "interrupted-source-delay" || scenario == "interrupted-source-budget"
+			script = strings.ReplaceAll(script, "/proc/${NEW_PID}/exe", processExe)
 			if realSignatures {
 				script = strings.ReplaceAll(script, "RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz", publicKey)
 			}
@@ -214,7 +249,27 @@ func TestRetrofitLegacySignedAgent(t *testing.T) {
 				env.symlinkHostCommand(t, name)
 			}
 			env.symlinkHostCommand(t, "wc")
-			env.writeCommand(t, "stat", "#!/bin/sh\ncase \"$2\" in %u) echo 0;; %a) echo 755;; %d:%i) echo 1:1;; esac\n")
+			realStat, err := exec.LookPath("stat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.writeCommand(t, "stat", "#!/bin/sh\ncase \"$2\" in %u) echo 0;; %a) echo 755;; %d:%i) exec \"$FAKE_REAL_STAT\" \"$@\";; esac\n")
+			env.symlinkHostCommand(t, "ln")
+			env.writeCommand(t, "sleep", `#!/bin/sh
+[ "$*" = 1 ] || exit 1
+printf 'sleep\n' >> "$FAKE_SLEEPS"
+if [ "$FAKE_SCENARIO" = interrupted-source-budget ]; then
+  if [ -f "$FAKE_TARGET_STARTED" ]; then printf 'waiting-target\n' >> "$FAKE_EVENTS"; else printf 'waiting-source\n' >> "$FAKE_EVENTS"; fi
+fi
+case "$FAKE_SCENARIO" in
+  same-version-start-delay|interrupted-target-delay)
+    if [ "$(wc -l < "$FAKE_SLEEPS")" -eq 2 ]; then ln -sfn "$FAKE_AGENT" "$FAKE_PROCESS_EXE"; fi;;
+  interrupted-source-delay)
+    if [ "$(wc -l < "$FAKE_SLEEPS")" -eq 2 ]; then ln -sfn "$FAKE_AGENT" "$FAKE_PROCESS_EXE"; fi;;
+  interrupted-source-budget)
+    if [ "$(wc -l < "$FAKE_SLEEPS")" -eq 20 ]; then ln -sfn "$FAKE_AGENT" "$FAKE_PROCESS_EXE"; fi;;
+esac
+`)
 			env.writeCommand(t, "sync", "#!/bin/sh\nexit 0\n")
 			env.writeCommand(t, "install", `#!/bin/sh
 mode=755; directory=0
@@ -250,15 +305,34 @@ for arg in "$@"; do case "$arg" in */.houfeng-agent-candidate.*) candidate="$arg
 			env.writeCommand(t, "systemctl", `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_EVENTS"
 case "$1" in
- show) echo 123;;
- is-active) case "$*" in *houfeng-agent-updater*) [ -f "$FAKE_UPDATER_ACTIVE" ];; *) [ -f "$FAKE_AGENT_ACTIVE" ];; esac;;
- stop) case "$2" in houfeng-agent) rm -f "$FAKE_AGENT_ACTIVE";; *) rm -f "$FAKE_UPDATER_ACTIVE";; esac;;
- start) case "$2" in houfeng-agent) if [ "$FAKE_SCENARIO" = start-failure ] && [ ! -f "$FAKE_FAILED" ]; then touch "$FAKE_FAILED"; exit 1; fi; touch "$FAKE_AGENT_ACTIVE";; *) touch "$FAKE_UPDATER_ACTIVE";; esac;;
+ show) pid=123
+       [ ! -f "$FAKE_REPLACED" ] || pid=124
+       case " $* " in
+         *' --value '*) echo "$pid";;
+         *) state=inactive
+            [ -f "$FAKE_AGENT_ACTIVE" ] && state=active
+            if [ "$FAKE_SCENARIO" = same-version-start-unstable ] && [ -f "$FAKE_TARGET_STARTED" ]; then pid=124; fi
+            if [ "$FAKE_SCENARIO" = same-version-start-inactive ] && [ -f "$FAKE_TARGET_STARTED" ]; then state=inactive; fi
+            printf 'ActiveState=%s\nMainPID=%s\n' "$state" "$pid";;
+       esac;;
+ is-active) case "$*" in *houfeng-agent-updater*) [ -f "$FAKE_UPDATER_ACTIVE" ];; *) [ -f "$FAKE_AGENT_ACTIVE" ] && { [ "$FAKE_SCENARIO" != same-version-start-inactive ] || [ ! -f "$FAKE_TARGET_STARTED" ]; };; esac;;
+ stop) case "$2" in houfeng-agent) rm -f "$FAKE_AGENT_ACTIVE"; touch "$FAKE_CUTOVER";; *) rm -f "$FAKE_UPDATER_ACTIVE";; esac;;
+ start) case "$2" in houfeng-agent)
+          if [ "$FAKE_SCENARIO" = start-failure ] && [ ! -f "$FAKE_FAILED" ]; then touch "$FAKE_FAILED"; exit 1; fi
+          touch "$FAKE_AGENT_ACTIVE"
+          if [ "$FAKE_SCENARIO" = interrupted-target-init-exit-dropin ]; then touch "$FAKE_REPLACED"; fi
+          if [ -f "$FAKE_CUTOVER" ]; then
+            touch "$FAKE_TARGET_STARTED"
+            case "$FAKE_SCENARIO" in same-version-start-delay|same-version-start-wrong|same-version-start-wrong-inode|interrupted-source-budget) ln -sfn "$FAKE_WRONG_EXE" "$FAKE_PROCESS_EXE";; esac
+          fi;;
+        *) touch "$FAKE_UPDATER_ACTIVE";; esac;;
 esac
 `)
 			active := filepath.Join(env.dir, "agent-active")
-			if err := os.WriteFile(active, nil, 0600); err != nil {
-				t.Fatal(err)
+			if scenario != "interrupted-source-delay" && scenario != "interrupted-source-budget" && scenario != "interrupted-target-delay" {
+				if err := os.WriteFile(active, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			events := filepath.Join(env.dir, "events")
 			args := []string{env.script, "--version", newVersion, "--upgrade-from-version", oldVersion, "--enable-online-upgrades-existing", "--upgrade-center-key", "test-key", "--release-repo", "owner/repo"}
@@ -268,7 +342,7 @@ esac
 			if strings.HasPrefix(scenario, "interrupted-") || strings.HasPrefix(scenario, "regenerated-") || scenario == "bad-backup" || scenario == "managed-match" || scenario == "wrong-host" || scenario == "wrong-session" || scenario == "wrong-producer" {
 				args = []string{env.script, "--version", newVersion, "--upgrade-from-version", oldVersion, "--enable-online-upgrades-existing", "--upgrade-setup-stdin", "--upgrade-expected-instance", "mi_selected", "--upgrade-expected-session", "session", "--upgrade-expected-producer", "producer", "--release-repo", "owner/repo"}
 			}
-			if strings.HasPrefix(scenario, "resume-") || strings.HasPrefix(scenario, "regenerated-") {
+			if strings.HasPrefix(scenario, "resume-") || strings.HasPrefix(scenario, "regenerated-") || strings.HasPrefix(scenario, "same-version-") {
 				args = []string{env.script, "--version", newVersion, "--enable-online-upgrades-existing", "--upgrade-setup-stdin", "--upgrade-expected-instance", "mi_selected", "--upgrade-expected-session", "session", "--upgrade-expected-producer", "producer", "--release-repo", "owner/repo"}
 			}
 			if strings.HasPrefix(scenario, "regenerated-later") {
@@ -295,9 +369,16 @@ esac
 			}
 			cmd := exec.Command("/bin/sh", args...)
 			cmd.Stdin = strings.NewReader("secret-grant\n")
-			cmd.Env = []string{"PATH=" + env.binDir, "FAKE_INSTALLER_MARKERS=" + env.markers, "FAKE_RELEASES=" + releases, "FAKE_SCENARIO=" + scenario, "FAKE_EVENTS=" + events, "FAKE_AGENT_ACTIVE=" + active, "FAKE_UPDATER_ACTIVE=" + filepath.Join(env.dir, "updater-active"), "FAKE_FAILED=" + filepath.Join(env.dir, "failed"), "FAKE_SETUP=" + filepath.Join(env.dir, "setup")}
+			sleeps := filepath.Join(env.dir, "sleeps")
+			cmd.Env = []string{"PATH=" + env.binDir, "FAKE_INSTALLER_MARKERS=" + env.markers, "FAKE_RELEASES=" + releases, "FAKE_SCENARIO=" + scenario, "FAKE_EVENTS=" + events, "FAKE_AGENT_ACTIVE=" + active, "FAKE_UPDATER_ACTIVE=" + filepath.Join(env.dir, "updater-active"), "FAKE_FAILED=" + filepath.Join(env.dir, "failed"), "FAKE_SETUP=" + filepath.Join(env.dir, "setup"), "FAKE_REAL_STAT=" + realStat, "FAKE_SLEEPS=" + sleeps, "FAKE_AGENT=" + agent, "FAKE_PROCESS_EXE=" + processExe, "FAKE_WRONG_EXE=" + wrongExe, "FAKE_TARGET_STARTED=" + filepath.Join(env.dir, "target-started"), "FAKE_CUTOVER=" + filepath.Join(env.dir, "cutover"), "FAKE_REPLACED=" + filepath.Join(env.dir, "replaced"), "FAKE_INIT=" + filepath.Join(env.dir, "init")}
 			output, err := cmd.CombinedOutput()
-			success := scenario == "success" || scenario == "separate-updater" || scenario == "managed-match" || scenario == "resume-match" || strings.HasPrefix(scenario, "interrupted-") || scenario == "regenerated-target" || scenario == "regenerated-helper" || scenario == "regenerated-later" || scenario == "regenerated-later-source" || scenario == "regenerated-later-independent" || scenario == "regenerated-later-real"
+			initFailure := scenario == "interrupted-target-init-exit" || scenario == "interrupted-target-init-wrong" || scenario == "interrupted-target-init-wrong-dropin"
+			success := scenario == "success" || scenario == "same-version-start-delay" || scenario == "separate-updater" || scenario == "managed-match" || scenario == "resume-match" || (strings.HasPrefix(scenario, "interrupted-") && scenario != "interrupted-target-wrong" && scenario != "interrupted-source-budget" && !initFailure) || scenario == "regenerated-target" || scenario == "regenerated-helper" || scenario == "regenerated-later" || scenario == "regenerated-later-source" || scenario == "regenerated-later-independent" || scenario == "regenerated-later-real"
+			if strings.HasPrefix(scenario, "interrupted-target-init-") {
+				if _, err := os.Stat(filepath.Join(env.dir, "init")); err != nil {
+					t.Fatalf("updater initialization was not reached: %v\n%s", err, output)
+				}
+			}
 			if success && err != nil {
 				t.Fatalf("retrofit failed: %v\n%s", err, output)
 			}
@@ -309,7 +390,7 @@ esac
 				t.Fatal(err)
 			}
 			want := old
-			if success || strings.HasPrefix(scenario, "regenerated-") {
+			if success || strings.HasPrefix(scenario, "regenerated-") || scenario == "interrupted-target-wrong" || initFailure {
 				want = candidate
 			}
 			if string(got) != want {
@@ -322,7 +403,7 @@ esac
 				}
 			}
 			log, _ := os.ReadFile(events)
-			if scenario == "success" || scenario == "separate-updater" || scenario == "managed-match" || scenario == "interrupted-source" || scenario == "regenerated-later-source" || scenario == "start-failure" {
+			if scenario == "success" || strings.HasPrefix(scenario, "same-version-start-") || scenario == "separate-updater" || scenario == "managed-match" || strings.HasPrefix(scenario, "interrupted-source") || scenario == "regenerated-later-source" || scenario == "start-failure" {
 				check, stop := strings.Index(string(log), "candidate-check"), strings.Index(string(log), "stop houfeng-agent\n")
 				if check < 0 || stop < check {
 					t.Fatalf("candidate check did not precede stop: %s", log)
@@ -334,10 +415,52 @@ esac
 			} else if strings.Contains(string(log), "stop houfeng-agent\n") {
 				t.Fatalf("failed preflight stopped agent: %s", log)
 			}
-			if strings.HasPrefix(scenario, "interrupted-") || scenario == "managed-match" || scenario == "resume-match" || scenario == "regenerated-target" || scenario == "regenerated-helper" || scenario == "regenerated-later" || scenario == "regenerated-later-source" || scenario == "regenerated-later-independent" || scenario == "regenerated-later-real" {
+			if (strings.HasPrefix(scenario, "interrupted-") && success) || scenario == "same-version-start-delay" || scenario == "managed-match" || scenario == "resume-match" || scenario == "regenerated-target" || scenario == "regenerated-helper" || scenario == "regenerated-later" || scenario == "regenerated-later-source" || scenario == "regenerated-later-independent" || scenario == "regenerated-later-real" {
 				grant, err := os.ReadFile(filepath.Join(env.dir, "setup"))
 				if err != nil || string(grant) != "secret-grant" || strings.Contains(string(output), "secret-grant") {
 					t.Fatalf("setup grant delivery failed: %v", err)
+				}
+			}
+			if strings.HasPrefix(scenario, "interrupted-target") {
+				starts := strings.Count(string(log), "start houfeng-agent\n")
+				wantStarts := 0
+				if scenario == "interrupted-target-delay" || scenario == "interrupted-target-init-exit-dropin" {
+					wantStarts = 1
+				}
+				if starts != wantStarts {
+					t.Fatalf("recovered target started %d times, want %d: %s", starts, wantStarts, log)
+				}
+			}
+			if timingScenario {
+				sleepLog, _ := os.ReadFile(sleeps)
+				wantSleeps := 29
+				if scenario == "interrupted-target" || scenario == "interrupted-target-wrong" || strings.HasPrefix(scenario, "interrupted-target-init-") {
+					wantSleeps = 0
+				} else if success {
+					wantSleeps = 2
+				}
+				if got := strings.Count(string(sleepLog), "sleep\n"); got != wantSleeps {
+					t.Fatalf("startup verification slept %d times, want %d: %s", got, wantSleeps, output)
+				}
+				if !success {
+					if _, err := os.Stat(filepath.Join(env.dir, "setup")); !os.IsNotExist(err) {
+						t.Fatal("unverified process received setup grant")
+					}
+					if strings.HasPrefix(scenario, "same-version-") || scenario == "interrupted-source-budget" {
+						wantStarts := 2
+						if scenario == "interrupted-source-budget" {
+							wantStarts = 3
+						}
+						if strings.Count(string(log), "stop houfeng-agent\n") != 2 || strings.Count(string(log), "start houfeng-agent\n") != wantStarts {
+							t.Fatalf("failed startup did not stop candidate and restart rollback: %s", log)
+						}
+						if _, err := os.Stat(active); err != nil {
+							t.Fatalf("rollback did not restart service: %v", err)
+						}
+					}
+					if scenario == "interrupted-source-budget" && (strings.Count(string(log), "waiting-source\n") != 20 || strings.Count(string(log), "waiting-target\n") != 9) {
+						t.Fatalf("wait budget was not shared between source and target: %s", log)
+					}
 				}
 			}
 			if scenario == "regenerated-target" || scenario == "regenerated-helper" {
