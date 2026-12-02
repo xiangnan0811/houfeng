@@ -160,19 +160,9 @@ export class AgentUpgradeResponseError extends Error {
 
 const BASE = '/api/agent-upgrades'
 const VERSION_PATTERN = /^v\d+\.\d+\.\d+$/
-const HOST_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/
 
 export function isAgentUpgradeVersion(value: string): boolean {
   return VERSION_PATTERN.test(value)
-}
-
-/** Raw-URL base64 of a 32-byte Ed25519 public key: 43 unpadded characters whose final symbol carries no stray bits. */
-export function isAgentUpgradeHostKey(value: string): boolean {
-  if (!HOST_KEY_PATTERN.test(value)) return false
-  const last = value.charCodeAt(value.length - 1)
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-  const index = alphabet.indexOf(String.fromCharCode(last))
-  return index >= 0 && (index & 0b11) === 0
 }
 
 function record(value: unknown, label: string): Record<string, unknown> {
@@ -367,13 +357,27 @@ function decodeJSON<T>(decode: (value: unknown) => T) {
   }
 }
 
-/** Center signing public key, readable even when no GitHub release can be verified. */
-export function getAgentUpgradeCenterKey(): Promise<{ center_public_key: string }> {
+/** One-time host command that prepares an already-bound instance for online upgrades; the command carries a short-lived grant. */
+export type AgentUpgradeSetupCommand = {
+  command: string
+  expires_at: string
+}
+
+function decodeSetupCommand(value: unknown): AgentUpgradeSetupCommand {
+  const item = record(value, '准备命令')
+  const command = text(item.command, 'command')
+  if (!command.trim()) throw new AgentUpgradeResponseError('准备命令为空')
+  const expiresAt = text(item.expires_at, 'expires_at')
+  if (!Number.isFinite(Date.parse(expiresAt))) throw new AgentUpgradeResponseError('expires_at 不是有效时间')
+  return { command, expires_at: expiresAt }
+}
+
+export function issueAgentUpgradeSetupCommand(instanceId: string): Promise<AgentUpgradeSetupCommand> {
   return requestJSON(
-    `${BASE}/center-key`,
-    undefined,
+    `${BASE}/hosts/${encodeURIComponent(instanceId)}/setup-command`,
+    { method: 'POST' },
     allowlistedApiError,
-    decodeJSON((value) => ({ center_public_key: text(record(value, 'Center 公钥').center_public_key, 'center_public_key') })),
+    decodeJSON(decodeSetupCommand),
   )
 }
 
@@ -436,15 +440,6 @@ export function postAgentUpgradeAction(
     jsonBodyInit('POST', input, { 'Idempotency-Key': idempotencyKey }),
     allowlistedApiError,
     decodeJSON(decodeAgentUpgradeBatch),
-  )
-}
-
-export function registerAgentUpgradeHostKey(instanceId: string, publicKey: string): Promise<{ center_public_key: string }> {
-  return requestJSON(
-    `${BASE}/hosts/${encodeURIComponent(instanceId)}`,
-    jsonBodyInit('PUT', { public_key: publicKey }),
-    allowlistedApiError,
-    decodeJSON((value) => ({ center_public_key: text(record(value, '主机登记').center_public_key, 'center_public_key') })),
   )
 }
 

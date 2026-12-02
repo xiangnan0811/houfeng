@@ -7,7 +7,7 @@ import { coreRouteProfile, monitoringInstanceDetailProfile } from './fixtures/pr
 import { expectNoDocumentOverflow } from './support/geometry'
 
 const CENTER_KEY = 'Q2VudGVyLXB1YmxpYy1rZXktZml4dHVyZS0wMDAwMDA'
-const HOST_KEY = 'SG9zdC11cGRhdGVyLXB1YmxpYy1rZXktZml4dHVyZTA'
+const SETUP_COMMAND = 'curl -fsSL https://center.example.invalid/api/agent/install.sh | sudo bash -s -- --enable-online-upgrades-existing --upgrade-setup-stdin'
 const RELEASES = {
   center_public_key: CENTER_KEY,
   releases: [{
@@ -221,15 +221,14 @@ test('operator plans a canary upgrade from the monitoring list and manually rele
   await expect(page).toHaveURL(/\/monitoring\/upgrades\/batch_e2e$/)
 })
 
-test('instance detail pins the host updater key and opens its upgrade history', async ({ api, page }) => {
+test('instance detail prepares online upgrades with a setup command and opens its upgrade history', async ({ api, page }) => {
   const base = monitoringInstanceDetailProfile('mi_001')
   api.useProfile({
     ...base,
-    [apiRouteKey('GET', '/api/agent-upgrades/center-key')]: { status: 200, body: { center_public_key: CENTER_KEY } },
-    [apiRouteKey('PUT', '/api/agent-upgrades/hosts/mi_001')]: {
+    [apiRouteKey('POST', '/api/agent-upgrades/hosts/mi_001/setup-command')]: {
       status: 200,
-      expectedBodyKeys: ['public_key'],
-      body: { center_public_key: CENTER_KEY },
+      expectNoBody: true,
+      body: { command: SETUP_COMMAND, expires_at: '2099-01-01T00:10:00Z' },
     },
     [apiRouteKey('GET', '/api/agent-upgrades/batches?instance_id=mi_001')]: { status: 200, body: { batches: [] } },
   })
@@ -248,17 +247,24 @@ test('instance detail pins the host updater key and opens its upgrade history', 
   }).toBe(true)
   await page.keyboard.press('End')
   await expect(menu.getByRole('menuitem', { name: '退役' })).toBeFocused()
-  await page.getByRole('menuitem', { name: '登记主机升级公钥…' }).click()
-  const dialog = page.getByRole('dialog', { name: '登记主机升级公钥 · Tokyo Monitor' })
-  await expect(dialog.getByText(CENTER_KEY)).toBeVisible()
-  await dialog.getByLabel('主机升级公钥').fill('not-a-key')
-  await dialog.getByRole('button', { name: '登记主机公钥' }).click()
-  await expect(dialog.getByText('公钥格式无效：应为 43 个字符的 base64url（32 字节 Ed25519）')).toBeVisible()
-  expect(api.requestCount('PUT', '/api/agent-upgrades/hosts/mi_001')).toBe(0)
-  await dialog.getByLabel('主机升级公钥').fill(HOST_KEY)
-  await dialog.getByRole('button', { name: '登记主机公钥' }).click()
-  await expect(dialog.getByText('已登记。Center 收到该主机的签名回报后，才能确认升级资格。')).toBeVisible()
-  await dialog.getByRole('button', { name: '关闭', exact: true }).first().click()
+  await page.getByRole('menuitem', { name: '准备在线升级…' }).click()
+  const dialog = page.getByRole('dialog', { name: '准备在线升级 · Tokyo Monitor' })
+  await expect(dialog.getByRole('textbox')).toHaveCount(0)
+  expect(api.requestCount('POST', '/api/agent-upgrades/hosts/mi_001/setup-command')).toBe(0)
+  await dialog.getByRole('button', { name: '生成准备命令' }).click()
+  await expect(dialog.getByText(SETUP_COMMAND)).toBeVisible()
+  expect(api.requestCount('POST', '/api/agent-upgrades/hosts/mi_001/setup-command')).toBe(1)
+  await expect(dialog.getByRole('button', { name: '复制准备命令' })).toBeVisible()
+  await expectNoDocumentOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+  await dialog.getByRole('button', { name: '已保存，隐藏命令' }).click()
+  await expect(dialog.getByText(SETUP_COMMAND)).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '重新展开命令' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog.getByRole('button', { name: '复制准备命令' })).toBeFocused()
+  await dialog.getByRole('button', { name: '完成' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('button', { name: '管理' })).toBeFocused()
 
   await page.getByRole('button', { name: '管理' }).click()
   await page.getByRole('menuitem', { name: '查看升级记录' }).click()

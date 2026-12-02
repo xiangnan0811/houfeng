@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"houfeng/internal/center/http/sessionctx"
 	"houfeng/internal/center/monitoringinstances"
 )
 
@@ -73,9 +75,12 @@ func MonitoringInstanceEnrollmentToken(repo monitoringinstances.OnboardingReposi
 }
 
 type InstallCommandOptions struct {
-	PublicBaseURL string
-	AgentVersion  string
-	ReleaseRepo   string
+	PublicBaseURL  string
+	AgentVersion   string
+	ReleaseRepo    string
+	UpgradeService interface {
+		EnrollmentGrant(context.Context, string, string, time.Time, string) (string, time.Time, error)
+	}
 }
 
 const defaultAgentReleaseRepo = "xiangnan0811/houfeng"
@@ -129,6 +134,21 @@ func MonitoringInstanceInstallCommand(repo monitoringinstances.OnboardingReposit
 			writeError(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
+		setupFlag, stdin := "", issue.Token
+		if strings.HasPrefix(publicBaseURL, "https://") && opts.UpgradeService != nil {
+			actor, ok := sessionctx.UserIDFromContext(r.Context())
+			if !ok || actor == "" {
+				writeCodedError(w, http.StatusUnauthorized, "authentication required", "unauthenticated")
+				return
+			}
+			grant, _, err := opts.UpgradeService.EnrollmentGrant(r.Context(), monitoringInstanceID, actor, issue.IssuedAt, issue.TokenHash)
+			if err != nil {
+				writeCodedError(w, http.StatusConflict, "upgrade setup unavailable", "upgrade_conflict")
+				return
+			}
+			setupFlag, stdin = " --upgrade-setup-stdin", grant+"\n"+issue.Token
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
 
 		installerURL := publicBaseURL + "/api/agent/install.sh"
 		insecureHTTPFlag := ""
@@ -139,13 +159,14 @@ func MonitoringInstanceInstallCommand(repo monitoringinstances.OnboardingReposit
 		// a fresh instance replacing a retired instance on the same host. Host
 		// credentials cannot be inferred from the new instance's session history.
 		command := fmt.Sprintf(
-			"tmp_installer=\"$(mktemp)\" && curl -fsSL %s -o \"$tmp_installer\" && sudo sh \"$tmp_installer\" --server-url %s --enrollment-token-stdin --reenroll --install-missing-deps --version %s --release-repo %s%s <<'HOUFENG_ENROLLMENT_TOKEN'\n%s\nHOUFENG_ENROLLMENT_TOKEN\nstatus=$?; rm -f \"$tmp_installer\"; test \"$status\" -eq 0",
+			"tmp_installer=\"$(mktemp)\" && curl -fsSL %s -o \"$tmp_installer\" && sudo sh \"$tmp_installer\" --server-url %s --enrollment-token-stdin%s --reenroll --install-missing-deps --version %s --release-repo %s%s <<'HOUFENG_ENROLLMENT_TOKEN'\n%s\nHOUFENG_ENROLLMENT_TOKEN\nstatus=$?; rm -f \"$tmp_installer\"; test \"$status\" -eq 0",
 			shellQuote(installerURL),
 			shellQuote(publicBaseURL),
+			setupFlag,
 			shellQuote(agentVersion),
 			shellQuote(releaseRepo),
 			insecureHTTPFlag,
-			issue.Token,
+			stdin,
 		)
 
 		writeJSON(w, http.StatusOK, monitoringinstances.InstallCommandIssue{

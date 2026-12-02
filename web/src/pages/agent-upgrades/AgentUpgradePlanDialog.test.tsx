@@ -116,7 +116,7 @@ describe('AgentUpgradePlanDialog', () => {
     await screen.findByRole('radio', { name: /v1\.30\.0/ })
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
 
-    expect(await screen.findByText('未登记主机升级公钥（在实例详情的管理菜单中登记）')).toBeInTheDocument()
+    expect(await screen.findByText('尚未准备在线升级：在实例详情的管理菜单中选择“准备在线升级…”，在主机上执行一次准备命令')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '创建升级批次' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '移出不符合条件的 1 台' }))
 

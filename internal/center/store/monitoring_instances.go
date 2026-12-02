@@ -1328,6 +1328,7 @@ func (r *PostgresMonitoringInstanceRepository) IssueMonitoringInstanceEnrollment
 
 	return monitoringinstances.EnrollmentTokenIssue{
 		Token:     token,
+		TokenHash: r.tokenHasher.hashEnrollmentToken(token),
 		IssuedAt:  issuedAt,
 		ExpiresAt: issuedAt.Add(monitoringinstances.EnrollmentTokenTTL),
 	}, nil
@@ -2216,7 +2217,7 @@ func (r *PostgresMonitoringInstanceRepository) ApplyEnrollment(ctx context.Conte
 			pending_binding_attempt_count = $8,
 			sync_token_hash = case when $9 <> '' then $9 else sync_token_hash end,
 			enrollment_token_hash = case when $10 <> '' then $10 else enrollment_token_hash end,
-			enrollment_token_consumed_at = now(),
+			enrollment_token_consumed_at = clock_timestamp(),
 			updated_at = now()
 		where monitoring_instance_id = $1
 			and archived_at is null
@@ -2242,7 +2243,7 @@ func (r *PostgresMonitoringInstanceRepository) ApplyEnrollment(ctx context.Conte
 		if _, err := tx.Exec(ctx, `update monitoring_agent_sessions set capability='evidence_only', ended_at=coalesce(ended_at,greatest(started_at,clock_timestamp())) where monitoring_instance_id=$1 and capability='full'`, monitoringInstanceID); err != nil {
 			return monitoringinstances.Record{}, "", fmt.Errorf("demote prior enrollment sessions: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `insert into monitoring_agent_sessions(session_id,monitoring_instance_id,token_hash,capability,fingerprint_hash) values($1,$2,$3,'full',$4)`, sessionID, monitoringInstanceID, syncTokenHash, input.Fingerprint); err != nil {
+		if _, err := tx.Exec(ctx, `insert into monitoring_agent_sessions(session_id,monitoring_instance_id,token_hash,capability,fingerprint_hash,started_at) values($1,$2,$3,'full',$4,$5)`, sessionID, monitoringInstanceID, syncTokenHash, input.Fingerprint, record.EnrollmentTokenConsumedAt); err != nil {
 			return monitoringinstances.Record{}, "", fmt.Errorf("create enrollment session: %w", err)
 		}
 	}

@@ -292,6 +292,7 @@ type IdempotentLinkedRepository interface {
 
 type EnrollmentTokenIssue struct {
 	Token     string    `json:"token"`
+	TokenHash string    `json:"-"`
 	IssuedAt  time.Time `json:"issued_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }

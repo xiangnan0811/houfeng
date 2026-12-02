@@ -2,20 +2,21 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"houfeng/internal/center/agentupgrade"
 	"houfeng/internal/center/http/sessionctx"
+	au "houfeng/internal/contracts/agentupgrade"
 )
 
 // AgentUpgrades is protected by the router's authenticated admin middleware.
-func AgentUpgrades(service *agentupgrade.Service, operatorIDs string) http.Handler {
-	allowed := make(map[string]struct{})
-	for _, id := range strings.Split(operatorIDs, ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			allowed[id] = struct{}{}
-		}
+func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo string) http.Handler {
+	publicBaseURL = strings.TrimRight(strings.TrimSpace(publicBaseURL), "/")
+	if repo == "" {
+		repo = defaultAgentReleaseRepo
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -28,23 +29,12 @@ func AgentUpgrades(service *agentupgrade.Service, operatorIDs string) http.Handl
 			writeCodedError(w, http.StatusServiceUnavailable, "agent upgrade unavailable", "upgrade_unavailable")
 			return
 		}
-		if _, ok = allowed[actor]; !ok {
-			writeCodedError(w, http.StatusForbidden, "upgrade operator permission required", "upgrade_forbidden")
-			return
-		}
 		path := strings.TrimPrefix(r.URL.Path, "/api/agent-upgrades/")
 		parts := strings.Split(path, "/")
 		var result any
 		var err error
 		status := http.StatusOK
 		switch {
-		case path == "center-key" && r.Method == http.MethodGet:
-			key := service.PublicKey()
-			if key == "" {
-				err = agentupgrade.ErrUnavailable
-			} else {
-				result = map[string]string{"center_public_key": key}
-			}
 		case path == "releases" && r.Method == http.MethodGet:
 			result, err = service.Releases(r.Context(), r.URL.Query().Get("version"))
 		case path == "preview" && r.Method == http.MethodPost:
@@ -75,17 +65,23 @@ func AgentUpgrades(service *agentupgrade.Service, operatorIDs string) http.Handl
 				return
 			}
 			result, err = service.Act(r.Context(), parts[1], input, r.Header.Get("Idempotency-Key"), actor)
-		case len(parts) == 2 && parts[0] == "hosts" && parts[1] != "" && r.Method == http.MethodPut:
-			var input struct {
-				PublicKey string `json:"public_key"`
-			}
-			if decodeJSON(r, &input) != nil {
-				writeCodedError(w, http.StatusBadRequest, "invalid request", "invalid_request")
+		case len(parts) == 3 && parts[0] == "hosts" && parts[1] != "" && parts[2] == "setup-command" && r.Method == http.MethodPost:
+			if !strings.HasPrefix(publicBaseURL, "https://") {
+				writeCodedError(w, http.StatusConflict, "HTTPS is required", "upgrade_setup_https_required")
 				return
 			}
-			var key string
-			key, err = service.RegisterHost(r.Context(), parts[1], input.PublicKey, actor)
-			result = map[string]string{"center_public_key": key}
+			if !au.ValidVersion(version) {
+				err = agentupgrade.ErrConflict
+				break
+			}
+			var grant, current string
+			var binding au.LocalAuthority
+			var expiresAt time.Time
+			grant, expiresAt, current, binding, err = service.RetrofitGrant(r.Context(), parts[1], actor)
+			if err != nil {
+				break
+			}
+			result = map[string]any{"command": retrofitSetupCommand(publicBaseURL, repo, binding, current, version, grant), "expires_at": expiresAt}
 		default:
 			writeCodedError(w, http.StatusNotFound, "upgrade endpoint not found", "upgrade_not_found")
 			return
@@ -109,4 +105,12 @@ func AgentUpgrades(service *agentupgrade.Service, operatorIDs string) http.Handl
 		}
 		writeJSON(w, status, result)
 	})
+}
+
+func retrofitSetupCommand(publicBaseURL, repo string, binding au.LocalAuthority, current, version, grant string) string {
+	flags := "--version " + shellQuote(current) + " --upgrade-updater-version " + shellQuote(version)
+	if au.CompareVersions(current, "v1.30.0") < 0 {
+		flags = "--version " + shellQuote(version) + " --upgrade-from-version " + shellQuote(current)
+	}
+	return fmt.Sprintf("tmp_installer=\"$(mktemp)\" && curl -fsSL %s -o \"$tmp_installer\" && sudo sh \"$tmp_installer\" --install-missing-deps --enable-online-upgrades-existing --upgrade-setup-stdin --upgrade-expected-instance %s --upgrade-expected-session %s --upgrade-expected-producer %s --release-repo %s %s <<'HOUFENG_UPGRADE_SETUP'\n%s\nHOUFENG_UPGRADE_SETUP\nstatus=$?; rm -f \"$tmp_installer\"; test \"$status\" -eq 0", shellQuote(publicBaseURL+"/api/agent/install.sh"), shellQuote(binding.InstanceID), shellQuote(binding.SessionID), shellQuote(binding.ProducerID), shellQuote(repo), flags, grant)
 }

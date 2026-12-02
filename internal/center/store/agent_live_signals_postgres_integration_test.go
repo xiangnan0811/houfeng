@@ -2,14 +2,22 @@ package store
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"houfeng/internal/center/agentupgrade"
 	"houfeng/internal/center/enrollment"
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/syncing"
 	"houfeng/internal/contracts/agentapi"
+	au "houfeng/internal/contracts/agentupgrade"
 )
 
 func TestPostgresIntegrationSessionLiveEvidenceAndRetirement(t *testing.T) {
@@ -117,9 +125,36 @@ func TestPostgresIntegrationFreshInstanceEnrollmentAfterRetiredPredecessor(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	upgrade, err := agentupgrade.New(pool, "", "", []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncRepo := NewPostgresSyncRepository(pool)
+	upgrade.SetSyncTokenVerifier(syncRepo.MatchesUpgradeSyncToken)
+	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofFor := func(grant string, binding au.LocalAuthority) au.SignedHostReport {
+		sum := sha256.Sum256([]byte(grant + "\n" + binding.InstanceID + "\n" + binding.SessionID + "\n" + binding.ProducerID))
+		return au.SignHostReport(hostKey, au.HostReport{PublicKey: base64.RawURLEncoding.EncodeToString(hostKey.Public().(ed25519.PublicKey)), Challenge: "houfeng-upgrade-setup:" + hex.EncodeToString(sum[:])})
+	}
+	oldGrant, _, err := upgrade.EnrollmentGrant(ctx, old.MonitoringInstanceID, "admin", issue.IssuedAt, issue.TokenHash)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, oldToken, err := repo.ApplyEnrollment(ctx, enrollment.EnrollInput{Token: issue.Token, Fingerprint: "same-host"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	oldSession, _, _ := strings.Cut(oldToken, ".")
+	oldBatch := prepareSyncFixture(syncing.Batch{SessionID: oldSession, MonitoringInstanceID: old.MonitoringInstanceID, SyncToken: oldToken, LiveSignal: &agentapi.LiveSignal{Sequence: 1, Fingerprint: "same-host"}})
+	if _, err = syncRepo.ApplyBatch(ctx, oldBatch); err != nil {
+		t.Fatal(err)
+	}
+	oldBinding := au.LocalAuthority{InstanceID: old.MonitoringInstanceID, SessionID: oldSession, ProducerID: oldBatch.ProducerID}
+	if err = upgrade.ClaimSetup(ctx, oldGrant, oldBinding, oldToken, proofFor(oldGrant, oldBinding)); err != nil {
+		t.Fatalf("pin predecessor: %v", err)
 	}
 	if _, err := repo.RetireMonitoringInstance(ctx, old.MonitoringInstanceID, monitoringinstances.LifecycleActionInput{Reason: "replace predecessor", IdempotencyKey: "retire-predecessor"}); err != nil {
 		t.Fatal(err)
@@ -136,20 +171,87 @@ func TestPostgresIntegrationFreshInstanceEnrollmentAfterRetiredPredecessor(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, newToken, err := repo.ApplyEnrollment(ctx, enrollment.EnrollInput{Token: issue.Token, Fingerprint: "same-host"})
+	grant, _, err := upgrade.EnrollmentGrant(ctx, current.MonitoringInstanceID, "admin", issue.IssuedAt, issue.TokenHash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldSession, _, _ := strings.Cut(oldToken, ".")
+	binding := au.LocalAuthority{InstanceID: current.MonitoringInstanceID, SessionID: "not-enrolled", ProducerID: "11111111-1111-4111-8111-111111111111"}
+	if err = upgrade.ClaimSetup(ctx, grant, binding, "not-enrolled.secret", proofFor(grant, binding)); !errors.Is(err, agentupgrade.ErrConflict) {
+		t.Fatalf("unprepared claim: %v", err)
+	}
+	enrolled, newToken, err := repo.ApplyEnrollment(ctx, enrollment.EnrollInput{Token: issue.Token, Fingerprint: "same-host"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	newSession, _, _ := strings.Cut(newToken, ".")
-	syncRepo := NewPostgresSyncRepository(pool)
+	var consumedAt, startedAt time.Time
+	if err = pool.QueryRow(ctx, `select mi.enrollment_token_consumed_at,s.started_at from monitoring_instances mi join monitoring_agent_sessions s on s.monitoring_instance_id=mi.monitoring_instance_id where mi.monitoring_instance_id=$1 and s.session_id=$2 and s.capability='full' and s.ended_at is null`, current.MonitoringInstanceID, newSession).Scan(&consumedAt, &startedAt); err != nil {
+		t.Fatal(err)
+	}
+	if enrolled.EnrollmentTokenConsumedAt == nil || !enrolled.EnrollmentTokenConsumedAt.Equal(consumedAt) || !startedAt.Equal(consumedAt) {
+		t.Fatalf("enrollment times returned=%v consumed=%v started=%v", enrolled.EnrollmentTokenConsumedAt, consumedAt, startedAt)
+	}
 	oldResult, err := syncRepo.ApplyBatch(ctx, prepareSyncFixture(syncing.Batch{SessionID: oldSession, MonitoringInstanceID: old.MonitoringInstanceID, SyncToken: oldToken, LiveSignal: &agentapi.LiveSignal{Sequence: 1, Fingerprint: "same-host"}}))
 	if err != nil || !oldResult.StopCollection {
 		t.Fatalf("predecessor regained collection: %#v %v", oldResult, err)
 	}
-	newResult, err := syncRepo.ApplyBatch(ctx, prepareSyncFixture(syncing.Batch{SessionID: newSession, MonitoringInstanceID: current.MonitoringInstanceID, SyncToken: newToken, LiveSignal: &agentapi.LiveSignal{Sequence: 1, Fingerprint: "same-host"}}))
+	batch := prepareSyncFixture(syncing.Batch{SessionID: newSession, MonitoringInstanceID: current.MonitoringInstanceID, SyncToken: newToken, LiveSignal: &agentapi.LiveSignal{Sequence: 1, Fingerprint: "same-host"}})
+	newResult, err := syncRepo.ApplyBatch(ctx, batch)
 	if err != nil || newResult.StopCollection {
 		t.Fatalf("replacement failed enrollment: %#v %v", newResult, err)
+	}
+	staleGrant := grant
+	issue, err = repo.IssueMonitoringInstanceEnrollmentToken(ctx, current.MonitoringInstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _, err = upgrade.EnrollmentGrant(ctx, current.MonitoringInstanceID, "admin", issue.IssuedAt, issue.TokenHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, newToken, err = repo.ApplyEnrollment(ctx, enrollment.EnrollInput{Token: issue.Token, Fingerprint: "same-host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSession, _, _ = strings.Cut(newToken, ".")
+	batch = prepareSyncFixture(syncing.Batch{SessionID: newSession, MonitoringInstanceID: current.MonitoringInstanceID, SyncToken: newToken, LiveSignal: &agentapi.LiveSignal{Sequence: 1, Fingerprint: "same-host"}})
+	if newResult, err = syncRepo.ApplyBatch(ctx, batch); err != nil || newResult.StopCollection {
+		t.Fatalf("replacement re-enrollment: %#v %v", newResult, err)
+	}
+	binding = au.LocalAuthority{InstanceID: current.MonitoringInstanceID, SessionID: newSession, ProducerID: batch.ProducerID}
+	if err = upgrade.ClaimSetup(ctx, staleGrant, binding, newToken, proofFor(staleGrant, binding)); !errors.Is(err, agentupgrade.ErrConflict) {
+		t.Fatalf("stale enrollment grant accepted: %v", err)
+	}
+	proof := proofFor(grant, binding)
+	if err = upgrade.ClaimSetup(ctx, grant, binding, oldToken, proof); !errors.Is(err, agentupgrade.ErrGrant) {
+		t.Fatalf("predecessor bearer accepted: %v", err)
+	}
+	if err = upgrade.ClaimSetup(ctx, grant, binding, newToken, proof); err != nil {
+		t.Fatalf("enrolled host setup: %v", err)
+	}
+	if err = upgrade.ClaimSetup(ctx, grant, binding, newToken, proof); err != nil {
+		t.Fatalf("enrolled host setup replay: %v", err)
+	}
+	var oldPins, newPins, oldAudits, newAudits int
+	if err = pool.QueryRow(ctx, `select (select count(*) from agent_upgrade_hosts where instance_id=$1),(select count(*) from agent_upgrade_hosts where instance_id=$2),(select count(*) from agent_upgrade_audit where instance_id=$1 and action in ('register_host','transfer_host')),(select count(*) from agent_upgrade_audit where instance_id=$2 and action='register_host')`, old.MonitoringInstanceID, current.MonitoringInstanceID).Scan(&oldPins, &newPins, &oldAudits, &newAudits); err != nil {
+		t.Fatal(err)
+	}
+	if oldPins != 0 || newPins != 1 || oldAudits != 2 || newAudits != 1 {
+		t.Fatalf("transfer pins old=%d new=%d audits old=%d new=%d", oldPins, newPins, oldAudits, newAudits)
+	}
+	if _, err := fixture.db.Exec(ctx, `insert into monitoring_instance_heartbeats(monitoring_instance_id,observed_at,received_at,agent_version,fingerprint,sync_batch_id,is_backfilled) values($1,now(),now(),'v1.30.0','same-host','fixture',false)`, current.MonitoringInstanceID); err != nil {
+		t.Fatal(err)
+	}
+	retrofit, _, version, retrofitBinding, err := upgrade.RetrofitGrant(ctx, current.MonitoringInstanceID, "admin")
+	if err != nil || version != "v1.30.0" {
+		t.Fatalf("retrofit version=%q error=%v", version, err)
+	}
+	if retrofitBinding != binding {
+		t.Fatalf("retrofit binding = %#v, want %#v", retrofitBinding, binding)
+	}
+	proof = proofFor(retrofit, binding)
+	if err = upgrade.ClaimSetup(ctx, retrofit, binding, newToken, proof); err != nil {
+		t.Fatalf("retrofit replay: %v", err)
 	}
 	var currentCount int
 	if err := fixture.db.QueryRow(ctx, `select count(*) from monitoring_instances where vps_id='vps_replacement' and lifecycle_status='已接入'`).Scan(&currentCount); err != nil {

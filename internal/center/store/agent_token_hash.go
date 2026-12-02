@@ -85,6 +85,11 @@ func isHMACAgentTokenHash(value string) bool {
 	return strings.HasPrefix(hash, agentTokenHashPrefix) && len(strings.TrimPrefix(hash, agentTokenHashPrefix)) == sha256.Size*2
 }
 
+// MatchesUpgradeSyncToken applies the ordinary sync token policy to a setup claim.
+func (r *PostgresSyncRepository) MatchesUpgradeSyncToken(storedHash, token string) bool {
+	return token != "" && isHMACAgentTokenHash(storedHash) && r.tokenHasher.syncTokenMatches(storedHash, token)
+}
+
 func isLegacySHA256TokenHash(value string) bool {
 	hash := strings.TrimSpace(value)
 	if len(hash) != sha256.Size*2 {
