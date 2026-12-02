@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -137,6 +138,37 @@ func TestOrdinaryImageContainerProvenance(t *testing.T) {
 	}
 }
 
+func assertOrdinaryCurrentMigrations(t *testing.T, contract ordinaryTargetContract) {
+	t.Helper()
+	names, err := migrate.Names()
+	if err != nil || len(names) == 0 {
+		t.Fatalf("list embedded migrations: names=%v error=%v", names, err)
+	}
+	name := names[len(names)-1]
+	if len(name) < 5 || name[4] != '_' {
+		t.Fatalf("invalid embedded migration name %q", name)
+	}
+	for _, digit := range name[:4] {
+		if digit < '0' || digit > '9' {
+			t.Fatalf("invalid embedded migration name %q", name)
+		}
+	}
+	latest, err := strconv.ParseUint(name[:4], 10, 64)
+	if err != nil || latest == 0 {
+		t.Fatalf("invalid embedded migration name %q", name)
+	}
+	migrationsBody, err := migrate.CanonicalMigrationSetFromFS(migrations.FS)
+	if err != nil {
+		t.Fatalf("read embedded migration set: %v", err)
+	}
+	if !bytes.Equal(contract.CanonicalMigrationSet, migrationsBody) {
+		t.Fatal("contract does not contain the complete embedded migration set")
+	}
+	if contract.SchemaVersion != latest {
+		t.Fatalf("contract schema version = %d, want %d", contract.SchemaVersion, latest)
+	}
+}
+
 func TestOrdinaryTargetContractWriterUsesCurrentCompiler(t *testing.T) {
 	var output bytes.Buffer
 	if err := WriteOrdinaryTargetContract(&output); err != nil {
@@ -146,10 +178,7 @@ func TestOrdinaryTargetContractWriterUsesCurrentCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	migrationsBody, err := migrate.CanonicalMigrationSetFromFS(migrations.FS)
-	if err != nil || !bytes.Equal(got.CanonicalMigrationSet, migrationsBody) || got.SchemaVersion != 81 {
-		t.Fatal("wire does not contain embedded current migrations")
-	}
+	assertOrdinaryCurrentMigrations(t, got)
 	privileges, err := migrate.ParseCanonicalPrivilegeSetBodyV2(got.CanonicalPrivilegeSet)
 	if err != nil || len(privileges.Privileges) == 0 || len(privileges.RoleBindings) != 3 {
 		t.Fatal("wire does not contain current Compose privilege bindings")

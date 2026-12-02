@@ -17,6 +17,9 @@ export function MonitoringHero({ snapshotReadAt, refreshing, refreshLocked = fal
         <Link className="btn md primary" to="/vps?view=unlinked" title="从尚未关联监控的 VPS 创建实例并接入 agent">
           从未关联 VPS 接入
         </Link>
+        <Link className="btn md ghost" to="/monitoring/upgrades">
+          Agent 升级记录
+        </Link>
         <p className="monitoring-page__snapshot">
           {snapshotReadAt ? (
             <>

@@ -132,7 +132,7 @@ func ordinaryRecordNamespaceRecheck(ctx context.Context, dir int, intent ordinar
 			return errOrdinaryUpgrade
 		}
 		var namespacesExist, obligationsExist bool
-		c81 := intent.Predecessor.CatalogClass == ordinaryPredecessorC81
+		c81 := intent.Predecessor.CatalogClass != ordinaryPredecessorC80
 		if observer.QueryRow(ctx, `select to_regclass('public.local_blob_namespaces') is not null, to_regclass('public.record_write_obligations') is not null`).Scan(&namespacesExist, &obligationsExist) != nil || namespacesExist != c81 || obligationsExist != c81 || ordinaryNamespaceNoLocalReferences(ctx, observer, c81) != nil {
 			return errOrdinaryUpgrade
 		}

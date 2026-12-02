@@ -6,3 +6,5 @@
 - [houfeng-center.service](houfeng-center.service)：Center API 与 SPA。
 - [houfeng-content-processor.service](houfeng-content-processor.service)：隔离的附件内容处理进程。
 - [houfeng-agent.service](houfeng-agent.service)：受监控主机的 outbound agent。
+- [houfeng-agent-updater.service](houfeng-agent-updater.service)：可选的 root 在线升级助手，停止时不应停止 agent。
+- [houfeng-agent-updater-recover.service](houfeng-agent-updater-recover.service)：启用在线升级时在 agent 启动前检查恢复状态。

@@ -18,6 +18,7 @@ type RouterOptions struct {
 	SettingsHandler                               stdhttp.Handler
 	DeploymentSettingsHandler                     stdhttp.Handler
 	AccessAdminHandler                            stdhttp.Handler
+	AgentUpgradesHandler                          stdhttp.Handler
 	RecordsEnabled                                bool
 	ComparisonEnabled                             bool
 	PortabilityEnabled                            bool
@@ -172,6 +173,9 @@ func New(opts RouterOptions) stdhttp.Handler {
 		mux.Handle("/api/admin/record-access-groups/{id}/members", handler)
 		mux.Handle("/api/admin/record-access-groups/{id}/members/{user_id}", handler)
 		mux.Handle("/api/record-access-groups/mine", handler)
+	}
+	if opts.AgentUpgradesHandler != nil {
+		mux.Handle("/api/agent-upgrades/", protect(opts.AgentUpgradesHandler))
 	}
 
 	if opts.DashboardHandler != nil {

@@ -49,8 +49,8 @@ func testPostgresIntegrationAppACLCurrentP75Fresh(t *testing.T) {
 	}
 	_, _, input := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 	before := readAppACLCurrentPostgresDurableSnapshot(t, ctx, migratorDB, input)
-	if len(before.Ledger) != 82 || before.Ledger[len(before.Ledger)-1].Name != recordDeletionSuccessorMigration {
-		t.Fatalf("fresh current ledger = %#v, want 82 sources ending in 0081", before.Ledger)
+	if len(before.Ledger) != 83 || before.Ledger[len(before.Ledger)-1].Name != agentOnlineUpgradeMigration {
+		t.Fatalf("fresh current ledger = %#v, want 83 sources ending in 0082", before.Ledger)
 	}
 	repeated, err := ConvergeAppACLCurrent(ctx, migratorDB, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
 	if err != nil {
@@ -93,7 +93,7 @@ func testPostgresIntegrationAppACLCurrentP75SettingsState(t *testing.T, state st
 		t.Fatalf("current successor must append exactly one manifest: %#v", after.Manifest)
 	}
 	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger,
-		appACLCurrentP76Migration, appACLCurrentP77Migration, appACLCurrentP78Migration, appACLCurrentP79Migration, appACLCurrentP80Migration, recordDeletionSuccessorMigration)
+		appACLCurrentP76Migration, appACLCurrentP77Migration, appACLCurrentP78Migration, appACLCurrentP79Migration, appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration)
 	if !appACLCurrentPrivilegesWithFamilyStateAndProductTables(appACLCurrentCatalogBeforeReplay(t, before.Catalog, after.Catalog).DirectPrivileges, before.Catalog.DirectPrivileges, fixture.runtimeRole) ||
 		!appACLCurrentPrivilegesWithFamilyStateAndProductTables(appACLCurrentCatalogBeforeReplay(t, before.Catalog, after.Catalog).EffectivePrivileges, before.Catalog.EffectivePrivileges, fixture.runtimeRole) ||
 		!reflect.DeepEqual(after.Catalog.ColumnACLs, before.Catalog.ColumnACLs) ||

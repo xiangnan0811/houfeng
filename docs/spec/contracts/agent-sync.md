@@ -2,7 +2,7 @@
 
 ## 接入会话、最小在线证据与采集权限
 
-本协议要求匹配版本 Center/全部 Agent 协同升级，不支持旧 wire 协议混跑；既有会话凭据保留，升级前必须停写并排空旧队列，详见下方协调升级合同。
+跨 wire 协议或不兼容队列格式须协调升级 Center 与全部 Agent，保留既有凭据，停写并排空旧格式队列。兼容的 v2 发行版可按 [Agent 在线升级合同](agent-upgrade.md) 逐台切换。
 
 - Enrollment 成功返回 `session_id`、`capability: full` 及 `sync_token`。令牌使用
   `session_id.secret` 格式；Agent 持久化现有凭据文件并从令牌中恢复会话身份。
@@ -367,7 +367,7 @@ if ok {
    - Config: `config.CenterConfig.PublicBaseURL` 来自 `HOUFENG_PUBLIC_BASE_URL`，必须是无 query/fragment 的 absolute `http(s)` URL，可为 domain 或 `IP:port`。
    - Public route: `GET agentapi.InstallScriptPath` -> embedded shell script，未登录可读，只允许读取脚本。
    - Installer-pinned checksum public key: `HOUFENG_CHECKSUM_MINISIGN_PUBLIC_KEY` inside `internal/center/installer/houfeng-agent-install.sh`。
-   - Release assets: `houfeng-agent_<version>_linux_amd64`、`houfeng-agent_<version>_linux_arm64`、`houfeng-agent_<version>_source.tar.gz`、`houfeng-agent_<version>_licenses.txt`、`sha256sums.txt`、`sha256sums.txt.minisig`。
+   - Release assets: two Linux Agent architectures, matching `houfeng-agent-updater_<version>_linux_<amd64|arm64>` binaries, `agent-upgrade.json`, the source archive, license bundle, `sha256sums.txt`, and `sha256sums.txt.minisig` as defined by the [Agent Online Upgrade contract](agent-upgrade.md).
    - Release workflow secrets: `HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY` and optional `HOUFENG_RELEASE_MINISIGN_PASSWORD`。
    - Authenticated route: `POST /api/monitoring-instances/{monitoring_instance_id}/install-command` -> `monitoringinstances.InstallCommandIssue`。
    - Response JSON: `{command, issued_at, expires_at, installer_url, public_base_url, agent_version, release_repo}`。
@@ -389,7 +389,7 @@ if ok {
    - `agent_version` must be a real release version, not empty and not `dev`; the installer downloads `houfeng-agent_<version>_linux_<amd64|arm64>` from the configured release repo.
    - Installer server URLs default to HTTPS-only. `http://` is accepted only when the operator passes `--insecure-allow-http`, which the center includes for explicitly configured HTTP `HOUFENG_PUBLIC_BASE_URL` values.
    - Generated commands must not pass the one-time enrollment token as installer argv or as another command's argv. Use a quoted heredoc into installer stdin so token exposure is limited to the copied command text rather than `ps` output for the installer process.
-   - Manual installer invocations must provide exactly one enrollment token source; empty token, multiple sources, or unreadable `--enrollment-token-file` values fail before writes.
+   - Manual installation or re-enrollment requires exactly one enrollment token source. The explicit existing-Agent online-upgrade enablement path uses existing credentials and accepts no enrollment token.
    - Detector preflight requires working Bash>=4 and jq in `/usr/bin` or `/bin` before downloads or existing Agent/systemd changes; only shell builtins and the private Agent fetch helper are otherwise needed. Missing/broken tools fail with manual repair instructions, even with `--install-missing-deps`; no detector dependencies are installed. Runtime loss is `detector_dependency_missing` for four script services/keyless geo, not monitoring exit or fallback to replaced algorithms.
    - Generated commands include `--install-missing-deps` so Debian 11 / older Ubuntu style hosts without a packaged `minisign` can recover without separate operator diagnosis. Manual installer invocations may omit the flag for an interactive `/dev/tty` prompt, or pass `--no-install-missing-deps` to fail closed when `minisign` is missing.
    - If `minisign` is missing and dependency recovery is allowed, the installer must download the pinned upstream static minisign tarball, verify its embedded SHA256 before extracting, install only the matching `amd64`/`arm64` verifier to `/usr/local/bin/minisign`, ensure the current script `PATH` can find it, then continue. Do not use apt/yum/dnf/apk or enable distro repositories in the installer path; package availability differs by distribution and version.
@@ -399,7 +399,7 @@ if ok {
    - Source archive contains complete tracked release HEAD (project AGPL-3.0-only license, third-party notices, detector source/assets/license/upstream original/modifications/SHA256SUMS, Go source/modules and build workflow/Makefile), enters the same signed checksum/upload mechanism and is verified before publication. Clean binary VCS metadata and archive material/hash checks remain required. Dirty local builds do not prove correspondence; Houfeng's original code is explicitly owner-licensed under AGPL-3.0-only, not exempted through subprocess execution. Third-party licenses remain applicable and corresponding source must include the actual distributed modifications.
    - Before release builds or output creation, reject any tracked/index difference from HEAD and any non-ignored untracked file. Ignored scratch is allowed and untouched. Dirty development candidates use build-agent, never a silently mismatched binary/source release pair.
    - Installed `agent.env` must include durable sync queue bounds: `HOUFENG_AGENT_BUFFER_MAX_ENTRIES`、`HOUFENG_AGENT_BUFFER_MAX_AGE`、`HOUFENG_AGENT_BUFFER_MAX_BYTES`.
-   - MVP support is Linux + systemd + `amd64`/`arm64` only. Auto-upgrade, uninstall UX, non-systemd hosts, package repos, Docker/Kubernetes installs, and center-hosted binary mirrors are out of scope.
+   - The installer supports Linux systemd `amd64` and `arm64`. Operator-initiated online upgrades follow the [Agent Online Upgrade contract](agent-upgrade.md).
    - Installer output, center logs, and UI conflict copy must not print the full enrollment token or imply a one-time token remains reusable after a failed/pending fingerprint attempt.
 
 4. **Validation & Error Matrix**

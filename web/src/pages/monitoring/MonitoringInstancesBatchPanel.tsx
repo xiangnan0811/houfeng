@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
 import { Button, Modal } from '../../components/atoms'
 import { COMMAND_LIST, type MonitoringInstanceCommand } from '../../config/commands'
+import { READ_ONLY_PREVIEW } from '../../lib/readOnlyPreview'
 import '../monitoring-detail/MonitoringDetailWorkspace.css'
 
 type BatchMenuItem = {
@@ -70,6 +71,8 @@ export function MonitoringInstancesBatchPanel({
     { key: 'pause', label: '暂停监控', onSelect: () => onBatchAction('pause') },
     { key: 'resume', label: '恢复监控', onSelect: () => onBatchAction('resume') },
     { key: 'command', label: '执行命令…', onSelect: () => onCommandOpenChange(true) },
+    // Read-only preview cannot start upgrades; history stays reachable from the page header.
+    ...(READ_ONLY_PREVIEW ? [] : [{ key: 'agent-upgrade', label: '在线升级 agent…', onSelect: () => onBatchAction('agent-upgrade') }]),
     ...(selectedCount === 2 ? [{ key: 'compare', label: '对比', href: compareHref }] : []),
   ]
 

@@ -56,7 +56,7 @@ var (
 	ErrComposeInitOpenRuntime        = errors.New("open Compose runtime PostgreSQL connection failed")
 	ErrComposeInitAdmitRuntime       = errors.New("admit current Compose runtime database failed")
 	ErrComposeInitMaintenance        = errors.New("Compose source maintenance check failed")
-	ErrComposeColdUpgradeRequired    = errors.New("active ordinary Compose V1 requires cold upgrade")
+	ErrComposeColdUpgradeRequired    = errors.New("active ordinary Compose requires cold upgrade")
 )
 
 type ComposeInitPasswords struct {
@@ -545,7 +545,7 @@ func preflightComposeAuthorityState(ctx context.Context, pool *pgxpool.Pool, sta
 		}
 		return nil
 	}
-	if state.MembershipVersion != 1 {
+	if state.MembershipVersion != 1 && state.MembershipVersion != 2 {
 		return nil
 	}
 	contract, err := readComposeDatabaseContractState(ctx, pool)
@@ -553,7 +553,13 @@ func preflightComposeAuthorityState(ctx context.Context, pool *pgxpool.Pool, sta
 		return err
 	}
 	if contract.Active {
-		return ErrComposeColdUpgradeRequired
+		if state.MembershipVersion == 1 {
+			return ErrComposeColdUpgradeRequired
+		}
+		snapshot, err := migrate.ReadAppACLMaintenanceSnapshot(ctx, pool, nil)
+		if err != nil || snapshot.LegacyC80 {
+			return ErrComposeColdUpgradeRequired
+		}
 	}
 	return nil
 }

@@ -94,7 +94,7 @@ func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRec
 		return nil
 	}
 	var tableExists, obligationsExist bool
-	if err := observer.QueryRow(ctx, `select to_regclass('public.local_blob_namespaces') is not null, to_regclass('public.record_write_obligations') is not null`).Scan(&tableExists, &obligationsExist); err != nil || tableExists != obligationsExist || (class == ordinaryPredecessorC80 && tableExists) || (class == ordinaryPredecessorC81 && !tableExists) {
+	if err := observer.QueryRow(ctx, `select to_regclass('public.local_blob_namespaces') is not null, to_regclass('public.record_write_obligations') is not null`).Scan(&tableExists, &obligationsExist); err != nil || tableExists != obligationsExist || (class == ordinaryPredecessorC80 && tableExists) || (class != ordinaryPredecessorC80 && !tableExists) {
 		return errOrdinaryUpgrade
 	}
 	hasBinding := func(ctx context.Context, _ string) (bool, error) {

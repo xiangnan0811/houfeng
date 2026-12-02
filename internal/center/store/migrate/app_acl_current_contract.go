@@ -85,6 +85,7 @@ var appACLCurrentMigrationFragments = []AppACLCurrentMigrationFragment{
 	ipQualityCacheExpiryAppACLCurrentMigrationFragment(),
 	agentReplayAppACLCurrentMigrationFragment(),
 	recordDeletionSuccessorAppACLCurrentMigrationFragment(),
+	agentOnlineUpgradeAppACLCurrentMigrationFragment(),
 }
 
 func ipQualityCacheExpiryAppACLCurrentMigrationFragment() AppACLCurrentMigrationFragment {

@@ -114,12 +114,18 @@ jobs:
         run: |
           amd64="dist/houfeng-agent_${VERSION}_linux_amd64"
           arm64="dist/houfeng-agent_${VERSION}_linux_arm64"
+          updater_amd64="dist/houfeng-agent-updater_${VERSION}_linux_amd64"
+          updater_arm64="dist/houfeng-agent-updater_${VERSION}_linux_arm64"
+          metadata="dist/agent-upgrade.json"
           source="dist/houfeng-agent_${VERSION}_source.tar.gz"
           manifest="dist/sha256sums.txt"
           licenses="dist/houfeng-agent_${VERSION}_licenses.txt"
 
           test -s "$amd64"
           test -s "$arm64"
+          test -s "$updater_amd64"
+          test -s "$updater_arm64"
+          test -s "$metadata"
           test -s "$manifest"
           test -s "$source"
           test -s "$licenses"
@@ -140,11 +146,11 @@ jobs:
           trap 'rm -f "$expected_manifest"' EXIT
           (
             cd dist
-            sha256sum "houfeng-agent_${VERSION}_linux_amd64" "houfeng-agent_${VERSION}_linux_arm64" "houfeng-agent_${VERSION}_source.tar.gz" "houfeng-agent_${VERSION}_licenses.txt"
+            sha256sum "houfeng-agent_${VERSION}_linux_amd64" "houfeng-agent_${VERSION}_linux_arm64" "houfeng-agent-updater_${VERSION}_linux_amd64" "houfeng-agent-updater_${VERSION}_linux_arm64" agent-upgrade.json "houfeng-agent_${VERSION}_source.tar.gz" "houfeng-agent_${VERSION}_licenses.txt"
           ) > "$expected_manifest"
           diff -u "$expected_manifest" "$manifest"
 
-          for asset in "$amd64" "$arm64"; do
+          for asset in "$amd64" "$arm64" "$updater_amd64" "$updater_arm64"; do
             if ! go version -m "$asset" | grep -q 'vcs.modified=false'; then
               echo "$asset does not contain clean Git tree metadata." >&2
               go version -m "$asset" >&2
@@ -158,6 +164,25 @@ jobs:
             fi
           done
 
+      - name: Verify agent release tag before signing
+        shell: bash
+        env:
+          VERSION: v${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
+        run: |
+          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/agent-release-verification/tag"; then
+            echo "Cannot fetch required release tag ${VERSION}; agent assets will not be signed or uploaded." >&2
+            exit 1
+          fi
+          tag_sha="$(git rev-parse --verify 'refs/agent-release-verification/tag^{commit}')" || {
+            echo "Release tag ${VERSION} does not resolve to a commit." >&2
+            exit 1
+          }
+          checkout_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ "$tag_sha" != "$SOURCE_SHA" || "$checkout_sha" != "$SOURCE_SHA" ]]; then
+            echo "Release tag ${VERSION}, resolved source, and checkout must name the same commit; agent assets will not be published." >&2
+            exit 1
+          fi
       - name: Sign checksum manifest
         shell: bash
         env:
@@ -186,21 +211,56 @@ jobs:
           fi
 
           test -s dist/sha256sums.txt.minisig
+          minisign -Vm dist/sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x dist/sha256sums.txt.minisig
 
+      - name: Recheck agent release tag before upload
+        shell: bash
+        env:
+          VERSION: v${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
+        run: |
+          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/agent-release-verification/tag"; then
+            echo "Cannot fetch required release tag ${VERSION}; agent assets will not be signed or uploaded." >&2
+            exit 1
+          fi
+          tag_sha="$(git rev-parse --verify 'refs/agent-release-verification/tag^{commit}')" || {
+            echo "Release tag ${VERSION} does not resolve to a commit." >&2
+            exit 1
+          }
+          checkout_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ "$tag_sha" != "$SOURCE_SHA" || "$checkout_sha" != "$SOURCE_SHA" ]]; then
+            echo "Release tag ${VERSION}, resolved source, and checkout must name the same commit; agent assets will not be published." >&2
+            exit 1
+          fi
       - name: Upload agent release assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: v${{ needs.resolve.outputs.version }}
         run: |
-          gh release upload "$VERSION" \
-            "dist/houfeng-agent_${VERSION}_linux_amd64" \
-            "dist/houfeng-agent_${VERSION}_linux_arm64" \
-            "dist/houfeng-agent_${VERSION}_source.tar.gz" \
-            "dist/houfeng-agent_${VERSION}_licenses.txt" \
-            "dist/sha256sums.txt" \
-            "dist/sha256sums.txt.minisig" \
-            --clobber
+          existing="$(mktemp -d)"
+          trap 'rm -rf "$existing"' EXIT
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" --jq '.assets[].name' > "$existing/names"
+          assets=("houfeng-agent_${VERSION}_linux_amd64" "houfeng-agent_${VERSION}_linux_arm64"
+            "houfeng-agent-updater_${VERSION}_linux_amd64" "houfeng-agent-updater_${VERSION}_linux_arm64"
+            agent-upgrade.json "houfeng-agent_${VERSION}_source.tar.gz" "houfeng-agent_${VERSION}_licenses.txt"
+            sha256sums.txt sha256sums.txt.minisig)
+          missing=()
+          for asset in "${assets[@]}"; do
+            if grep -Fxq -- "$asset" "$existing/names"; then
+              gh release download "$VERSION" --pattern "$asset" --dir "$existing"
+              if [[ "$asset" == sha256sums.txt.minisig ]]; then
+                minisign -Vm dist/sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x "$existing/$asset"
+              else
+                cmp "dist/$asset" "$existing/$asset" || { echo "Existing release asset differs: $asset" >&2; exit 1; }
+              fi
+            else
+              missing+=("dist/$asset")
+            fi
+          done
+          if ((${#missing[@]})); then
+            gh release upload "$VERSION" "${missing[@]}"
+          fi
 
       - name: Publish summary
         shell: bash
@@ -217,6 +277,9 @@ jobs:
             echo "### Assets"
             echo "- \`houfeng-agent_${VERSION}_linux_amd64\`"
             echo "- \`houfeng-agent_${VERSION}_linux_arm64\`"
+            echo "- \`houfeng-agent-updater_${VERSION}_linux_amd64\`"
+            echo "- \`houfeng-agent-updater_${VERSION}_linux_arm64\`"
+            echo "- \`agent-upgrade.json\`"
             echo "- \`houfeng-agent_${VERSION}_source.tar.gz\` (corresponding source, detector provenance and build materials)"
             echo "- \`houfeng-agent_${VERSION}_licenses.txt\` (project and third-party notices)"
             echo "- \`sha256sums.txt\`"

@@ -127,6 +127,26 @@ func (s *FileStore) SetNowForTest(now func() time.Time) {
 	s.now = now
 }
 
+// ReadExistingProducer reads one atomic queue snapshot without acquiring the
+// writer lock or changing the queue. It is safe during upgrade preflight.
+func ReadExistingProducer(path, session string) (string, error) {
+	if session == "" {
+		return "", errors.New("sync queue session is required")
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	state, err := decodeEnvelope(payload)
+	if err != nil {
+		return "", err
+	}
+	if state.SessionID != session {
+		return "", errors.New("sync queue session does not match credentials")
+	}
+	return state.ProducerID, nil
+}
+
 // OpenSession validates existing bytes before writing anything. Only a missing
 // file or an empty legacy array can bootstrap. An explicit session change first
 // durably retires the old authority's entries, then initializes a new producer.
@@ -308,6 +328,7 @@ func (s *FileStore) Enqueue(ctx context.Context, request agentapi.SyncRequest) (
 	}
 	request = cloneRequest(request)
 	request.LiveSignal = nil
+	request.UpgradeReport = nil
 	state.LastAllocatedBatchSeq++
 	request.ProtocolRevision = agentapi.SyncProtocolRevision
 	request.ProducerID = state.ProducerID
@@ -719,6 +740,7 @@ func syncDirectory(dir string) error {
 func WithBackfilledFacts(request agentapi.SyncRequest, backfilled bool) agentapi.SyncRequest {
 	cloned := cloneRequest(request)
 	cloned.LiveSignal = nil
+	cloned.UpgradeReport = nil
 	for i := range cloned.Heartbeats {
 		cloned.Heartbeats[i].IsBackfilled = backfilled
 	}

@@ -174,7 +174,7 @@ func readAppACLEffectiveCatalogSnapshotInTx(
 		return AppACLEffectiveCatalogSnapshotR1{}, err
 	}
 	if requiresComparisonInputTriggers(input) {
-		if err := verifyComparisonInputTriggerCatalog(ctx, tx, input.MigratorRole); err != nil {
+		if err := verifyComparisonInputTriggerCatalog(ctx, tx, input); err != nil {
 			return AppACLEffectiveCatalogSnapshotR1{}, err
 		}
 	}

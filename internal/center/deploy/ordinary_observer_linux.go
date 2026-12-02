@@ -3,6 +3,7 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -65,34 +66,46 @@ func ordinaryCloseControlObserver(conn *pgx.Conn) {
 }
 
 const (
-	ordinaryPredecessorC80 = "c80-exact"
-	ordinaryPredecessorC81 = "c81-current"
+	ordinaryPredecessorC80      = "c80-exact"
+	ordinaryPredecessorC81      = "c81-current"
+	ordinaryPredecessorC81Exact = "c81-exact"
 )
 
 // A missing source table is acceptable only for the registered exact C80
 // migration ledger and catalog. The checks share one read-only snapshot.
 func ordinaryObservePredecessorClass(ctx context.Context, conn *pgx.Conn) (string, error) {
+	catalog, err := ordinaryObservePredecessorCatalog(ctx, conn)
+	return catalog.class, err
+}
+
+type ordinaryObservedCatalog struct {
+	class    string
+	head     [32]byte
+	previous [32]byte
+}
+
+func ordinaryObservePredecessorCatalog(ctx context.Context, conn *pgx.Conn) (ordinaryObservedCatalog, error) {
+	var catalog ordinaryObservedCatalog
 	if ctx == nil || conn == nil {
-		return "", errOrdinaryUpgrade
+		return catalog, errOrdinaryUpgrade
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return "", errOrdinaryUpgrade
+		return catalog, errOrdinaryUpgrade
 	}
 	defer tx.Rollback(ctx)
 	var sourceExists, birthExists bool
 	if err := tx.QueryRow(ctx, `select to_regclass('public.source_authority_admission') is not null,to_regclass('record_platform_internal.record_birth_lineage') is not null`).Scan(&sourceExists, &birthExists); err != nil {
-		return "", errOrdinaryUpgrade
+		return catalog, errOrdinaryUpgrade
 	}
-	class := ordinaryPredecessorC81
 	if sourceExists {
 		var present bool
 		if err := tx.QueryRow(ctx, `select exists(select 1 from public.source_authority_admission)`).Scan(&present); err != nil || present {
-			return "", errOrdinaryUpgrade
+			return catalog, errOrdinaryUpgrade
 		}
 		if birthExists {
 			if err := tx.QueryRow(ctx, `select exists(select 1 from record_platform_internal.record_birth_lineage)`).Scan(&present); err != nil || present {
-				return "", errOrdinaryUpgrade
+				return catalog, errOrdinaryUpgrade
 			}
 		}
 	} else {
@@ -106,18 +119,25 @@ func ordinaryObservePredecessorClass(ctx context.Context, conn *pgx.Conn) (strin
 			'record_platform_internal.record_birth_allocations', 'record_platform_internal.record_birth_checkpoint_head',
 			'record_platform_internal.record_birth_checkpoints'
 		]) as n(name) where to_regclass(n.name) is not null)`).Scan(&partial) != nil || partial {
-			return "", errOrdinaryUpgrade
+			return catalog, errOrdinaryUpgrade
 		}
-		class = ordinaryPredecessorC80
 	}
-	snapshot, err := migrate.ReadAppACLMaintenanceSnapshotInTransaction(ctx, tx, nil)
-	if err != nil || snapshot.LegacyC80 != (class == ordinaryPredecessorC80) {
-		return "", errOrdinaryUpgrade
+	snapshot, err := migrate.ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC80 != !sourceExists || snapshot.Manifest.Head == nil || len(snapshot.Manifest.Manifests) == 0 {
+		return catalog, errOrdinaryUpgrade
 	}
+	catalog.class = ordinaryPredecessorC81
+	if snapshot.LegacyC80 {
+		catalog.class = ordinaryPredecessorC80
+	} else if snapshot.LegacyC81 {
+		catalog.class = ordinaryPredecessorC81Exact
+	}
+	catalog.head = snapshot.Manifest.Head.ManifestDigest
+	catalog.previous = snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1].PreviousManifestDigest
 	if err := tx.Commit(ctx); err != nil {
-		return "", errOrdinaryUpgrade
+		return ordinaryObservedCatalog{}, errOrdinaryUpgrade
 	}
-	return class, nil
+	return catalog, nil
 }
 
 // After C81 convergence both tables must exist and contain no installation.
@@ -136,9 +156,24 @@ func ordinaryObserverRequireCurrentSourceAbsent(ctx context.Context, conn *pgx.C
 }
 
 func ordinaryObserverRequireIntentSourceAbsent(ctx context.Context, conn *pgx.Conn, intent ordinaryUpgradeIntent) error {
-	class, err := ordinaryObservePredecessorClass(ctx, conn)
-	if err != nil || (intent.Predecessor.CatalogClass == ordinaryPredecessorC81 && class != ordinaryPredecessorC81) {
+	catalog, err := ordinaryObservePredecessorCatalog(ctx, conn)
+	if err != nil {
 		return errOrdinaryUpgrade
+	}
+	switch intent.Predecessor.CatalogClass {
+	case ordinaryPredecessorC80:
+		if catalog.class != ordinaryPredecessorC80 && catalog.class != ordinaryPredecessorC81 {
+			return errOrdinaryUpgrade
+		}
+	case ordinaryPredecessorC81:
+		if catalog.class != ordinaryPredecessorC81 {
+			return errOrdinaryUpgrade
+		}
+	case ordinaryPredecessorC81Exact:
+		pinned, err := hex.DecodeString(intent.Predecessor.CatalogManifestSHA256)
+		if err != nil || len(pinned) != 32 || !((catalog.class == ordinaryPredecessorC81Exact && bytes.Equal(catalog.head[:], pinned)) || (catalog.class == ordinaryPredecessorC81 && bytes.Equal(catalog.previous[:], pinned))) {
+			return errOrdinaryUpgrade
+		}
 	}
 	return nil
 }

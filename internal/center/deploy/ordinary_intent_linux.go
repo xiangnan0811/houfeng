@@ -29,6 +29,7 @@ type ordinarySecretIdentity struct {
 
 type ordinaryPredecessorIntent struct {
 	CatalogClass             string `json:"catalog_class"`
+	CatalogManifestSHA256    string `json:"catalog_manifest_sha256,omitempty"`
 	DeploymentID             string `json:"deployment_id"`
 	GenesisLedgerSHA256      string `json:"genesis_ledger_sha256"`
 	AuthorityPublicKeySHA256 string `json:"authority_public_key_sha256"`
@@ -101,7 +102,7 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	case 4:
 		link := intent.Previous
 		if link == nil || !fenceRID.MatchString(link.OperationID) || link.OperationID == intent.Request.OperationID || !fenceID.MatchString(link.IntentSHA256) ||
-			intent.Predecessor.CatalogClass != ordinaryPredecessorC81 || !intent.Predecessor.RegistryOpened || intent.Predecessor.RegistryRevision <= 0 {
+			(intent.Predecessor.CatalogClass != ordinaryPredecessorC81 && intent.Predecessor.CatalogClass != ordinaryPredecessorC81Exact) || !intent.Predecessor.RegistryOpened || intent.Predecessor.RegistryRevision <= 0 {
 			return errOrdinaryUpgrade
 		}
 	default:
@@ -127,10 +128,13 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 		return errOrdinaryUpgrade
 	}
 	p, target := intent.Predecessor, intent.Target
-	if p.CatalogClass != ordinaryPredecessorC80 && p.CatalogClass != ordinaryPredecessorC81 {
+	if p.CatalogClass != ordinaryPredecessorC80 && p.CatalogClass != ordinaryPredecessorC81 && p.CatalogClass != ordinaryPredecessorC81Exact {
 		return errOrdinaryUpgrade
 	}
 	if p.CatalogClass == ordinaryPredecessorC80 && p.RegistryRevision != 0 {
+		return errOrdinaryUpgrade
+	}
+	if (p.CatalogClass == ordinaryPredecessorC81Exact && (!fenceID.MatchString(p.CatalogManifestSHA256) || (p.RegistryRevision > 0 && p.RegistryManifestSHA256 != p.CatalogManifestSHA256))) || (p.CatalogClass != ordinaryPredecessorC81Exact && p.CatalogManifestSHA256 != "") {
 		return errOrdinaryUpgrade
 	}
 	for _, digest := range []string{p.GenesisLedgerSHA256, p.AuthorityPublicKeySHA256, p.ActivationReceiptSHA256, target.AdminSHA256, target.CenterSHA256, target.ProcessorSHA256, target.ContractSHA256, target.C81Identity} {
@@ -143,6 +147,9 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	}
 	contract, err := ordinaryDecodeTargetContract(target.ContractWire)
 	if err != nil || contract.SourceIdentitySHA256 != target.C81Identity {
+		return errOrdinaryUpgrade
+	}
+	if p.CatalogClass == ordinaryPredecessorC81Exact && contract.SchemaVersion != 82 {
 		return errOrdinaryUpgrade
 	}
 	systemID, err := strconv.ParseUint(intent.Physical.SystemIdentifier, 10, 64)

@@ -18,9 +18,11 @@ esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-anchors=(TestPostgresIntegrationAppACLR2 TestPostgresIntegrationAppACLCurrent TestPostgresIntegrationAgentReplayMigration)
+anchors=(TestPostgresIntegrationAppACLR2 TestPostgresIntegrationAppACLCurrent TestPostgresIntegrationAgentReplayMigration TestPostgresIntegrationAppACLCurrentAgentUpgrade TestPostgresIntegrationAppACLCurrentAgentUpgradeCustomBindings)
 selector="^($(IFS='|'; printf '%s' "${anchors[*]}"))$"
-anchors_json=$(printf '%s\n' "${anchors[@]}" | jq -R . | jq -s .)
+# Keep the evidence gate independent of the selector: dropping a selected
+# anchor must not silently weaken the required RUN/PASS proof.
+anchors_json='["TestPostgresIntegrationAppACLR2","TestPostgresIntegrationAppACLCurrent","TestPostgresIntegrationAgentReplayMigration","TestPostgresIntegrationAppACLCurrentAgentUpgrade","TestPostgresIntegrationAppACLCurrentAgentUpgradeCustomBindings"]'
 
 # Match the business runner: keep private events and lifecycle scratch in the
 # checkout, and only remove the unique workspace owned by this invocation.

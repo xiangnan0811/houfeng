@@ -548,7 +548,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	f.targetProcessorHash = f.extractImageBinary(t, targetImage, "houfeng-content-processor", f.work+"/target-processor")
 	targetProcessor := f.targetProcessorHash
 	if released {
-		t.Log("released v1.27.5 producer image; final C81 is checked on the target")
+		t.Log("released v1.27.5 producer image; migrations are checked on the target")
 	} else if oldImage == os.Getenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE") {
 		if oldProcessor != targetProcessor {
 			t.Fatal("plain production processor unexpectedly changed")
@@ -562,13 +562,20 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	}
 	targetContract := f.probeContract(t, f.work+"/target-admin")
 	if !released && !bytes.Equal(f.probeContract(t, f.admin), targetContract) {
-		t.Fatal("old and target binaries do not embed the same C81 contract")
+		t.Fatal("old and target binaries do not embed the same current contract")
 	}
 	var contract ordinaryTargetContract
-	if json.Unmarshal(targetContract, &contract) != nil || contract.SchemaVersion != 81 {
-		t.Fatal("expected final schema C81")
+	if err := json.Unmarshal(targetContract, &contract); err != nil {
+		t.Fatalf("decode target contract: %v", err)
 	}
-	t.Logf("image IDs old=%s target=%s; center SHA256 old=%x target=%x; processor SHA256 old=%x target=%x; target C81=%s", oldImage, targetImage, f.oldCenterHash, f.targetCenterHash, oldProcessor, targetProcessor, contract.SourceIdentitySHA256)
+	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
+		if contract.SchemaVersion != 81 {
+			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
+		}
+	} else {
+		assertOrdinaryCurrentMigrations(t, contract)
+	}
+	t.Logf("image IDs old=%s target=%s; center SHA256 old=%x target=%x; processor SHA256 old=%x target=%x; target identity=%s", oldImage, targetImage, f.oldCenterHash, f.targetCenterHash, oldProcessor, targetProcessor, contract.SourceIdentitySHA256)
 	f.compose(t, "up", "-d")
 	f.waitHTTP(t)
 	if released {
@@ -1531,7 +1538,7 @@ func (f *ordinaryColdFixture) coldCutState(stage string) bool {
 		}
 	}
 	switch stage {
-	case "staged":
+	case "staged", "successor-staged":
 		return bytes.Equal(center, intent.Predecessor.CenterLaunch) && bytes.Equal(processor, intent.Predecessor.ProcessorLaunch)
 	case "mixed":
 		return bytes.Equal(center, intent.Target.CenterLaunch) && bytes.Equal(processor, intent.Predecessor.ProcessorLaunch) && !bytes.Equal(processor, intent.Target.ProcessorLaunch)
@@ -1712,7 +1719,14 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	originalCtx := f.ctx
 	f.ctx = caseCtx
 	defer func() { f.ctx = originalCtx; cancel() }()
-	f.coldPrepareCutDirectories(t)
+	if stage == "successor-staged" {
+		state, err := ordinaryObserveDisposition(filepath.Join(f.work, "maintenance", "ordinary"))
+		if err != nil || !((state.State == "ACTIVE" && state.OperationID == f.operation) || (state.State == "COMMITTED_READY_FOR_RESTART" && state.OperationID == f.previousOperation)) || !coldExists(filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation, "intent.json")) {
+			t.Fatal("successor staged cut requires the interrupted successor operation")
+		}
+	} else {
+		f.coldPrepareCutDirectories(t)
+	}
 	op := filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation)
 	parent := op
 	switch stage {
@@ -1722,7 +1736,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 		parent = filepath.Join(f.work, ".ordinary-fences", f.operation, "fences")
 	case "rotation":
 		parent = filepath.Join(f.work, "data", "records-authority", "private")
-	case "staged", "mixed":
+	case "staged", "mixed", "successor-staged":
 		parent = filepath.Join(f.work, "data", "center-config")
 	}
 	baselineTemps := coldTemps(parent)
@@ -1863,7 +1877,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 				allow(event)
 				continue
 			}
-			if stage == "staged" || stage == "mixed" {
+			if stage == "staged" || stage == "mixed" || stage == "successor-staged" {
 				stagedRevision = f.coldStagedRevision(t, false)
 			}
 			if stage == "ready" {

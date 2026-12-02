@@ -19,6 +19,7 @@ export interface ModalProps {
   open: boolean
   onClose: () => void
   title: string
+  titleHeading?: 'h2' | 'h3'
   children: ReactNode
   footer?: ReactNode
   persistent?: boolean
@@ -32,6 +33,7 @@ export function Modal({
   open,
   onClose,
   title,
+  titleHeading: TitleHeading = 'h3',
   children,
   footer,
   persistent,
@@ -86,7 +88,7 @@ export function Modal({
           tabIndex={-1}
         >
           <div className="modal-header">
-            <h3 id={titleId}>{title}</h3>
+            <TitleHeading id={titleId} className="modal-title">{title}</TitleHeading>
             <button type="button" className="modal-close" onClick={onClose} aria-label="关闭">
               ✕
             </button>

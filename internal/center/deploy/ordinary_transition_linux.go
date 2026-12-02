@@ -59,9 +59,19 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	}
 	phase = ordinaryNativeRegistry
 	// Check the old or exact already-staged target before changing the catalog.
-	registry, manifest, err := ordinaryParticipantRegistry(ctx, migrator.pool, intent.Predecessor.CatalogClass == ordinaryPredecessorC80)
-	if err != nil || !ordinaryParticipantRegistryExpected(registry, manifest, intent) {
+	registry, manifest, head, err := ordinaryParticipantRegistry(ctx, migrator.pool, intent.Predecessor.CatalogClass == ordinaryPredecessorC80)
+	if err != nil || !ordinaryParticipantRegistryExpected(registry, manifest, head, intent) {
 		return errOrdinaryUpgrade
+	}
+	if p.CatalogClass == ordinaryPredecessorC81Exact && registry != nil && registry.opened {
+		phase = ordinaryNativeLaunchClose
+		if err := ordinaryCloseExactLaunch(ctx, migrator.pool, intent); err != nil {
+			return errOrdinaryUpgrade
+		}
+		registry, manifest, head, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
+		if err != nil || registry == nil || registry.opened || !ordinaryParticipantRegistryExpected(registry, manifest, head, intent) {
+			return errOrdinaryUpgrade
+		}
 	}
 	phase = ordinaryNativeBootstrap
 	config, err := NewComposeInitConfig(passwords)
@@ -90,14 +100,14 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
-	err = ordinaryObserverRequireCurrentSourceAbsent(ctx, connection.Conn())
+	err = ordinaryObserverRequireIntentSourceAbsent(ctx, connection.Conn(), intent)
 	connection.Release()
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
 	phase = ordinaryNativeRegistry
-	registry, manifest, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
-	if err != nil || !ordinaryParticipantRegistryExpected(registry, manifest, intent) {
+	registry, manifest, head, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
+	if err != nil || !ordinaryParticipantRegistryExpected(registry, manifest, head, intent) {
 		return errOrdinaryUpgrade
 	}
 	phase = ordinaryNativeLaunchClose
@@ -105,8 +115,8 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 		if _, err := migrator.pool.Exec(ctx, `select record_platform_internal.record_birth_launch_close($1::bigint)`, registry.revision); err != nil {
 			return errOrdinaryUpgrade
 		}
-		registry, manifest, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
-		if err != nil || registry == nil || registry.opened || !ordinaryParticipantRegistryExpected(registry, manifest, intent) {
+		registry, manifest, head, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
+		if err != nil || registry == nil || registry.opened || !ordinaryParticipantRegistryExpected(registry, manifest, head, intent) {
 			return errOrdinaryUpgrade
 		}
 	}
@@ -122,7 +132,18 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	}
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
 	phase = ordinaryNativeProject
-	receipt, err := migrate.ProjectComposeMembershipV2(ctx, migrator.pool, roles, actualActivation, actualRotation)
+	var receipt []byte
+	if p.CatalogClass == ordinaryPredecessorC81Exact {
+		var predecessor [32]byte
+		decoded, decodeErr := hex.DecodeString(p.CatalogManifestSHA256)
+		if decodeErr != nil || len(decoded) != len(predecessor) {
+			return errOrdinaryUpgrade
+		}
+		copy(predecessor[:], decoded)
+		receipt, err = migrate.ProjectOrdinaryComposeMembershipV2(ctx, migrator.pool, roles, actualActivation, actualRotation, predecessor)
+	} else {
+		receipt, err = migrate.ProjectComposeMembershipV2(ctx, migrator.pool, roles, actualActivation, actualRotation)
+	}
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
@@ -140,8 +161,8 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	if err := migrator.pool.QueryRow(ctx, `select record_platform_internal.record_birth_launch_stage($1::bytea,$2::bytea,$3::name,$4::name,$5::bigint)`, target.centerBytes, target.processorBytes, composeRuntimeRole, composeDeletionWorkerRole, p.RegistryRevision).Scan(&revision); err != nil || (revision != p.RegistryRevision && revision != p.RegistryRevision+1) || revision <= 0 {
 		return errOrdinaryUpgrade
 	}
-	registry, _, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
-	if err != nil || registry == nil || registry.revision != revision || registry.opened || !bytes.Equal(registry.centerBytes, target.centerBytes) || !bytes.Equal(registry.processorBytes, target.processorBytes) {
+	registry, manifest, head, err = ordinaryParticipantRegistry(ctx, migrator.pool, false)
+	if err != nil || registry == nil || registry.revision != revision || registry.opened || manifest != head || !bytes.Equal(registry.centerBytes, target.centerBytes) || !bytes.Equal(registry.processorBytes, target.processorBytes) {
 		return errOrdinaryUpgrade
 	}
 	phase = ordinaryNativeLaunchPublish
@@ -195,30 +216,53 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	return nil
 }
 
-func ordinaryParticipantRegistry(ctx context.Context, pool *pgxpool.Pool, allowMissing bool) (*composeBirthLaunchRegistry, string, error) {
+// Lock and revalidate the entire launch tuple before closing it. Recovery may
+// encounter either the pinned predecessor or the already-staged target.
+func ordinaryCloseExactLaunch(ctx context.Context, pool *pgxpool.Pool, intent ordinaryUpgradeIntent) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return errOrdinaryUpgrade
+	}
+	defer tx.Rollback(context.Background())
+	var registry composeBirthLaunchRegistry
+	var manifest, head []byte
+	err = tx.QueryRow(ctx, `select l.revision,l.opened,l.runtime_principal::text,l.worker_principal::text,l.center_binding,l.processor_binding,l.manifest_digest,h.manifest_digest from record_platform_internal.record_birth_launch_state l join public.app_acl_manifest_head h on h.singleton where l.singleton for update of l for share of h`).Scan(&registry.revision, &registry.opened, &registry.runtimeRole, &registry.workerRole, &registry.centerBytes, &registry.processorBytes, &manifest, &head)
+	if err != nil || len(manifest) != 32 || len(head) != 32 || !registry.opened || !ordinaryParticipantRegistryExpected(&registry, hex.EncodeToString(manifest), hex.EncodeToString(head), intent) {
+		return errOrdinaryUpgrade
+	}
+	if _, err := tx.Exec(ctx, `select record_platform_internal.record_birth_launch_close($1::bigint)`, registry.revision); err != nil {
+		return errOrdinaryUpgrade
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return errOrdinaryUpgrade
+	}
+	return nil
+}
+
+func ordinaryParticipantRegistry(ctx context.Context, pool *pgxpool.Pool, allowMissing bool) (*composeBirthLaunchRegistry, string, string, error) {
 	var exists bool
 	if err := pool.QueryRow(ctx, `select to_regclass('record_platform_internal.record_birth_launch_state') is not null`).Scan(&exists); err != nil {
-		return nil, "", errOrdinaryUpgrade
+		return nil, "", "", errOrdinaryUpgrade
 	}
 	if !exists {
 		if !allowMissing {
-			return nil, "", errOrdinaryUpgrade
+			return nil, "", "", errOrdinaryUpgrade
 		}
-		return nil, "", nil
+		return nil, "", "", nil
 	}
 	var registry composeBirthLaunchRegistry
-	var manifest []byte
-	err := pool.QueryRow(ctx, `select revision,opened,runtime_principal::text,worker_principal::text,center_binding,processor_binding,manifest_digest from record_platform_internal.record_birth_launch_state where singleton`).Scan(&registry.revision, &registry.opened, &registry.runtimeRole, &registry.workerRole, &registry.centerBytes, &registry.processorBytes, &manifest)
+	var manifest, head []byte
+	err := pool.QueryRow(ctx, `select l.revision,l.opened,l.runtime_principal::text,l.worker_principal::text,l.center_binding,l.processor_binding,l.manifest_digest,h.manifest_digest from record_platform_internal.record_birth_launch_state l join public.app_acl_manifest_head h on h.singleton where l.singleton`).Scan(&registry.revision, &registry.opened, &registry.runtimeRole, &registry.workerRole, &registry.centerBytes, &registry.processorBytes, &manifest, &head)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, "", nil
+		return nil, "", "", nil
 	}
-	if err != nil || len(manifest) != 32 || registry.revision <= 0 {
-		return nil, "", errOrdinaryUpgrade
+	if err != nil || len(manifest) != 32 || len(head) != 32 || registry.revision <= 0 {
+		return nil, "", "", errOrdinaryUpgrade
 	}
-	return &registry, hex.EncodeToString(manifest), nil
+	return &registry, hex.EncodeToString(manifest), hex.EncodeToString(head), nil
 }
 
-func ordinaryParticipantRegistryExpected(registry *composeBirthLaunchRegistry, manifest string, intent ordinaryUpgradeIntent) bool {
+func ordinaryParticipantRegistryExpected(registry *composeBirthLaunchRegistry, manifest, head string, intent ordinaryUpgradeIntent) bool {
 	p := intent.Predecessor
 	if registry == nil {
 		return p.RegistryRevision == 0
@@ -227,6 +271,6 @@ func ordinaryParticipantRegistryExpected(registry *composeBirthLaunchRegistry, m
 		return false
 	}
 	old := registry.revision == p.RegistryRevision && manifest == p.RegistryManifestSHA256 && bytes.Equal(registry.centerBytes, p.CenterLaunch) && bytes.Equal(registry.processorBytes, p.ProcessorLaunch)
-	target := (registry.revision == p.RegistryRevision || registry.revision == p.RegistryRevision+1) && bytes.Equal(registry.centerBytes, intent.Target.CenterLaunch) && bytes.Equal(registry.processorBytes, intent.Target.ProcessorLaunch)
+	target := manifest == head && (registry.revision == p.RegistryRevision || registry.revision == p.RegistryRevision+1) && bytes.Equal(registry.centerBytes, intent.Target.CenterLaunch) && bytes.Equal(registry.processorBytes, intent.Target.ProcessorLaunch)
 	return old || target
 }

@@ -83,6 +83,9 @@ Local build outputs expected under `dist/`:
 
 - `houfeng-agent_v1.2.3_linux_amd64`
 - `houfeng-agent_v1.2.3_linux_arm64`
+- `houfeng-agent-updater_v1.2.3_linux_amd64`
+- `houfeng-agent-updater_v1.2.3_linux_arm64`
+- `agent-upgrade.json`
 - `houfeng-agent_v1.2.3_source.tar.gz`
 - `houfeng-agent_v1.2.3_licenses.txt`
 - `sha256sums.txt`
@@ -295,6 +298,7 @@ Expected installer behavior:
 - verifies the checksum manifest signature with the installer-pinned public key, then verifies the exact checksum entry before replacing `/usr/local/bin/houfeng-agent` or starting the service;
 - writes `/etc/houfeng-agent/agent.env` and `/etc/houfeng-agent/token` with restrictive permissions;
 - enables and starts `houfeng-agent` with systemd.
+- when online upgrades are enabled, verifies the corresponding updater binary and compatibility metadata before starting the updater. Follow the [online upgrade guide](../deploy/local-and-systemd.md#enable-agent-online-upgrades) for key registration and no-SSH acceptance.
 
 Expected runtime behavior:
 

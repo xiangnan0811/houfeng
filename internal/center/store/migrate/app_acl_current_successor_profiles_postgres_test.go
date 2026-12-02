@@ -289,11 +289,15 @@ func appACLCurrentReleasedPostgresProfile(t *testing.T, lastMigration string) ap
 	if !bytes.Equal(profileSource.sources.canonicalSet, releasedTransition.predecessor.sources.canonicalSet) {
 		t.Fatal("P64 fixture source differs from the transition compiler's independently checked release profile")
 	}
-	fixedContract, err := compileAppACLCurrentCatalogContract(profileSource, appACLCurrentTransitionDatabase, appACLCurrentTransitionBindings, appACLCurrentTransitionMigrator)
+	bindings := appACLCurrentTransitionBindings
+	if appACLCurrentSourceRequiresDeletionWorker(profileSource) {
+		bindings = appACLCurrentTransitionBindingsV2
+	}
+	fixedContract, err := compileAppACLCurrentCatalogContract(profileSource, appACLCurrentTransitionDatabase, bindings, appACLCurrentTransitionMigrator)
 	if err != nil {
 		t.Fatalf("compile fixed-binding P64 catalog profile: %v", err)
 	}
-	privileges, err := CanonicalPrivilegeSetBodyV1(fixedContract.RoleBindings, fixedContract.Privileges)
+	privileges, err := canonicalPrivilegeSetBodyForBindings(fixedContract.RoleBindings, fixedContract.Privileges)
 	if err != nil {
 		t.Fatalf("encode fixed-binding P64 privilege body: %v", err)
 	}
@@ -356,11 +360,14 @@ func appACLCurrentReleasedFixtureContract(
 		{Subject: AppACLSubjectCenterRuntime, CatalogRole: fixture.runtimeRole},
 		{Subject: AppACLSubjectPlatformAdmin, CatalogRole: fixture.adminRole},
 	}
+	if appACLCurrentSourceRequiresDeletionWorker(profile.source) {
+		bindings = append(bindings, AppACLRoleBinding{Subject: AppACLSubjectRecordDeletionWorker, CatalogRole: fixture.deletionWorkerRole})
+	}
 	contract, err := compileAppACLCurrentCatalogContract(profile.source, fixture.databaseName, bindings, fixture.migratorRole)
 	if err != nil {
 		t.Fatalf("compile P64 fixture ACL contract: %v", err)
 	}
-	privileges, err := CanonicalPrivilegeSetBodyV1(contract.RoleBindings, contract.Privileges)
+	privileges, err := canonicalPrivilegeSetBodyForBindings(contract.RoleBindings, contract.Privileges)
 	if err != nil {
 		t.Fatalf("encode P64 fixture ACL privileges: %v", err)
 	}

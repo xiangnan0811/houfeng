@@ -21,6 +21,7 @@ import (
 	"houfeng/agent/probe"
 	"houfeng/agent/syncqueue"
 	"houfeng/internal/contracts/agentapi"
+	au "houfeng/internal/contracts/agentupgrade"
 )
 
 const (
@@ -235,6 +236,7 @@ type Runtime struct {
 	backlogRetryNotBefore time.Time
 	nextLiveSequence      int64
 	lastLiveSequence      int64
+	upgrade               *upgradeCoordinator
 	fatalDurabilityErr    error
 }
 
@@ -247,7 +249,9 @@ func New(cfg agentconfig.AgentConfig, logger *slog.Logger, tokenSource TokenSour
 	ipStateStore := agentipquality.NewFileStateStore(cfg.IPQualityStateFile)
 	ipCollector := agentipquality.NewHTTPCollector(agentipquality.HTTPCollectorOptions{})
 	ipProvider := agentipquality.NewManager(ipStateStore, ipCollector)
-	return NewWithRuntimeDeps(cfg, logger, enroll.NewClient(cfg.ServerURL), tokenSource, fingerprintSource, hostsample.NewWithNetworkInterface(cfg.NetworkInterface, logger), probe.New(), defaultInterval, queue, ipProvider)
+	r := NewWithRuntimeDeps(cfg, logger, enroll.NewClient(cfg.ServerURL), tokenSource, fingerprintSource, hostsample.NewWithNetworkInterface(cfg.NetworkInterface, logger), probe.New(), defaultInterval, queue, ipProvider)
+	r.upgrade = &upgradeCoordinator{}
+	return r
 }
 
 func NewWithDeps(cfg agentconfig.AgentConfig, logger *slog.Logger, client Client, tokenSource TokenSource, fingerprintSource FingerprintSource, interval time.Duration) *Runtime {
@@ -677,6 +681,9 @@ func (r *Runtime) flushSyncQueueEntry(ctx context.Context, entry syncqueue.Entry
 			return "", err
 		}
 	}
+	if current {
+		r.scheduleUpgrade(ctx, response)
+	}
 	return syncQueueEntryAcknowledged, nil
 }
 
@@ -740,6 +747,10 @@ func (r *Runtime) transmitSyncRequest(ctx context.Context, request agentapi.Sync
 	if err := r.refreshReplayState(ctx, &request); err != nil {
 		return nil, err
 	}
+	if r.upgrade != nil && request.LiveSignal != nil {
+		challenge := au.LiveChallenge(request.SessionID, request.ProducerID, request.LiveSignal.Sequence)
+		request.UpgradeReport = r.upgrade.reportFor(challenge)
+	}
 	response, err := r.client.Sync(ctx, request)
 	if err != nil {
 		var remoteErr *enroll.RemoteError
@@ -760,6 +771,17 @@ func (r *Runtime) transmitSyncRequest(ctx context.Context, request agentapi.Sync
 		return nil, &syncPolicyError{kind: syncFailureKindRemote, action: syncQueueActionTerminal, cause: err}
 	}
 	return response, nil
+}
+
+func (r *Runtime) scheduleUpgrade(ctx context.Context, response *agentapi.SyncResponse) {
+	if r.upgrade == nil {
+		return
+	}
+	challenge := ""
+	if r.nextLiveSequence != 0 {
+		challenge = au.LiveChallenge(response.SessionID, response.ProducerID, r.nextLiveSequence)
+	}
+	r.upgrade.schedule(ctx, challenge, response.Upgrade)
 }
 
 func (r *Runtime) logSyncQueuePolicy(message string, policyErr *syncPolicyError) {
@@ -1049,6 +1071,7 @@ func (r *Runtime) sendControl(ctx context.Context, request agentapi.SyncRequest,
 	if response.Disposition != agentapi.SyncDispositionSuppressed {
 		return errors.New("minimal sync control was not suppressed")
 	}
+	r.scheduleUpgrade(ctx, response)
 	r.applySyncPlan(ctx, response)
 	return nil
 }

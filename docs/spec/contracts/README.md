@@ -10,6 +10,7 @@
 | 订阅与成本 | [订阅](subscriptions.md) | [订阅 Web](subscriptions-web.md) |
 | 监控与命令审计 | [监控](monitoring.md) | [监控 Web](monitoring-web.md) |
 | Agent 安装和同步 | [Agent](agent-sync.md) | 接入交互见监控与资产 Web |
+| Agent 在线升级 | [Agent 在线升级](agent-upgrade.md) | [监控 Web](monitoring-web.md#agent-在线升级) |
 | 入口探测 | 探测事实与 incident 投影见监控合同 | [入口探测 Web](targets-web.md) |
 | 事件与补传 | [事件](events.md) | [事件 Web](events-web.md) |
 | 保留与聚合 | [保留策略](retention.md) | 设置页仅调整高频原始数据与日聚合期限 |

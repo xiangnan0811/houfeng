@@ -22,6 +22,8 @@ import type {
   MonitoringInstanceSparklinesResponse,
 } from '../lib/types'
 import { requiresSharedImpactConfirmation } from '../lib/assetLifecycle'
+import { AgentUpgradePlanDialog } from './agent-upgrades/AgentUpgradePlanDialog'
+import { agentUpgradeBatchPath } from './agent-upgrades/agentUpgradeRoutes'
 import { MonitoringHero } from './monitoring/MonitoringHero'
 import { MonitoringInstancesBatchPanel } from './monitoring/MonitoringInstancesBatchPanel'
 import { MonitoringInstancesFilterPanel } from './monitoring/MonitoringInstancesFilterPanel'
@@ -98,6 +100,7 @@ export function MonitoringPage() {
   const [batchPauseConfirmations, setBatchPauseConfirmations] = useState<Record<string, GlobalActionConfirmation>>({})
   const [commandOpen, setCommandOpen] = useState(false)
   const [commandID, setCommandID] = useState('')
+  const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [listReloadKey, setListReloadKey] = useState(0)
   const [sparkReloadKey, setSparkReloadKey] = useState(0)
   const [settingsReloadKey, setSettingsReloadKey] = useState(0)
@@ -115,7 +118,7 @@ export function MonitoringPage() {
   const selectedIds = useMemo(() => parseMonitoringSelectedIds(searchParams), [searchParams])
   const listHref = currentMonitoringListHref(location.search)
   const detailState = monitoringListNavigationState(location.state, listHref)
-  const navigationLocked = pendingBatchAction !== null || commandOpen || batchSubmitting
+  const navigationLocked = pendingBatchAction !== null || commandOpen || batchSubmitting || upgradeOpen
   const selectionSnapshotReady = snapshotReadAt !== null
 
   useEffect(() => {
@@ -416,6 +419,12 @@ export function MonitoringPage() {
 
   async function executeBatchAction(action: string) {
     const monitoringInstanceIDs = batchTargetIds
+    if (action === 'agent-upgrade') {
+      if (monitoringInstanceIDs.length === 0) return
+      setFrozenBatchIds([...monitoringInstanceIDs])
+      setUpgradeOpen(true)
+      return
+    }
     if (action === 'pause') {
       setFrozenBatchIds([...monitoringInstanceIDs])
       setPendingBatchAction('pause')
@@ -652,6 +661,22 @@ export function MonitoringPage() {
             onMultiFilterChange={(_key, values) => applyFilters({ ...filterState, labels: values })}
           />
         )}
+      />
+      <AgentUpgradePlanDialog
+        open={upgradeOpen}
+        subjects={batchTargetIds.map((id) => ({
+          instance_id: id,
+          name: monitoring.find((record) => record.monitoring_instance_id === id)?.display_name || id,
+        }))}
+        onClose={() => {
+          setUpgradeOpen(false)
+          setFrozenBatchIds(null)
+        }}
+        onCreated={(batch) => {
+          setUpgradeOpen(false)
+          setFrozenBatchIds(null)
+          navigate(agentUpgradeBatchPath(batch.id))
+        }}
       />
 
       {error && monitoring.length > 0 ? (

@@ -181,7 +181,7 @@ make build-center VERSION=v1.2.3
 make build-agent-release VERSION=v1.2.3
 ```
 
-Upload all six assets to the matching GitHub Release: `dist/houfeng-agent_v1.2.3_linux_amd64`, `dist/houfeng-agent_v1.2.3_linux_arm64`, `dist/houfeng-agent_v1.2.3_source.tar.gz`, `dist/houfeng-agent_v1.2.3_licenses.txt`, `dist/sha256sums.txt`, and `dist/sha256sums.txt.minisig`. The source archive and license bundle are covered by the same signed checksum manifest as the binaries. The installer script itself is served by the deployed center at `/api/agent/install.sh`; GitHub Release supplies the binaries, corresponding source, license notices and signed checksums, not enrollment-token authority.
+For the matching GitHub Release, the signed manifest covers the Agent and updater binaries for both architectures, `agent-upgrade.json`, the corresponding source archive, and the license bundle. The deployed Center serves the installer at `/api/agent/install.sh` and controls enrollment and upgrade authorization. See the [Agent installation and online upgrade guide](docs/deploy/local-and-systemd.md#enable-agent-online-upgrades).
 
 ## API compatibility
 

@@ -3,6 +3,7 @@ package enroll
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"houfeng/internal/contracts/agentapi"
+	au "houfeng/internal/contracts/agentupgrade"
 )
 
 type Client struct {
@@ -104,6 +106,15 @@ func (c *Client) Sync(ctx context.Context, request agentapi.SyncRequest) (*agent
 	}
 	if request.LiveSignal != nil {
 		headers[agentapi.IPQualityCollectionRevisionHeader] = "5"
+	}
+	if request.LiveSignal != nil && request.UpgradeReport != nil {
+		encoded, err := json.Marshal(request.UpgradeReport)
+		if err != nil {
+			return nil, fmt.Errorf("marshal upgrade report: %w", err)
+		}
+		if encodedHeader := base64.RawURLEncoding.EncodeToString(encoded); len(encodedHeader) <= au.MaxReportHeader {
+			headers[au.ReportHeader] = encodedHeader
+		}
 	}
 	if err := c.postJSON(ctx, agentapi.SyncPath, syncRequestPayloadFrom(request), response, headers); err != nil {
 		return nil, err

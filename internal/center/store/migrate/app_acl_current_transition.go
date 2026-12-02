@@ -25,6 +25,15 @@ var appACLCurrentC80MigrationGolden []byte
 //go:embed testdata/app_acl_current_c80_privileges.v1.bin
 var appACLCurrentC80PrivilegeGolden []byte
 
+// Captured from pristine PostgreSQL using base b406f680 with database houfeng
+// and the fixed runtime/admin/deletion-worker/migrator role bindings.
+//
+//go:embed testdata/app_acl_current_c81_migrations.v1.bin
+var appACLCurrentC81MigrationGolden []byte
+
+//go:embed testdata/app_acl_current_c81_privileges.v1.bin
+var appACLCurrentC81PrivilegeGolden []byte
+
 //go:embed testdata/app_acl_current_v0.79.4_migrations.v1.bin
 var appACLCurrentV0794MigrationGolden []byte
 
@@ -250,6 +259,7 @@ const (
 	appACLCurrentProfileP78
 	appACLCurrentProfileP79
 	appACLCurrentProfileP80
+	appACLCurrentProfileP81
 )
 
 type appACLCurrentTransitionDefinition struct {
@@ -269,322 +279,334 @@ type appACLCurrentTransition struct {
 	predecessorManifestDigest [32]byte
 }
 
-var appACLCurrentTransitionDefinitions = []appACLCurrentTransitionDefinition{
-	{
-		profile:                  appACLCurrentProfileP62,
-		predecessorLastMigration: "0062_create_vps_create_idempotency.sql",
-		successorMigrations: []string{
-			"0063_tune_heartbeat_incident_policy.sql",
-			"0064_add_network_rates_valid.sql",
-			"0065_extend_vps_lifecycle_audit_and_snapshot.sql",
-			"0066_constrain_monitoring_and_target_state_values.sql",
-			"0067_refactor_vps_monitoring_lifecycle.sql",
-			"0068_normalize_ip_quality_host_address_identity.sql",
-			"0069_add_cpu_rates_valid.sql",
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+var appACLCurrentTransitionDefinitions = func() []appACLCurrentTransitionDefinition {
+	definitions := []appACLCurrentTransitionDefinition{
+		{
+			profile:                  appACLCurrentProfileP62,
+			predecessorLastMigration: "0062_create_vps_create_idempotency.sql",
+			successorMigrations: []string{
+				"0063_tune_heartbeat_incident_policy.sql",
+				"0064_add_network_rates_valid.sql",
+				"0065_extend_vps_lifecycle_audit_and_snapshot.sql",
+				"0066_constrain_monitoring_and_target_state_values.sql",
+				"0067_refactor_vps_monitoring_lifecycle.sql",
+				"0068_normalize_ip_quality_host_address_identity.sql",
+				"0069_add_cpu_rates_valid.sql",
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden:      appACLCurrentV0794MigrationGolden,
+			predecessorPrivilegeGolden:      appACLCurrentV0794PrivilegeGolden,
+			predecessorManifestDigestGolden: appACLCurrentV0794ManifestDigestGoldenBytes,
 		},
-		predecessorMigrationGolden:      appACLCurrentV0794MigrationGolden,
-		predecessorPrivilegeGolden:      appACLCurrentV0794PrivilegeGolden,
-		predecessorManifestDigestGolden: appACLCurrentV0794ManifestDigestGoldenBytes,
-	},
-	{
-		profile:                  appACLCurrentProfileP64,
-		predecessorLastMigration: "0064_add_network_rates_valid.sql",
-		successorMigrations: []string{
-			"0065_extend_vps_lifecycle_audit_and_snapshot.sql",
-			"0066_constrain_monitoring_and_target_state_values.sql",
-			"0067_refactor_vps_monitoring_lifecycle.sql",
-			"0068_normalize_ip_quality_host_address_identity.sql",
-			"0069_add_cpu_rates_valid.sql",
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP64,
+			predecessorLastMigration: "0064_add_network_rates_valid.sql",
+			successorMigrations: []string{
+				"0065_extend_vps_lifecycle_audit_and_snapshot.sql",
+				"0066_constrain_monitoring_and_target_state_values.sql",
+				"0067_refactor_vps_monitoring_lifecycle.sql",
+				"0068_normalize_ip_quality_host_address_identity.sql",
+				"0069_add_cpu_rates_valid.sql",
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentV0802MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentV0802PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentV0802MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentV0802PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP63,
-		predecessorLastMigration: "0063_tune_heartbeat_incident_policy.sql",
-		successorMigrations: []string{
-			"0064_add_network_rates_valid.sql",
-			"0065_extend_vps_lifecycle_audit_and_snapshot.sql",
-			"0066_constrain_monitoring_and_target_state_values.sql",
-			"0067_refactor_vps_monitoring_lifecycle.sql",
-			"0068_normalize_ip_quality_host_address_identity.sql",
-			"0069_add_cpu_rates_valid.sql",
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP63,
+			predecessorLastMigration: "0063_tune_heartbeat_incident_policy.sql",
+			successorMigrations: []string{
+				"0064_add_network_rates_valid.sql",
+				"0065_extend_vps_lifecycle_audit_and_snapshot.sql",
+				"0066_constrain_monitoring_and_target_state_values.sql",
+				"0067_refactor_vps_monitoring_lifecycle.sql",
+				"0068_normalize_ip_quality_host_address_identity.sql",
+				"0069_add_cpu_rates_valid.sql",
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentV0796MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentV0796PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentV0796MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentV0796PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP66,
-		predecessorLastMigration: "0066_constrain_monitoring_and_target_state_values.sql",
-		successorMigrations: []string{
-			"0067_refactor_vps_monitoring_lifecycle.sql",
-			"0068_normalize_ip_quality_host_address_identity.sql",
-			"0069_add_cpu_rates_valid.sql",
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP66,
+			predecessorLastMigration: "0066_constrain_monitoring_and_target_state_values.sql",
+			successorMigrations: []string{
+				"0067_refactor_vps_monitoring_lifecycle.sql",
+				"0068_normalize_ip_quality_host_address_identity.sql",
+				"0069_add_cpu_rates_valid.sql",
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentV0804MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentV0804PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentV0804MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentV0804PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP67,
-		predecessorLastMigration: "0067_refactor_vps_monitoring_lifecycle.sql",
-		successorMigrations: []string{
-			"0068_normalize_ip_quality_host_address_identity.sql",
-			"0069_add_cpu_rates_valid.sql",
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP67,
+			predecessorLastMigration: "0067_refactor_vps_monitoring_lifecycle.sql",
+			successorMigrations: []string{
+				"0068_normalize_ip_quality_host_address_identity.sql",
+				"0069_add_cpu_rates_valid.sql",
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentV1153MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentV1153PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentV1153MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentV1153PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP68,
-		predecessorLastMigration: "0068_normalize_ip_quality_host_address_identity.sql",
-		successorMigrations: []string{
-			"0069_add_cpu_rates_valid.sql",
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP68,
+			predecessorLastMigration: "0068_normalize_ip_quality_host_address_identity.sql",
+			successorMigrations: []string{
+				"0069_add_cpu_rates_valid.sql",
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentV1157MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentV1157PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentV1157MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentV1157PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP69,
-		predecessorLastMigration: "0069_add_cpu_rates_valid.sql",
-		successorMigrations: []string{
-			"0070_add_record_import_destination_subject.sql",
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP69,
+			predecessorLastMigration: "0069_add_cpu_rates_valid.sql",
+			successorMigrations: []string{
+				"0070_add_record_import_destination_subject.sql",
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC69MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC69PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC69MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC69PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP70,
-		predecessorLastMigration: "0070_add_record_import_destination_subject.sql",
-		successorMigrations: []string{
-			"0071_add_access_management.sql",
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP70,
+			predecessorLastMigration: "0070_add_record_import_destination_subject.sql",
+			successorMigrations: []string{
+				"0071_add_access_management.sql",
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC70MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC70PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC70MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC70PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP71,
-		predecessorLastMigration: "0071_add_access_management.sql",
-		successorMigrations: []string{
-			"0072_add_target_observation_freshness.sql",
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP71,
+			predecessorLastMigration: "0071_add_access_management.sql",
+			successorMigrations: []string{
+				"0072_add_target_observation_freshness.sql",
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC71MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC71PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC71MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC71PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP72,
-		predecessorLastMigration: "0072_add_target_observation_freshness.sql",
-		successorMigrations: []string{
-			"0073_add_monitoring_instance_metadata_version.sql",
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP72,
+			predecessorLastMigration: "0072_add_target_observation_freshness.sql",
+			successorMigrations: []string{
+				"0073_add_monitoring_instance_metadata_version.sql",
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC72MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC72PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC72MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC72PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP73,
-		predecessorLastMigration: "0073_add_monitoring_instance_metadata_version.sql",
-		successorMigrations: []string{
-			"0074_add_subscription_exchange_rate_month_end.sql",
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP73,
+			predecessorLastMigration: "0073_add_monitoring_instance_metadata_version.sql",
+			successorMigrations: []string{
+				"0074_add_subscription_exchange_rate_month_end.sql",
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC73MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC73PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC73MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC73PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP74,
-		predecessorLastMigration: "0074_add_subscription_exchange_rate_month_end.sql",
-		successorMigrations: []string{
-			"0075_add_settings_deployment_overrides.sql",
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP74,
+			predecessorLastMigration: "0074_add_subscription_exchange_rate_month_end.sql",
+			successorMigrations: []string{
+				"0075_add_settings_deployment_overrides.sql",
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC74MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC74PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC74MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC74PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP75,
-		predecessorLastMigration: "0075_add_settings_deployment_overrides.sql",
-		successorMigrations: []string{
-			"0076_ip_quality_address_families.sql",
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP75,
+			predecessorLastMigration: "0075_add_settings_deployment_overrides.sql",
+			successorMigrations: []string{
+				"0076_ip_quality_address_families.sql",
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC75MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC75PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC75MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC75PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP76,
-		predecessorLastMigration: "0076_ip_quality_address_families.sql",
-		successorMigrations: []string{
-			"0077_ip_quality_product.sql",
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP76,
+			predecessorLastMigration: "0076_ip_quality_address_families.sql",
+			successorMigrations: []string{
+				"0077_ip_quality_product.sql",
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC76MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC76PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC76MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC76PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP77,
-		predecessorLastMigration: "0077_ip_quality_product.sql",
-		successorMigrations: []string{
-			"0078_ip_quality_collection_scope.sql",
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP77,
+			predecessorLastMigration: "0077_ip_quality_product.sql",
+			successorMigrations: []string{
+				"0078_ip_quality_collection_scope.sql",
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC77MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC77PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC77MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC77PrivilegeGolden,
-	},
-	{
-		profile:                  appACLCurrentProfileP78,
-		predecessorLastMigration: "0078_ip_quality_collection_scope.sql",
-		successorMigrations: []string{
-			"0079_ip_quality_cache_expiry.sql",
-			agentReplayMigration,
-			recordDeletionSuccessorMigration,
+		{
+			profile:                  appACLCurrentProfileP78,
+			predecessorLastMigration: "0078_ip_quality_collection_scope.sql",
+			successorMigrations: []string{
+				"0079_ip_quality_cache_expiry.sql",
+				agentReplayMigration,
+				recordDeletionSuccessorMigration,
+			},
+			predecessorMigrationGolden: appACLCurrentC78MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC78PrivilegeGolden,
 		},
-		predecessorMigrationGolden: appACLCurrentC78MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC78PrivilegeGolden,
-	},
-	{
-		profile:                    appACLCurrentProfileP79,
-		predecessorLastMigration:   "0079_ip_quality_cache_expiry.sql",
-		successorMigrations:        []string{agentReplayMigration, recordDeletionSuccessorMigration},
-		predecessorMigrationGolden: appACLCurrentC79MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC79PrivilegeGolden,
-	},
-	{
-		profile:                    appACLCurrentProfileP80,
-		predecessorLastMigration:   agentReplayMigration,
-		successorMigrations:        []string{recordDeletionSuccessorMigration},
-		predecessorMigrationGolden: appACLCurrentC80MigrationGolden,
-		predecessorPrivilegeGolden: appACLCurrentC80PrivilegeGolden,
-	},
-}
+		{
+			profile:                    appACLCurrentProfileP79,
+			predecessorLastMigration:   "0079_ip_quality_cache_expiry.sql",
+			successorMigrations:        []string{agentReplayMigration, recordDeletionSuccessorMigration},
+			predecessorMigrationGolden: appACLCurrentC79MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC79PrivilegeGolden,
+		},
+		{
+			profile:                    appACLCurrentProfileP80,
+			predecessorLastMigration:   agentReplayMigration,
+			successorMigrations:        []string{recordDeletionSuccessorMigration},
+			predecessorMigrationGolden: appACLCurrentC80MigrationGolden,
+			predecessorPrivilegeGolden: appACLCurrentC80PrivilegeGolden,
+		},
+	}
+	for i := range definitions {
+		definitions[i].successorMigrations = append(definitions[i].successorMigrations, agentOnlineUpgradeMigration)
+	}
+	return append(definitions, appACLCurrentTransitionDefinition{
+		profile:                    appACLCurrentProfileP81,
+		predecessorLastMigration:   recordDeletionSuccessorMigration,
+		successorMigrations:        []string{agentOnlineUpgradeMigration},
+		predecessorMigrationGolden: appACLCurrentC81MigrationGolden,
+		predecessorPrivilegeGolden: appACLCurrentC81PrivilegeGolden,
+	})
+}()
 
 var appACLCurrentAcceptedPredecessorProfileChainsWithoutP69 = [][]appACLCurrentProfileID{
 	{appACLCurrentProfileP62},
@@ -739,7 +761,16 @@ var appACLCurrentAcceptedPredecessorProfileChains = func() [][]appACLCurrentProf
 		withP80[len(chain)] = appACLCurrentProfileP80
 		c81Chains = append(c81Chains, withP80)
 	}
-	return c81Chains
+	c82Chains := make([][]appACLCurrentProfileID, 0, len(c81Chains)*2+1)
+	c82Chains = append(c82Chains, c81Chains...)
+	c82Chains = append(c82Chains, []appACLCurrentProfileID{appACLCurrentProfileP81})
+	for _, chain := range c81Chains {
+		withP81 := make([]appACLCurrentProfileID, len(chain)+1)
+		copy(withP81, chain)
+		withP81[len(chain)] = appACLCurrentProfileP81
+		c82Chains = append(c82Chains, withP81)
+	}
+	return c82Chains
 }()
 
 func cloneAppACLCurrentTransitionDefinitions(source []appACLCurrentTransitionDefinition) []appACLCurrentTransitionDefinition {
@@ -761,8 +792,8 @@ func compileAppACLCurrentTransitions(
 	if len(definitions) == 0 {
 		return nil, fmt.Errorf("current APP ACL transition registry has no definitions")
 	}
-	if len(definitions) != 18 {
-		return nil, fmt.Errorf("current APP ACL transition registry must contain exactly the P62, P64, P63, P66, P67, P68, P69, P70, P71, P72, P73, P74, P75, P76, P77, P78, P79 and P80 profiles")
+	if len(definitions) != 19 {
+		return nil, fmt.Errorf("current APP ACL transition registry must contain exactly the P62 through P81 registered profiles")
 	}
 	expectedDefinitions := cloneAppACLCurrentTransitionDefinitions(appACLCurrentTransitionDefinitions)
 	compiled := make([]appACLCurrentTransition, 0, len(definitions))
@@ -776,7 +807,7 @@ func compileAppACLCurrentTransitions(
 			definition.profile != appACLCurrentProfileP73 && definition.profile != appACLCurrentProfileP74 &&
 			definition.profile != appACLCurrentProfileP75 && definition.profile != appACLCurrentProfileP76 &&
 			definition.profile != appACLCurrentProfileP77 && definition.profile != appACLCurrentProfileP78 &&
-			definition.profile != appACLCurrentProfileP79 && definition.profile != appACLCurrentProfileP80 {
+			definition.profile != appACLCurrentProfileP79 && definition.profile != appACLCurrentProfileP80 && definition.profile != appACLCurrentProfileP81 {
 			return nil, fmt.Errorf("current APP ACL transition %d has unknown predecessor profile", index)
 		}
 		if _, duplicate := claimedProfiles[definition.profile]; duplicate {
@@ -888,10 +919,10 @@ func validateAppACLCurrentTransitionPrivilegeDelta(
 	current appACLCurrentSourceContract,
 	profile appACLCurrentProfileID,
 ) error {
-	if profile < appACLCurrentProfileP62 || profile > appACLCurrentProfileP80 {
+	if profile < appACLCurrentProfileP62 || profile > appACLCurrentProfileP81 {
 		return fmt.Errorf("registered APP transition has unknown predecessor profile %d", profile)
 	}
-	oldSet, err := ParseCanonicalPrivilegeSetBodyV1(predecessorPrivilegeBody)
+	oldSet, oldVersion, err := parseCanonicalPrivilegeSetBodyAnyVersion(predecessorPrivilegeBody)
 	if err != nil {
 		return fmt.Errorf("parse registered APP predecessor privileges: %w", err)
 	}
@@ -910,7 +941,11 @@ func validateAppACLCurrentTransitionPrivilegeDelta(
 	if appACLCurrentSourceRequiresDeletionWorker(current) && workerBinding == nil {
 		return fmt.Errorf("registered APP successor has no deletion worker binding")
 	}
-	if !equalAppACLRoleBindings(oldSet.RoleBindings, historicalBindings) {
+	expectedBindings := historicalBindings
+	if oldVersion == 2 {
+		expectedBindings = currentSet.RoleBindings
+	}
+	if !equalAppACLRoleBindings(oldSet.RoleBindings, expectedBindings) {
 		return fmt.Errorf("registered APP transition changed role bindings")
 	}
 	replayPending := profile <= appACLCurrentProfileP79 && indexOfAppACLCurrentMigration(current.sources.names, agentReplayMigration) >= 0
@@ -1003,13 +1038,21 @@ func validateAppACLCurrentTransitionPrivilegeDelta(
 		addTable(expectedAdditions, "agent_replay_states", AppACLPrivilegeSelect, AppACLPrivilegeInsert, AppACLPrivilegeUpdate)
 		addTable(expectedAdditions, "agent_batch_receipts", AppACLPrivilegeSelect, AppACLPrivilegeInsert, AppACLPrivilegeDelete)
 	}
-	if appACLCurrentSourceRequiresDeletionWorker(current) {
+	if profile < appACLCurrentProfileP81 && appACLCurrentSourceRequiresDeletionWorker(current) {
 		successor := recordDeletionSuccessorAppACLCurrentMigrationFragment()
 		for _, privilege := range successor.Privileges(appACLCurrentTransitionDatabase) {
 			expectedAdditions[privilege] = struct{}{}
 		}
 		for _, privilege := range successor.RevokedPrivileges {
 			expectedRemovals[privilege] = struct{}{}
+		}
+	}
+	if indexOfAppACLCurrentMigration(current.sources.names, agentOnlineUpgradeMigration) >= 0 {
+		for _, table := range []string{"agent_upgrade_hosts", "agent_upgrade_batches", "agent_upgrade_targets", "agent_upgrade_attempts"} {
+			addTable(expectedAdditions, table, AppACLPrivilegeSelect, AppACLPrivilegeInsert, AppACLPrivilegeUpdate)
+		}
+		for _, table := range []string{"agent_upgrade_audit", "agent_upgrade_action_receipts"} {
+			addTable(expectedAdditions, table, AppACLPrivilegeSelect, AppACLPrivilegeInsert)
 		}
 	}
 	if len(removals) != len(expectedRemovals) || len(additions) != len(expectedAdditions) {

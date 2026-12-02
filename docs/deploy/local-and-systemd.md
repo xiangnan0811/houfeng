@@ -63,7 +63,7 @@ Expected local outputs:
 - `bin/houfeng-agent`
 - `web/dist/`
 
-For one-command agent installation, a published GitHub Release contains the Linux agent binaries, corresponding-source archive, checksum manifest and detached minisign manifest signature. The release workflow builds, signs and uploads these assets on `release.published`; local build/signing capability alone is not public-distribution authorization:
+For agent installation and online upgrade, the published GitHub Release contains Linux Agent and updater binaries, compatibility metadata, corresponding source, licenses, the checksum manifest and its detached Minisign signature. The release workflow builds, signs and uploads these assets on `release.published`:
 
 ```bash
 make build-agent-release VERSION=v1.2.3
@@ -73,13 +73,16 @@ Local `make build-agent-release` outputs under `dist/`:
 
 - `houfeng-agent_v1.2.3_linux_amd64`
 - `houfeng-agent_v1.2.3_linux_arm64`
+- `houfeng-agent-updater_v1.2.3_linux_amd64`
+- `houfeng-agent-updater_v1.2.3_linux_arm64`
+- `agent-upgrade.json`
 - `houfeng-agent_v1.2.3_source.tar.gz`
 - `houfeng-agent_v1.2.3_licenses.txt`
 - `sha256sums.txt`
 
 `build-agent-release` fails before building or creating release outputs if the tracked working tree or index differs from `HEAD`, or if any non-ignored untracked file exists. Ignored scratch is permitted and untouched. This prevents current-tree binaries from being paired silently with a different HEAD source archive; use `make build-agent` for a dirty development candidate instead.
 
-The local target does not sign the manifest. The release workflow additionally creates `sha256sums.txt.minisig`; all six assets must exist before testing the complete distribution. The source archive is the complete tracked release `HEAD`, including project and third-party licenses, detector source/assets, upstream original, modification notes, SHA256SUMS, Go module files, Makefile and workflow. Binary, archive and license-bundle hashes share the signed manifest. Use a clean release checkout for corresponding-source evidence; a dirty local build is not such evidence.
+The local target does not sign the manifest. The release workflow additionally creates `sha256sums.txt.minisig`. The manifest covers the binaries, compatibility metadata, source archive and license bundle. The source archive is the complete tracked release `HEAD`, including project and third-party licenses, detector source/assets, upstream original, modification notes, SHA256SUMS, Go module files, Makefile and workflow. Use a clean release checkout for corresponding-source evidence.
 
 `build-agent-release` stamps the heartbeat version with the `VERSION` used in artifact names. Center serves the installer; GitHub Release supplies binaries, corresponding source and signed checksums, not token authority. Configure `HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY` to match the installer-pinned public key, and `HOUFENG_RELEASE_MINISIGN_PASSWORD` if encrypted. The target host needs minisign: `--install-missing-deps` retains the existing pinned static-verifier download/SHA256/install flow before release verification.
 
@@ -724,12 +727,18 @@ fresh operation ID and request. Start with the previous target services healthy
 and the same PostgreSQL container, database and admitted storage. The controller
 checks the last READY operation, its actual running executables and its database
 and published launch bindings.
-The supported successor uses the same C81 migration and privilege contract.
+Successors can use the same migration and privilege contract. The registered
+C81→C82 successor uses this same cold operation to apply 0082 and rebind the
+existing signed membership to the new manifest. Normal initialization will
+refuse a schema change for an active ordinary deployment.
 The operator's installed controller and the target image's admin executable
 must be byte-identical to establish support for the successor intent format.
 PostgreSQL can have restarted since the last completed operation. The new
 operation pins the current postmaster and remains bound to it during recovery.
-Once the successor is ACTIVE, only that request can resume the transition.
+Once the successor is ACTIVE, only that exact request can resume the transition.
+If interrupted after the C82 manifest is committed, rerun the same request
+with the same operation ID, controller and target to complete the binding,
+launch and service checks.
 Run the controller to change the deployed version.
 If the preflight refuses at `predecessor-storage` with the previous READY
 still in force and no new intent, restore the existing storage settings and
@@ -1029,6 +1038,23 @@ fi
 ```
 
 Adjust users, paths, PostgreSQL URL, TLS/reverse-proxy setup, public center URL, and token file ownership for the target host. Do not start or restart the agent until `/etc/houfeng-agent/token` contains a valid unexpired enrollment token or post-enrollment sync credentials.
+
+### Enable Agent online upgrades
+
+Configure `HOUFENG_AGENT_UPGRADE_SIGNING_KEY_FILE` for Center with a persistent, restricted file containing an unpadded Base64URL Ed25519 seed. Generate a new key once using `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` and redirect the output to the protected file with `umask 077`. Configure the service user to read it. For Compose, set the variable on `houfeng` and mount the file read-only at that path in a local override. Retain the signing key in the deployment backup. It is separate from Center session credentials and the official release signing key. When the setting is absent, online upgrades are disabled.
+
+Set `HOUFENG_AGENT_UPGRADE_OPERATOR_IDS` to the comma-separated stable Center user IDs authorized to operate Agent upgrades. An operator needs both an active administrator session and a listed ID. With an empty list, no account can operate the feature. For a currently authenticated operator, use the `user_id` returned by `/api/auth/me`.
+
+1. In Center, open the monitored instance's Agent upgrade controls and obtain the Center upgrade public key over the trusted management origin.
+2. For new installations, add `--enable-online-upgrades --upgrade-center-key PUBLIC_KEY` to the installer invocation. For an already installed signed baseline, use `--enable-online-upgrades-existing --upgrade-center-key PUBLIC_KEY --version VERSION` with the configured release repository. To move a supported pre-updater v2 installation to that baseline in the same operation, add `--upgrade-from-version CURRENT_VERSION`. Neither existing-installation path takes an enrollment token or `--reenroll`.
+3. Register the updater public key printed on the trusted host for the corresponding monitoring instance in Center. The instance becomes eligible after its current Agent reports matching signed updater evidence.
+4. Choose a formal release and preview the selected instance or the selected fleet. For multiple hosts, confirm the canary and the explicit limits, then release subsequent waves once the preceding evidence has arrived.
+
+An unreachable host without an updater needs a trusted host access channel to enable it. An issued activation permit can remain in progress during a disconnect. Wait for actual reconciliation before retrying the same host. For a locally committed target that cannot re-establish sync, use the trusted host management channel and follow the [recovery contract](../spec/contracts/agent-upgrade.md). Preserve the queue and credentials during recovery.
+
+An authorized root operator can explicitly disable online upgrades using the installer with `--disable-online-upgrades`. This archives the updater state and identity without clearing the Agent queue or credentials. An unresolved local activation blocks disablement. An interrupted disablement can be resumed with the same installer option. Once it completes, an explicit ordinary re-enrollment can proceed under the existing enrollment contract.
+
+If the updater identity is lost while a permit remains unresolved, keep the VPS reservation. Recover the existing trusted updater identity and durable state through an authorized host channel if available. Inspect the installed digest, updater journal and current sync evidence. Reconnect the original identity for reconciliation before replacing a pinned key. Preserve any contradictory or incomplete evidence for manual investigation.
 
 ### Select and diagnose the Agent uplink
 
