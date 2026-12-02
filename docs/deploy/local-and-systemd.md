@@ -1069,7 +1069,9 @@ Agent online upgrades are available to existing Center administrators by default
 
 For a new Linux systemd host, run the standard installation command from Center. It installs the signed updater and registers its identity automatically alongside ordinary enrollment.
 
-For a connected host installed before this behavior, open its monitoring instance, choose **管理 → 准备在线升级…**, and run the copied command once as the host administrator. It preserves the binding, credentials, and queued samples. For an older supported Agent it also moves to a compatible signed version in the same operation. After the instance supplies signed live evidence, choose **管理 → 在线升级 agent…** and preview the selected release. The monitoring list provides bulk upgrade, with canary confirmation and subsequent wave release.
+For a connected host installed before this behavior, open its monitoring instance, choose **管理 → 准备在线升级…**, and run the copied command once as the host administrator. It preserves the binding, credentials, and queued samples. A supported updater-capable signed version retains the Agent, so a later compatible newer release can be previewed; a supported older Agent may instead reach the desired signed release during preparation.
+
+Verify the actual running version, the registered updater's signed live report bound to the current full session, a fresh trusted heartbeat and a valid non-backfilled sample; check a later sample for sustained sync. Choose **管理 → 在线升级 agent…** to preview the release: if the report's version and digest match that release and the host is otherwise eligible, the preview shows **主机已是目标版本** (`already_installed`), so no batch for that same release is needed. The monitoring list provides bulk upgrade, with canary confirmation and subsequent wave release.
 
 Automatic setup uses the configured HTTPS Center. An HTTP-only instance retains ordinary monitoring.
 
