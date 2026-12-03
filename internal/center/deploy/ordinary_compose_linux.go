@@ -41,11 +41,29 @@ func ordinaryComposeOverride(request ordinaryUpgradeRequest, continuity ...bool)
 		body.WriteString(":\n    image: ")
 		body.WriteString(quote(request.TargetImageID))
 		body.WriteByte('\n')
-		if len(continuity) == 1 && continuity[0] && (service == "houfeng-local-namespace-init" || service == "houfeng" || service == "houfeng-content-processor") {
-			body.WriteString("    volumes:\n      - type: bind\n        source: ")
+		managedService := request.ManagedLocalBoot && (service == "houfeng-local-namespace-init" || service == "houfeng-record-authority" || service == "houfeng" || service == "houfeng-content-processor")
+		continuityService := !request.ManagedLocalBoot && len(continuity) == 1 && continuity[0] && (service == "houfeng-local-namespace-init" || service == "houfeng" || service == "houfeng-content-processor")
+		if managedService {
+			body.WriteString("    environment:\n      HOUFENG_MANAGED_LOCAL_BOOT: \"true\"\n")
+			body.WriteString("      HOUFENG_MANAGED_LOCAL_BOOT_OPERATION: ")
+			body.WriteString(quote(request.OperationID))
+			body.WriteByte('\n')
+		}
+		if managedService || continuityService {
+			body.WriteString("    volumes:\n")
+		}
+		if continuityService {
+			body.WriteString("      - type: bind\n        source: ")
 			body.WriteString(quote(filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID, "local-boot-continuity.json")))
 			body.WriteString("\n        target: ")
 			body.WriteString(quote(attachments.ComposeLocalBootContinuityPath))
+			body.WriteString("\n        read_only: true\n        bind:\n          create_host_path: false\n")
+		}
+		if managedService {
+			body.WriteString("      - type: bind\n        source: ")
+			body.WriteString(quote(ordinaryManagedBootDirectory(request.WorkingDirectory)))
+			body.WriteString("\n        target: ")
+			body.WriteString(quote(attachments.ManagedLocalBootMountPath))
 			body.WriteString("\n        read_only: true\n        bind:\n          create_host_path: false\n")
 		}
 	}
@@ -64,7 +82,7 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	if ctx == nil || ordinaryValidateIntent(intent) != nil {
 		return "", errOrdinaryUpgrade
 	}
-	if err := ordinaryStageComposeOverride(operationDir, intent.Request, intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid()); err != nil {
+	if err := ordinaryStageComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid()); err != nil {
 		return "", errOrdinaryUpgrade
 	}
 	version, err := fenceDocker(ctx, "compose", "version", "--short")
@@ -176,6 +194,6 @@ func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...
 	if len(continuity) == 1 {
 		selected = continuity[0]
 	}
-	expected, encodeErr := ordinaryComposeOverride(intent.Request, selected)
+	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected)
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }

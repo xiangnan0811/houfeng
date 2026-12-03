@@ -1,0 +1,13 @@
+[Unit]
+Description=Houfeng managed local Compose boot (%f)
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=%f /usr/local/bin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/houfeng-record-platform-admin deploy-local-boot --project-directory %f
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

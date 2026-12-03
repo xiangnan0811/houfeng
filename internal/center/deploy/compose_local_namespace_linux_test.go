@@ -49,6 +49,40 @@ func (r composeNamespaceRecoveryRepository) LoadLocalNamespace(ctx context.Conte
 	return n, err
 }
 
+type managedEmptyNamespaceRepository struct {
+	composeLocalNamespaceRepository
+}
+
+func (managedEmptyNamespaceRepository) ComposeSourceEnrolled(context.Context) (bool, error) {
+	return false, nil
+}
+
+func (managedEmptyNamespaceRepository) CheckLocalProvisionAuthority(context.Context) error {
+	return nil
+}
+
+func TestManagedInitializerDoesNotCreateNamespace(t *testing.T) {
+	metadata := filepath.Join(t.TempDir(), "metadata")
+	if err := os.Mkdir(metadata, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "blobs")
+	admission := attachments.ManagedLocalBootAdmission{}
+	err := initializeComposeLocalNamespaceWithAdmission(context.Background(), metadata, root, uint32(os.Geteuid()), uint32(os.Getegid()), managedEmptyNamespaceRepository{}, func(context.Context, string) (bool, error) {
+		t.Fatal("managed initialization attempted fresh namespace discovery")
+		return false, nil
+	}, &admission)
+	if err == nil {
+		t.Fatal("managed initializer accepted an absent namespace")
+	}
+	if _, err := os.Stat(filepath.Join(metadata, "bootstrap.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("managed initializer created a bootstrap lock")
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("managed initializer created a blob root")
+	}
+}
+
 func TestPostgresIntegrationComposeLocalNamespace(t *testing.T) {
 	if os.Getenv("HOUFENG_POSTGRES_INTEGRATION") != "1" {
 		t.Skip("requires the isolated PostgreSQL runner")

@@ -25,6 +25,7 @@ type LocalBlobStore struct {
 	repository     LocalNamespaceRepository
 	continuity     LocalBootContinuity
 	readContinuity func() (LocalBootContinuity, error)
+	managedBoot    bool
 	files          localBlobDescriptors
 	lifecycle      sync.RWMutex
 	closed         bool
@@ -41,7 +42,14 @@ func NewLocalBlobStore(ctx context.Context, root string, repository LocalNamespa
 }
 
 // NewComposeLocalBlobStore accepts only the controller's fixed proof for an ordinary namespace.
-func NewComposeLocalBlobStore(ctx context.Context, root string, repository LocalNamespaceRepository) (*LocalBlobStore, error) {
+func NewComposeLocalBlobStore(ctx context.Context, root string, repository LocalNamespaceRepository, deploymentID string) (*LocalBlobStore, error) {
+	if os.Getenv(ManagedLocalBootEnv) == "true" {
+		admission, err := ReadManagedLocalBootRuntime(deploymentID)
+		if err != nil {
+			return nil, errors.Join(ErrLocalIdentityChanged, err)
+		}
+		return newLocalBlobStoreWithAdmission(ctx, root, repository, localBlobHooks{}, LocalBootContinuity{}, nil, &admission)
+	}
 	proof, err := ReadComposeLocalBootContinuity()
 	if err != nil {
 		return nil, errors.Join(ErrLocalIdentityChanged, err)
@@ -54,6 +62,10 @@ func newLocalBlobStore(ctx context.Context, root string, repository LocalNamespa
 }
 
 func newLocalBlobStoreWithContinuity(ctx context.Context, root string, repository LocalNamespaceRepository, hooks localBlobHooks, proof LocalBootContinuity, readProof func() (LocalBootContinuity, error)) (*LocalBlobStore, error) {
+	return newLocalBlobStoreWithAdmission(ctx, root, repository, hooks, proof, readProof, nil)
+}
+
+func newLocalBlobStoreWithAdmission(ctx context.Context, root string, repository LocalNamespaceRepository, hooks localBlobHooks, proof LocalBootContinuity, readProof func() (LocalBootContinuity, error), admission *ManagedLocalBootAdmission) (*LocalBlobStore, error) {
 	if proof != (LocalBootContinuity{}) && (!proof.Valid() || readProof == nil) {
 		return nil, ErrLocalIdentityChanged
 	}
@@ -67,7 +79,13 @@ func newLocalBlobStoreWithContinuity(ctx context.Context, root string, repositor
 	if n.RootPath != root || n.AdmissionState != "active" {
 		return nil, ErrLocalNamespaceClosed
 	}
-	store := &LocalBlobStore{root: root, namespace: n, repository: repository, files: emptyLocalDescriptors(), hooks: hooks, continuity: proof, readContinuity: readProof}
+	if admission != nil {
+		if !admission.Valid() || admission.OriginalBootID != n.BootID || admission.MarkerSHA256 != n.MarkerDigest || admission.NamespaceID != n.NamespaceID || admission.IncarnationID != n.IncarnationID || admission.RequestID != n.RequestID || n.SourceRecoveryID != nil {
+			return nil, ErrLocalNamespaceClosed
+		}
+		proof = admission.Continuity()
+	}
+	store := &LocalBlobStore{root: root, namespace: n, repository: repository, files: emptyLocalDescriptors(), hooks: hooks, continuity: proof, readContinuity: readProof, managedBoot: admission != nil}
 	fail := func(err error) (*LocalBlobStore, error) { return nil, errors.Join(err, store.files.close()) }
 	store.files.root, err = openLocalRoot(root, false, n.OwnerUID, n.OwnerGID)
 	if err != nil {
@@ -115,7 +133,7 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 	if err != nil || current.AdmissionState != "active" || !sameLocalNamespaceIdentity(n, current) {
 		return errors.Join(ErrLocalNamespaceClosed, err)
 	}
-	if store.continuity != (LocalBootContinuity{}) {
+	if store.continuity != (LocalBootContinuity{}) || store.managedBoot {
 		reader, ok := store.repository.(interface {
 			ComposeSourceEnrolled(context.Context) (bool, error)
 		})
@@ -123,9 +141,14 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 			return ErrLocalNamespaceClosed
 		}
 		enrolled, enrollmentErr := reader.ComposeSourceEnrolled(ctx)
-		proof, proofErr := store.readContinuity()
-		if enrollmentErr != nil || enrolled || proofErr != nil || proof != store.continuity {
-			return errors.Join(ErrLocalNamespaceClosed, enrollmentErr, proofErr)
+		if enrollmentErr != nil || enrolled {
+			return errors.Join(ErrLocalNamespaceClosed, enrollmentErr)
+		}
+		if !store.managedBoot {
+			proof, proofErr := store.readContinuity()
+			if proofErr != nil || proof != store.continuity {
+				return errors.Join(ErrLocalNamespaceClosed, proofErr)
+			}
 		}
 	}
 	physical, err := inspectLocalNamespace(store.root, store.files, n.OwnerUID, n.OwnerGID)

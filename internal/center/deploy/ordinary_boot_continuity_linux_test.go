@@ -37,6 +37,10 @@ func TestOrdinaryContinuityOverrideIsScoped(t *testing.T) {
 	if strings.Count(string(body), attachments.ComposeLocalBootContinuityPath) != 3 || strings.Count(string(body), "create_host_path: false") != 3 {
 		t.Fatal("unexpected number of proof mounts")
 	}
+	legacySource := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID, ordinaryBootContinuityName)
+	if strings.Count(string(body), legacySource) != 3 {
+		t.Fatal("legacy proof source path changed")
+	}
 	selected := map[string]bool{"houfeng-local-namespace-init": true, "houfeng": true, "houfeng-content-processor": true}
 	service := ""
 	for _, line := range strings.Split(string(body), "\n") {

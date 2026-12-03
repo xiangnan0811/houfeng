@@ -79,6 +79,15 @@ type ordinaryUpgradeIntent struct {
 	LocalBootContinuity    attachments.LocalBootContinuity `json:"local_boot_continuity,omitzero"`
 	ContinuityRoot         string                          `json:"continuity_root,omitempty"`
 	ContinuityIdentityDir  string                          `json:"continuity_identity_dir,omitempty"`
+	ManagedBoot            *ordinaryManagedBootBaseline    `json:"managed_boot,omitempty"`
+}
+
+// The canonical operator request is immutable; linked managed operations
+// inherit their mode from the authenticated predecessor's baseline.
+func ordinaryManagedRenderRequest(intent ordinaryUpgradeIntent) ordinaryUpgradeRequest {
+	request := intent.Request
+	request.ManagedLocalBoot = request.ManagedLocalBoot || intent.ManagedBoot != nil
+	return request
 }
 
 func ordinaryDigestHex(body []byte) string {
@@ -124,6 +133,12 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	} else if intent.ContinuityRoot != "" || intent.ContinuityIdentityDir != "" || intent.Request.AcceptRecoveredLocalBoot {
 		return errOrdinaryUpgrade
 	}
+	if (intent.Request.ManagedLocalBoot && intent.ManagedBoot == nil) || (intent.ManagedBoot != nil && ((!intent.Request.ManagedLocalBoot && intent.Previous == nil) || !ordinaryManagedBootBaselineValid(intent.ManagedBoot) || intent.Namespace.Check || intent.Request.RecoverLocalBoot)) {
+		return errOrdinaryUpgrade
+	}
+	if intent.ManagedBoot != nil && !ordinaryManagedDependencyRootsValid(intent.ManagedBoot.DependencyRoots) {
+		return errOrdinaryUpgrade
+	}
 	if _, err := decodeOrdinaryUpgradeRequest(requestBytes); err != nil || len(intent.Secrets) != 7 {
 		return errOrdinaryUpgrade
 	}
@@ -139,7 +154,7 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if !ordinaryNamespaceBaselineMatches(intent.Namespace) {
 		return errOrdinaryUpgrade
 	}
-	override, err := ordinaryComposeOverride(intent.Request, intent.LocalBootContinuity.Valid())
+	override, err := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), intent.LocalBootContinuity.Valid())
 	if err != nil || ordinaryDigestHex(override) != intent.Recipe.OverrideSHA256 {
 		return errOrdinaryUpgrade
 	}

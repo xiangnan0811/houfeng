@@ -37,6 +37,7 @@ type ordinaryUpgradeRequest struct {
 	Secrets                  ordinaryUpgradeSecrets `json:"secrets"`
 	RecoverLocalBoot         bool                   `json:"recover_local_boot,omitempty"`
 	AcceptRecoveredLocalBoot bool                   `json:"accept_recovered_local_boot,omitempty"`
+	ManagedLocalBoot         bool                   `json:"managed_local_boot,omitempty"`
 }
 
 // Canonical compact JSON with a final newline also rules out duplicate keys,

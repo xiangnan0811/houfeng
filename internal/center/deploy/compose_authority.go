@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/recordauthority"
 )
 
@@ -67,6 +69,16 @@ type composeAuthorityServiceDependencies struct {
 // RunComposeAuthority runs the fixed single-host authority. It owns only the
 // constrained heartbeat credential recovered from durable signed state.
 func RunComposeAuthority(ctx context.Context) error {
+	managedBoot := os.Getenv(attachments.ManagedLocalBootEnv) == "true"
+	if managedBoot {
+		state, stateErr := recordauthority.LoadComposeState(composeAuthorityStateRoot)
+		if stateErr != nil {
+			return ErrComposeAuthorityHeartbeat
+		}
+		if _, err := attachments.ReadManagedLocalBootRuntime(string(state.DeploymentID)); err != nil {
+			return ErrComposeAuthorityHeartbeat
+		}
+	}
 	return runComposeAuthorityWithDependencies(ctx, composeAuthorityStateRoot, composeAuthorityHealthAddress, composeAuthorityServiceDependencies{
 		loadState:    recordauthority.LoadComposeState,
 		openPostgres: openComposePostgres,
@@ -89,6 +101,9 @@ func RunComposeAuthority(ctx context.Context) error {
 					}
 				} else if current.MembershipVersion != 1 {
 					return ErrComposeAuthorityLoadState
+				}
+				if managedBoot && maintenance != nil {
+					return ErrComposeAuthorityHeartbeat
 				}
 				if _, err := inspectPublishedComposeBirthLaunch(ctx, pool, current, maintenance, filepath.Dir(composeCenterDeploymentIDPath), true, normalComposeExecutablePaths()); err != nil {
 					return ErrComposeAuthorityHeartbeat

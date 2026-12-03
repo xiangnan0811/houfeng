@@ -106,7 +106,7 @@ func ordinaryJoinRecordedParticipants(ctx context.Context, operationDir int, req
 			continue
 		}
 		if !ordinaryParticipantRecordName.MatchString(name) {
-			if name != "intent.json" && name != "restoring.json" && name != "ready.json" && name != "namespace-recheck.json" && name != "compose-override.yaml" && name != "backends" && !ordinaryRuntimeReceiptName.MatchString(name) {
+			if name != "intent.json" && name != "restoring.json" && name != "ready.json" && name != "namespace-recheck.json" && name != "compose-override.yaml" && name != ordinaryManagedInventoryName && name != "backends" && !ordinaryRuntimeReceiptName.MatchString(name) {
 				return errOrdinaryUpgrade
 			}
 			continue

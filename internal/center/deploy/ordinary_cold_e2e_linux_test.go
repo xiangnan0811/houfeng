@@ -1353,7 +1353,7 @@ func coldBoundaryExists(t *testing.T, path string) bool {
 
 // The durable observation is written before killing and again before retry,
 // so later retry effects cannot be mistaken for the interrupted boundary.
-func (f *ordinaryColdFixture) coldBoundaryWitness(t *testing.T, stage, phase, parent string, event coldPermissionEvent, held unix.Stat_t, controllerPID, firstTempOpens int, stagedRevision string) {
+func (f *ordinaryColdFixture) coldBoundaryWitness(t *testing.T, stage, phase, parent string, event coldPermissionEvent, held unix.Stat_t, controllerPID, firstTempOpens int, stagedRevision string, processes []ordinaryRuntimeProcess) {
 	t.Helper()
 	op := filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation)
 	var named unix.Stat_t
@@ -1402,28 +1402,51 @@ func (f *ordinaryColdFixture) coldBoundaryWitness(t *testing.T, stage, phase, pa
 			}
 		}
 	}
+	var inventorySHA256, managedReadySHA256 string
+	if stage == "managed-runtime" {
+		inventory := coldSuccessorRead(t, filepath.Join(op, ordinaryManagedInventoryName))
+		ready := coldSuccessorRead(t, filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json"))
+		inventorySHA256, managedReadySHA256 = ordinaryDigestHex(inventory), ordinaryDigestHex(ready)
+		var inventoryStat unix.Stat_t
+		if unix.Lstat(filepath.Join(op, ordinaryManagedInventoryName), &inventoryStat) != nil || inventoryStat.Mode&unix.S_IFMT != unix.S_IFREG || inventoryStat.Mode&0o7777 != 0o440 || inventoryStat.Uid != 0 || inventoryStat.Gid != 10001 || inventoryStat.Nlink != 1 {
+			t.Fatal("managed inventory is not a protected sealed operation file")
+		}
+		var record ordinaryManagedInventoryRecord
+		if firstTempOpens != 1 || event.pid != controllerPID || !ordinaryOperationTemporaryName.MatchString(filepath.Base(event.path)) || named.Uid != 0 || named.Gid != 0 || named.Mode&0o7777 != 0o600 || json.Unmarshal(inventory, &record) != nil || record.Version != 1 || record.OperationID != f.operation || record.IntentSHA256 != ordinaryDigestHex(coldSuccessorRead(t, filepath.Join(op, "intent.json"))) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != 6 || len(processes) != 3 {
+			t.Fatal("managed runtime cut did not witness the first receipt temporary and sealed process identities")
+		}
+		ids := ordinaryManagedInventoryIDs(&record.Inventory)
+		for _, process := range processes {
+			if ids[process.Service] != process.ContainerID || process.HostPID <= 0 || process.StartTime == 0 || process.ExecutableSHA256 == "" {
+				t.Fatal("selected process does not match the managed inventory")
+			}
+		}
+	}
 	document := struct {
-		Version                int                 `json:"version"`
-		Stage                  string              `json:"stage"`
-		Phase                  string              `json:"phase"`
-		Operation              string              `json:"operation"`
-		ObservedAt             time.Time           `json:"observed_at"`
-		ControllerPID          int                 `json:"controller_pid"`
-		EventPID               int                 `json:"event_pid"`
-		EventSerial            uint64              `json:"event_serial"`
-		ExitObservedBeforeDeny bool                `json:"exit_observed_before_deny"`
-		FirstTempOpens         int                 `json:"first_temp_opens"`
-		HeldPath               string              `json:"held_path"`
-		Held                   coldBoundaryEntry   `json:"held"`
-		Disposition            string              `json:"disposition"`
-		IntentPresent          bool                `json:"intent_present"`
-		FenceJournalPresent    bool                `json:"fence_journal_present"`
-		FenceNetworkPresent    bool                `json:"fence_network_present"`
-		Participants           []string            `json:"participants"`
-		StagedRevision         string              `json:"staged_revision"`
-		OperationEntries       []coldBoundaryEntry `json:"operation_entries"`
-		ParentEntries          []coldBoundaryEntry `json:"parent_entries"`
-	}{1, stage, phase, f.operation, time.Now().UTC(), controllerPID, event.pid, event.serial, phase == "pre-retry", firstTempOpens, event.path, coldBoundaryEntryFromStat(filepath.Base(event.path), named), disposition, intentPresent, fencePresent, networkPresent, participants, stagedRevision, operationEntries, parentEntries}
+		Version                int                      `json:"version"`
+		Stage                  string                   `json:"stage"`
+		Phase                  string                   `json:"phase"`
+		Operation              string                   `json:"operation"`
+		ObservedAt             time.Time                `json:"observed_at"`
+		ControllerPID          int                      `json:"controller_pid"`
+		EventPID               int                      `json:"event_pid"`
+		EventSerial            uint64                   `json:"event_serial"`
+		ExitObservedBeforeDeny bool                     `json:"exit_observed_before_deny"`
+		FirstTempOpens         int                      `json:"first_temp_opens"`
+		HeldPath               string                   `json:"held_path"`
+		Held                   coldBoundaryEntry        `json:"held"`
+		Disposition            string                   `json:"disposition"`
+		IntentPresent          bool                     `json:"intent_present"`
+		FenceJournalPresent    bool                     `json:"fence_journal_present"`
+		FenceNetworkPresent    bool                     `json:"fence_network_present"`
+		Participants           []string                 `json:"participants"`
+		StagedRevision         string                   `json:"staged_revision"`
+		OperationEntries       []coldBoundaryEntry      `json:"operation_entries"`
+		ParentEntries          []coldBoundaryEntry      `json:"parent_entries"`
+		InventorySHA256        string                   `json:"inventory_sha256,omitempty"`
+		ManagedReadySHA256     string                   `json:"managed_ready_sha256,omitempty"`
+		SelectedProcesses      []ordinaryRuntimeProcess `json:"selected_processes,omitempty"`
+	}{1, stage, phase, f.operation, time.Now().UTC(), controllerPID, event.pid, event.serial, phase == "pre-retry", firstTempOpens, event.path, coldBoundaryEntryFromStat(filepath.Base(event.path), named), disposition, intentPresent, fencePresent, networkPresent, participants, stagedRevision, operationEntries, parentEntries, inventorySHA256, managedReadySHA256, processes}
 	body, err := json.Marshal(document)
 	if err != nil {
 		t.Fatal(err)
@@ -1515,6 +1538,16 @@ func (f *ordinaryColdFixture) coldCutState(stage string) bool {
 	case "runtime":
 		files, _ := filepath.Glob(filepath.Join(op, "runtime-*.json"))
 		return disposition == "COMMITTED_READY_FOR_RESTART" && coldExists(filepath.Join(op, "ready.json")) && len(files) == 0
+	case "managed-runtime":
+		files, err := filepath.Glob(filepath.Join(op, "runtime-*.json"))
+		state, stateErr := ordinaryObserveDisposition(filepath.Join(f.work, "maintenance", "ordinary"))
+		body, readErr := os.ReadFile(intentPath)
+		var intent ordinaryUpgradeIntent
+		if err != nil || stateErr != nil || state.State != "COMMITTED_READY_FOR_RESTART" || state.OperationID != f.operation || readErr != nil || json.Unmarshal(body, &intent) != nil || ordinaryValidateIntent(intent) != nil || intent.ManagedBoot == nil || !coldExists(filepath.Join(op, "ready.json")) || !coldExists(filepath.Join(op, ordinaryManagedInventoryName)) || len(files) != 0 {
+			return false
+		}
+		admission, admissionErr := ordinaryCurrentManagedAdmission(intent)
+		return admissionErr == nil && ordinaryManagedReadyMatches(intent, admission)
 	}
 	if disposition != "ACTIVE" || len(participants) == 0 {
 		return false
@@ -1828,6 +1861,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	var selectedStat unix.Stat_t
 	firstTempOpens := 0
 	var stagedRevision string
+	var selectedProcesses []ordinaryRuntimeProcess
 	for selected.fd == 0 {
 		select {
 		case event := <-w.events:
@@ -1865,14 +1899,20 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 					t.Fatal("first eligible operation temporary open is not the requested boundary")
 				}
 			}
+			if stage == "managed-runtime" && candidate && f.coldCutState(stage) {
+				firstTempOpens++
+				if firstTempOpens != 1 || event.pid != cmd.Process.Pid || !ordinaryOperationTemporaryName.MatchString(base) {
+					t.Fatal("first managed runtime temporary open is not the controller receipt boundary")
+				}
+			}
 			if !candidate || !f.coldCutState(stage) {
 				allow(event)
 				continue
 			}
 			var stat unix.Stat_t
 			if unix.Fstat(event.fd, &stat) != nil || stat.Size != 0 || stat.Mode&unix.S_IFMT != unix.S_IFREG {
-				if stage == "intent" || stage == "override" {
-					t.Fatal("first pre-intent temporary open is not an empty regular file")
+				if stage == "intent" || stage == "override" || stage == "managed-runtime" {
+					t.Fatal("first boundary temporary open is not an empty regular file")
 				}
 				allow(event)
 				continue
@@ -1884,8 +1924,10 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 				f.coldRestoredNetwork(t)
 				f.coldOldContainersStopped(t)
 			}
-			if stage == "runtime" {
-				if _, err := ordinaryVerifySelectedProcesses(caseCtx, f.coldIntent(t)); err != nil {
+			if stage == "runtime" || stage == "managed-runtime" {
+				var processErr error
+				selectedProcesses, processErr = ordinaryVerifySelectedProcesses(caseCtx, f.coldIntent(t))
+				if processErr != nil {
 					t.Fatal("selected target processes were not observable before runtime receipt")
 				}
 			}
@@ -1909,7 +1951,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 			}
 		}
 	}
-	f.coldBoundaryWitness(t, stage, "pre-kill", parent, selected, selectedStat, cmd.Process.Pid, firstTempOpens, stagedRevision)
+	f.coldBoundaryWitness(t, stage, "pre-kill", parent, selected, selectedStat, cmd.Process.Pid, firstTempOpens, stagedRevision, selectedProcesses)
 	childFD := 0
 	if selected.pid != cmd.Process.Pid {
 		if int64(selected.pid) != w.childPID.Load() || w.childFD.Load() <= 0 {
@@ -1949,7 +1991,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	if newCount != 1 {
 		t.Fatal("cut did not leave exactly one newly created phase temp")
 	}
-	f.coldBoundaryWitness(t, stage, "pre-retry", parent, selected, selectedStat, cmd.Process.Pid, firstTempOpens, stagedRevision)
+	f.coldBoundaryWitness(t, stage, "pre-retry", parent, selected, selectedStat, cmd.Process.Pid, firstTempOpens, stagedRevision, selectedProcesses)
 	if beforeRetry != nil {
 		beforeRetry()
 		return

@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -11,6 +12,28 @@ import (
 type ordinaryReadyPredecessor struct {
 	link   ordinaryIntentLink
 	intent ordinaryUpgradeIntent
+}
+
+// Read a linked predecessor using the immutable digest after disposition has
+// advanced to ACTIVE; no live READY selection is assumed at that point.
+func ordinaryLinkedManagedPredecessor(intent ordinaryUpgradeIntent) (*ordinaryUpgradeIntent, error) {
+	if intent.Previous == nil {
+		return nil, nil
+	}
+	dirs, err := ordinaryOpenOperationDirectories(intent.Request.WorkingDirectory, intent.Previous.OperationID, false)
+	if err != nil {
+		return nil, errOrdinaryUpgrade
+	}
+	defer dirs.Close()
+	body, present, err := ordinaryReadOperationFile(dirs.dirs[len(dirs.dirs)-1].fd, "intent.json")
+	var prior ordinaryUpgradeIntent
+	if err != nil || !present || ordinaryDigestHex(body) != intent.Previous.IntentSHA256 || fenceDecode(body, &prior) != nil || ordinaryValidateIntent(prior) != nil || prior.Request.OperationID != intent.Previous.OperationID || prior.Request.WorkingDirectory != intent.Request.WorkingDirectory || prior.Request.Project != intent.Request.Project || !composeLaunchDirectoriesUnchanged(dirs.dirs) {
+		return nil, errOrdinaryUpgrade
+	}
+	if prior.ManagedBoot == nil {
+		return nil, nil
+	}
+	return &prior, nil
 }
 
 // Called with the controller lock and the exclusive ordinary guard. The
@@ -88,6 +111,25 @@ func ordinaryVerifyReadyPredecessor(ctx context.Context, observer *pgx.Conn, phy
 	}
 	if err := ordinaryVerifyTargetPostconditions(ctx, observer, prior, true); err != nil {
 		return nil, err
+	}
+	if prior.ManagedBoot != nil {
+		admission, err := ordinaryCurrentManagedAdmission(prior)
+		if err != nil || !ordinaryManagedReadyMatches(prior, admission) || ordinaryVerifyManagedBootBaseline(ctx, observer, physical, prior.ManagedBoot, admission.Continuity()) != nil {
+			return nil, errOrdinaryUpgrade
+		}
+		dirs, err := ordinaryOpenOperationDirectories(prior.Request.WorkingDirectory, prior.Request.OperationID, false)
+		if err != nil {
+			return nil, errOrdinaryUpgrade
+		}
+		body, err := json.Marshal(prior)
+		if err == nil {
+			_, err = managedLocalBootInventory(ctx, prior, dirs.dirs[len(dirs.dirs)-1].fd, ordinaryDigestHex(body))
+		}
+		unchanged := composeLaunchDirectoriesUnchanged(dirs.dirs)
+		dirs.Close()
+		if err != nil || !unchanged {
+			return nil, errOrdinaryUpgrade
+		}
 	}
 	processes, err := ordinaryVerifySelectedProcesses(ctx, prior)
 	if err != nil {

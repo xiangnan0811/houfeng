@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -49,6 +50,11 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 		if err := ordinaryPrepareControllerRoots(request, state.State == "CLEAN"); err != nil {
 			return ordinaryUpgradePhase("controller-roots", err)
 		}
+		if request.ManagedLocalBoot {
+			if _, _, err := ordinaryPrepareManagedBootDirectory(request.WorkingDirectory); err != nil {
+				return ordinaryUpgradePhase("managed-directory", err)
+			}
+		}
 		var dirs *ordinaryOperationDirectories
 		defer func() {
 			if dirs != nil {
@@ -76,6 +82,7 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 		}
 		var intent ordinaryUpgradeIntent
 		var intentDigest, override string
+		proofOnly := false
 		guardCtx, cancelGuardWait := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancelGuardWait()
 		err = withOrdinaryComposeGuardFD(guardCtx, guardRoot, true, func(guardFD int) error {
@@ -109,14 +116,25 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 				}
 			}
 			continuitySelected := request.AcceptRecoveredLocalBoot || (previous != nil && previous.intent.LocalBootContinuity.Valid())
+			managed := request.ManagedLocalBoot || (previous != nil && previous.intent.ManagedBoot != nil)
+			if previous != nil && previous.intent.ManagedBoot != nil {
+				admission, err := ordinaryCurrentManagedAdmission(previous.intent)
+				if err != nil {
+					return ordinaryUpgradePhase("managed-admission", err)
+				}
+				continuitySelected = admission.Continuity().Valid()
+			}
 			if exists {
 				var pending ordinaryUpgradeIntent
-				if fenceDecode(body, &pending) != nil {
+				if fenceDecode(body, &pending) != nil || ordinaryValidateIntent(pending) != nil || pending.Request != request {
 					return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
 				}
 				continuitySelected = pending.LocalBootContinuity.Valid()
+				managed = pending.ManagedBoot != nil
 			}
-			expectedOverride, err := ordinaryComposeOverride(request, continuitySelected)
+			renderRequest := request
+			renderRequest.ManagedLocalBoot = managed
+			expectedOverride, err := ordinaryComposeOverride(renderRequest, continuitySelected)
 			if err != nil {
 				return ordinaryUpgradePhase("compose-recipe", err)
 			}
@@ -148,15 +166,26 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 			if err != nil {
 				return ordinaryUpgradePhase("image-prepare", err)
 			}
-			if successor {
-				// A same-C81 image can still have the released v3-only admin.
-				// Bind v4 admission to the exact controller executing here.
+			if successor || managed {
+				// Bind the selected target to the controller that understands its admission.
 				controller, err := recordbirth.DigestExecutable("/proc/self/exe")
 				if err != nil || controller != image.AdminSHA256 {
 					return ordinaryUpgradePhase("successor-target", errOrdinaryUpgrade)
 				}
 			}
-			if initializing {
+			resumeRevoked := false
+			if initializing && !exists && previous != nil && previous.intent.ManagedBoot != nil {
+				if err := ordinaryCheckManagedPendingSelection(*previous, nil, request); err != nil {
+					return ordinaryUpgradePhase("pending-recovery", err)
+				}
+			}
+			if initializing && exists && previous != nil && previous.intent.ManagedBoot != nil {
+				resumeRevoked, err = ordinaryResumeRevokedManagedPending(ctx, *previous, body, request, passwords.Bootstrap)
+				if err != nil {
+					return ordinaryUpgradePhase("pending-recovery", err)
+				}
+			}
+			if initializing && !resumeRevoked {
 				captured, err := ordinaryCaptureUpgradeIntent(ctx, request, dirs, image, identities, passwords, commitment, previous)
 				if err != nil {
 					return ordinaryUpgradePhase("predecessor-capture", err)
@@ -170,12 +199,15 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 				if _, err := ordinaryPublishIntent(operationDir, captured); err != nil {
 					return ordinaryUpgradePhase("intent", err)
 				}
-			} else if !exists {
+			} else if !initializing && !exists {
 				return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
 			}
 			stored, present, err := ordinaryReadOperationFile(operationDir, "intent.json")
 			if err != nil || !present || fenceDecode(stored, &intent) != nil || ordinaryValidateIntent(intent) != nil || intent.Request != request || intent.Request.RecoverLocalBoot || !ordinaryImageMatchesIntent(image, intent) || len(identities) != len(intent.Secrets) {
 				return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
+			}
+			if intent.ManagedBoot != nil && current.State == "COMMITTED_READY_FOR_RESTART" && current.OperationID == intent.Request.OperationID && ordinaryManagedOperationUnhanded(intent) != nil {
+				return ordinaryUpgradePhase("managed-handoff", errOrdinaryUpgrade)
 			}
 			for i := range identities {
 				if !ordinarySecretMetadataMatches(identities[i], intent.Secrets[i]) {
@@ -186,11 +218,26 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 				return ordinaryUpgradePhase("credentials", errOrdinaryUpgrade)
 			}
 			intentDigest = ordinaryDigestHex(stored)
-			if intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, initializing) != nil {
+			if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, initializing) != nil {
 				return ordinaryUpgradePhase("continuity-proof", errOrdinaryUpgrade)
 			}
 			if _, err := ordinaryStageSecretFiles(intent); err != nil {
 				return ordinaryUpgradePhase("secret-store", err)
+			}
+			if intent.ManagedBoot != nil && current.State == "COMMITTED_READY_FOR_RESTART" {
+				_, present, inventoryErr := ordinaryReadManagedInventory(operationDir, intent, intentDigest)
+				admission, admissionErr := ordinaryCurrentManagedAdmission(intent)
+				ready := admissionErr == nil && ordinaryManagedReadyMatches(intent, admission)
+				if inventoryErr != nil || (ready && !present) {
+					return ordinaryUpgradePhase("runtime-inventory", errOrdinaryUpgrade)
+				}
+				if ready {
+					if _, exists, err := ordinaryReadReady(operationDir, intent, intentDigest); err != nil || !exists {
+						return ordinaryUpgradePhase("ready", errOrdinaryUpgrade)
+					}
+					proofOnly = true
+					return nil
+				}
 			}
 			composeCtx, cancelCompose := context.WithTimeout(ctx, 30*time.Second)
 			override, err = ordinaryPrepareComposeOverride(composeCtx, operationDir, intent)
@@ -224,8 +271,19 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 			}()
 			activated, phase, err := ordinaryActivateIntent(guardDirs, guardFD, operationDir, request.OperationID, current)
 			activatedBody, encodeErr := json.Marshal(activated)
-			if err != nil || encodeErr != nil || !bytes.Equal(activatedBody, stored) {
+			if err != nil {
+				return ordinaryUpgradePhase("activate", err)
+			}
+			if encodeErr != nil || !bytes.Equal(activatedBody, stored) {
 				return ordinaryUpgradePhase("activate", errOrdinaryUpgrade)
+			}
+			preserveReady := false
+			if intent.ManagedBoot != nil && phase == "COMMITTED_READY_FOR_RESTART" {
+				admission, admissionErr := ordinaryCurrentManagedAdmission(intent)
+				preserveReady = admissionErr == nil && ordinaryManagedReadyMatches(intent, admission)
+			}
+			if phase == "COMMITTED_READY_FOR_RESTART" && ordinaryManagedBootReadyNeedsInvalidation(intent.ManagedBoot != nil, phase, preserveReady) && ordinaryInvalidateManagedBootReady(intent) != nil {
+				return ordinaryUpgradePhase("managed-ready-invalidate", errOrdinaryUpgrade)
 			}
 			if phase == "COMMITTED_READY_FOR_RESTART" {
 				if _, present, err := ordinaryReadReady(operationDir, intent, intentDigest); err != nil || !present {
@@ -238,11 +296,121 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
 		if err != nil {
 			return ordinaryUpgradePhase("guard", err)
 		}
+		if proofOnly {
+			return ordinaryManagedReplayProof(ctx, operationDir, intent, intentDigest)
+		}
 		// Selected target managers take their own shared guard, so recreation
 		// follows release of ordinary EX while controller serialization remains.
 		return ordinaryRecreateTarget(ctx, operationDir, intent, intentDigest, override)
 	})
 	return ordinaryUpgradePhase("controller-lock", err)
+}
+
+// A durable handoff selects the only pending intent that may resume. Inventory,
+// database and admission are reauthenticated whether or not the seal survives.
+func ordinaryResumeRevokedManagedPending(ctx context.Context, previous ordinaryReadyPredecessor, body []byte, request ordinaryUpgradeRequest, password string) (bool, error) {
+	var pending ordinaryUpgradeIntent
+	if fenceDecode(body, &pending) != nil || ordinaryValidateIntent(pending) != nil || pending.Request != request || pending.Previous == nil || *pending.Previous != previous.link {
+		return false, ordinaryUpgradePhase("pending-intent", errOrdinaryUpgrade)
+	}
+	canonical, err := json.Marshal(pending)
+	if err != nil || !bytes.Equal(body, canonical) || !reflect.DeepEqual(pending.ManagedBoot, previous.intent.ManagedBoot) || ordinaryVerifyManagedBootDirectory(previous.intent) != nil {
+		return false, ordinaryUpgradePhase("pending-intent", errOrdinaryUpgrade)
+	}
+	selected, err := ordinaryManagedPendingSelected(previous, body, request)
+	if err != nil {
+		return false, ordinaryUpgradePhase("pending-ready", err)
+	}
+	if !selected {
+		return false, nil
+	}
+	admission, err := ordinaryCurrentManagedAdmission(previous.intent)
+	if err != nil || pending.LocalBootContinuity != admission.Continuity() {
+		return false, ordinaryUpgradePhase("pending-admission", errOrdinaryUpgrade)
+	}
+	priorDirs, err := ordinaryOpenOperationDirectories(request.WorkingDirectory, previous.link.OperationID, false)
+	if err != nil {
+		return false, ordinaryUpgradePhase("pending-inventory", errOrdinaryUpgrade)
+	}
+	ids, inventoryErr := managedLocalBootInventory(ctx, previous.intent, priorDirs.dirs[len(priorDirs.dirs)-1].fd, previous.link.IntentSHA256)
+	unchanged := composeLaunchDirectoriesUnchanged(priorDirs.dirs)
+	priorDirs.Close()
+	if inventoryErr != nil || !unchanged {
+		return false, ordinaryUpgradePhase("pending-inventory", errOrdinaryUpgrade)
+	}
+	observed, err := ordinaryCaptureFenceIntent(ctx, pending.Fence.Request, ids)
+	if err != nil || !reflect.DeepEqual(observed, pending.Fence) {
+		return false, ordinaryUpgradePhase("pending-inventory", errOrdinaryUpgrade)
+	}
+	for _, service := range ordinaryManagedServices {
+		found := false
+		for _, container := range pending.Fence.Containers {
+			if container.Service == service && container.ID == ids[service] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, ordinaryUpgradePhase("pending-inventory", errOrdinaryUpgrade)
+		}
+	}
+	observer, physical, err := ordinaryOriginalObserver(ctx, request, pending.Fence, password)
+	if err != nil || !ordinarySamePhysical(physical, pending.Physical) || physical.SystemIdentifier != previous.intent.Physical.SystemIdentifier || physical.DatabaseOID != previous.intent.Physical.DatabaseOID {
+		ordinaryCloseControlObserver(observer)
+		return false, ordinaryUpgradePhase("pending-database", errOrdinaryUpgrade)
+	}
+	err = ordinaryVerifyTargetPostconditions(ctx, observer, previous.intent, false)
+	if err == nil {
+		err = ordinaryVerifyManagedBootBaseline(ctx, observer, physical, previous.intent.ManagedBoot, admission.Continuity())
+	}
+	ordinaryCloseControlObserver(observer)
+	if err != nil {
+		return false, ordinaryUpgradePhase("pending-database", err)
+	}
+	return true, nil
+}
+
+func ordinaryCheckManagedPendingSelection(previous ordinaryReadyPredecessor, body []byte, request ordinaryUpgradeRequest) error {
+	_, err := ordinaryManagedPendingSelected(previous, body, request)
+	return err
+}
+
+func ordinaryManagedPendingSelected(previous ordinaryReadyPredecessor, body []byte, request ordinaryUpgradeRequest) (bool, error) {
+	if ordinaryVerifyManagedBootDirectory(previous.intent) != nil {
+		return false, errOrdinaryUpgrade
+	}
+	dirs, err := ordinaryOpenRootDirectories(ordinaryManagedBootDirectory(request.WorkingDirectory))
+	if err != nil {
+		return false, errOrdinaryUpgrade
+	}
+	defer func() {
+		for _, dir := range dirs {
+			_ = unix.Close(dir.fd)
+		}
+	}()
+	selected, err := ordinaryManagedPendingSelectedAt(dirs[len(dirs)-1].fd, previous.link, body, request.OperationID)
+	if err != nil || !ordinaryRootDirectoriesUnchanged(dirs) || ordinaryVerifyManagedBootDirectory(previous.intent) != nil {
+		return false, errOrdinaryUpgrade
+	}
+	return selected, nil
+}
+
+func ordinaryManagedPendingSelectedAt(dir int, previous ordinaryIntentLink, body []byte, operationID string) (bool, error) {
+	handoff, present, err := ordinaryReadManagedHandoff(dir, previous.OperationID)
+	_, ready, readyErr := ordinaryReadManagedBootFile(dir, "ready.json")
+	if err != nil || readyErr != nil {
+		return false, errOrdinaryUpgrade
+	}
+	if !present {
+		if !ready {
+			return false, errOrdinaryUpgrade
+		}
+		return false, nil
+	}
+	if len(body) == 0 || handoff.Previous != previous || handoff.Successor != (ordinaryIntentLink{OperationID: operationID, IntentSHA256: ordinaryDigestHex(body)}) {
+		return false, errOrdinaryUpgrade
+	}
+	return true, nil
 }
 
 func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDirectories, guardDirs []composeLaunchDirectory, guardFD, operationDir int, intent ordinaryUpgradeIntent, digest string, image ordinaryImageTarget, passwords ComposeInitPasswords) error {
@@ -300,6 +468,9 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	if err := ordinaryRecordNamespaceRecheck(ctx, operationDir, intent, digest, observer); err != nil {
 		return ordinaryUpgradePhase("namespace-recheck", err)
 	}
+	if intent.ManagedBoot != nil && ordinaryVerifyManagedBootBaseline(ctx, observer, physical, intent.ManagedBoot, intent.LocalBootContinuity) != nil {
+		return ordinaryUpgradePhase("managed-namespace", errOrdinaryUpgrade)
+	}
 	if !restoring {
 		if err := ordinaryRunTargetParticipant(ctx, dirs, guardFD, intent, digest, image, passwords, address); err != nil {
 			return ordinaryUpgradePhase("participant-execute", err)
@@ -320,6 +491,12 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	} else if err := ordinaryVerifyTargetPostconditions(ctx, observer, intent, false); err != nil {
 		return ordinaryUpgradePhase("postcondition", err)
 	}
+	if intent.ManagedBoot != nil && (ordinaryVerifyManagedBootDirectory(intent) != nil || ordinaryVerifyManagedBootBaseline(ctx, observer, physical, intent.ManagedBoot, intent.LocalBootContinuity) != nil) {
+		return ordinaryUpgradePhase("managed-namespace", errOrdinaryUpgrade)
+	}
+	if err := ordinaryEnsureManagedAdmission(intent); err != nil {
+		return ordinaryUpgradePhase("managed-admission", err)
+	}
 	if err := observer.Close(ctx); err != nil {
 		return ordinaryUpgradePhase("observer-close", err)
 	}
@@ -331,6 +508,28 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 		return ordinaryUpgradePhase("ready", err)
 	}
 	return nil
+}
+
+// The activated managed successor's immutable fence contains only the exact
+// predecessor identities authenticated before its handoff.
+func ordinaryManagedFenceRestarters(intent ordinaryUpgradeIntent) map[string]string {
+	if intent.ManagedBoot == nil || intent.Previous == nil {
+		return nil
+	}
+	managedPrevious, err := ordinaryLinkedManagedPredecessor(intent)
+	if err != nil || managedPrevious == nil {
+		return nil
+	}
+	dirs, err := ordinaryOpenOperationDirectories(intent.Request.WorkingDirectory, intent.Previous.OperationID, false)
+	if err != nil {
+		return nil
+	}
+	defer dirs.Close()
+	ids, err := ordinaryManagedRecordedInventoryIDs(dirs.dirs[len(dirs.dirs)-1].fd, *managedPrevious, intent.Previous.IntentSHA256)
+	if err != nil || !composeLaunchDirectoriesUnchanged(dirs.dirs) {
+		return nil
+	}
+	return ids
 }
 
 func ordinaryFenceDockerPerform(ctx context.Context, intent ordinaryUpgradeIntent, password string, operationDir int, result *ComposeOfflineFence) error {
@@ -380,7 +579,7 @@ func ordinaryFenceDockerPerform(ctx context.Context, intent ordinaryUpgradeInten
 		// An exact replay can already have disconnected all original networks;
 		// the isolated-network drain below still checks every client backend.
 		return nil
-	})
+	}, ordinaryManagedFenceRestarters(intent))
 }
 
 func ordinaryRunTargetParticipant(ctx context.Context, dirs *ordinaryOperationDirectories, guardFD int, intent ordinaryUpgradeIntent, digest string, image ordinaryImageTarget, passwords ComposeInitPasswords, address string) error {
@@ -452,7 +651,7 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 	if _, err := ordinaryStageSecretFiles(intent); err != nil {
 		return ordinaryUpgradePhase("secret-store", err)
 	}
-	if intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil {
+	if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil {
 		return ordinaryUpgradePhase("continuity-proof", errOrdinaryUpgrade)
 	}
 	dbCtx, cancelDB := context.WithTimeout(ctx, 30*time.Second)
@@ -477,7 +676,7 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 			return ordinaryUpgradePhase("namespace-recheck", checkErr)
 		}
 	}
-	if ordinarySamePhysical(physical, intent.Physical) {
+	if intent.ManagedBoot == nil && ordinarySamePhysical(physical, intent.Physical) {
 		proofCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		proofErr := ordinaryRecordRuntimeProof(proofCtx, observer, operationDir, intent, digest)
 		cancel()
@@ -487,43 +686,73 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 		}
 	}
 	if intent.LocalBootContinuity.Valid() {
-		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, physical, intent) != nil {
+		if (intent.ManagedBoot == nil && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil) || ordinaryPreflightIntentContinuity(ctx, observer, physical, intent) != nil {
 			ordinaryCloseControlObserver(observer)
 			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
 		}
 	}
 	ordinaryCloseControlObserver(observer)
-	for _, service := range ordinaryOneShotServices {
-		step, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		_, err := ordinaryComposeCommand(step, intent, override, "up", "--detach", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", service)
+	var managedIDs map[string]string
+	if intent.ManagedBoot != nil {
+		_, present, err := ordinaryReadManagedInventory(operationDir, intent, digest)
 		if err != nil {
-			if step.Err() != nil {
-				err = step.Err()
-			}
-			cancel()
-			return ordinaryUpgradePhase("recreate-start:"+service, err)
+			return ordinaryUpgradePhase("runtime-inventory", err)
 		}
-		err = ordinaryWaitOneShot(step, intent, service)
-		if err != nil {
-			if step.Err() != nil {
-				err = step.Err()
+		if present {
+			managedIDs, err = managedLocalBootDurableInventory(ctx, intent, operationDir, digest)
+			if err != nil {
+				return ordinaryUpgradePhase("runtime-inventory", err)
 			}
-			cancel()
-			return ordinaryUpgradePhase("recreate-wait:"+service, err)
 		}
-		cancel()
 	}
-	for _, service := range ordinaryLongRunningServices {
-		step, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		_, err := ordinaryComposeCommand(step, intent, override, "up", "--detach", "--wait", "--wait-timeout", "110", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", service)
-		if err != nil {
-			if step.Err() != nil {
-				err = step.Err()
+	if managedIDs == nil {
+		for _, service := range ordinaryOneShotServices {
+			step, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			_, err := ordinaryComposeCommand(step, intent, override, "up", "--detach", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", service)
+			if err != nil {
+				if step.Err() != nil {
+					err = step.Err()
+				}
+				cancel()
+				return ordinaryUpgradePhase("recreate-start:"+service, err)
+			}
+			err = ordinaryWaitOneShot(step, intent, service)
+			if err != nil {
+				if step.Err() != nil {
+					err = step.Err()
+				}
+				cancel()
+				return ordinaryUpgradePhase("recreate-wait:"+service, err)
 			}
 			cancel()
-			return ordinaryUpgradePhase("recreate-wait:"+service, err)
 		}
-		cancel()
+		for _, service := range ordinaryLongRunningServices {
+			step, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			args := []string{"up", "--detach", "--wait", "--wait-timeout", "110", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", service}
+			if intent.ManagedBoot != nil && service != "clamav" {
+				args = []string{"up", "--detach", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", service}
+			}
+			_, err := ordinaryComposeCommand(step, intent, override, args...)
+			if err != nil {
+				if step.Err() != nil {
+					err = step.Err()
+				}
+				cancel()
+				return ordinaryUpgradePhase("recreate-wait:"+service, err)
+			}
+			cancel()
+		}
+		if intent.ManagedBoot != nil {
+			managedIDs, err = ordinarySealManagedInventory(ctx, intent, operationDir, digest)
+			if err != nil {
+				return ordinaryUpgradePhase("runtime-inventory", err)
+			}
+		}
+	}
+	if intent.ManagedBoot != nil {
+		if err := ordinarySealManagedInitializer(ctx, intent, passwords.Bootstrap, managedIDs["houfeng-local-namespace-init"]); err != nil {
+			return ordinaryUpgradePhase("managed-initializer", err)
+		}
 	}
 	deadline, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -550,8 +779,55 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 	}
 }
 
+// A valid gate and inventory identify the existing deployment. Allow native
+// restart backoff to finish without invoking Compose or replacing containers.
+func ordinaryManagedReplayProof(ctx context.Context, operationDir int, intent ordinaryUpgradeIntent, digest string) error {
+	passwords, _, err := ordinaryReadUpgradeCredentials(intent.Request)
+	if err != nil {
+		return ordinaryUpgradePhase("credentials", err)
+	}
+	deadline, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	ids, inventoryErr := managedLocalBootInventory(deadline, intent, operationDir, digest)
+	admission, admissionErr := ordinaryCurrentManagedAdmission(intent)
+	if inventoryErr != nil || admissionErr != nil || !ordinaryManagedReadyMatches(intent, admission) {
+		return ordinaryUpgradePhase("runtime-inventory", errOrdinaryUpgrade)
+	}
+	observer, physical, observerErr := ordinaryOriginalObserver(deadline, intent.Request, intent.Fence, passwords.Bootstrap)
+	defer ordinaryCloseControlObserver(observer)
+	if observerErr != nil || physical.SystemIdentifier != intent.Physical.SystemIdentifier || physical.DatabaseOID != intent.Physical.DatabaseOID || ordinaryVerifyManagedBootBaseline(deadline, observer, physical, intent.ManagedBoot, admission.Continuity()) != nil {
+		return ordinaryUpgradePhase("managed-namespace", errOrdinaryUpgrade)
+	}
+	for {
+		processes, err := ordinaryVerifySelectedProcesses(deadline, intent)
+		if err == nil {
+			for _, process := range processes {
+				if ids[process.Service] != process.ContainerID {
+					return ordinaryUpgradePhase("runtime-inventory", errOrdinaryUpgrade)
+				}
+			}
+			if ordinaryVerifyTargetPostconditions(deadline, observer, intent, true) == nil {
+				return nil
+			}
+		}
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-deadline.Done():
+			timer.Stop()
+			return ordinaryUpgradePhase("runtime-proof", errOrdinaryUpgrade)
+		case <-timer.C:
+		}
+	}
+}
+
 func ordinaryWaitOneShot(ctx context.Context, intent ordinaryUpgradeIntent, service string) error {
-	ids, err := fenceListContainers(ctx)
+	var ids []string
+	var err error
+	if intent.ManagedBoot != nil {
+		ids, err = fenceListProjectContainers(ctx, intent.Request.Project)
+	} else {
+		ids, err = fenceListContainers(ctx)
+	}
 	if err != nil {
 		return errOrdinaryUpgrade
 	}

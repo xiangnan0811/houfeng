@@ -256,6 +256,8 @@ func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependenc
 			return runComposeStoragePreparation(args)
 		case "deploy-ordinary-upgrade":
 			return runOrdinaryComposeUpgrade(ctx, args)
+		case "deploy-local-boot":
+			return runManagedLocalBoot(ctx, args)
 		case "deploy-stage-secrets":
 			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
 				return errors.New("only deploy-stage-secrets --scope compose is supported")

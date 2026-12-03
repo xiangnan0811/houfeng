@@ -28,7 +28,7 @@ func ordinaryVerifySelectedProcesses(ctx context.Context, intent ordinaryUpgrade
 	if ctx == nil || ordinaryValidateIntent(intent) != nil {
 		return nil, errOrdinaryUpgrade
 	}
-	ids, err := fenceListContainers(ctx)
+	ids, err := ordinaryRuntimeContainerIDs(ctx, intent)
 	if err != nil {
 		return nil, errOrdinaryUpgrade
 	}
@@ -86,6 +86,13 @@ func ordinaryVerifySelectedProcesses(ctx context.Context, intent ordinaryUpgrade
 		result = append(result, process)
 	}
 	return result, nil
+}
+
+func ordinaryRuntimeContainerIDs(ctx context.Context, intent ordinaryUpgradeIntent) ([]string, error) {
+	if intent.ManagedBoot != nil {
+		return fenceListProjectContainers(ctx, intent.Request.Project)
+	}
+	return fenceListContainers(ctx)
 }
 
 func ordinaryRuntimePIDAndHealth(ctx context.Context, id string) (int, string, error) {

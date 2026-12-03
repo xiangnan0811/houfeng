@@ -33,7 +33,7 @@ func ordinaryActivateIntent(dirs []composeLaunchDirectory, guardFD, intentDir in
 	}
 	parent := dirs[len(dirs)-1].fd
 	state, exists, err := ordinaryReadDisposition(parent)
-	if err != nil || !exists || state != expected || state.BootstrapName != marker.BootstrapName || !ordinaryDispositionMatches(state, dirs, anchor) {
+	if err != nil || !exists || state != expected || state.BootstrapName != marker.BootstrapName || !ordinaryDispositionMatches(state, dirs, anchor) || unix.Fsync(parent) != nil {
 		return ordinaryUpgradeIntent{}, "", errOrdinaryUpgrade
 	}
 	switch {
@@ -42,6 +42,18 @@ func ordinaryActivateIntent(dirs []composeLaunchDirectory, guardFD, intentDir in
 			*intent.Previous == (ordinaryIntentLink{OperationID: state.OperationID, IntentSHA256: state.IntentSHA256}):
 		// Replace READY directly with the successor's ACTIVE disposition under
 		// the same guard. Managers never observe a new CLEAN interval.
+		if intent.ManagedBoot != nil && intent.Previous != nil {
+			previous, err := ordinaryLoadReadyPredecessor(intent.Request, state)
+			if err != nil || previous.link != *intent.Previous {
+				return ordinaryUpgradeIntent{}, "", ordinaryUpgradePhase("managed-handoff", errOrdinaryUpgrade)
+			}
+			if previous.intent.ManagedBoot != nil && ordinaryManagedHandoffForIntent(intent, digest, true) != nil {
+				return ordinaryUpgradeIntent{}, "", ordinaryUpgradePhase("managed-handoff", errOrdinaryUpgrade)
+			}
+		}
+		if intent.ManagedBoot != nil && ordinaryInvalidateManagedBootReady(intent) != nil {
+			return ordinaryUpgradeIntent{}, "", ordinaryUpgradePhase("managed-ready-invalidate", errOrdinaryUpgrade)
+		}
 		state.State, state.OperationID, state.IntentSHA256 = "ACTIVE", operationID, digest
 		if err := ordinaryWriteDisposition(dirs, state, false); err != nil {
 			return ordinaryUpgradeIntent{}, "", errOrdinaryUpgrade
@@ -49,6 +61,15 @@ func ordinaryActivateIntent(dirs []composeLaunchDirectory, guardFD, intentDir in
 	case state.State == "ACTIVE", state.State == "COMMITTED_READY_FOR_RESTART":
 		if state.OperationID != operationID || state.IntentSHA256 != digest {
 			return ordinaryUpgradeIntent{}, "", errOrdinaryUpgrade
+		}
+		if state.State == "ACTIVE" && intent.ManagedBoot != nil && intent.Previous != nil {
+			managedPrevious, err := ordinaryLinkedManagedPredecessor(intent)
+			if err != nil || (managedPrevious != nil && ordinaryManagedHandoffForIntent(intent, digest, false) != nil) {
+				return ordinaryUpgradeIntent{}, "", ordinaryUpgradePhase("managed-handoff", errOrdinaryUpgrade)
+			}
+		}
+		if state.State == "ACTIVE" && intent.ManagedBoot != nil && ordinaryInvalidateManagedBootReady(intent) != nil {
+			return ordinaryUpgradeIntent{}, "", ordinaryUpgradePhase("managed-ready-invalidate", errOrdinaryUpgrade)
 		}
 	default:
 		return ordinaryUpgradeIntent{}, "", errOrdinaryUpgrade

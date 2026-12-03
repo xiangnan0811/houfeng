@@ -19,9 +19,11 @@ var ordinaryLongRunningServices = [...]string{"clamav", "houfeng-record-authorit
 var ordinaryOneShotServices = [...]string{"houfeng-storage-init", "houfeng-secrets-init", "houfeng-db-init", "houfeng-local-namespace-init"}
 
 type ordinaryRuntimeRecipeService struct {
-	Image    string `json:"image"`
-	Restart  string `json:"restart"`
-	Networks map[string]struct {
+	Image       string                 `json:"image"`
+	Restart     string                 `json:"restart"`
+	Environment map[string]*string     `json:"environment"`
+	Volumes     []ordinaryRecipeVolume `json:"volumes"`
+	Networks    map[string]struct {
 		Aliases []string `json:"aliases"`
 	} `json:"networks"`
 	Ports []struct {
@@ -108,7 +110,8 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 	for _, service := range services {
 		item, ok := config.Services[service]
 		policy, valid := ordinaryRecipeRestart(item.Restart)
-		if !ok || !valid || item.Image == "" || hashes[service] == "" || (isOneShot[service] && policy != (fenceRestart{Name: "no"})) || (!isOneShot[service] && policy.Name == "no") {
+		managed := intent.ManagedBoot != nil && ordinaryManagedService(service)
+		if !ok || !valid || item.Image == "" || hashes[service] == "" || (isOneShot[service] && policy != (fenceRestart{Name: "no"})) || (!isOneShot[service] && policy.Name == "no") || (managed && !isOneShot[service] && policy != (fenceRestart{Name: "unless-stopped"})) || (managed && !ordinaryManagedRecipeMatches(item, intent.Request.WorkingDirectory, intent.Request.OperationID)) {
 			return errOrdinaryUpgrade
 		}
 		image, err := fenceDocker(ctx, "image", "inspect", "--format", "{{.Id}}", item.Image)
@@ -124,7 +127,7 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 			old[container.ID] = true
 		}
 	}
-	ids, err := fenceListContainers(ctx)
+	ids, err := ordinaryRuntimeContainerIDs(ctx, intent)
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
@@ -147,7 +150,21 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 		if found[item.anchor.Service] || item.anchor.WorkingDirectory != intent.Request.WorkingDirectory || item.anchor.Image != image || item.anchor.Restart != expectedRestart[item.anchor.Service] || item.scheduler {
 			return errOrdinaryUpgrade
 		}
-		if intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng-local-namespace-init" || item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") {
+		if intent.ManagedBoot != nil && ordinaryManagedService(item.anchor.Service) {
+			if item.anchor.Image != intent.Request.TargetImageID || !ordinaryManagedMountMatches(item.mounts, ordinaryManagedBootDirectory(intent.Request.WorkingDirectory)) {
+				return errOrdinaryUpgrade
+			}
+			value, envErr := fenceDocker(ctx, "inspect", "--format", `{{range .Config.Env}}{{if eq (index (split . "=") 0) "HOUFENG_MANAGED_LOCAL_BOOT"}}{{println .}}{{end}}{{if eq (index (split . "=") 0) "HOUFENG_MANAGED_LOCAL_BOOT_OPERATION"}}{{println .}}{{end}}{{end}}`, id)
+			lines := strings.Fields(string(value))
+			seen := map[string]bool{}
+			for _, line := range lines {
+				seen[line] = true
+			}
+			if envErr != nil || len(lines) != 2 || !seen[attachments.ManagedLocalBootEnv+"=true"] || !seen[attachments.ManagedLocalBootOperationEnv+"="+intent.Request.OperationID] {
+				return errOrdinaryUpgrade
+			}
+		}
+		if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng-local-namespace-init" || item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") {
 			source := filepath.Join(intent.Request.WorkingDirectory, "maintenance", "ordinary-operations", intent.Request.OperationID, ordinaryBootContinuityName)
 			if item.anchor.Image != intent.Request.TargetImageID || !ordinaryContinuityMountMatches(item.mounts, source) {
 				return errOrdinaryUpgrade
@@ -166,7 +183,10 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 			if err != nil || item.state != "running" || pid <= 0 || (health != "" && health != "healthy") {
 				return errOrdinaryUpgrade
 			}
-			if intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") && ordinaryVerifyContinuityProcessMount(ctx, intent, id, pid, item.anchor) != nil {
+			if intent.ManagedBoot != nil && ordinaryManagedService(item.anchor.Service) && ordinaryVerifyManagedProcessMount(ctx, intent, id, pid, item.anchor) != nil {
+				return errOrdinaryUpgrade
+			}
+			if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") && ordinaryVerifyContinuityProcessMount(ctx, intent, id, pid, item.anchor) != nil {
 				return errOrdinaryUpgrade
 			}
 		}

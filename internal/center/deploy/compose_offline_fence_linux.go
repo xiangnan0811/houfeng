@@ -208,7 +208,29 @@ func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 }
 
 func fenceListContainers(ctx context.Context) ([]string, error) {
-	b, err := fenceDocker(ctx, "ps", "-a", "--no-trunc", "--format", "{{.ID}}")
+	return fenceListContainerIDs(ctx, "ps", "-a", "--no-trunc", "--format", "{{.ID}}")
+}
+
+func fenceListProjectContainers(ctx context.Context, project string) ([]string, error) {
+	if !fenceProject.MatchString(project) {
+		return nil, errComposeOfflineFence
+	}
+	return fenceListContainerIDs(ctx, "ps", "-a", "--no-trunc", "--filter", "label=com.docker.compose.project="+project, "--format", "{{.ID}}")
+}
+
+func fenceListContainerByID(ctx context.Context, id string) ([]string, error) {
+	if !fenceID.MatchString(id) {
+		return nil, errComposeOfflineFence
+	}
+	ids, err := fenceListContainerIDs(ctx, "ps", "-a", "--no-trunc", "--filter", "id="+id, "--format", "{{.ID}}")
+	if err != nil || len(ids) > 1 || (len(ids) == 1 && ids[0] != id) {
+		return nil, errComposeOfflineFence
+	}
+	return ids, nil
+}
+
+func fenceListContainerIDs(ctx context.Context, args ...string) ([]string, error) {
+	b, err := fenceDocker(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +271,7 @@ func fenceMountsOverlap(a, b fenceMount) (bool, error) {
 	return fenceOverlap(aa, bb), nil
 }
 
-func fenceInventory(ctx context.Context, r ComposeOfflineFenceRequest) ([]fenceObservation, error) {
+func fenceInventory(ctx context.Context, r ComposeOfflineFenceRequest, allowedRestarting ...map[string]string) ([]fenceObservation, error) {
 	ids, err := fenceListContainers(ctx)
 	if err != nil {
 		return nil, err
@@ -268,7 +290,8 @@ func fenceInventory(ctx context.Context, r ComposeOfflineFenceRequest) ([]fenceO
 	}
 	dbs := 0
 	for _, o := range project {
-		if o.anchor.WorkingDirectory != r.WorkingDirectory || o.anchor.Service == "" || o.scheduler || o.state == "paused" || o.state == "dead" || o.state == "removing" || o.state == "restarting" || o.networkMode == "host" || strings.HasPrefix(o.networkMode, "container:") || o.pidMode == "host" || strings.HasPrefix(o.pidMode, "container:") {
+		selectedRestarter := len(allowedRestarting) == 1 && allowedRestarting[0][o.anchor.Service] == o.anchor.ID && (o.anchor.Service == "houfeng-record-authority" || o.anchor.Service == "houfeng" || o.anchor.Service == "houfeng-content-processor")
+		if o.anchor.WorkingDirectory != r.WorkingDirectory || o.anchor.Service == "" || o.scheduler || o.state == "paused" || o.state == "dead" || o.state == "removing" || (o.state == "restarting" && !selectedRestarter) || o.networkMode == "host" || strings.HasPrefix(o.networkMode, "container:") || o.pidMode == "host" || strings.HasPrefix(o.pidMode, "container:") {
 			return nil, errComposeOfflineFence
 		}
 		if o.anchor.Service == "db" {
@@ -418,13 +441,13 @@ func fencePerform(ctx context.Context, r ComposeOfflineFenceRequest, result *Com
 
 // The ordinary controller may prove client quiescence after the stopped
 // inventory is joined and before the database loses its original networks.
-func fencePerformWithDrain(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, drain func() error) error {
+func fencePerformWithDrain(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, drain func() error, allowedRestarting ...map[string]string) error {
 	dir, err := fenceJournalDir(r.ControlConfigPath)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(dir)
-	project, err := fenceInventory(ctx, r)
+	project, err := fenceInventory(ctx, r, allowedRestarting...)
 	if err != nil {
 		return err
 	}
@@ -483,7 +506,7 @@ func fencePerformWithDrain(ctx context.Context, r ComposeOfflineFenceRequest, re
 		}
 	}
 	for _, o := range project {
-		if o.anchor.ID != r.DatabaseContainerID && o.state == "running" {
+		if o.anchor.ID != r.DatabaseContainerID && (o.state == "running" || o.state == "restarting") {
 			if _, err = fenceDocker(ctx, "stop", o.anchor.ID); err != nil {
 				return err
 			}
