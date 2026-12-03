@@ -317,12 +317,12 @@ func ordinaryCaptureManagedInventory(ctx context.Context, intent ordinaryUpgrade
 		}
 	}
 	for _, id := range ids {
+		if old[id] {
+			continue
+		}
 		item, err := fenceInspect(ctx, id)
 		if err != nil {
 			return nil, errOrdinaryUpgrade
-		}
-		if old[id] {
-			continue
 		}
 		if item.anchor.Project != intent.Request.Project {
 			continue
@@ -429,10 +429,10 @@ func ordinaryManagedInventoryIDs(inventory *ordinaryManagedInventory) map[string
 }
 
 func ordinarySealManagedInventory(ctx context.Context, intent ordinaryUpgradeIntent, dir int, digest string) (map[string]string, error) {
-	if _, present, err := ordinaryReadManagedInventory(dir, intent, digest); err != nil {
+	if recorded, present, err := ordinaryReadManagedInventory(dir, intent, digest); err != nil {
 		return nil, err
 	} else if present {
-		return managedLocalBootDurableInventory(ctx, intent, dir, digest)
+		return managedLocalBootDurableInventory(ctx, intent, dir, recorded)
 	}
 	if intent.ManagedBoot == nil || ordinaryValidateIntent(intent) != nil {
 		return nil, errOrdinaryUpgrade
@@ -460,7 +460,7 @@ func ordinarySealManagedInventory(ctx context.Context, intent ordinaryUpgradeInt
 		return nil, errOrdinaryUpgrade
 	}
 	stored, present, err := ordinaryReadManagedInventory(dir, intent, digest)
-	if err != nil || !present || !ordinaryManagedInventoryMatches(stored, live) || ordinarySyncManagedInventory(dir) != nil {
+	if err != nil || !present || !ordinaryManagedInventoryMatches(stored, live) {
 		return nil, errOrdinaryUpgrade
 	}
 	return ids, nil
@@ -471,6 +471,10 @@ func managedLocalBootInventory(ctx context.Context, intent ordinaryUpgradeIntent
 	if err != nil || !present {
 		return nil, ordinaryUpgradePhase("boot-inventory-receipt", errOrdinaryUpgrade)
 	}
+	return ordinaryVerifyManagedInventory(ctx, intent, recorded)
+}
+
+func ordinaryVerifyManagedInventory(ctx context.Context, intent ordinaryUpgradeIntent, recorded *ordinaryManagedInventory) (map[string]string, error) {
 	live, err := ordinaryCaptureManagedInventory(ctx, intent)
 	if err != nil {
 		return nil, err
@@ -483,8 +487,8 @@ func managedLocalBootInventory(ctx context.Context, intent ordinaryUpgradeIntent
 
 // A visible seal may have been renamed just before a process died, so reuse
 // must sync its operation directory before a new gate can depend on it.
-func managedLocalBootDurableInventory(ctx context.Context, intent ordinaryUpgradeIntent, dir int, digest string) (map[string]string, error) {
-	ids, err := managedLocalBootInventory(ctx, intent, dir, digest)
+func managedLocalBootDurableInventory(ctx context.Context, intent ordinaryUpgradeIntent, dir int, recorded *ordinaryManagedInventory) (map[string]string, error) {
+	ids, err := ordinaryVerifyManagedInventory(ctx, intent, recorded)
 	if err != nil {
 		return nil, err
 	}

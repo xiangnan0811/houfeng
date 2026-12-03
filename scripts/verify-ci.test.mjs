@@ -82,9 +82,9 @@ function repository(t) {
   return root;
 }
 
-function nodeIn(root, source, extraEnv = {}) {
+function nodeIn(root, source, extraEnv = {}, timeout = 20_000) {
   return spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
-    cwd: root, env: { ...gitEnvironment(), ...extraEnv }, encoding: 'utf8', timeout: 20_000,
+    cwd: root, env: { ...gitEnvironment(), ...extraEnv }, encoding: 'utf8', timeout,
   });
 }
 
@@ -357,6 +357,130 @@ test('an interrupt rejects even if the owned subprocess handles termination succ
     assert.deepEqual(fs.readdirSync('tmp/agent'), []);
   `);
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('browser host preparation cleanup failure preserves exit context and runs afterGate', (t) => {
+  const root = repository(t);
+  const result = nodeIn(root, `
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const realSpawn = childProcess.spawn;
+    const realKill = process.kill;
+    const realSetTimeout = globalThis.setTimeout;
+    let children = 0;
+    let targetPid;
+    childProcess.spawn = (_command, _args, options) => {
+      children += 1;
+      const child = realSpawn(process.execPath, ['--eval', 'process.exit(' + (children === 2 ? 124 : 0) + ')'], options);
+      if (children === 2) targetPid = child.pid;
+      return child;
+    };
+    process.kill = (pid, signal) => {
+      if (pid === -targetPid && signal === 'SIGTERM') return true;
+      if (pid === -targetPid && signal === 'SIGKILL') {
+        throw Object.assign(new Error('synthetic EPERM'), { code: 'EPERM' });
+      }
+      return realKill(pid, signal);
+    };
+    globalThis.setTimeout = (callback, delay, ...args) =>
+      realSetTimeout(callback, delay === 30000 ? 1 : delay, ...args);
+    syncBuiltinESMExports();
+    const { runGates } = await import(${JSON.stringify(runnerURL)});
+    const calls = [];
+    await assert.rejects(runGates(['browser'], {
+      beforeGate(gate) { calls.push('before:' + gate); },
+      afterGate(gate) { calls.push('after:' + gate); },
+    }), (error) => {
+      assert.match(error.message, /timeout failed \\(exit 124\\)/);
+      assert.match(error.message, /cleanup failed \\(SIGKILL\\): synthetic EPERM/);
+      assert.equal(error.cause.code, 'EPERM');
+      return true;
+    });
+    assert.deepEqual(calls, ['before:browser', 'after:browser']);
+    assert.equal(children, 2);
+  `, { GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('cleanup failure on a live leader does not keep the runner alive', (t) => {
+  const root = repository(t);
+  const pidFile = path.join(root, 'leader.pid');
+  try {
+    const result = nodeIn(root, `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realSpawn = childProcess.spawn;
+      const realKill = process.kill;
+      const realSetTimeout = globalThis.setTimeout;
+      let children = 0;
+      let targetPid;
+      childProcess.spawn = (_command, _args, options) => {
+        children += 1;
+        const live = children === 2;
+        const child = realSpawn(process.execPath, ['--eval', live ? 'setTimeout(() => process.exit(0), 4000)' : 'process.exit(0)'],
+          live ? { ...options, stdio: 'ignore' } : options);
+        if (live) {
+          targetPid = child.pid;
+          fs.writeFileSync('leader.pid', String(targetPid));
+        }
+        return child;
+      };
+      process.kill = (pid, signal) => {
+        if (pid === -targetPid && signal === 'SIGTERM') {
+          throw Object.assign(new Error('synthetic EPERM'), { code: 'EPERM' });
+        }
+        return realKill(pid, signal);
+      };
+      globalThis.setTimeout = (callback, delay, ...args) =>
+        realSetTimeout(callback, delay === 245000 ? 100 : delay, ...args);
+      syncBuiltinESMExports();
+      const { runGates } = await import(${JSON.stringify(runnerURL)});
+      const calls = [];
+      await assert.rejects(runGates(['browser'], { afterGate(gate) { calls.push(gate); } }), (error) => {
+        assert.match(error.message, /timeout exceeded its 245s timeout/);
+        assert.match(error.message, /cleanup failed \\(SIGTERM\\): synthetic EPERM/);
+        assert.equal(error.cause.code, 'EPERM');
+        return true;
+      });
+      assert.deepEqual(calls, ['browser']);
+      assert.equal(children, 2);
+    `, { GITHUB_ACTIONS: 'true' }, 3000);
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      try {
+        process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    }
+  }
+});
+
+test('browser host preparation command failure remains optional', (t) => {
+  const root = repository(t);
+  const result = nodeIn(root, `
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const realSpawn = childProcess.spawn;
+    let children = 0;
+    childProcess.spawn = (_command, _args, options) => {
+      children += 1;
+      return realSpawn(process.execPath, ['--eval', 'process.exit(' + (children === 2 ? 42 : 0) + ')'], options);
+    };
+    syncBuiltinESMExports();
+    const { runGates } = await import(${JSON.stringify(runnerURL)});
+    const calls = [];
+    await runGates(['browser'], { afterGate(gate) { calls.push(gate); } });
+    assert.deepEqual(calls, ['browser']);
+    assert.equal(children, 4);
+  `, { GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Chromium host preparation failed: timeout failed \(exit 42\)/);
 });
 
 test('Web environment discovery normalizes pathspec controls while preserving relative effective indexes and ignored dotenv files', (t) => {

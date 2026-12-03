@@ -164,6 +164,8 @@ function signalGroup(child, signal) {
   }
 }
 
+class ProcessCleanupError extends Error {}
+
 async function runCommand(command, args, { root, env, signal, timeoutMs }) {
   signal.throwIfAborted();
   await new Promise((resolve, reject) => {
@@ -172,11 +174,24 @@ async function runCommand(command, args, { root, env, signal, timeoutMs }) {
     let timer;
     let killTimer;
     let failure;
+    let cleanupError;
     let finished = false;
-    const terminate = () => {
-      if (signalGroup(child, 'SIGTERM') && !killTimer) {
-        killTimer = setTimeout(() => signalGroup(child, 'SIGKILL'), TERMINATION_GRACE_MS);
+    const signalOwnedGroup = (name) => {
+      try {
+        return signalGroup(child, name);
+      } catch (error) {
+        cleanupError = new ProcessCleanupError(`${command} cleanup failed (${name}): ${error.message}`, { cause: error });
+        return false;
       }
+    };
+    const terminate = () => {
+      if (signalOwnedGroup('SIGTERM') && !killTimer) {
+        killTimer = setTimeout(() => {
+          signalOwnedGroup('SIGKILL');
+          if (cleanupError) void finish();
+        }, TERMINATION_GRACE_MS);
+      }
+      if (cleanupError) void finish();
     };
     const abort = () => {
       failure ??= signal.reason ?? new Error('Verification interrupted');
@@ -195,17 +210,22 @@ async function runCommand(command, args, { root, env, signal, timeoutMs }) {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       // Even a successful leader must not leave an owned preview/server behind.
-      if (signalGroup(child, 'SIGTERM')) {
+      if (!cleanupError && signalOwnedGroup('SIGTERM')) {
         await new Promise((done) => {
           clearTimeout(killTimer);
           killTimer = setTimeout(() => {
-            signalGroup(child, 'SIGKILL');
+            signalOwnedGroup('SIGKILL');
             done();
           }, TERMINATION_GRACE_MS);
         });
       }
       clearTimeout(killTimer);
-      if (failure || error) reject(failure ?? error);
+      if (cleanupError) {
+        child.unref();
+        const original = failure ?? error;
+        if (original) cleanupError.message = `${original.message}; ${cleanupError.message}`;
+        reject(cleanupError);
+      } else if (failure || error) reject(failure ?? error);
       else resolve();
     };
     child.once('error', (error) => {
@@ -257,6 +277,7 @@ async function executeGate(gate, context, { postgresImage, shard, webBuilt }) {
         try {
           await browserCommand('timeout', ['240s', 'npm', '--prefix', 'web', 'exec', 'playwright', 'install-deps', '--', 'chromium'], 245_000);
         } catch (error) {
+          if (error instanceof ProcessCleanupError) throw error;
           context.signal.throwIfAborted();
           if (performance.now() >= deadline) throw error;
           console.error(`[verify-ci] Chromium host preparation failed: ${error.message}; continuing to the real browser gate`);
