@@ -37,9 +37,15 @@ func ordinaryRecordRuntimeProof(ctx context.Context, observer *pgx.Conn, operati
 	if _, present, err := ordinaryReadReady(operationDir, intent, intentDigest); err != nil || !present {
 		return errOrdinaryUpgrade
 	}
-	if intent.LocalBootContinuity.Valid() {
+	if intent.LocalBootContinuity.Valid() && intent.ManagedBoot == nil {
 		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, intent.Physical, intent) != nil {
 			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
+		}
+	}
+	if intent.ManagedBoot != nil {
+		admission, err := ordinaryCurrentManagedAdmission(intent)
+		if err != nil || !ordinaryManagedReadyMatches(intent, admission) || ordinaryVerifyManagedBootBaseline(ctx, observer, intent.Physical, intent.ManagedBoot, admission.Continuity()) != nil {
+			return ordinaryUpgradePhase("managed-namespace", errOrdinaryUpgrade)
 		}
 	}
 	if err := ordinaryVerifyTargetPostconditions(ctx, observer, intent, true); err != nil {
@@ -55,13 +61,30 @@ func ordinaryRecordRuntimeProof(ctx context.Context, observer *pgx.Conn, operati
 	if err := ordinaryVerifyTargetPostconditions(ctx, observer, intent, true); err != nil {
 		return err
 	}
-	if intent.LocalBootContinuity.Valid() {
+	if intent.LocalBootContinuity.Valid() && intent.ManagedBoot == nil {
 		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, intent.Physical, intent) != nil {
 			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
 		}
 	}
+	if intent.ManagedBoot != nil {
+		admission, err := ordinaryCurrentManagedAdmission(intent)
+		if err != nil || !ordinaryManagedReadyMatches(intent, admission) || ordinaryVerifyManagedBootBaseline(ctx, observer, intent.Physical, intent.ManagedBoot, admission.Continuity()) != nil {
+			return ordinaryUpgradePhase("managed-namespace", errOrdinaryUpgrade)
+		}
+	}
 	if err := ordinaryVerifyComposeRuntime(ctx, intent); err != nil {
 		return ordinaryUpgradePhase("runtime-compose-proof", err)
+	}
+	if intent.ManagedBoot != nil {
+		ids, err := ordinaryManagedRecordedInventoryIDs(operationDir, intent, intentDigest)
+		if err != nil {
+			return ordinaryUpgradePhase("runtime-inventory", errOrdinaryUpgrade)
+		}
+		for _, process := range processes {
+			if ids[process.Service] != process.ContainerID {
+				return ordinaryUpgradePhase("runtime-inventory", errOrdinaryUpgrade)
+			}
+		}
 	}
 	record := ordinaryRuntimeProofRecord{Version: 1, OperationID: intent.Request.OperationID, IntentSHA256: intentDigest, Physical: intent.Physical, Processes: processes}
 	encoded, err := json.Marshal(record)

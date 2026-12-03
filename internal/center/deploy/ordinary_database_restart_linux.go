@@ -13,6 +13,7 @@ import (
 
 type ordinaryNamespaceRecipe struct {
 	Environment map[string]*string     `json:"environment"`
+	Restart     string                 `json:"restart"`
 	Volumes     []ordinaryRecipeVolume `json:"volumes"`
 }
 
@@ -27,6 +28,7 @@ type ordinaryUpgradeServiceRecipes struct {
 	Database  ordinaryRuntimeRecipeService `json:"db"`
 	Namespace ordinaryNamespaceRecipe      `json:"houfeng-local-namespace-init"`
 	Center    ordinaryNamespaceRecipe      `json:"houfeng"`
+	Authority ordinaryNamespaceRecipe      `json:"houfeng-record-authority"`
 	Processor ordinaryNamespaceRecipe      `json:"houfeng-content-processor"`
 }
 
@@ -53,6 +55,13 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 	}
 	if json.Unmarshal(output.Bytes(), &config) != nil {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
+	}
+	if request.ManagedLocalBoot {
+		for _, service := range []ordinaryNamespaceRecipe{config.Services.Namespace, config.Services.Center, config.Services.Processor, config.Services.Authority} {
+			if !ordinaryManagedRecipeMatches(ordinaryRuntimeRecipeService{Environment: service.Environment, Volumes: service.Volumes, Restart: service.Restart}, request.WorkingDirectory, request.OperationID) {
+				return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
+			}
+		}
 	}
 	policy, valid := ordinaryRecipeRestart(config.Services.Database.Restart)
 	after, err := ordinaryCaptureComposeRecipe(request.WorkingDirectory)

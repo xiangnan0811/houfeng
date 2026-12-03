@@ -447,6 +447,11 @@ func bootstrapContentProcessor(
 	if launch.ProcessKind != "content-processor" || launch.DeploymentID == "" || launch.DeploymentID != config.RecordDeploymentID {
 		return nil, nil, errors.New("processor record birth launch deployment mismatch")
 	}
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" {
+		if _, err := attachments.ReadManagedLocalBootRuntime(launch.DeploymentID); err != nil {
+			return nil, nil, fmt.Errorf("managed local boot receipt: %w", err)
+		}
+	}
 	databaseURL, err := recordbirth.WithRuntimeLaunch(config.DatabaseURL, digest)
 	if err != nil {
 		return nil, nil, fmt.Errorf("bind processor record birth launch to APP connection: %w", err)
@@ -720,9 +725,12 @@ func (runtime *contentProcessorRuntime) runContinuousReconciliation(ctx context.
 }
 
 func newProcessorBlobStore(ctx context.Context, config contentProcessorConfig, repository attachments.LocalNamespaceRepository) (attachments.BlobStore, error) {
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" && config.BlobBackend != attachments.BackendKindLocal {
+		return nil, errors.New("managed local boot requires local Blob backend")
+	}
 	switch config.BlobBackend {
 	case attachments.BackendKindLocal:
-		return attachments.NewComposeLocalBlobStore(ctx, config.BlobRoot, repository)
+		return attachments.NewComposeLocalBlobStore(ctx, config.BlobRoot, repository, config.RecordDeploymentID)
 	case attachments.BackendKindS3:
 		client, err := minio.New(config.S3Endpoint, &minio.Options{
 			Creds:  credentials.NewStaticV4(config.S3AccessKey, config.S3SecretKey, ""),

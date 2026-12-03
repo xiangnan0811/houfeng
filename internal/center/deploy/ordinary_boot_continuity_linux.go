@@ -86,7 +86,7 @@ func ordinaryRequireHistoricalRuntimeReceipt(prior ordinaryReadyPredecessor, liv
 	}
 	defer dirs.Close()
 	dir := dirs.dirs[len(dirs.dirs)-1].fd
-	if prior.intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(dir, prior.intent.LocalBootContinuity, false) != nil {
+	if prior.intent.ManagedBoot == nil && prior.intent.LocalBootContinuity.Valid() && ordinaryStageBootContinuity(dir, prior.intent.LocalBootContinuity, false) != nil {
 		return errOrdinaryUpgrade
 	}
 	fd, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)

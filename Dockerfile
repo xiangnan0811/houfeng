@@ -54,6 +54,7 @@ COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-content-processor /usr
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin
 COPY --from=web-build --chown=houfeng:houfeng /src/web/dist/ /app/web/dist/
 COPY scripts/docker-entrypoint.sh /usr/local/bin/houfeng-docker-entrypoint
+COPY docs/deploy/systemd/houfeng-local-boot@.service /usr/share/houfeng/systemd/houfeng-local-boot@.service
 COPY LICENSE /usr/share/licenses/houfeng/LICENSE
 COPY web/public/licenses.txt /usr/share/licenses/houfeng/licenses.txt
 RUN chmod 0755 /usr/local/bin/houfeng-docker-entrypoint

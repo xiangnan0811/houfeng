@@ -53,13 +53,26 @@ func InitializeComposeLocalNamespace(ctx context.Context, backend string) error 
 	if os.Getuid() != composeNamespaceUID || os.Geteuid() != composeNamespaceUID || os.Getgid() != composeNamespaceGID || os.Getegid() != composeNamespaceGID {
 		return ErrComposeLocalNamespace
 	}
-	proof, err := attachments.ReadComposeLocalBootContinuity()
-	if err != nil {
-		return ErrComposeLocalNamespace
+	var admission *attachments.ManagedLocalBootAdmission
+	var proof attachments.LocalBootContinuity
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" {
+		current, err := attachments.ReadManagedLocalBootAdmission(attachments.ManagedLocalBootAdmissionPath)
+		boot, bootErr := attachments.LiveLocalBootID()
+		if err != nil || bootErr != nil || current.CurrentBootID != boot {
+			return ErrComposeLocalNamespace
+		}
+		admission = &current
+		proof = current.Continuity()
+	} else {
+		var err error
+		proof, err = attachments.ReadComposeLocalBootContinuity()
+		if err != nil {
+			return ErrComposeLocalNamespace
+		}
 	}
 	switch backend {
 	case "s3":
-		if proof.Valid() {
+		if proof.Valid() || admission != nil {
 			return ErrComposeLocalNamespace
 		}
 		return nil
@@ -93,7 +106,7 @@ func InitializeComposeLocalNamespace(ctx context.Context, backend string) error 
 		err := pool.QueryRow(ctx, `select exists(select 1 from public.local_blob_namespaces)`).Scan(&exists)
 		return exists, err
 	}
-	if err := initializeComposeLocalNamespace(ctx, composeNamespaceIdentityDir, composeNamespaceRoot, composeNamespaceUID, composeNamespaceGID, repository, hasBinding, proof); err != nil {
+	if err := initializeComposeLocalNamespaceWithAdmission(ctx, composeNamespaceIdentityDir, composeNamespaceRoot, composeNamespaceUID, composeNamespaceGID, repository, hasBinding, admission, proof); err != nil {
 		if errors.Is(err, errComposeNamespaceSourceAdoption) {
 			return errComposeNamespaceSourceAdoption
 		}
@@ -140,6 +153,10 @@ func sameComposeNamespaceFile(a, b unix.Stat_t) bool {
 }
 
 func initializeComposeLocalNamespace(ctx context.Context, identityDir, root string, uid, gid uint32, repository composeLocalNamespaceRepository, hasBinding func(context.Context, string) (bool, error), continuity ...attachments.LocalBootContinuity) error {
+	return initializeComposeLocalNamespaceWithAdmission(ctx, identityDir, root, uid, gid, repository, hasBinding, nil, continuity...)
+}
+
+func initializeComposeLocalNamespaceWithAdmission(ctx context.Context, identityDir, root string, uid, gid uint32, repository composeLocalNamespaceRepository, hasBinding func(context.Context, string) (bool, error), admission *attachments.ManagedLocalBootAdmission, continuity ...attachments.LocalBootContinuity) error {
 	if ctx == nil || repository == nil || hasBinding == nil || !filepath.IsAbs(identityDir) || filepath.Clean(identityDir) != identityDir || !filepath.IsAbs(root) || filepath.Clean(root) != root || identityDir == root || strings.HasPrefix(identityDir, root+"/") {
 		return ErrComposeLocalNamespace
 	}
@@ -155,7 +172,7 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 		return ErrComposeLocalNamespace
 	}
 	if enrolled {
-		if proof.Valid() {
+		if proof.Valid() || admission != nil {
 			return errComposeNamespaceSourceAdoption
 		}
 		// Source-recovery bindings belong to the source recovery path, not workline 00.
@@ -186,7 +203,7 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 	}
 	lockFlags := uint64(unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK)
 	var lockMode uint64
-	if !proof.Valid() {
+	if !proof.Valid() && admission == nil {
 		lockFlags |= unix.O_CREAT
 		lockMode = 0600
 	}
@@ -225,7 +242,7 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 	// recheck existing local references with the fenced bootstrap observer;
 	// this participant checks the physical tree under its existing guard.
 	if absent {
-		if proof.Valid() {
+		if proof.Valid() || admission != nil {
 			return ErrComposeLocalNamespace
 		}
 		if err := composeNamespaceRequireFresh(ctx, root, uid, gid, hasBinding); err != nil {
@@ -245,14 +262,26 @@ func initializeComposeLocalNamespace(ctx context.Context, identityDir, root stri
 			return ErrComposeLocalNamespace
 		}
 	}
-	if proof.Valid() {
+	if proof.Valid() || admission != nil {
 		binding, err := repository.LoadLocalNamespace(ctx, root)
-		if err != nil || binding.SourceRecoveryID != nil {
+		if err != nil || binding.AdmissionState != "active" || binding.SourceRecoveryID != nil {
 			return ErrComposeLocalNamespace
+		}
+		if admission != nil {
+			boot, bootErr := attachments.LiveLocalBootID()
+			if !admission.Valid() || bootErr != nil || admission.CurrentBootID != boot || admission.OriginalBootID != binding.BootID || admission.MarkerSHA256 != binding.MarkerDigest || admission.NamespaceID != binding.NamespaceID || admission.IncarnationID != binding.IncarnationID || admission.RequestID != binding.RequestID || admission.Continuity() != proof {
+				return ErrComposeLocalNamespace
+			}
 		}
 		request := attachments.LocalProvisionRequest{Root: root, NamespaceID: identity.NamespaceID, IncarnationID: identity.IncarnationID, RequestID: identity.RequestID, OwnerUID: uid, OwnerGID: gid}
 		if attachments.PreflightLocalNamespaceWithBootContinuity(ctx, request, &binding, proof) != nil {
 			return ErrComposeLocalNamespace
+		}
+		if admission != nil {
+			current, err := attachments.ReadManagedLocalBootAdmission(attachments.ManagedLocalBootAdmissionPath)
+			if err != nil || current != *admission {
+				return ErrComposeLocalNamespace
+			}
 		}
 		return nil
 	}

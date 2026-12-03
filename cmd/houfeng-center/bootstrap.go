@@ -122,6 +122,9 @@ type recordCollaborationRuntime struct {
 
 func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version string, deps bootstrapDeps) (appRunner, func(), error) {
 	deps = deps.withDefaults()
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" && cfg.RecordPlatformMode != config.RecordPlatformModeRuntimeAdmission {
+		return nil, nil, errors.New("managed local boot requires runtime launch admission")
+	}
 
 	databaseURL := cfg.DatabaseURL
 	var launch recordbirth.LaunchBinding
@@ -134,6 +137,11 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		}
 		if launch.ProcessKind != "center" || launch.DeploymentID == "" || launch.DeploymentID != cfg.RecordDeploymentID {
 			return nil, nil, errors.New("record birth launch deployment mismatch")
+		}
+		if os.Getenv(attachments.ManagedLocalBootEnv) == "true" {
+			if _, err := attachments.ReadManagedLocalBootRuntime(launch.DeploymentID); err != nil {
+				return nil, nil, fmt.Errorf("managed local boot receipt: %w", err)
+			}
 		}
 		databaseURL, err = recordbirth.WithRuntimeLaunch(databaseURL, digest)
 		if err != nil {
@@ -978,7 +986,7 @@ func newRecordsHTTPHandlers(
 	}
 	contentLeaseRepository := store.NewPostgresRecordPlatformRepository(pool, effectiveGate)
 	localRepository := store.NewPostgresLocalBlobRepository(pool, witness, birthCoordinator)
-	blob, err := newAttachmentBlobStore(ctx, attachmentConfig, localRepository)
+	blob, err := newAttachmentBlobStore(ctx, attachmentConfig, localRepository, cfg.RecordDeploymentID)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create attachment Blob store: %w", err)
 	}
@@ -1369,10 +1377,13 @@ type attachmentBlobStore interface {
 	attachments.BlobGCDeleter
 }
 
-func newAttachmentBlobStore(ctx context.Context, attachmentConfig config.AttachmentConfig, repository attachments.LocalNamespaceRepository) (attachmentBlobStore, error) {
+func newAttachmentBlobStore(ctx context.Context, attachmentConfig config.AttachmentConfig, repository attachments.LocalNamespaceRepository, deploymentID string) (attachmentBlobStore, error) {
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" && attachmentConfig.BlobBackend != attachments.BackendKindLocal {
+		return nil, errors.New("managed local boot requires local Blob backend")
+	}
 	switch attachmentConfig.BlobBackend {
 	case attachments.BackendKindLocal:
-		return attachments.NewComposeLocalBlobStore(ctx, attachmentConfig.BlobRoot, repository)
+		return attachments.NewComposeLocalBlobStore(ctx, attachmentConfig.BlobRoot, repository, deploymentID)
 	case attachments.BackendKindS3:
 		client, err := minio.New(attachmentConfig.S3Endpoint, &minio.Options{
 			Creds:  credentials.NewStaticV4(attachmentConfig.S3AccessKey, attachmentConfig.S3SecretKey, ""),

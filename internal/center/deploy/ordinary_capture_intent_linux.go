@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"net"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"houfeng/internal/center/attachments"
 )
 
 func ordinaryOriginalObserver(ctx context.Context, request ordinaryUpgradeRequest, journal fenceJournal, password string) (*pgx.Conn, ordinaryPhysicalDatabase, error) {
@@ -46,7 +49,18 @@ func ordinaryOriginalObserver(ctx context.Context, request ordinaryUpgradeReques
 // No raw credential or private authority material is put into the intent.
 func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRequest, dirs *ordinaryOperationDirectories, image ordinaryImageTarget, identities []ordinarySecretIdentity, passwords ComposeInitPasswords, commitment string, previous *ordinaryReadyPredecessor) (ordinaryUpgradeIntent, error) {
 	var intent ordinaryUpgradeIntent
+	var currentManaged attachments.ManagedLocalBootAdmission
+	if previous != nil && previous.intent.ManagedBoot != nil {
+		var err error
+		currentManaged, err = ordinaryCurrentManagedAdmission(previous.intent)
+		if err != nil {
+			return intent, ordinaryUpgradePhase("managed-admission", errOrdinaryUpgrade)
+		}
+	}
 	continuitySelected := previous != nil && (previous.intent.LocalBootContinuity.Valid() || (request.AcceptRecoveredLocalBoot && previous.intent.Request.RecoverLocalBoot))
+	if previous != nil && previous.intent.ManagedBoot != nil {
+		continuitySelected = currentManaged.Continuity().Valid()
+	}
 	if request.AcceptRecoveredLocalBoot && !continuitySelected {
 		return intent, ordinaryUpgradePhase("ready-predecessor", errOrdinaryUpgrade)
 	}
@@ -57,6 +71,8 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	if err != nil || dirs == nil || len(identities) != len(ordinarySecretNames) {
 		return intent, ordinaryUpgradePhase("predecessor-capture", errOrdinaryUpgrade)
 	}
+	renderRequest := request
+	renderRequest.ManagedLocalBoot = request.ManagedLocalBoot || (previous != nil && previous.intent.ManagedBoot != nil)
 	fenceRequest := ComposeOfflineFenceRequest{RecoveryID: request.OperationID, Project: request.Project, WorkingDirectory: request.WorkingDirectory, DatabaseContainerID: request.DatabaseContainerID, ControlConfigPath: dirs.fenceConfigPath}
 	journal, err := ordinaryCaptureFenceIntent(ctx, fenceRequest)
 	if err != nil {
@@ -114,7 +130,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		if err != nil {
 			return intent, ordinaryUpgradePhase("ready-predecessor", err)
 		}
-		if continuitySelected && ordinaryRequireHistoricalRuntimeReceipt(*previous, processes) != nil {
+		if continuitySelected && previous.intent.ManagedBoot == nil && ordinaryRequireHistoricalRuntimeReceipt(*previous, processes) != nil {
 			return intent, ordinaryUpgradePhase("ready-predecessor", errOrdinaryUpgrade)
 		}
 	}
@@ -127,7 +143,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	}
 	contract, err3 := json.Marshal(image.Contract)
 	recipe, err4 := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
-	override, err5 := ordinaryComposeOverride(request, continuitySelected)
+	override, err5 := ordinaryComposeOverride(renderRequest, continuitySelected)
 	if err3 != nil {
 		return intent, ordinaryUpgradePhase("target-manifest", errOrdinaryUpgrade)
 	}
@@ -146,12 +162,12 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		intent.Version = 4
 		intent.Previous = &previous.link
 	}
-	if err := ordinaryStageComposeOverride(dirs.dirs[len(dirs.dirs)-1].fd, request, recipe.OverrideSHA256, continuitySelected); err != nil {
+	if err := ordinaryStageComposeOverride(dirs.dirs[len(dirs.dirs)-1].fd, renderRequest, recipe.OverrideSHA256, continuitySelected); err != nil {
 		return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("compose-recipe", err)
 	}
 	policyCtx, cancelPolicy := context.WithTimeout(ctx, 30*time.Second)
-	policy, services, err := ordinaryCaptureDatabaseRestart(policyCtx, request, recipe, commitment, continuitySelected)
-	if err == nil && previous != nil {
+	policy, services, err := ordinaryCaptureDatabaseRestart(policyCtx, renderRequest, recipe, commitment, continuitySelected)
+	if err == nil && (previous != nil || renderRequest.ManagedLocalBoot) {
 		if err := ordinaryVerifySuccessorStorage(policyCtx, journal, services); err != nil {
 			cancelPolicy()
 			return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("predecessor-storage", err)
@@ -167,7 +183,9 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		if mountErr != nil || mounts.backend != "local" {
 			return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("namespace-preflight", errOrdinaryUpgrade)
 		}
-		if previous.intent.Request.RecoverLocalBoot {
+		if previous.intent.ManagedBoot != nil {
+			intent.LocalBootContinuity = currentManaged.Continuity()
+		} else if previous.intent.Request.RecoverLocalBoot {
 			intent.LocalBootContinuity, err = ordinaryRetainedBootContinuity(ctx, *previous)
 		} else {
 			intent.LocalBootContinuity = previous.intent.LocalBootContinuity
@@ -188,6 +206,20 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		err = ordinaryNamespacePreflight(namespaceCtx, namespaceRecipe, namespaceObserver, physical, class, intent.LocalBootContinuity)
 	} else {
 		err = errOrdinaryUpgrade
+	}
+	if err == nil && renderRequest.ManagedLocalBoot {
+		device, inode, dirErr := ordinaryPrepareManagedBootDirectory(request.WorkingDirectory)
+		if dirErr != nil {
+			err = dirErr
+		} else {
+			intent.ManagedBoot, err = ordinaryCaptureManagedBootBaseline(namespaceCtx, namespaceObserver, namespaceRecipe, physical, class, intent.LocalBootContinuity, device, inode)
+			if err == nil {
+				intent.ManagedBoot.DependencyRoots, err = ordinaryCaptureManagedDependencyRoots(namespaceCtx, request)
+			}
+		}
+		if err == nil && previous != nil && previous.intent.ManagedBoot != nil && !reflect.DeepEqual(intent.ManagedBoot, previous.intent.ManagedBoot) {
+			err = errOrdinaryUpgrade
+		}
 	}
 	if namespaceObserver != nil {
 		closeCtx, cancelClose := context.WithTimeout(context.Background(), 2*time.Second)

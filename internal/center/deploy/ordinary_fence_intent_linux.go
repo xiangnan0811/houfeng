@@ -13,7 +13,7 @@ import (
 
 // Capture the same Docker anchors consumed by fencePerform before ACTIVE is
 // published, so the immutable intent binds the original restart and networks.
-func ordinaryCaptureFenceIntent(ctx context.Context, request ComposeOfflineFenceRequest) (fenceJournal, error) {
+func ordinaryCaptureFenceIntent(ctx context.Context, request ComposeOfflineFenceRequest, allowedRestarting ...map[string]string) (fenceJournal, error) {
 	var journal fenceJournal
 	if ctx == nil || !fenceRequestValid(request) || fenceDockerBinary() != nil {
 		return journal, errOrdinaryUpgrade
@@ -22,7 +22,7 @@ func ordinaryCaptureFenceIntent(ctx context.Context, request ComposeOfflineFence
 	if err != nil || strings.TrimSpace(string(swarm)) != "inactive" {
 		return journal, errOrdinaryUpgrade
 	}
-	project, err := fenceInventory(ctx, request)
+	project, err := fenceInventory(ctx, request, allowedRestarting...)
 	if err != nil {
 		return journal, errOrdinaryUpgrade
 	}

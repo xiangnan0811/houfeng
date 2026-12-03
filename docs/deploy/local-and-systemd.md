@@ -262,11 +262,11 @@ existing local blob references. A missing or empty BlobRoot is refused for cold
 upgrade; fresh installation retains its separate initialization behavior. The
 controller checks references before ACTIVE and again after fencing; the
 initializer checks the physical tree. Populated legacy roots are refused before
-any change. New-boot or
-copied physical namespace adoption is not supported; do not delete markers or
-invent a new UUID to force admission. A database inventory with
-`physical_evidence=not_observed` proves neither physical inventory nor stopped
-writers. See the [local I/O contract](../spec/contracts/platform/delivery-primitives.md#scenario-本地持久写入跨进程锁与清理).
+any change. New-boot admission is available only through the explicitly enrolled
+managed local boot procedure below; copied physical namespace adoption is not
+supported. Do not delete markers or invent a new UUID to force admission. A database
+inventory with `physical_evidence=not_observed` proves neither physical inventory
+nor stopped writers. See the [local I/O contract](../spec/contracts/platform/delivery-primitives.md#scenario-本地持久写入跨进程锁与清理).
 
 
 > Note: `HOUFENG_WEB_DIST_DIR` defaults to `web/dist`, but the configured directory must exist and contain the built SPA; otherwise center `/` returns 404 and the UI is unavailable. Production deployments should point it at the installed `web/dist` path.
@@ -635,12 +635,14 @@ running processes.
 
 The permanent guard and durable operation state under `maintenance/` are outside
 the rollback unit: retain them and never replace an active disposition with an
-older copy. A copied data tree does not authorize a new-boot, new-host or new
-physical namespace rebind. Do not start a second copied authority, silently
-adopt populated unbound storage, or claim host-migration acceptance from a copy.
-The supported ordinary cold operation uses the same already-admitted physical
-namespace; physical recovery and source handoff require separate authorization
-and an independently supported procedure.
+older copy. A copied data tree does not authorize a new-host or new physical
+namespace rebind. An enrolled managed local installation may resume on a new
+kernel boot only after the controller checks the recorded PostgreSQL and physical
+namespace evidence as described below. The operator must also ensure that this is
+the original host and that its storage is not concurrently used by a clone. Do not
+start a second copied authority, silently adopt populated unbound storage, or claim
+host-migration acceptance from a copy. Physical recovery and source handoff require
+separate authorization and an independently supported procedure.
 
 For S3, a valid recovery point instead requires a coordinated PostgreSQL dump
 and object-version manifest. The Compose bundle does not claim cross-storage
@@ -718,15 +720,16 @@ cross-built only, and lost-commit and pre-lock backend cases have component
 coverage only. G2 remains NOT_READY, permanent-deletion HTTP remains CLOSED,
 and this work has not been deployed.
 
-For a subsequent upgrade, extract `/usr/local/bin/houfeng-record-platform-admin`
-from the exact pinned target image and install it on the host as described
-above. Use `docker create --pull never --entrypoint /bin/false` with the immutable
-image ID, then `docker cp` and remove that unused container. Invoke the installed
-controller by its absolute path. Prepare the new release assets and use a
-fresh operation ID and request. Start with the previous target services healthy
-and the same PostgreSQL container, database and admitted storage. The controller
-checks the last READY operation, its actual running executables and its database
-and published launch bindings.
+For each upgrade, extract the admin executable and systemd unit from the exact
+pinned target image after selecting its image ID as shown below. The image must
+already be present locally.
+
+Invoke the installed controller by its absolute path. Prepare the new release
+assets and use a fresh operation ID and request. Start with the previous target
+services healthy and the same PostgreSQL container, database and admitted storage.
+The controller checks the last READY operation, its actual running executables
+and its database and published launch bindings. Updating the unit does not stop
+or restart the running services.
 Successors can use the same migration and privilege contract. The registered
 C81→C82 successor uses this same cold operation to apply 0082 and rebind the
 existing signed membership to the new manifest. Normal initialization will
@@ -753,19 +756,16 @@ controller authenticates that predecessor and verifies that the three binaries
 agree on the boot IDs and attachment marker. It checks the existing database
 incarnation and physical directory before and after fencing.
 
-The controller publishes the verified proof to the namespace initializer,
-Center, and processor through a read-only bind mount. Keep the operation files
-with the deployment. An exact retry uses the original request, proof, and
-target. To carry the proof into the next cold upgrade on the same boot, include
-the same request field and retain the previous operation. This procedure keeps
-the original namespace and blob identities. A different kernel boot or physical
-attachment directory requires a separate authorized recovery.
-Use the committed operation's Compose recipe, including its generated override,
-for any recreation of these three services. Starting the existing containers
-preserves their mounted proof. The password-rotation sequence below applies to
-ordinary installations that do not carry this proof. For a continued recovery,
-retain the current credentials until a controlled rotation that preserves the
-committed proof and its private secret inputs is available.
+For unmanaged #651 continuation, the controller mounts the verified proof
+read-only into the namespace initializer, Center, and processor. Keep the
+operation files with the deployment. An exact retry uses the original request,
+proof, and target. Continue on the same boot using the same request field and the
+retained predecessor operation. Recreate these unmanaged services using that
+operation's committed Compose recipe and generated override. A separate
+authorized recovery is required on another boot. Managed continuation uses the
+current admission below and relies on the exact retained container IDs.
+Credential rotations for either recovery path require a controlled operation
+that preserves the committed proof and staged credential bindings.
 
 In a root shell on the Docker host, first choose a unique stable operation ID
 containing only lowercase letters, digits, `_` or `-`, at most 128 characters.
@@ -803,7 +803,30 @@ mkdir /root/houfeng-upgrade-input &&
 jq -cn --arg operation_id "$operation_id" \
   --arg database_container_id "$database_container_id" --arg target_image_id "$target_image_id" \
   '{version:1,operation_id:$operation_id,project:"houfeng",working_directory:"/srv/houfeng",database_container_id:$database_container_id,target_image_id:$target_image_id,secrets:{bootstrap:"/root/private/bootstrap",runtime:"/root/private/runtime",platform_admin:"/root/private/admin",deletion_worker:"/root/private/worker",migrator:"/root/private/migrator",initial_password:"/root/private/initial-password",session_hmac_key:"/root/private/session-hmac-key"}}' \
-  > /root/houfeng-upgrade-input/request.json &&
+  > /root/houfeng-upgrade-input/request.json
+```
+
+Install the target controller and unit using the selected image ID:
+
+```bash
+target_container=$(docker create --pull never --entrypoint /bin/false "$target_image_id")
+target_files=$(mktemp -d)
+docker cp "$target_container:/usr/local/bin/houfeng-record-platform-admin" "$target_files/admin" &&
+  docker cp "$target_container:/usr/share/houfeng/systemd/houfeng-local-boot@.service" "$target_files/houfeng-local-boot@.service" &&
+  install -o root -g root -m 0755 "$target_files/admin" /usr/local/bin/houfeng-record-platform-admin &&
+  install -o root -g root -m 0644 "$target_files/houfeng-local-boot@.service" /etc/systemd/system/houfeng-local-boot@.service &&
+  systemctl daemon-reload
+docker rm "$target_container"
+rm -r "$target_files"
+```
+
+If extraction or installation fails, correct the cause before invoking the controller.
+
+Before invoking the controller, include the applicable optional fields in this
+new request if enrolling managed local boot or continuing #651, as described
+below. Keep the compact canonical field order. Then run:
+
+```bash
 env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
   houfeng-record-platform-admin deploy-ordinary-upgrade --request-file /root/houfeng-upgrade-input/request.json
 ```
@@ -815,15 +838,201 @@ operation fails or its outcome is uncertain, keep the same request, target and
 private files and invoke the same command again only after correcting the
 reported external condition; do not rerun the request-creation commands.
 
+### Opt-in managed local Compose boot
+
+Managed local boot explicitly authorizes resumption of this ordinary Compose
+installation on later kernel boots of the **same Linux host**, after checking the
+same PostgreSQL system identifier and database OID, database bind and admitted
+physical attachment namespace. It is not host migration or storage rebind.
+Use local rootful Docker without user namespaces and an ordinary local attachment
+backend. Source-enrolled, installed-birth, S3 and unbound namespaces are outside
+the supported path; changed device or inode and missing or mismatched evidence
+are refused. Active ordinary V2 with supported C81 or C82 catalog and a healthy
+clean disposition, and a supported READY ordinary predecessor including completed
+#651 recovery, enter through the existing cold successor; predecessor and target
+must satisfy its catalog and binary checks. Preserve all operation, guard and
+namespace records.
+
+The observed filesystem, mount, device and inode pins can detect replacement of
+the PostgreSQL bind root or attachment namespace when their recorded identities
+change; an ordinary copied data tree does not authorize adoption. These local
+checks cannot independently distinguish a complete VM clone or a coordinated
+rollback that preserves all local evidence. The operator must trust root and
+ensure exclusive use of the original host and storage; do not run a cloned
+installation or restore a coordinated rollback as managed boot recovery.
+
+For this support slice PostgreSQL and ClamAV data binds must be on the OS root
+filesystem, with the same physical filesystem and mount identity as `/`. Docker
+can start those independently managed containers before this unit runs, so a
+separately mounted data volume is not an admitted baseline. Attachment and other
+required bind sources still need the correct mount ordering and identity checks.
+
+For enrollment, prepare the canonical cold upgrade request as above, adding
+`"managed_local_boot":true` **after** its existing fields (after
+`accept_recovered_local_boot` if present). Run the same cold controller while
+the predecessor is healthy. For a #651 recovered predecessor also supply the
+existing `"accept_recovered_local_boot":true` consent. The controller derives
+enrollment from that protected approval and operation; editing a READY journal or
+placing a file in the mount is not enrollment. Later cold successors inherit
+managed mode from the committed predecessor; omit `managed_local_boot` from
+their requests. They must use the current admission. A proof from an older boot
+has expired: first complete managed boot for the current boot before beginning a new successor.
+Keep the original request and private inputs for exact retry on the same
+PostgreSQL postmaster. Before granting startup to the new writers, the cold
+controller saves `managed-boot-inventory.json` in the protected operation
+directory. On a later kernel boot, the unit can resume a READY operation from
+this inventory even if power was lost before the final runtime proof. A power
+loss while ACTIVE or before inventory publication requires a separate recovery.
+Preserve the operation and evidence in that case. Starting PostgreSQL again
+changes the postmaster, so the original cold retry cannot complete.
+
+For the new request above, before its first invocation, this appends the managed
+field while keeping compact JSON and its terminating newline:
+
+```bash
+boot_request_tmp=$(mktemp /root/houfeng-upgrade-input/request.XXXXXXXX)
+jq -c '. + {managed_local_boot:true}' /root/houfeng-upgrade-input/request.json > "$boot_request_tmp" &&
+  mv -- "$boot_request_tmp" /root/houfeng-upgrade-input/request.json
+```
+
+For the #651 predecessor use
+`jq -c '. + {accept_recovered_local_boot:true,managed_local_boot:true}'` in that
+command instead. These commands apply only before the operation begins; an ACTIVE
+operation requires its original request unchanged.
+
+Install the admin binary and unit from the same pinned target image using the
+extraction above. For a project in `/srv/houfeng`, enable the path instance once:
+
+```bash
+unit=$(systemd-escape --path --template=houfeng-local-boot@.service /srv/houfeng)
+systemctl enable --now "$unit"
+```
+
+Use the absolute canonical project directory in `systemd-escape`; `%f` passes
+that directory to the one-shot `deploy-local-boot --project-directory` command.
+The unit requires and follows Docker and orders the project directory mount.
+If the project or another required retained-container bind source is on a
+separate filesystem, add `RequiresMountsFor=` with its absolute path in a
+root-owned `docker.service` drop-in and run `systemctl daemon-reload`. Docker
+must see the source when it restores the container. PostgreSQL and ClamAV
+binds remain on the root filesystem as required above. The publisher validates
+the selected protected READY intent, committed container inventory, database
+and physical namespace. It uses committed staged credentials and does not need
+`.env` or the seven original secret files. On a new boot it stages the current
+admission, runs the verify-only initializer and publishes `ready.json` after success.
+An interrupted initializer can be rerun. Docker retains the original restart
+policies for authority, Center and processor. They check the current boot and
+operation proof before starting. Docker may retry these services while the
+one-shot is running. Same-boot replay leaves
+the existing admission and ready gate unchanged and does not start or stop
+services, including a deliberately stopped service. Check `systemctl status "$unit"`
+and its journal if admission fails, and preserve its evidence.
+
+The root-protected `maintenance/ordinary-boot` directory is mounted read-only
+for authority, namespace initializer, Center and processor. Its root-owned,
+single-link mode-0444 `admission.json` records the original and current boot,
+marker digest and namespace, incarnation and request identities. The separate
+`ready.json` binds the operation and deployment to the exact admission bytes
+and the directory identity. Authority, Center and processor check the current
+proof through the read-only bind before startup. The cold handoff stops new
+predecessor starts even if the previous ready file survives. Already-running
+processes keep their ordinary database, lease and storage checks until the cold
+fence stops them and drains their SQL transactions before upgrading the database.
+If interrupted after handoff, preserve the records and
+retry the recorded request on the same boot with the same PostgreSQL postmaster.
+Use the retained containers for regular restarts. Manual Compose recreation
+changes their IDs and invalidates managed boot and cold successor preflight.
+
+For a later cold upgrade, follow the ordinary upgrade procedure with the current
+proof and a fresh request; managed mode is inherited. Keep external unsupervised
+writers stopped as required by that procedure. No systemd stop/start cycle is
+needed. This authorization does not enable permanent-deletion HTTP or establish
+real host/VM acceptance; a real Linux systemd VM across consecutive boots is
+required in addition to isolated nested-Docker and synthetic-boot evidence.
+
+#### Isolated acceptance rehearsal
+
+Use a disposable Linux VM with systemd, local rootful Docker, no user namespace,
+and free loopback port 16001. The same-boot test cleans up its own Compose
+project; the VM reboot fixture deliberately retains it until guest disposal.
+Never run these fixtures on a production host. Prepare local `postgres:16.12`,
+`clamav/clamav:1.4.3`, predecessor and candidate images without pulling during
+the test. Copy the candidate's three Compose files into `/root/fixture-input/`
+and real ClamAV `main.cvd`, `daily.cvd`, `bytecode.cvd` into its `clamdb/`
+subdirectory. Create `/root/fixture-evidence` mode 0700. Compile the fixture in
+the candidate checkout and install it at a root-controlled executable path:
+
+```bash
+install -d -o root -g root -m 0755 /usr/local/libexec
+go test -c -o /usr/local/libexec/houfeng-managed-boot-test ./internal/center/deploy
+chmod 0755 /usr/local/libexec/houfeng-managed-boot-test
+```
+
+For same-boot isolation use a predecessor with distinct Center and processor
+executables from the candidate, and a third locally present current-contract
+successor image with a distinct image ID. The test enrolls, verifies replay and
+an intentional stop, then performs a successor without another opt-in:
+
+```bash
+HOUFENG_ORDINARY_COLD_E2E=1 \
+HOUFENG_MANAGED_LOCAL_BOOT_VM_PREDECESSOR_IMAGE="$predecessor_image_id" \
+HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE="$candidate_image_id" \
+HOUFENG_MANAGED_LOCAL_BOOT_SAME_BOOT_SUCCESSOR_IMAGE="$successor_image_id" \
+  /usr/local/libexec/houfeng-managed-boot-test -test.run '^TestManagedLocalBootSameBoot$' -test.v -test.timeout=35m
+```
+
+For the real-boot rehearsal use a supported published predecessor such as
+v1.30.3 whose C82 contract matches the candidate. Start the preparation as root
+and keep it running while configuring the unit; it intentionally remains alive
+until the VM reboot so its ordinary fixture cleanup cannot remove the project:
+
+```bash
+umask 077
+HOUFENG_MANAGED_LOCAL_BOOT_VM_PREPARE=1 \
+HOUFENG_MANAGED_LOCAL_BOOT_VM_PREDECESSOR_IMAGE="$predecessor_image_id" \
+HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE="$candidate_image_id" \
+  /usr/local/libexec/houfeng-managed-boot-test -test.run '^TestManagedLocalBootVMPrepare$' -test.v -test.timeout=50m > /root/fixture-evidence/vm-prepare.log 2>&1 &
+```
+
+Wait for `/root/fixture-evidence/managed-local-boot-vm.json`. This private file
+contains the fixture's session cookie and TLS private key; do not publish or copy
+it into general logs. As root, obtain its `Work` and `Admin` values, install
+`Admin` at `/usr/local/bin/houfeng-record-platform-admin`, and install the unit
+from the candidate image as above. Enable the escaped `Work` path instance without
+starting it, and add any required mount drop-in. Reboot the guest, verify that the
+unit completed successfully, then run:
+
+```bash
+HOUFENG_MANAGED_LOCAL_BOOT_VM_VERIFY=1 \
+  /usr/local/libexec/houfeng-managed-boot-test -test.run '^TestManagedLocalBootVMVerify$' -test.v -test.timeout=15m
+```
+
+Repeat the real reboot and verification for a second consecutive boot. Each
+verification checks the boot admission and ready gate before waiting for writers,
+then the pre-existing session and attachment hash, a new upload and processor
+result, PostgreSQL identity and physical device/inode. It advances its private
+witness only after success. The preparation process being terminated by reboot
+is expected and is not itself a passed Go test. Retain sanitized observations
+and report any incomplete step.
+
+An isolated nested VM preparation previously reached managed enrollment from a
+published C82 CLEAN predecessor. That observation does not establish consecutive
+real boots or external access; retain the separate real-boot evidence above.
+
+### Cold operation recovery
+
 Keep the durable operation, its private request and the guard state. An
 interruption may leave ACTIVE even after both processes exit; protected ordinary
-work stays closed. Retry the exact same operation and target, preserving all
-recorded state. Never delete or reset the guard, disposition, journal, database,
-or launch files to force startup. Unknown state, changed physical namespace,
-source-enrolled/installed-birth state or an unsupported prior private 0081
-checksum fails closed. The supported path preserves authentic signed V1 history
-and uses the same already-admitted physical namespace. V2 exact repeat verifies
-existing receipts and state; heartbeat expiry can legitimately renew.
+work stays closed. Retry the exact same operation and target only while its pinned
+postmaster remains the same, preserving all recorded state. If PostgreSQL has
+restarted, exact retry cannot satisfy that identity; keep protected services stopped
+and preserve the evidence for a separately authorized recovery. Never delete or
+reset the guard, disposition, journal, database, or launch files to force startup.
+Unknown state, changed physical namespace, source-enrolled/installed-birth state
+or an unsupported prior private 0081 checksum fails closed. The supported path
+preserves authentic signed V1 history and uses the same already-admitted physical
+namespace. V2 exact repeat verifies existing receipts and state; heartbeat expiry
+can legitimately renew.
 
 Do not roll an older image over a database migrated by an incompatible release.
 A cold recovery point is not proof that copying or restoring to a different
@@ -834,9 +1043,9 @@ G2 remains NOT_READY and permanent-deletion HTTP remains CLOSED.
 Compose does not include the value behind an environment-sourced secret in its
 service configuration hash. A plain `docker compose up -d` therefore does not
 guarantee that a completed initializer or running application container will be
-recreated after a password-only edit. For an ordinary installation without a
-local boot continuation proof, use this controlled sequence for a runtime,
-migrator, or platform-admin password rotation:
+recreated after a password-only edit. For an unmanaged ordinary installation
+without a local boot continuation proof, use this controlled sequence for a
+runtime, migrator, or platform-admin password rotation:
 
 ```bash
 docker compose stop houfeng houfeng-content-processor
