@@ -685,8 +685,8 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 			return nil
 		}
 	}
-	if intent.LocalBootContinuity.Valid() {
-		if (intent.ManagedBoot == nil && ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil) || ordinaryPreflightIntentContinuity(ctx, observer, physical, intent) != nil {
+	if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() {
+		if ordinaryStageBootContinuity(operationDir, intent.LocalBootContinuity, false) != nil || ordinaryPreflightIntentContinuity(ctx, observer, physical, intent) != nil {
 			ordinaryCloseControlObserver(observer)
 			return ordinaryUpgradePhase("namespace-recheck", errOrdinaryUpgrade)
 		}
@@ -694,12 +694,12 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 	ordinaryCloseControlObserver(observer)
 	var managedIDs map[string]string
 	if intent.ManagedBoot != nil {
-		_, present, err := ordinaryReadManagedInventory(operationDir, intent, digest)
+		recorded, present, err := ordinaryReadManagedInventory(operationDir, intent, digest)
 		if err != nil {
 			return ordinaryUpgradePhase("runtime-inventory", err)
 		}
 		if present {
-			managedIDs, err = managedLocalBootDurableInventory(ctx, intent, operationDir, digest)
+			managedIDs, err = managedLocalBootDurableInventory(ctx, intent, operationDir, recorded)
 			if err != nil {
 				return ordinaryUpgradePhase("runtime-inventory", err)
 			}

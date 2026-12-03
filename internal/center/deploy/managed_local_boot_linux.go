@@ -84,16 +84,15 @@ func managedLocalBootPublish(ctx context.Context, work string) error {
 			return ordinaryUpgradePhase("boot-inventory", err)
 		}
 		dir := dirs.dirs[len(dirs.dirs)-1].fd
-		if ready {
-			_, present, err := ordinaryReadManagedInventory(dir, intent, digest)
-			unchanged := composeLaunchDirectoriesUnchanged(dirs.dirs)
+		recorded, present, err := ordinaryReadManagedInventory(dir, intent, digest)
+		if err != nil || !present {
 			dirs.Close()
-			if err != nil || !present || !unchanged {
-				return ordinaryUpgradePhase("boot-inventory", errOrdinaryUpgrade)
-			}
-			return nil
+			return ordinaryUpgradePhase("boot-inventory", ordinaryUpgradePhase("boot-inventory-receipt", errOrdinaryUpgrade))
 		}
-		ids, err := managedLocalBootDurableInventory(ctx, intent, dir, digest)
+		var ids map[string]string
+		if !ready {
+			ids, err = managedLocalBootDurableInventory(ctx, intent, dir, recorded)
+		}
 		unchanged := composeLaunchDirectoriesUnchanged(dirs.dirs)
 		dirs.Close()
 		if err != nil {
@@ -101,6 +100,9 @@ func managedLocalBootPublish(ctx context.Context, work string) error {
 		}
 		if !unchanged {
 			return ordinaryUpgradePhase("boot-inventory", errOrdinaryUpgrade)
+		}
+		if ready {
+			return nil
 		}
 		initializer = ids["houfeng-local-namespace-init"]
 		if err := managedLocalBootWaitDatabase(ctx, intent, ids["db"]); err != nil {
