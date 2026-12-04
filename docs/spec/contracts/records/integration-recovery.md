@@ -48,8 +48,8 @@ func recordrestore.EncodeExternalCopies([]recorddeletion.SurvivingCopySummary) (
 
 CLI：
 
-- `houfeng-backup plan|create|verify [--profile local|s3]`
-- `houfeng-restore plan|apply|verify [--profile local|s3]`
+- `houfeng-backup plan|create --project-directory <absolute-path> [--project-name <name>]`，`create` 另需 `--archive` 和 `--recipient`。`verify --archive <file> --identity-file <file>` 逐件解密并校验。
+- `houfeng-restore plan|apply|verify --project-directory <absolute-path> --archive <file> --identity-file <file>`。正式 CLI 的 `--profile` 当前仅支持 `local`。
 
 集成脚本：
 
@@ -72,12 +72,15 @@ CLI：
 - Manifest format `houfeng-record-backup/v1`。Create 先 stage database 再 objects，最后发布 manifest。未知 `min_reader_version` → `ErrUnknownManifestVersion`；篡改 completion / database digest → `ErrTamperedManifest`。失败 cutpoint 出 cleanup receipt，失败 Create 不发布 manifest。
 - Artifact kind 闭合：`postgres_dump` / `record_attachments` / `record_evidence` / `record_portability` / `manifest`。
 - Restore 顺序：空目标 → 校验 manifest/build/migration/ACL → stage → DB → objects → replay deletions → search rebuild → activity rebuild → APP ACL → verify → readiness。非空目标 → `ErrTargetNotEmpty`。不兼容 digest → `ErrIncompatibleRestore`。缺 artifact → `ErrMissingArtifact`。`PurgedKinds` 非空且目标在 replay 后仍有该 kind（或没有 `ArtifactPresence`）→ `ErrResurrectionBlocked`。重试必须换全新空目标。
+- 普通 local Compose 走独立封装与主机编排。源端预拷贝附件并短暂停止业务效果，在运行时与管理围栏内排空并导出 PostgreSQL 快照，将同点附件差量、实际部署资产、签名 authority、命名空间日志、凭据和所需 Agent 状态封存。认证读取仍可使用租约和会话续期；采集期间 Agent 应保留可重试批次。
+- 普通恢复点使用 age X25519 单一收件人加密。归档清单绑定确切 Houfeng 镜像、PostgreSQL 镜像、平台、deployment ID 和每个成员的尺寸、摘要及所需文件元数据。`create` 只发布完整密文，`verify` 从磁盘重新打开并验证完整流。恢复私钥由操作者独立保管。
+- 空目标恢复先验证完整归档及受信任候选镜像内的 Compose 资产，私有恢复 PostgreSQL、附件与 authority，并校验同构建 manifest、实际 ACL、签名与未决工作。显式登记新物理 incarnation 后读回附着关系、marker 和旧世代来源，目标发布前不连接外部代理、通知或真实 Agent。持久恢复记录绑定清单；部分恢复使用新空目标。旧 `maintenance/`、旧容器身份和同机启动证明不从归档回写。
 - 对 source-enrolled 部署，上述 restore 顺序不是重新准入的充分证明：独立 W2 与外部 maintenance guard 不属于 APP/attachments/signed authority 恢复单元，必须证明 source reconciliation、APP/W2 当前 generation 与 completed handoff 及 activated enrollment；W2 active 或恢复快照中的 active 均不足以单独放行。条件式 Compose 边界见 [Compose authority](../platform/compose-authority.md)。当前未提供完整 source recovery coordinator/CLI；通用 restore 缺这些真实依赖时继续 fail closed，不得用空 adapter 声称 readiness。
 - 已安装 birth lineage 时，即使恢复后 APP 保留相同 generation/key/binding，仍必须在完整离线 fence 后推进独立 W2 generation 并撤销旧 producer/proof，再做 request/checkpoint/coverage reconciliation。APP request 或 enable 行丢失不能重建 never-installed，也不能令同 key 降域。protected sticky expectation 与当前 launch/ACL manifest 必须匹配；所有新效果在连续性未知时保持关闭。该约束不承诺识别恶意 live rollback、并行 clone 或 APP/W2/control 一起回滚，完整 ceremony 与实际恢复验收仍未闭合。
 - Profile report：`houfeng-record-profile-report/v1`，字段只有 format / profile / commit / config_digest / suites / permanent_delete / missing。
 - `EncodeExternalCopies` 只输出 `scope` / `kind` / `count_status` / `copy_count`，并按 `SurvivingCopySummary.Validate` 拒绝非闭合 scope/kind 与非法计数：known 必须为正数，unknown 只允许 `record_markdown_client/offline_browser_buffer` 且编码 `copy_count:null`。
-- 相关集成 不加 root migration。`0059` 是后续 portability owner 修复：musl 安全的 `blob_key` CHECK，不改 `0058` 原文。
-- CLI 必须调用 `recordbackup.NewService(` / `recordrestore.NewService(`，禁止 import `houfeng-record-platform-admin`。缺真实依赖时 fail-closed 为 `ErrBackupUnavailable` / `ErrRestoreUnavailable`。
+- `0059` 是 portability owner 修复，使用 musl 安全的 `blob_key` CHECK。保持已发行 migration 字节不变。普通物理恢复来源与清理接续使用前向迁移和精确 APP ACL 合同。
+- 正式 CLI 复用 `recordbackup` 的普通 Compose 包格式与 `composerecovery` 编排，管理员一次性命令只执行隔离目标的本地重绑与读回。通用 `recordbackup` / `recordrestore` 服务保留其独立合同，普通 Compose 成功不会增加 G2 readiness 或打开永久删除 HTTP。
 - 脚本 profile：`--profile local|s3`；Docker、`setsid` 或支持 `--default-signal` 的 `env` 缺失时，在创建 workspace/Docker 资源前 fail-closed。recovery `--all` 不重跑已知 Alpine portability-deletion 种子缺陷。capacity 默认只跑单元；`--profile` 才用 `HOUFENG_ACTIVITY_PERF_SCALE=0.001`（最少 1000 行）。browser 用 Node 22 + `$HOME/.cache/ms-playwright`（若存在）并扫描 `web/dist`。
 - 通用 PostgreSQL fixture 的每个数据目录使用上限 4 GiB 的临时 tmpfs；上限不预分配内存，container 删除后数据随之消失。完整百万行性能门禁不能借用 capacity profile 的缩放来规避空间不足，运行主机须提供足够内存/交换空间。
 - `postgres-v2-locks` 是独立 owned 2PC/重启验收模式，固定 `postgres:16-alpine`；仅 APP 使用 runner 独占 named volume 和 `max_prepared_transactions=16`，其它三个实例仍用原 tmpfs。volume 创建、挂载与清理都核三 ownership labels；不更改普通 postgres/PG16 或生产配置。该模式拒绝父环境预填 `HOUFENG_RECORD_PLATFORM_V2_LOCKS`、`HOUFENG_RECORD_PLATFORM_APP_CONTAINER_ID`、`HOUFENG_RECORD_PLATFORM_APP_VOLUME`、`HOUFENG_RECORD_PLATFORM_APP_SYSTEM_IDENTIFIER`，由实际启动结果设置，普通模式在 child 环境显式清除四项。

@@ -1,0 +1,795 @@
+//go:build linux
+
+package composerecovery
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/backupfence"
+	"houfeng/internal/center/deploy"
+	"houfeng/internal/center/recordauthority"
+	"houfeng/internal/center/recordbackup"
+	"houfeng/internal/center/recordbirth"
+)
+
+var captureSnapshotPattern = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{8}-[0-9]+$`)
+
+// captureContainer records the immutable and live anchors used to select the cut.
+type captureContainer struct {
+	ID, Image string
+	State     struct {
+		Running   bool
+		Pid       int
+		StartedAt string
+	}
+	Config struct {
+		Labels map[string]string
+		Env    []string
+		Image  string
+	}
+	Mounts []struct {
+		Type, Source, Destination string
+		RW                        bool
+	}
+	HostConfig struct {
+		PortBindings map[string]json.RawMessage
+		NetworkMode  string
+	}
+	NetworkSettings struct {
+		Ports    map[string]json.RawMessage
+		Networks map[string]json.RawMessage
+	}
+}
+
+type captureCompose struct {
+	Name     string `json:"name"`
+	Services map[string]struct {
+		Image       string             `json:"image"`
+		Environment map[string]*string `json:"environment"`
+	} `json:"services"`
+}
+
+type captureSource struct {
+	dir, project, dbID, session string
+	identity                    recordbackup.ComposeBundleIdentity
+	containers                  map[string]captureContainer
+	config                      captureCompose
+	configDigests               [4][32]byte
+}
+
+func captureCanonicalDir(path string) (string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+		return "", errors.New("backup requires a canonical absolute project directory")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return "", errors.New("backup project directory is not canonical")
+	}
+	return path, nil
+}
+
+var captureConfigFiles = [...]string{".env", "compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"}
+
+func captureConfigDigests(dir string) ([4][32]byte, error) {
+	var sums [4][32]byte
+	for i, name := range captureConfigFiles {
+		path := filepath.Join(dir, name)
+		f, before, err := backupOpenSource(path, unix.O_NONBLOCK)
+		if err != nil {
+			return sums, errors.New("cannot read Compose configuration")
+		}
+		if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Nlink != 1 || before.Size < 0 || before.Size > 1<<20 {
+			f.Close()
+			return sums, errors.New("invalid Compose configuration")
+		}
+		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		var after, named unix.Stat_t
+		statErr := unix.Fstat(int(f.Fd()), &after)
+		nameErr := unix.Lstat(path, &named)
+		_ = f.Close()
+		if err != nil || int64(len(data)) != before.Size || statErr != nil || nameErr != nil || backupTreeStat(before) != backupTreeStat(after) || backupTreeStat(after) != backupTreeStat(named) {
+			return sums, errors.New("Compose configuration changed while reading")
+		}
+		sums[i] = sha256.Sum256(data)
+	}
+	return sums, nil
+}
+
+func captureDockerInspect(ctx context.Context, id string) (captureContainer, error) {
+	var c captureContainer
+	data, err := docker(ctx, "inspect", "--", id)
+	var list []captureContainer
+	if err != nil || json.Unmarshal(data, &list) != nil || len(list) != 1 {
+		return c, errors.New("cannot inspect backup container")
+	}
+	c = list[0]
+	if c.ID == "" || !c.State.Running || c.State.Pid <= 0 || !immutableImagePattern.MatchString(c.Image) {
+		return captureContainer{}, errors.New("backup container is not a live immutable container")
+	}
+	return c, nil
+}
+
+func captureMount(c captureContainer, dest, source string, rw bool) bool {
+	count := 0
+	for _, m := range c.Mounts {
+		if m.Destination == dest {
+			if m.Type != "bind" || m.Source != source || m.RW != rw {
+				return false
+			}
+			count++
+		}
+	}
+	return count == 1
+}
+
+func captureEnv(c captureContainer) map[string]string {
+	values := make(map[string]string, len(c.Config.Env))
+	for _, item := range c.Config.Env {
+		k, v, ok := strings.Cut(item, "=")
+		if ok {
+			values[k] = v
+		}
+	}
+	return values
+}
+
+func captureSameObject(a, b string) bool {
+	x, e1 := os.Stat(a)
+	y, e2 := os.Stat(b)
+	return e1 == nil && e2 == nil && os.SameFile(x, y)
+}
+
+func captureComposeCommand(ctx context.Context, dir, project string, args ...string) ([]byte, error) {
+	base := []string{"compose", "--project-directory", dir, "--env-file", filepath.Join(dir, ".env"), "-f", filepath.Join(dir, "compose.yaml")}
+	if project != "" {
+		base = append(base, "--project-name", project)
+	}
+	return docker(ctx, append(base, args...)...)
+}
+
+func captureResolve(ctx context.Context, o Options) (captureSource, error) {
+	var s captureSource
+	var err error
+	if err = checkLocalDocker(ctx); err != nil {
+		return s, err
+	}
+	if s.dir, err = captureCanonicalDir(o.ProjectDir); err != nil {
+		return s, err
+	}
+	if s.configDigests, err = captureConfigDigests(s.dir); err != nil {
+		return captureSource{}, err
+	}
+	if _, err = os.Lstat(filepath.Join(s.dir, "maintenance", "source-authority.json")); !errors.Is(err, os.ErrNotExist) {
+		return s, errors.New("source-enrolled deployments are outside ordinary backup")
+	}
+	// Select the project from the running Center, not the directory basename.
+	centers, err := docker(ctx, "ps", "--no-trunc", "--filter", "label=com.docker.compose.service=houfeng", "--format", "{{.ID}}")
+	if err != nil {
+		return s, errors.New("cannot discover running Compose project")
+	}
+	count := 0
+	for _, id := range strings.Fields(string(centers)) {
+		center, err := captureDockerInspect(ctx, id)
+		if err != nil {
+			return s, err
+		}
+		if center.Config.Labels["com.docker.compose.project.working_dir"] == s.dir && center.Config.Labels["com.docker.compose.oneoff"] != "True" {
+			s.project = center.Config.Labels["com.docker.compose.project"]
+			count++
+		}
+	}
+	if count != 1 || s.project == "" || (o.ProjectName != "" && o.ProjectName != s.project) {
+		return s, errors.New("expected one matching live Compose project")
+	}
+	// Compose receives only its explicit env file and a scrubbed environment.
+	body, err := captureComposeCommand(ctx, s.dir, s.project, "config", "--format", "json")
+	if err != nil || json.Unmarshal(body, &s.config) != nil || s.config.Name != s.project {
+		return s, errors.New("cannot resolve ordinary Compose configuration")
+	}
+	services := []string{"houfeng", "houfeng-content-processor", "houfeng-record-authority", "db"}
+	s.containers = make(map[string]captureContainer, len(services))
+	for _, service := range services {
+		data, err := docker(ctx, "ps", "--no-trunc", "--filter", "label=com.docker.compose.project="+s.project, "--filter", "label=com.docker.compose.service="+service, "--format", "{{.ID}}")
+		ids := strings.Fields(string(data))
+		if err != nil || len(ids) != 1 {
+			return captureSource{}, fmt.Errorf("expected one live %s container", service)
+		}
+		c, err := captureDockerInspect(ctx, ids[0])
+		if err != nil {
+			return captureSource{}, err
+		}
+		if c.Config.Labels["com.docker.compose.project"] != s.project || c.Config.Labels["com.docker.compose.service"] != service || c.Config.Labels["com.docker.compose.project.working_dir"] != s.dir || c.Config.Labels["com.docker.compose.oneoff"] == "True" {
+			return captureSource{}, errors.New("Compose container identity differs from source")
+		}
+		config, ok := s.config.Services[service]
+		if !ok {
+			return captureSource{}, errors.New("missing Compose service")
+		}
+		image, err := imageID(ctx, config.Image)
+		if err != nil || image != c.Image {
+			return captureSource{}, errors.New("live image differs from effective Compose configuration")
+		}
+		live := captureEnv(c)
+		for key, value := range config.Environment {
+			if value == nil || live[key] != *value {
+				return captureSource{}, errors.New("live environment differs from .env; reconcile managed overrides before backup")
+			}
+		}
+		s.containers[service] = c
+	}
+	center, processor, authority, db := s.containers["houfeng"], s.containers["houfeng-content-processor"], s.containers["houfeng-record-authority"], s.containers["db"]
+	if center.Image != processor.Image || center.Image != authority.Image {
+		return captureSource{}, errors.New("ordinary services do not run the same candidate")
+	}
+	if err := verifyComposeAssets(ctx, s.dir, center.Image); err != nil {
+		return captureSource{}, err
+	}
+	pg, err := imageID(ctx, "postgres:16.12")
+	if err != nil || pg != db.Image {
+		return captureSource{}, errors.New("database is not the pinned PostgreSQL 16.12 image")
+	}
+	platform, err := docker(ctx, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", center.Image)
+	if err != nil || strings.TrimSpace(string(platform)) == "" {
+		return captureSource{}, errors.New("cannot identify image platform")
+	}
+	pgplatform, err := docker(ctx, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", db.Image)
+	if err != nil || !bytes.Equal(bytes.TrimSpace(platform), bytes.TrimSpace(pgplatform)) {
+		return captureSource{}, errors.New("candidate and database image platforms differ")
+	}
+	if len(db.HostConfig.PortBindings) != 0 {
+		return captureSource{}, errors.New("database publishes host ports")
+	}
+	for _, binding := range db.NetworkSettings.Ports {
+		if string(binding) != "null" && string(binding) != "[]" {
+			return captureSource{}, errors.New("database publishes host ports")
+		}
+	}
+	backupDir := filepath.Join(s.dir, "maintenance", "backup")
+	for _, c := range []captureContainer{center, processor} {
+		if !captureMount(c, "/run/houfeng-backup", backupDir, false) || !captureSameObject(backupDir, fmt.Sprintf("/proc/%d/root/run/houfeng-backup", c.State.Pid)) || !captureMount(c, "/var/lib/houfeng/attachments", filepath.Join(s.dir, "data", "attachments"), true) || captureEnv(c)["HOUFENG_BACKUP_FENCE_REQUIRED"] != "true" || captureEnv(c)["HOUFENG_ATTACHMENT_BLOB_BACKEND"] != "local" {
+			return captureSource{}, errors.New("writer fence or local namespace mount differs from source")
+		}
+	}
+	if !captureMount(db, "/var/lib/postgresql/data", filepath.Join(s.dir, "data", "postgres"), true) || !captureMount(authority, "/var/lib/houfeng", filepath.Join(s.dir, "data"), false) {
+		return captureSource{}, errors.New("ordinary database or authority mount differs from source")
+	}
+	if err := captureNetworks(ctx, s); err != nil {
+		return captureSource{}, err
+	}
+	stateRoot := filepath.Join(s.dir, "data", "records-authority")
+	state, err := recordauthority.LoadComposeState(stateRoot)
+	if err != nil || state.MembershipVersion != 2 || state.MembershipRotation == nil || recordauthority.VerifyActivationReceipt(stateRoot, state) != nil || recordauthority.VerifyMembershipRotationReceipt(stateRoot, state) != nil {
+		return captureSource{}, errors.New("ordinary authority state is not verified")
+	}
+	s.identity = recordbackup.ComposeBundleIdentity{Build: center.Image, Platform: strings.TrimSpace(string(platform)), DatabaseImage: db.Image, DeploymentID: string(state.DeploymentID)}
+	controller, err := recordbirth.DigestExecutable("/proc/self/exe")
+	imageController, imageErr := docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint=sha256sum", center.Image, "/usr/local/bin/houfeng-backup")
+	words := strings.Fields(string(imageController))
+	if err != nil || imageErr != nil || len(words) != 2 || words[0] != hex.EncodeToString(controller[:]) {
+		return captureSource{}, errors.New("backup controller differs from the running candidate")
+	}
+	secret, err := captureLimitedDocker(ctx, 64<<10, "exec", center.ID, "/bin/cat", "/run/secrets/houfeng_session_hmac_key")
+	if err != nil || len(secret) == 0 {
+		return captureSource{}, errors.New("cannot inspect live session secret")
+	}
+	env, err := captureComposeCommand(ctx, s.dir, s.project, "config", "--environment")
+	if err != nil {
+		return captureSource{}, errors.New("cannot inspect effective secret configuration")
+	}
+	values := make(map[string]string)
+	for _, line := range strings.Split(string(env), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok {
+			values[k] = v
+		}
+	}
+	if values["HOUFENG_SESSION_HMAC_KEY"] != string(secret) {
+		return captureSource{}, errors.New("session secret differs from effective .env; reconcile configuration before backup")
+	}
+	for _, item := range []struct{ key, container, path string }{
+		{"POSTGRES_BOOTSTRAP_PASSWORD", db.ID, "/run/secrets/postgres_bootstrap_password"},
+		{"HOUFENG_RUNTIME_PASSWORD", center.ID, "/run/secrets/houfeng_runtime_password"},
+		{"HOUFENG_INITIAL_PASSWORD", center.ID, "/run/secrets/houfeng_initial_password"},
+	} {
+		live, err := captureLimitedDocker(ctx, 64<<10, "exec", item.container, "/bin/cat", item.path)
+		if err != nil || values[item.key] == "" || values[item.key] != string(live) {
+			return captureSource{}, errors.New("live secret differs from effective .env; reconcile configuration before backup")
+		}
+	}
+	for _, item := range []struct{ key, name string }{
+		{"POSTGRES_BOOTSTRAP_PASSWORD", "postgres_bootstrap_password"}, {"HOUFENG_RUNTIME_PASSWORD", "houfeng_runtime_password"},
+		{"HOUFENG_PLATFORM_ADMIN_PASSWORD", "houfeng_platform_admin_password"}, {"HOUFENG_RECORD_DELETION_WORKER_PASSWORD", "houfeng_record_deletion_worker_password"}, {"HOUFENG_MIGRATOR_PASSWORD", "houfeng_migrator_password"},
+	} {
+		live, err := os.ReadFile(filepath.Join(s.dir, "data", "secrets", "db-init", item.name))
+		if err != nil || values[item.key] == "" || values[item.key] != string(live) {
+			return captureSource{}, errors.New("staged secret differs from effective .env; reconcile configuration before backup")
+		}
+	}
+	s.session = string(secret)
+	if err := captureDatabaseIdentity(ctx, &s); err != nil {
+		return captureSource{}, err
+	}
+	endDigests, err := captureConfigDigests(s.dir)
+	if err != nil || endDigests != s.configDigests {
+		return captureSource{}, errors.New("Compose configuration changed during inspection")
+	}
+	return s, nil
+}
+
+func captureNetworks(ctx context.Context, s captureSource) error {
+	db := s.containers["db"]
+	if len(db.NetworkSettings.Networks) != 1 {
+		return errors.New("database network topology is not ordinary")
+	}
+	for network := range db.NetworkSettings.Networks {
+		body, err := docker(ctx, "network", "inspect", "--", network)
+		var observed []struct{ Containers map[string]json.RawMessage }
+		if err != nil || json.Unmarshal(body, &observed) != nil || len(observed) != 1 {
+			return errors.New("cannot inspect database network")
+		}
+		allowed := map[string]bool{}
+		for _, c := range s.containers {
+			allowed[c.ID] = true
+		}
+		// ClamAV is the only additional continuously running ordinary service.
+		data, err := docker(ctx, "ps", "--no-trunc", "--filter", "label=com.docker.compose.project="+s.project, "--filter", "label=com.docker.compose.service=clamav", "--format", "{{.ID}}")
+		if err != nil {
+			return errors.New("cannot inspect database peers")
+		}
+		for _, id := range strings.Fields(string(data)) {
+			c, err := captureDockerInspect(ctx, id)
+			if err != nil || c.Config.Labels["com.docker.compose.project.working_dir"] != s.dir {
+				return errors.New("invalid database network peer")
+			}
+			allowed[c.ID] = true
+		}
+		for id := range observed[0].Containers {
+			if !allowed[id] {
+				return errors.New("external database network peer prevents backup")
+			}
+		}
+		addresses := make(map[string]bool)
+		for _, c := range s.containers {
+			var endpoint struct {
+				IPAddress         string
+				GlobalIPv6Address string
+			}
+			if raw, ok := c.NetworkSettings.Networks[network]; !ok || json.Unmarshal(raw, &endpoint) != nil {
+				return errors.New("ordinary service is missing the database network")
+			}
+			if endpoint.IPAddress != "" {
+				addresses[endpoint.IPAddress] = true
+			}
+			if endpoint.GlobalIPv6Address != "" {
+				addresses[endpoint.GlobalIPv6Address] = true
+			}
+		}
+		clients, err := captureSQL(ctx, db.ID, `select coalesce(string_agg(distinct host(client_addr),','),'') from pg_catalog.pg_stat_activity where backend_type='client backend' and client_addr is not null`)
+		if err != nil {
+			return err
+		}
+		if clients != "" {
+			for _, address := range strings.Split(clients, ",") {
+				if !addresses[address] {
+					return errors.New("external database client prevents backup")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func captureLimitedDocker(ctx context.Context, max int64, args ...string) ([]byte, error) {
+	var b bytes.Buffer
+	w := &captureLimitedWriter{w: &b, remaining: max}
+	if err := dockerIO(ctx, nil, w, args...); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+type captureLimitedWriter struct {
+	w         io.Writer
+	remaining int64
+}
+
+func (w *captureLimitedWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, errors.New("command output exceeds limit")
+	}
+	n, err := w.w.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
+
+func captureSQL(ctx context.Context, db, query string) (string, error) {
+	b, err := captureLimitedDocker(ctx, 1<<20, "exec", "--user", "postgres", db, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", query)
+	if err != nil {
+		return "", errors.New("database inspection failed")
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func captureDatabaseIdentity(ctx context.Context, s *captureSource) error {
+	query := `select (select system_identifier::text from pg_catalog.pg_control_system()) || '|' || (select oid::text from pg_catalog.pg_database where datname=current_database()) || '|' || pg_postmaster_start_time()::text || '|' || s.deployment_id || '|' || encode(l.center_binding,'hex') || '|' || encode(l.processor_binding,'hex') from public.deployment_contract_state s cross join record_platform_internal.record_birth_launch_state l join public.app_acl_manifest_head h on h.singleton where s.project_id='default' and s.active_profile='postgres_sync' and s.activation_sequence=1 and s.active_domain_identity_epoch=2 and l.singleton and l.opened and l.manifest_digest=h.manifest_digest and l.runtime_principal='houfeng_runtime' and l.worker_principal='houfeng_record_deletion_worker' and not pg_is_in_recovery() and not exists(select 1 from public.record_platform_domain_identity) and not exists(select 1 from public.source_authority_admission) and not exists(select 1 from record_platform_internal.record_birth_lineage)`
+	line, err := captureSQL(ctx, s.containers["db"].ID, query)
+	fields := strings.Split(line, "|")
+	if err != nil || len(fields) != 6 || fields[0] == "" || fields[1] == "" || fields[2] == "" || fields[3] != s.identity.DeploymentID {
+		return errors.New("ordinary database identity is not established")
+	}
+	for i, entry := range []struct{ name, kind, service string }{{"birth-launch.json", "center", "houfeng"}, {"birth-launch-processor.json", "content-processor", "houfeng-content-processor"}} {
+		wire, err := hex.DecodeString(fields[4+i])
+		if err != nil {
+			return errors.New("invalid launch registry")
+		}
+		expected, err := recordbirth.DecodeLaunchBinding(wire)
+		if err != nil || expected.BirthInstalled || expected.DeploymentID != s.identity.DeploymentID {
+			return errors.New("source birth is outside ordinary backup")
+		}
+		actual, digest, err := recordbirth.ReadPublishedLaunchBinding(filepath.Join(s.dir, "data", "center-config", entry.name), entry.kind)
+		if err != nil || actual != expected || digest != sha256.Sum256(wire) {
+			return errors.New("launch files differ from database registry")
+		}
+		binary, err := recordbirth.DigestExecutable(fmt.Sprintf("/proc/%d/exe", s.containers[entry.service].State.Pid))
+		if err != nil || binary != expected.BinaryDigest {
+			return errors.New("running executable differs from registered launch")
+		}
+	}
+	s.dbID = strings.Join(fields[:3], "|")
+	return nil
+}
+
+func captureRecheck(ctx context.Context, s captureSource) error {
+	observed := s
+	observed.containers = make(map[string]captureContainer, len(s.containers))
+	for service, old := range s.containers {
+		now, err := captureDockerInspect(ctx, old.ID)
+		if err != nil || now.ID != old.ID || now.Image != old.Image || now.State.Pid != old.State.Pid || now.State.StartedAt != old.State.StartedAt {
+			return errors.New("container changed during backup")
+		}
+		observed.containers[service] = now
+		if service == "houfeng" || service == "houfeng-content-processor" {
+			dir := filepath.Join(s.dir, "maintenance", "backup")
+			if !captureMount(now, "/run/houfeng-backup", dir, false) || !captureSameObject(dir, fmt.Sprintf("/proc/%d/root/run/houfeng-backup", now.State.Pid)) || !captureMount(now, "/var/lib/houfeng/attachments", filepath.Join(s.dir, "data", "attachments"), true) {
+				return errors.New("writer mount changed during backup")
+			}
+		}
+	}
+	if err := captureNetworks(ctx, observed); err != nil {
+		return err
+	}
+	now := s
+	if err := captureDatabaseIdentity(ctx, &now); err != nil || now.dbID != s.dbID {
+		return errors.New("database identity changed during backup")
+	}
+	return nil
+}
+
+// Inspect the reconciled private copy against the exported database snapshot.
+// This runs outside the writer freeze while the snapshot and controller guard
+// remain held, so the full content readback does not lengthen the cut.
+func captureVerifySnapshot(ctx context.Context, s captureSource, stage, snapshot string) error {
+	if !captureSnapshotPattern.MatchString(snapshot) {
+		return errors.New("invalid backup snapshot identity")
+	}
+	path := filepath.Join(stage, "snapshot")
+	if err := os.WriteFile(path, []byte(snapshot), 0400); err != nil {
+		return err
+	}
+	network := ""
+	for name := range s.containers["db"].NetworkSettings.Networks {
+		if network != "" {
+			return errors.New("invalid backup database network")
+		}
+		network = name
+	}
+	if network == "" {
+		return errors.New("missing backup database network")
+	}
+	data := filepath.Join(stage, "deployment", "data")
+	args := []string{"run", "--rm", "--pull=never", "--network", network, "--user", "0:0", "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--security-opt=no-new-privileges", "--read-only",
+		"--mount", restoreDockerMount(filepath.Join(data, "attachments"), "/var/lib/houfeng/attachments", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "local-namespace-init"), "/var/lib/houfeng/local-namespace-init", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "records-authority"), "/var/lib/houfeng/records-authority", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "center-config"), "/var/lib/houfeng/center-config", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "secrets", "db-init"), "/run/houfeng-restore/db-init", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "secrets", "processor"), "/run/houfeng-restore/processor", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "secrets", "local-namespace-init"), "/run/houfeng-restore/local-namespace-init", true),
+		"--mount", restoreDockerMount(filepath.Join(data, "secrets", "db-init", "houfeng_migrator_password"), "/run/secrets/houfeng_migrator_password", true),
+		"--mount", restoreDockerMount(path, "/run/houfeng-restore/snapshot", true),
+		"--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", s.identity.Build, "deploy-verify-backup-local-namespace", "--scope", "compose"}
+	if _, err := docker(ctx, args...); err != nil {
+		return fmt.Errorf("backup snapshot readback: %w", err)
+	}
+	return os.Remove(path)
+}
+
+// BackupPlan validates the current ordinary source without creating an archive.
+func BackupPlan(ctx context.Context, o Options) (Report, error) {
+	s, err := captureResolve(ctx, o)
+	if err != nil {
+		return Report{}, err
+	}
+	if err := stageAgentState(ctx, s.containers["db"].ID, s.session, o.AgentStateDir, ""); err != nil {
+		return Report{}, err
+	}
+	return Report{Stage: "backup_planned", Identity: s.identity}, nil
+}
+
+func captureCopy(ctx context.Context, source, target string) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		versions, err := backupTreeCopy(ctx, source, target)
+		if err != nil {
+			return err
+		}
+		return backupTreeReconcile(ctx, source, target, versions)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("unsupported backup configuration object")
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		return err
+	}
+	f, st, err := backupOpenSource(source, unix.O_NONBLOCK)
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	return backupCopyFile(ctx, source, target, st)
+}
+
+type captureSnapshot struct {
+	cmd *exec.Cmd
+	in  io.WriteCloser
+	id  string
+}
+
+func captureStartSnapshot(ctx, lifetime context.Context, db string) (*captureSnapshot, error) {
+	args := []string{"--host", "unix://" + localDockerSocket, "exec", "-i", "--user", "postgres", db, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng"}
+	cmd := exec.CommandContext(lifetime, "/usr/bin/docker", args...)
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
+	cmd.Stderr = io.Discard
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		in.Close()
+		return nil, err
+	}
+	s := &captureSnapshot{cmd: cmd, in: in}
+	if _, err = io.WriteString(in, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();\n"); err != nil {
+		s.close()
+		return nil, err
+	}
+	type result struct {
+		id  string
+		err error
+	}
+	ready := make(chan result, 1)
+	go func() {
+		scanner := bufio.NewScanner(out)
+		scanner.Buffer(make([]byte, 128), 1024)
+		if !scanner.Scan() || !captureSnapshotPattern.MatchString(scanner.Text()) {
+			ready <- result{err: errors.New("cannot establish database snapshot")}
+			return
+		}
+		ready <- result{id: scanner.Text()}
+	}()
+	select {
+	case <-ctx.Done():
+		s.close()
+		return nil, ctx.Err()
+	case r := <-ready:
+		if r.err != nil {
+			s.close()
+			return nil, r.err
+		}
+		s.id = r.id
+		return s, nil
+	}
+}
+func (s *captureSnapshot) close() {
+	if s == nil {
+		return
+	}
+	_ = s.in.Close()
+	if s.cmd.Process != nil {
+		_ = s.cmd.Process.Kill()
+	}
+	_ = s.cmd.Wait()
+}
+
+func captureDrain(ctx context.Context, db string) error {
+	for {
+		value, err := captureSQL(ctx, db, `select count(*) from pg_catalog.pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and backend_type='client backend' and xact_start is not null`)
+		if err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("invalid transaction inventory")
+		}
+		if n == 0 {
+			return nil
+		}
+		t := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// BackupCreate makes one fenced cut, then streams the exported snapshot to an encrypted archive.
+func BackupCreate(ctx context.Context, o Options) (result Report, resultErr error) {
+	if !filepath.IsAbs(o.Archive) || filepath.Clean(o.Archive) != o.Archive || o.Recipient == "" || o.FreezeTimeout <= 0 {
+		return Report{}, errors.New("backup requires an absolute archive, recipient, and positive freeze timeout")
+	}
+	s, err := captureResolve(ctx, o)
+	if err != nil {
+		return Report{}, err
+	}
+	for _, source := range []string{filepath.Join(s.dir, "data"), filepath.Join(s.dir, "optional-secrets"), o.AgentStateDir} {
+		if source == "" {
+			continue
+		}
+		rel, err := filepath.Rel(source, filepath.Dir(o.Archive))
+		if err != nil || rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+			return Report{}, errors.New("archive staging cannot be inside captured state")
+		}
+	}
+	stage, err := makeStage(o.Archive)
+	if err != nil {
+		return Report{}, err
+	}
+	defer func() {
+		if err := os.RemoveAll(stage); err != nil {
+			result = Report{}
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove private backup staging directory %s: %w", stage, err))
+		}
+	}()
+	deployment := filepath.Join(stage, "deployment")
+	if err = os.Mkdir(deployment, 0700); err != nil {
+		return Report{}, err
+	}
+	if err = os.Mkdir(filepath.Join(deployment, "data"), 0700); err != nil {
+		return Report{}, err
+	}
+	attachmentSource := filepath.Join(s.dir, "data", "attachments")
+	attachmentTarget := filepath.Join(deployment, "data", "attachments")
+	versions, err := backupTreeCopy(ctx, attachmentSource, attachmentTarget)
+	if err != nil {
+		return Report{}, err
+	}
+	var snapshot *captureSnapshot
+	defer func() { snapshot.close() }()
+	err = deploy.WithOrdinaryBackupController(ctx, s.dir, func() error {
+		guardCtx, guardCancel := context.WithTimeout(ctx, o.FreezeTimeout)
+		defer guardCancel()
+		err := deploy.WithOrdinaryComposeBackupGuard(guardCtx, filepath.Join(s.dir, "maintenance", "ordinary"), func() error {
+			current, err := captureResolve(ctx, o)
+			if err != nil {
+				return err
+			}
+			if current.identity != s.identity || current.session != s.session || current.dbID != s.dbID || current.configDigests != s.configDigests {
+				return errors.New("source configuration changed during backup")
+			}
+			cutCtx, cancel := context.WithTimeout(ctx, o.FreezeTimeout)
+			defer cancel()
+			return backupfence.WithFreeze(cutCtx, filepath.Join(s.dir, "maintenance", "backup"), func(frozen context.Context) error {
+				if err := captureRecheck(frozen, s); err != nil {
+					return err
+				}
+				for _, name := range []string{".env", "compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
+					if err := captureCopy(frozen, filepath.Join(s.dir, name), filepath.Join(deployment, name)); err != nil {
+						return errors.New("cannot stage deployment configuration")
+					}
+				}
+				stagedDigests, err := captureConfigDigests(deployment)
+				if err != nil || stagedDigests != s.configDigests {
+					return errors.New("Compose configuration changed during backup")
+				}
+				if _, err := os.Lstat(filepath.Join(s.dir, "optional-secrets")); err == nil {
+					if err := captureCopy(frozen, filepath.Join(s.dir, "optional-secrets"), filepath.Join(deployment, "optional-secrets")); err != nil {
+						return errors.New("cannot stage optional secrets")
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return errors.New("cannot inspect optional secrets")
+				}
+				if err := captureDrain(frozen, s.containers["db"].ID); err != nil {
+					return err
+				}
+				if err := backupTreeReconcile(frozen, attachmentSource, attachmentTarget, versions); err != nil {
+					return err
+				}
+				for _, name := range []string{"local-namespace-init", "records-authority", "center-config", "secrets"} {
+					if err := captureCopy(frozen, filepath.Join(s.dir, "data", name), filepath.Join(deployment, "data", name)); err != nil {
+						return errors.New("cannot stage ordinary state")
+					}
+				}
+				if err := stageAgentState(frozen, s.containers["db"].ID, s.session, o.AgentStateDir, filepath.Join(stage, "agents")); err != nil {
+					return err
+				}
+				globals, err := captureLimitedDocker(frozen, 1<<20, "exec", "--user", "postgres", s.containers["db"].ID, "pg_dumpall", "--globals-only", "-U", "postgres")
+				if err != nil {
+					return errors.New("database globals export failed")
+				}
+				if _, err = restoreGlobals(bytes.NewReader(globals)); err != nil {
+					return errors.New("database globals are not ordinary")
+				}
+				if err = os.WriteFile(filepath.Join(stage, "roles.sql"), globals, 0600); err != nil {
+					return err
+				}
+				if err = captureSequences(frozen, s.containers["db"].ID, stage); err != nil {
+					return err
+				}
+				snapshot, err = captureStartSnapshot(frozen, ctx, s.containers["db"].ID)
+				if err != nil {
+					return err
+				}
+				return frozen.Err()
+			})
+		})
+		if err != nil {
+			return err
+		}
+		if err := captureVerifySnapshot(ctx, s, stage, snapshot.id); err != nil {
+			return err
+		}
+		file, err := os.OpenFile(filepath.Join(stage, "database.dump"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		err = dockerIO(ctx, nil, file, "exec", "--user", "postgres", s.containers["db"].ID, "pg_dump", "--format=custom", "--snapshot="+snapshot.id, "--no-password", "-U", "postgres", "-d", "houfeng")
+		closeErr := file.Close()
+		if err != nil {
+			return errors.New("database snapshot export failed")
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if err := captureRecheck(ctx, s); err != nil {
+			return err
+		}
+		snapshot.close()
+		snapshot = nil
+		return nil
+	})
+	if err != nil {
+		return Report{}, err
+	}
+	summary, err := recordbackup.SealComposeBundle(ctx, stage, o.Archive, o.Recipient, s.identity)
+	if err != nil {
+		return Report{}, err
+	}
+	return Report{Stage: "backup_created", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes}, nil
+}

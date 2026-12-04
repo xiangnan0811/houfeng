@@ -15,6 +15,10 @@ func TestProductionImageIncludesDatabaseInitializer(t *testing.T) {
 	for _, required := range []string{
 		"-o /out/houfeng-record-platform-admin ./cmd/houfeng-record-platform-admin",
 		"/out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin",
+		"-o /out/houfeng-backup ./cmd/houfeng-backup",
+		"-o /out/houfeng-restore ./cmd/houfeng-restore",
+		"/out/houfeng-backup /out/houfeng-restore /usr/local/bin/",
+		"COPY --chmod=0644 compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml /usr/share/houfeng/compose/",
 	} {
 		if !strings.Contains(dockerfile, required) {
 			t.Fatalf("production image must include database initializer binary through %q", required)
@@ -137,6 +141,14 @@ func TestProductionComposeInitializesLocalNamespaceBeforeWriters(t *testing.T) {
 	}
 	for _, service := range []string{"houfeng", "houfeng-content-processor"} {
 		block := composeServiceBlock(t, compose, service)
+		for _, required := range []string{
+			`HOUFENG_BACKUP_FENCE_REQUIRED: "true"`,
+			"./maintenance/backup:/run/houfeng-backup:ro",
+		} {
+			if !strings.Contains(block, required) {
+				t.Fatalf("%s lacks protected backup fence binding %q", service, required)
+			}
+		}
 		if !strings.Contains(block, "houfeng-local-namespace-init:\n        condition: service_completed_successfully") {
 			t.Fatalf("%s does not wait for namespace initialization", service)
 		}

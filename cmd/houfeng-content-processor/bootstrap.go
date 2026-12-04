@@ -18,6 +18,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"houfeng/internal/center/attachments"
+	"houfeng/internal/center/backupfence"
 	centerconfig "houfeng/internal/center/config"
 	"houfeng/internal/center/ids"
 	"houfeng/internal/center/recordbirth"
@@ -151,6 +152,35 @@ type processorReconciler interface {
 	RunOnce(context.Context) (bool, error)
 }
 
+type fencedProcessorReconciler struct {
+	fence      *backupfence.Participant
+	reconciler processorReconciler
+}
+
+func (reconciler fencedProcessorReconciler) RunOnce(ctx context.Context) (bool, error) {
+	release, err := acquireProcessorEffect(ctx, reconciler.fence)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return reconciler.reconciler.RunOnce(ctx)
+}
+
+func acquireProcessorEffect(ctx context.Context, fence *backupfence.Participant) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		release, err := fence.TryEffect()
+		if !errors.Is(err, backupfence.ErrFrozen) {
+			return release, err
+		}
+		if err := sleepContentProcessor(ctx, 20*time.Millisecond); err != nil {
+			return nil, err
+		}
+	}
+}
+
 type processorReconcilerGroup struct {
 	reconcilers []processorReconciler
 	next        int
@@ -186,6 +216,8 @@ func (group *processorReconcilerGroup) RunOnce(ctx context.Context) (bool, error
 }
 
 type processorBootstrapDeps struct {
+	backupFence              *backupfence.Participant
+	releaseStartup           func()
 	openPostgres             func(context.Context, string) (processorPostgresDB, error)
 	loadRuntimeLaunch        func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch      func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
@@ -371,6 +403,9 @@ func (dependencies processorBootstrapDeps) withDefaults() processorBootstrapDeps
 				OwnerID: config.ProcessorOwnerID, OwnerLeaseDuration: config.OwnerLeaseDuration,
 				Limits: config.Limits, AdmissionLimits: attachments.DefaultAdmissionLimits(config.Limits),
 				PreviewBackendKind: config.BlobBackend, Scan: scanner,
+				AcquireEffect: func(ctx context.Context) (func(), error) {
+					return acquireProcessorEffect(ctx, dependencies.backupFence)
+				},
 				Cutpoint: func(cutpoint attachments.ProcessorWorkerCutpoint) error {
 					return invokeProcessorCutpoint(dependencies.cutpoint, string(cutpoint))
 				},
@@ -599,6 +634,11 @@ func bootstrapContentProcessor(
 		}
 		if nilProcessorDependency(localGC) {
 			return nil, nil, errors.New("create ordinary local Blob GC returned nil")
+		}
+	}
+	for _, reconciler := range []*processorReconciler{&workspaceReconciler, &publicationReconciler, &temporaryReconciler, &localGC} {
+		if !nilProcessorDependency(*reconciler) {
+			*reconciler = fencedProcessorReconciler{fence: dependencies.backupFence, reconciler: *reconciler}
 		}
 	}
 	reconciler, err := newProcessorReconcilerGroup(workspaceReconciler, publicationReconciler, temporaryReconciler, localGC)

@@ -14,6 +14,13 @@ import (
 
 const ordinaryControllerLockName = ".ordinary-controller.lock"
 
+// WithOrdinaryBackupController serializes a backup snapshot export with cold
+// schema transitions without withholding the management heartbeat lock after
+// the write cut. The callback must enter any management guard second.
+func WithOrdinaryBackupController(ctx context.Context, work string, fn func() error) error {
+	return ordinaryWithControllerLock(ctx, work, fn)
+}
+
 // The permanent controller-only lock is rooted in the operator-controlled
 // working directory, before maintenance bootstrap, and never passed to a child.
 func ordinaryWithControllerLock(ctx context.Context, work string, fn func() error) error {

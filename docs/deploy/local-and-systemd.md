@@ -617,6 +617,62 @@ current session and the final draft's subject and visibility before publishing.
 
 ### Backup, restore, and host migration
 
+Use the same-build recovery commands for an ordinary local Compose deployment
+on rootful Linux Docker. Run the `houfeng-backup` and `houfeng-restore` binaries
+extracted from the exact locally available Houfeng image. Keep the X25519 age
+identity independently of the source and its backup files. Use its public
+`age1…` recipient on the source. Give the private identity file to the verifier
+or recovery host only, with mode `0600`.
+
+Keep source `.env` and deployment assets private, and verify that they match
+the effective Compose deployment. Before choosing a cut, stop the Agents that
+will be recovered, including still-running evidence-only Agents, and collect
+their current credential files and durable v2 buffers under one root-owned
+private directory as `<session-id>/sync-token` and `<session-id>/sync-queue.json`.
+Keep them stopped until the source cut completes. For an installation with no
+Agents, omit `--agent-state-directory`.
+
+```bash
+houfeng-backup plan --project-directory /srv/houfeng
+houfeng-backup create --project-directory /srv/houfeng \
+  --archive /srv/backups/houfeng.age --recipient "$recovery_recipient"
+houfeng-backup verify --archive /srv/backups/houfeng.age \
+  --identity-file /srv/recovery-key/identity.txt
+```
+
+Supply `--agent-state-directory` to `plan` and `create` for the coordinated Agent
+files. The source continues to serve reads while the cut pauses writes. If the cut
+times out, retry the capture after the reported cause clears. Transfer the
+verified ciphertext off-host. Use a backup produced by your own trusted
+deployment and an empty target with the same two immutable images available.
+
+```bash
+houfeng-restore plan --project-directory /srv/houfeng-restored \
+  --archive /srv/backups/houfeng.age --identity-file /srv/recovery-key/identity.txt
+houfeng-restore apply --project-directory /srv/houfeng-restored \
+  --archive /srv/backups/houfeng.age --identity-file /srv/recovery-key/identity.txt
+houfeng-restore verify --project-directory /srv/houfeng-restored \
+  --archive /srv/backups/houfeng.age --identity-file /srv/recovery-key/identity.txt
+```
+
+The resulting deployment is stopped. Preserve the private operation directory
+after an interrupted restore and choose a new empty target for retry. If the
+backup includes Agent state, the verified handoff files are in
+`<project-directory>.houfeng-restore/bundle/agents/`. With the old deployment
+isolated, restore the paired files on the stopped Agents before reconnecting
+them to this recovery point. Retain their normal local ownership and modes.
+For a private rehearsal, use the base Compose file with a temporary override
+setting `networks.default.internal: true` and omit both public proxy overlays.
+This also blocks outbound delivery to notification endpoints whose settings
+came from the database. Use `docker compose exec` or a disposable client inside
+that network for readback. The isolated scanner requires a valid local ClamAV
+signature cache because it cannot fetch signatures during the rehearsal.
+Stop the rehearsal stack before starting the intended proxy mode with
+`--pull never`. Keep the old source isolated before routing traffic or starting
+the restored Agents.
+
+#### Cold recovery point before an upgrade
+
 PostgreSQL, local attachments, and Records authority state must be captured with
 the namespace journal as one logical recovery point. The matching public deployment ID,
 signed ledger, authority key, generated database credential, activation receipt,
@@ -732,16 +788,17 @@ services healthy and the same PostgreSQL container, database and admitted storag
 The controller checks the last READY operation, its actual running executables
 and its database and published launch bindings. Updating the unit does not stop
 or restart the running services.
-Successors can use the same migration and privilege contract. The registered
-C81→C82 successor uses this same cold operation to apply 0082 and rebind the
-existing signed membership to the new manifest. Normal initialization will
-refuse a schema change for an active ordinary deployment.
+Successors can use the same migration and privilege contract. The C83 candidate
+uses the registered C82→C83 cold operation to apply 0083 and preserve the signed
+membership binding. A C81 predecessor first uses the historical C81→C82 path
+with its matching controller and release. Normal initialization refuses a schema
+change for an active ordinary deployment.
 The operator's installed controller and the target image's admin executable
 must be byte-identical to establish support for the successor intent format.
 PostgreSQL can have restarted since the last completed operation. The new
 operation pins the current postmaster and remains bound to it during recovery.
 Once the successor is ACTIVE, only that exact request can resume the transition.
-If interrupted after the C82 manifest is committed, rerun the same request
+If interrupted after the successor manifest is committed, rerun the same request
 with the same operation ID, controller and target to complete the binding,
 launch and service checks.
 Run the controller to change the deployed version.

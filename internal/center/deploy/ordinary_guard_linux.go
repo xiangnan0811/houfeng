@@ -28,6 +28,34 @@ func WithOrdinaryComposeGuard(ctx context.Context, root string, exclusive bool, 
 	return withOrdinaryComposeGuardFD(ctx, root, exclusive, func(int) error { return fn() })
 }
 
+// WithOrdinaryComposeBackupGuard excludes management effects during an online
+// backup cut. An unfinished cold operation must be recovered before another
+// process can declare its configuration part of a usable recovery point.
+func WithOrdinaryComposeBackupGuard(ctx context.Context, root string, fn func() error) error {
+	if fn == nil {
+		return maintenanceGuardError("invalid ordinary backup guard invocation", unix.EINVAL)
+	}
+	if root == "" {
+		root = OrdinaryComposeGuardRoot
+	}
+	return withOrdinaryComposeGuardFD(ctx, root, true, func(int) error {
+		dirs, err := openComposeLaunchDirectories(root)
+		if err != nil {
+			return maintenanceGuardError("open ordinary backup guard", err)
+		}
+		defer func() {
+			for _, dir := range dirs {
+				_ = unix.Close(dir.fd)
+			}
+		}()
+		current, exists, err := ordinaryReadDisposition(dirs[len(dirs)-1].fd)
+		if err != nil || !exists || (current.State != "CLEAN" && !ordinaryReadyAllowsShared(root, current)) {
+			return maintenanceGuardError("ordinary backup disposition closed", unix.ESTALE)
+		}
+		return fn()
+	})
+}
+
 // The coordinator may transfer a duplicate of this same locked open file
 // description to a supervised participant. It must join the participant before
 // completing; neither holder may unlock or convert the shared description.

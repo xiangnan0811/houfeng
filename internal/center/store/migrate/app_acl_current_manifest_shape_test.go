@@ -413,6 +413,24 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 	if len(allTestChains) != 393215 {
 		t.Fatalf("independent C82 predecessor chain cases = %d, want 393215", len(allTestChains))
 	}
+	c83Chains := append([]struct {
+		name     string
+		profiles []appACLCurrentProfileID
+	}(nil), allTestChains...)
+	allTestChains = append(allTestChains, struct {
+		name     string
+		profiles []appACLCurrentProfileID
+	}{name: "P82", profiles: []appACLCurrentProfileID{appACLCurrentProfileP82}})
+	for _, tc := range c83Chains {
+		profiles := append(append([]appACLCurrentProfileID(nil), tc.profiles...), appACLCurrentProfileP82)
+		allTestChains = append(allTestChains, struct {
+			name     string
+			profiles []appACLCurrentProfileID
+		}{name: "C82-" + tc.name, profiles: profiles})
+	}
+	if len(allTestChains) != 786431 {
+		t.Fatalf("independent C83 predecessor chain cases = %d, want 786431", len(allTestChains))
+	}
 	if len(allTestChains) != len(appACLCurrentAcceptedPredecessorProfileChains) {
 		t.Fatalf("test chain cases = %d, production accepted chains = %d", len(allTestChains), len(appACLCurrentAcceptedPredecessorProfileChains))
 	}

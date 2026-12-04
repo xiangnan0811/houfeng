@@ -19,11 +19,14 @@ FROM golang:${GO_VERSION}-bookworm AS go-build
 WORKDIR /src
 
 ENV CGO_ENABLED=0
+# Keep the Go default unless a builder supplies its own module mirror.
+ARG GOPROXY=https://proxy.golang.org,direct
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY cmd/ ./cmd/
+COPY agent/syncqueue/ ./agent/syncqueue/
 COPY db/ ./db/
 COPY internal/ ./internal/
 # Declared after dependency download so a per-build VERSION does not
@@ -32,6 +35,8 @@ ARG VERSION=dev
 RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/houfeng-center ./cmd/houfeng-center
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-content-processor ./cmd/houfeng-content-processor
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-record-platform-admin ./cmd/houfeng-record-platform-admin
+RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-backup ./cmd/houfeng-backup
+RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-restore ./cmd/houfeng-restore
 
 FROM debian:bookworm-slim AS runtime
 
@@ -43,6 +48,8 @@ RUN set -eux; \
 	useradd --system --uid 10001 --gid houfeng --home-dir /app --shell /usr/sbin/nologin houfeng; \
 	install -d -o houfeng -g houfeng -m 0700 /var/lib/houfeng/attachments /var/lib/houfeng/processor-workspace
 
+RUN install -d -m 0755 /usr/share/houfeng/compose
+
 WORKDIR /app
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
@@ -52,6 +59,8 @@ ENV HOUFENG_WEB_DIST_DIR=/app/web/dist
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-center /usr/local/bin/houfeng-center
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-content-processor /usr/local/bin/houfeng-content-processor
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin
+COPY --from=go-build /out/houfeng-backup /out/houfeng-restore /usr/local/bin/
+COPY --chmod=0644 compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml /usr/share/houfeng/compose/
 COPY --from=web-build --chown=houfeng:houfeng /src/web/dist/ /app/web/dist/
 COPY scripts/docker-entrypoint.sh /usr/local/bin/houfeng-docker-entrypoint
 COPY docs/deploy/systemd/houfeng-local-boot@.service /usr/share/houfeng/systemd/houfeng-local-boot@.service

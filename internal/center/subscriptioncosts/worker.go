@@ -307,11 +307,18 @@ func (w *ExchangeRateWorker) runRound(ctx context.Context, trigger exchangeRateR
 		}
 		pair = normalizeExchangeRatePair(pair, settings, now)
 		key := exchangeRatePairKey(pair)
-		if !w.claimPairFetch(key, pair, now, fetchTrigger) {
+		claimed, forced := w.claimPairFetch(key, pair, now, fetchTrigger)
+		if !claimed {
 			continue
 		}
 		if err := w.fetchPair(ctx, key, pair, settings); err != nil {
 			if ctx.Err() != nil {
+				w.mu.Lock()
+				if state := w.states[key]; state != nil {
+					state.forcePending = state.forcePending || forced
+					state.refreshStatus = ExchangeRateRefreshStatusQueued
+				}
+				w.mu.Unlock()
 				return ctx.Err()
 			}
 			w.recordFailure(key, pair, err)
@@ -483,20 +490,20 @@ func deriveExchangeRateStatus(pair ExchangeRatePair, settings centersettings.Sub
 	return ExchangeRateStatusFresh
 }
 
-func (w *ExchangeRateWorker) claimPairFetch(key string, pair ExchangeRatePair, now time.Time, trigger exchangeRateRoundTrigger) bool {
+func (w *ExchangeRateWorker) claimPairFetch(key string, pair ExchangeRatePair, now time.Time, trigger exchangeRateRoundTrigger) (bool, bool) {
 	if pair.QuoteCurrency == pair.BaseCurrency {
-		return false
+		return false, false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	state := w.states[key]
 	if state == nil || state.refreshStatus == ExchangeRateRefreshStatusRunning {
-		return false
+		return false, false
 	}
 	if state.rateStatus == ExchangeRateStatusIdentity {
 		state.nextRetryAt = nil
 		state.refreshStatus = ExchangeRateRefreshStatusIdle
-		return false
+		return false, false
 	}
 	retryDue := state.nextRetryAt != nil && !state.nextRetryAt.After(now)
 	if state.forcePending {
@@ -506,24 +513,25 @@ func (w *ExchangeRateWorker) claimPairFetch(key string, pair ExchangeRatePair, n
 		state.errorSummary = ""
 	} else if !retryDue {
 		if state.rateStatus != ExchangeRateStatusMissing && state.rateStatus != ExchangeRateStatusStale {
-			return false
+			return false, false
 		}
 		if state.refreshStatus == ExchangeRateRefreshStatusFailed && state.nextRetryAt == nil {
-			return false
+			return false, false
 		}
 		if state.nextRetryAt != nil {
-			return false
+			return false, false
 		}
 		if trigger == exchangeRateRoundRetry {
-			return false
+			return false, false
 		}
 	}
+	forced := state.forcePending
 	state.forcePending = false
 	state.refreshStatus = ExchangeRateRefreshStatusRunning
 	state.nextRetryAt = nil
 	state.attemptCount++
 	state.lastAttemptAt = timePtr(now)
-	return true
+	return true, forced
 }
 
 func (w *ExchangeRateWorker) fetchPair(ctx context.Context, key string, pair ExchangeRatePair, settings centersettings.SubscriptionCostSettings) error {

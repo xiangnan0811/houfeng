@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Explicit, isolated fixture only: the nested daemon has no host networking.
+if [ "$#" -eq 0 ]; then
+  exec timeout --signal=TERM --kill-after=120s 120m bash "$0" --deadline-child
+fi
+if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
+  printf 'usage: %s\n' "$0" >&2
+  exit 2
+fi
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+scratch="$root/tmp/agent"
+[ ! -L "$root/tmp" ] && [ ! -L "$scratch" ] || { printf 'recovery: checkout scratch must not be a symlink\n' >&2; exit 1; }
+mkdir -p -m 0700 "$scratch"
+[ -d "$scratch" ] && [ "$(realpath "$scratch")" = "$scratch" ] || { printf 'recovery: expected canonical checkout tmp/agent\n' >&2; exit 1; }
+for tool in docker go jq mktemp realpath sha256sum stat timeout; do
+  command -v "$tool" >/dev/null || { printf 'recovery: missing %s\n' "$tool" >&2; exit 1; }
+done
+[ "$(go env GOHOSTOS)" = linux ] && [ "$(docker info --format '{{.OSType}}')" = linux ] || { printf 'recovery: Linux Docker and Go required\n' >&2; exit 1; }
+docker info --format '{{json .SecurityOptions}}' | jq -e 'type == "array" and all(.[]; (contains("rootless") or contains("userns")) | not)' >/dev/null || { printf 'recovery: rootful Docker without user namespaces required\n' >&2; exit 1; }
+clamdb=${HOUFENG_ORDINARY_COLD_CLAMDB-}
+[ -n "$clamdb" ] && [ -d "$clamdb" ] && [ ! -L "$clamdb" ] || { printf 'recovery: HOUFENG_ORDINARY_COLD_CLAMDB must name the fixture database\n' >&2; exit 1; }
+for signature in main.cvd daily.cvd bytecode.cvd; do
+  [ -f "$clamdb/$signature" ] && [ ! -L "$clamdb/$signature" ] || { printf 'recovery: missing %s\n' "$signature" >&2; exit 1; }
+done
+printf '%s  %s\n' \
+  0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365 "$clamdb/main.cvd" \
+  7a91bb7c2a34c3642385a75b7f1b0319efebfea8dcb88682ea620138c4ead2c9 "$clamdb/daily.cvd" \
+  6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb "$clamdb/bytecode.cvd" | sha256sum --check --status || { printf 'recovery: unexpected ClamAV fixture signatures\n' >&2; exit 1; }
+for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3; do
+  docker image inspect "$image" >/dev/null 2>&1 || { printf 'recovery: local image missing: %s\n' "$image" >&2; exit 1; }
+done
+[ "$(docker image inspect --format '{{.Id}}' docker:29-dind)" = sha256:9a5d43f7d02971b15763b4b88d0e44cfaa858ec8a04b2fd84057b03c6f0e0f96 ] || { printf 'recovery: unexpected dind image\n' >&2; exit 1; }
+[ "$(docker image inspect --format '{{.Id}}' postgres:16.12)" = sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610 ] || { printf 'recovery: unexpected PostgreSQL image\n' >&2; exit 1; }
+[ "$(docker image inspect --format '{{.Id}}' clamav/clamav:1.4.3)" = sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669 ] || { printf 'recovery: unexpected ClamAV image\n' >&2; exit 1; }
+umask 077
+workspace=$(mktemp -d "$scratch/ordinary-recovery.XXXXXXXX")
+workspace_identity=$(stat -c '%d:%i:%u' "$workspace")
+run=${workspace##*/}
+runner=ordinary-recovery
+owner=$(id -u)
+name="houfeng-$run"
+volume="$name-docker"
+tag="houfeng-ordinary-recovery:$run"
+container_id=
+volume_created=
+cleanup() {
+  local status=$? inspection id found_runner found_run found_owner preserve=0
+  trap - EXIT INT TERM
+  set +e
+  if [ -n "$container_id" ]; then
+    inspection=$(timeout 8s docker container inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$container_id" 2>/dev/null)
+    IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
+    if [ "$id" = "$container_id" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
+      if [ -d "$workspace" ] && [ ! -L "$workspace" ] && [ "$(realpath "$workspace")" = "$workspace" ] && [ "$(stat -c '%d:%i:%u' "$workspace")" = "$workspace_identity" ]; then
+        timeout 20s docker cp "$container_id:/root/fixture-evidence/." "$workspace/" >/dev/null 2>&1 || { preserve=1; status=1; }
+      else
+        preserve=1; status=1
+      fi
+      if [ "$status" -ne 0 ]; then preserve=1; fi
+      if [ "$preserve" -eq 0 ]; then timeout 20s docker rm -f "$container_id" >/dev/null || status=1; else timeout 20s docker stop --time 5 "$container_id" >/dev/null || true; printf 'recovery: retained owned host %s and volume %s\n' "$container_id" "$volume" >&2; fi
+    else
+      preserve=1; status=1; printf 'recovery: refusing unverified container cleanup\n' >&2
+    fi
+  fi
+  if [ -n "$volume_created" ]; then
+    inspection=$(timeout 8s docker volume inspect --format '{{.Name}}|{{index .Labels "com.houfeng.records.runner"}}|{{index .Labels "com.houfeng.records.run"}}|{{index .Labels "com.houfeng.records.owner"}}' "$volume" 2>/dev/null)
+    IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
+    if [ "$id" = "$volume" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
+      if [ "$preserve" -eq 0 ]; then timeout 10s docker volume rm "$volume" >/dev/null || status=1; fi
+    else status=1; printf 'recovery: refusing unverified volume cleanup\n' >&2; fi
+  fi
+  inspection=$(timeout 8s docker image inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$tag" 2>/dev/null)
+  if [ -n "$inspection" ]; then
+    IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
+    if [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then timeout 10s docker image rm "$tag" >/dev/null || status=1; else status=1; fi
+  fi
+  printf 'recovery: private evidence retained at %s\n' "$workspace"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 124' TERM
+cd "$root"
+printf 'RUN candidate image build\n'
+docker build --pull=false --network=host --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --build-arg "VERSION=$run" -t "$tag" . >"$workspace/build.log" 2>&1 || { printf 'recovery: image build failed; see private evidence\n' >&2; exit 1; }
+image=$(docker image inspect --format '{{.Id}}' "$tag")
+[[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1 || { printf 'recovery: test compilation failed; see private evidence\n' >&2; exit 1; }
+docker save -o "$workspace/images.tar" "$tag" postgres:16.12 clamav/clamav:1.4.3
+volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
+[ "$volume_created" = "$volume" ] || exit 1
+container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" docker:29-dind --feature=containerd-snapshotter=false)
+[[ "$container_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
+docker start "$container_id" >/dev/null
+docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /srv; mkdir -p /root/fixture-input/clamdb /root/fixture-evidence /root/fixture-tmp'
+docker cp "$workspace/images.tar" "$container_id:/root/fixture-input/images.tar"
+docker cp "$workspace/deploy.test" "$container_id:/root/fixture-input/deploy.test"
+docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /usr/local/libexec/houfeng-fixture; install -o 0 -g 10001 -m 0550 /root/fixture-input/deploy.test /usr/local/libexec/houfeng-fixture/deploy.test; rm /root/fixture-input/deploy.test'
+for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do docker cp "$root/$asset" "$container_id:/root/fixture-input/$asset"; done
+for signature in main.cvd daily.cvd bytecode.cvd; do docker cp "$clamdb/$signature" "$container_id:/root/fixture-input/clamdb/$signature"; done
+ready=0
+for _ in {1..120}; do if docker exec "$container_id" docker info >/dev/null 2>&1; then ready=1; break; fi; sleep 1; done
+[ "$ready" = 1 ] || { printf 'recovery: nested daemon unavailable\n' >&2; exit 1; }
+docker exec "$container_id" sh -ec 'if [ -L /usr/bin/docker ]; then source=$(readlink -f /usr/bin/docker); rm /usr/bin/docker; cp "$source" /usr/bin/docker; elif [ ! -e /usr/bin/docker ]; then cp "$(command -v docker)" /usr/bin/docker; fi; chmod 0755 /usr/bin/docker'
+if ! docker exec "$container_id" /usr/bin/docker compose version --short >/dev/null 2>&1; then
+  plugin=$(docker info --format '{{json .ClientInfo.Plugins}}' | jq -er '.[] | select(.Name == "compose") | .Path' | head -n 1)
+  [ -f "$plugin" ] || { printf 'recovery: local Compose plugin missing\n' >&2; exit 1; }
+  docker exec "$container_id" mkdir -p /usr/local/lib/docker/cli-plugins
+  docker cp "$plugin" "$container_id:/usr/local/lib/docker/cli-plugins/docker-compose"
+  docker exec "$container_id" chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
+fi
+docker exec "$container_id" sh -ec 'docker load -i /root/fixture-input/images.tar >/root/fixture-evidence/load.log 2>&1; rm /root/fixture-input/images.tar'
+[ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$tag")" = "$image" ] || { printf 'recovery: candidate image ID changed\n' >&2; exit 1; }
+for input in postgres:16.12 clamav/clamav:1.4.3; do
+  [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$(docker image inspect --format '{{.Id}}' "$input")" ] || { printf 'recovery: loaded input image ID changed\n' >&2; exit 1; }
+done
+rm -- "$workspace/images.tar"
+printf '%s\n' "$image" >"$workspace/image-id"
+printf 'RUN ordinary Compose recovery e2e\n'
+docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=90m -test.run '^TestOrdinaryComposeRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: fixture failed; see private evidence\n' >&2; exit 1; }
+grep -q '^--- PASS: TestOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: fixture did not complete\n' >&2; exit 1; }
+printf 'PASS ordinary Compose recovery e2e (Agent replay coverage is reported in test.log)\n'

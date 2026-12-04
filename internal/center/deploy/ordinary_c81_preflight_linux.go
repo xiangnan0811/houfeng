@@ -32,9 +32,10 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	if err != nil || len(pinned) != 32 {
 		return errOrdinaryUpgrade
 	}
-	if !snapshot.LegacyC81 {
+	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact
+	if !legacy {
 		latest := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1]
-		if !fenced || snapshot.LegacyC80 || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
+		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
 			return errOrdinaryUpgrade
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -74,7 +75,11 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 			return errOrdinaryUpgrade
 		}
 		latest := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1]
-		contract := ordinaryTargetContract{SchemaVersion: 81, CanonicalMigrationSet: latest.CanonicalMigrationSet, CanonicalPrivilegeSet: latest.CanonicalPrivilegeSet}
+		version := uint64(81)
+		if snapshot.LegacyC82 {
+			version = 82
+		}
+		contract := ordinaryTargetContract{SchemaVersion: version, CanonicalMigrationSet: latest.CanonicalMigrationSet, CanonicalPrivilegeSet: latest.CanonicalPrivilegeSet}
 		var proof ordinaryUpgradeIntent
 		proof.Predecessor.RegistryRevision = p.RegistryRevision
 		proof.Target.ActivationCommand, proof.Target.RotationCommand = activationBytes, rotationBytes

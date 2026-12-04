@@ -49,7 +49,7 @@ func classifyAppACLCurrentManifestShape(
 		}
 		return appACLCurrentManifestShape{kind: appACLCurrentManifestShapeGenesis, latest: latest}, nil
 	}
-	if len(transitions) != 19 ||
+	if len(transitions) != 20 ||
 		transitions[0].profile != appACLCurrentProfileP62 ||
 		transitions[1].profile != appACLCurrentProfileP64 ||
 		transitions[2].profile != appACLCurrentProfileP63 ||
@@ -68,8 +68,9 @@ func classifyAppACLCurrentManifestShape(
 		transitions[15].profile != appACLCurrentProfileP78 ||
 		transitions[16].profile != appACLCurrentProfileP79 ||
 		transitions[17].profile != appACLCurrentProfileP80 ||
-		transitions[18].profile != appACLCurrentProfileP81 {
-		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact P62 through P81 profile set")
+		transitions[18].profile != appACLCurrentProfileP81 ||
+		transitions[19].profile != appACLCurrentProfileP82 {
+		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact P62 through P82 profile set")
 	}
 	for _, manifest := range manifests[:len(manifests)-1] {
 		if manifest.MigratorCatalogRole != migratorRole {

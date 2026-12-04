@@ -242,6 +242,39 @@ func waitForWorkerBarrier(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
+func TestExchangeRateWorkerResumesInterruptedForcedRefresh(t *testing.T) {
+	service, repo := newTestService()
+	repo.pairs = []ExchangeRatePair{workerTestPair("frankfurter", "CNY", "USD", ExchangeRateStatusFresh)}
+	firstStarted, secondStarted := make(chan struct{}, 1), make(chan struct{}, 1)
+	never := make(chan struct{})
+	provider := &scriptedExchangeRateProvider{steps: []scriptedExchangeRateStep{
+		{started: firstStarted, release: never},
+		{started: secondStarted},
+	}}
+	service.providers["frankfurter"] = provider
+	worker := NewExchangeRateWorker(service, nil, time.Hour)
+	worker.RequestRefresh(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx) }()
+	waitForWorkerBarrier(t, firstStarted)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first run: %v", err)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	go func() { done <- worker.Run(ctx) }()
+	waitForWorkerBarrier(t, secondStarted)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("second run: %v", err)
+	}
+	if got := provider.callCount(); got != 2 {
+		t.Fatalf("provider calls = %d, want 2", got)
+	}
+}
+
 func TestExchangeRateWorkerForceRefreshesFreshPairAfterOtherPairCompletes(t *testing.T) {
 	service, repo := newTestService()
 	provider := &forceRaceExchangeRateProvider{

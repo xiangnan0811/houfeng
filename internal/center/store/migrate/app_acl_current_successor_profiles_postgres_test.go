@@ -534,6 +534,13 @@ func appendAppACLCurrentReleasedSuccessor(
 				return AppACLManifestPersistedV1{}, fmt.Errorf("grant released C77 product privilege: %w", err)
 			}
 		}
+	} else if profileLastMigration == agentOnlineUpgradeMigration {
+		if !bytes.Equal(previous.CanonicalMigrationSet, appACLCurrentC81MigrationGolden) || !bytes.Equal(previous.CanonicalPrivilegeSet, appACLCurrentC81PrivilegeGolden) || !bytes.Equal(privileges, appACLCurrentC82PrivilegeGolden) {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("released C82 fixture requires exact fixed-binding C81 and C82 evidence")
+		}
+		if err := defaultAppACLCurrentConvergenceDependencies().applyDCL(ctx, tx, contract); err != nil {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("apply released C82 catalog DCL: %w", err)
+		}
 	} else if !bytes.Equal(previous.CanonicalPrivilegeSet, privileges) {
 		return AppACLManifestPersistedV1{}, fmt.Errorf("released profile privilege body changes the exact predecessor grants")
 	}

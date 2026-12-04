@@ -264,7 +264,7 @@ func localCleanupInventoryDigest(snapshot LocalCleanupSnapshot) (string, error) 
 	}
 	targets := make([]target, 0, len(snapshot.Obligations))
 	for _, o := range snapshot.Obligations {
-		if o.NamespaceID == nil || o.IncarnationID == nil || *o.NamespaceID != snapshot.Task.NamespaceID || *o.IncarnationID != snapshot.Task.IncarnationID || o.Key != snapshot.Task.Key || o.TemporaryKey == nil || *o.TemporaryKey != "sha256/.blob-tmp-"+o.ID {
+		if o.NamespaceID == nil || o.IncarnationID == nil || *o.NamespaceID != snapshot.Task.NamespaceID || (*o.IncarnationID != snapshot.Task.IncarnationID && (snapshot.Task.OperationID != nil || o.RestoreID == nil || *o.RestoreID != snapshot.Task.IncarnationID)) || o.Key != snapshot.Task.Key || o.TemporaryKey == nil || *o.TemporaryKey != "sha256/.blob-tmp-"+o.ID {
 			return "", ErrLocalIdentityChanged
 		}
 		targets = append(targets, target{ID: o.ID, Temporary: *o.TemporaryKey})

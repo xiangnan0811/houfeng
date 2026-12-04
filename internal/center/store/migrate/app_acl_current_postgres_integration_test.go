@@ -43,7 +43,8 @@ func TestPostgresIntegrationAppACLCurrent(t *testing.T) {
 	t.Run("missing_settings_snapshot_fence", testPostgresIntegrationAppACLCurrentMissingSettingsSnapshotFence)
 	t.Run("ordinary_membership", testPostgresIntegrationOrdinaryMembership)
 	t.Run("ordinary_c81_to_c82", TestPostgresIntegrationOrdinaryComposeC81ToC82)
-	t.Run("ordinary_c81_v1_inventory_retry", TestPostgresIntegrationOrdinaryComposeC81V1InventoryRetry)
+	t.Run("ordinary_c82_to_c83", TestPostgresIntegrationOrdinaryComposeC82ToC83)
+	t.Run("ordinary_c82_v1_inventory_retry", TestPostgresIntegrationOrdinaryComposeC82V1InventoryRetry)
 	t.Run("primary_subject_catalog_tampering", TestPostgresIntegrationPrimarySubjectCatalogTampering)
 	t.Run("agent_replay_migration", TestPostgresIntegrationAgentReplayMigration)
 }

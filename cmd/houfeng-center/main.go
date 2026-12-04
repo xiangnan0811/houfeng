@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/config"
 )
 
@@ -37,11 +38,29 @@ func runCenterCommand() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	app, cleanup, err := bootstrapCenter(ctx, cfg, version, bootstrapDeps{})
+	var fence *backupfence.Participant
+	var releaseStartup func()
+	if os.Getenv(backupfence.RequiredEnv) == "true" {
+		fence, releaseStartup, err = backupfence.Join(ctx, backupfence.RuntimeDir, "center")
+		if err != nil {
+			return fmt.Errorf("join backup fence: %w", err)
+		}
+		defer fence.Close()
+		defer func() {
+			if releaseStartup != nil {
+				releaseStartup()
+			}
+		}()
+	}
+	app, cleanup, err := bootstrapCenter(ctx, cfg, version, bootstrapDeps{backupFence: fence})
 	if err != nil {
 		return fmt.Errorf("bootstrap center: %w", err)
 	}
 	defer cleanup()
+	if releaseStartup != nil {
+		releaseStartup()
+		releaseStartup = nil
+	}
 
 	return app.Run(ctx)
 }
