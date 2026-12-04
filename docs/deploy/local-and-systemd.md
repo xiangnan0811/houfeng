@@ -604,14 +604,16 @@ current session and the final draft's subject and visibility before publishing.
    uploaded file. Carry out the agreed archive step even if the attachment
    readback fails. Report the attachment failure separately.
 4. Read the new active record and confirm its own `capabilities.archive` is
-   `true`. Archive it from the product UI if offered. Otherwise use the same
-   authenticated browser session to send `POST /api/records/{id}/archive` with
-   a fresh `Idempotency-Key` for this action. Read `GET /api/records/{id}` and
-   verify `lifecycle` is `archived`. If the archive response is ambiguous, read
-   the record before retrying. Reuse the key only if the record is still active
-   and the session still has archive permission. If readback or authorization
-   blocks cleanup, report the last verified state. Use archive for cleanup and
-   leave permanent deletion outside this procedure.
+   `true`. Choose **归档** on the record detail page and confirm. Read the
+   refreshed detail and verify it displays **已归档**. On an earlier release
+   without the button, use the same authenticated browser session to send
+   `POST /api/records/{id}/archive` with a fresh `Idempotency-Key` and verify
+   `lifecycle: archived` via `GET /api/records/{id}`. If the result is
+   ambiguous, read the latest detail first. Retry the same request with its
+   original key only if it still reads as active, the current session still
+   has archive permission, and its revision, lock version and authorization
+   epoch are unchanged. If readback or authorization blocks cleanup, report
+   the last verified state. Leave permanent deletion outside this procedure.
 
 ### Backup, restore, and host migration
 

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 import { Timestamp } from './atoms/Mono'
 
@@ -16,6 +16,8 @@ type PageStateProps = {
   surface?: PageStateSurface
   timestamp?: string | Date
   className?: string
+  /** 需要把焦点交给状态标题时传入（例如访问被撤销后替换了原页面）；传入后标题可编程聚焦。 */
+  titleRef?: Ref<HTMLHeadingElement>
 }
 
 function truncateTechnicalSummary(value: string): string {
@@ -51,6 +53,7 @@ export function PageState({
   surface = 'panel',
   timestamp,
   className = '',
+  titleRef,
 }: PageStateProps) {
   const descriptionText = typeof description === 'string' ? description.trim() : null
   const rawSummary = technicalSummary?.trim() ?? null
@@ -73,7 +76,7 @@ export function PageState({
       <StateMark />
       <div className="page-state__content">
         {eyebrowText ? <p className="page-state__eyebrow">{eyebrowText}</p> : null}
-        <h2 className="page-state__title">{title}</h2>
+        <h2 className="page-state__title" ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{title}</h2>
         {description ? <p className="page-state__description">{description}</p> : null}
         {kind === 'loading' ? (
           <p className="page-state__meta">

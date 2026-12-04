@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { Badge, Button, Timestamp } from '../../../components/atoms'
 import { capabilityFlagsForSession } from '../../../lib/auth-client'
 import { useAuth } from '../../../lib/auth-context'
-import type { RecordWorkspaceState } from '../hooks/useRecordDraft'
+import { availableLifecycleAction, type RecordLifecycleAction, type RecordWorkspaceState } from '../hooks/useRecordDraft'
 import { comparisonEntryHref, comparisonSubjectsFromSources } from '../compare/comparisonQueryState'
 import { RECORD_LIFECYCLE_LABELS, RECORD_TYPE_LABELS } from '../recordLabels'
 import { BUSINESS_STATUS_LABELS } from '../recordWorkspaceModel'
@@ -30,6 +30,11 @@ type RecordWorkspaceHeaderProps = {
   onDiscardPublication?: () => void
   onExport: () => void
   onImport: () => void
+  /** 归档状态待重查：不再提供基于旧详情的编辑与生命周期动作。 */
+  lifecycleBlocked?: boolean
+  onLifecycle?: (action: RecordLifecycleAction) => void
+  lifecycleButtonRef?: RefObject<HTMLButtonElement | null>
+  headingRef?: RefObject<HTMLHeadingElement | null>
 }
 
 function RecordMark() {
@@ -75,6 +80,10 @@ export function RecordWorkspaceHeader({
   onDiscardPublication,
   onExport,
   onImport,
+  lifecycleBlocked = false,
+  onLifecycle,
+  lifecycleButtonRef,
+  headingRef,
 }: RecordWorkspaceHeaderProps) {
   const auth = useAuth()
   const { comparison, portability } = capabilityFlagsForSession(auth)
@@ -91,6 +100,8 @@ export function RecordWorkspaceHeader({
     : editable ? (mode === 'new' ? '新建运维记录' : '编辑运维记录') : payload.title || '运维记录'
   const businessStatus = payload.business_status ? BUSINESS_STATUS_LABELS[payload.business_status] : ''
   const inactive = (mode === 'read' || mode === 'revision') && state.record?.lifecycle !== 'active'
+  const currentActions = mode === 'read' && Boolean(recordId) && !lifecycleBlocked
+  const lifecycleAction = currentActions && onLifecycle ? availableLifecycleAction(state.record) : null
   const subjectReturn = subjectReturnHref ? (
     <Link className="text-link" to={subjectReturnHref} state={subjectReturnState}>返回主体</Link>
   ) : (
@@ -103,7 +114,7 @@ export function RecordWorkspaceHeader({
         <RecordMark />
         <div className="record-identity__copy">
           <div className="record-identity__title-row">
-            <h1 className="page__title">{title}</h1>
+            <h1 className="page__title" ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h1>
             {editable && !state.publicationPending ? null : (
               <div className="record-identity__badges">
                 {mode === 'revision' && published ? (
@@ -196,7 +207,12 @@ export function RecordWorkspaceHeader({
         {portability && (mode === 'read' || mode === 'revision' || mode === 'new') ? (
           <Button size="md" variant="secondary" onClick={onImport}>导入</Button>
         ) : null}
-        {mode === 'read' && recordId && state.record?.capabilities.update ? (
+        {lifecycleAction ? (
+          <Button size="md" variant="secondary" ref={lifecycleButtonRef} onClick={() => onLifecycle?.(lifecycleAction)}>
+            {lifecycleAction === 'archive' ? '归档' : '取消归档'}
+          </Button>
+        ) : null}
+        {currentActions && state.record?.lifecycle === 'active' && state.record.capabilities.update ? (
           <Link className="btn md primary" to={recordHref(`/records/${recordId}/edit`)} state={location.state}>编辑</Link>
         ) : null}
         {editable ? (

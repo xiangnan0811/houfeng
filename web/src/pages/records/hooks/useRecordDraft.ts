@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { ApiError } from '../../../lib/apiRequest'
 import {
+  archiveRecord,
   createRecord,
   createRecordAllocation,
   createRecordDraft,
@@ -11,6 +12,7 @@ import {
   getRecordRevision,
   listRecordDrafts,
   patchRecordDraft,
+  restoreRecord,
   restoreRecordRevision,
 } from '../../../lib/recordsApi'
 import { requestDigest, sameRecordAllocation, unresolvedPublicationMessage } from '../../../lib/recordAllocation'
@@ -34,6 +36,25 @@ import { emptyRecordDraftPayload, existingEvidenceItems, payloadFromRevision } f
 export type RecordWorkspaceMode = 'new' | 'edit' | 'read' | 'revision'
 export type RecordWorkspaceStatus = 'loading' | 'ready' | 'empty' | 'error' | 'revoked' | 'conflict'
 
+export type RecordLifecycleAction = 'archive' | 'restore'
+
+/** 当前记录归档 / 取消归档的进行状态；null 表示没有生命周期操作。 */
+export type RecordLifecycleOperation = Readonly<{
+  action: RecordLifecycleAction
+  /** confirming 等待确认；submitting 请求与回读进行中；recheck 状态暂无法确认、只能重查；rechecking 重查进行中。 */
+  phase: 'confirming' | 'submitting' | 'recheck' | 'rechecking'
+  /** 资源拒绝后正文已收起，只有同一记录的新读取才能恢复。 */
+  hidden: boolean
+  message: string
+}>
+
+/** 按服务端生命周期与资源能力，当前记录可做的归档动作。 */
+export function availableLifecycleAction(record: RecordDetail | null): RecordLifecycleAction | null {
+  if (record?.lifecycle === 'active' && record.capabilities.archive) return 'archive'
+  if (record?.lifecycle === 'archived' && record.capabilities.restore) return 'restore'
+  return null
+}
+
 export type RecordWorkspaceState = {
   status: RecordWorkspaceStatus
   mode: RecordWorkspaceMode
@@ -51,6 +72,7 @@ export type RecordWorkspaceState = {
   conflictServer: RecordDraftPayload | null
   publishedRecordId: string | null
   restoredToRecordId: string | null
+  lifecycle: RecordLifecycleOperation | null
 }
 
 export type RecordWorkspaceCommands = {
@@ -80,6 +102,14 @@ export type RecordWorkspaceCommands = {
   closeForCleanup: () => void
   /** 把已可引用的附件加入草稿；不改变冲突状态。 */
   addAttachment: (attachmentId: string) => void
+  /** 打开归档 / 取消归档确认；只在阅读态、记录就绪且服务端允许该动作时生效。 */
+  openLifecycle: (action: RecordLifecycleAction) => void
+  /** 关闭确认；提交、回读或待重查期间无效。 */
+  cancelLifecycle: () => void
+  /** 提交已确认的动作，随后以新读取的记录详情为准。 */
+  confirmLifecycle: () => void
+  /** 状态暂无法确认时只重新读取记录详情，不再发出写入。 */
+  recheckLifecycle: () => void
 }
 
 /** 待保存证据在发布时需要的部分：采集意图与其绑定的记录 ID、有效期；新记录还带首次预览的服务端预留。 */
@@ -91,6 +121,38 @@ export type PublishEvidence = Readonly<{
 }>
 
 type BoundPublication = Extract<PendingRecordPublication, { phase: 'bound' }>
+
+type LifecycleOutcome = 'committed' | 'unknown' | 'rejected' | 'denied'
+type LifecycleAttempt = RecordLifecycleOperation & Readonly<{
+  /** 已发出请求的幂等键：只有记录仍与 origin 一致时才可原样重试。 */
+  key: string | null
+  origin: RecordDetail | null
+  outcome: LifecycleOutcome | null
+}>
+
+// 依据所需的记录头：修订、锁版本、授权代次与生命周期都不变才算同一状态。
+function sameRecordHead(latest: RecordDetail, origin: RecordDetail): boolean {
+  return latest.current_revision_id === origin.current_revision_id && latest.lock_version === origin.lock_version
+    && latest.authorization_epoch === origin.authorization_epoch && latest.lifecycle === origin.lifecycle
+}
+
+function sameLifecycleBasis(latest: RecordDetail, origin: RecordDetail, action: RecordLifecycleAction): boolean {
+  return sameRecordHead(latest, origin) && latest.capabilities[action] === origin.capabilities[action]
+}
+
+/** 结果未确认、确认框已被关闭的请求：同一工作区内按同一依据再次打开时沿用它的幂等键。 */
+type RetainedLifecycleAttempt = Readonly<{ action: RecordLifecycleAction; key: string; origin: RecordDetail }>
+
+const LIFECYCLE_RETRY_MESSAGE = '上次请求结果未确认，记录未变化；再次确认会沿用同一请求重试'
+const LIFECYCLE_STALE_MESSAGE = '记录状态已更新，请按当前状态操作'
+const LIFECYCLE_RECONFIRM_MESSAGE = '记录已有更新，请重新确认'
+
+function lifecycleOutcome(error: unknown): LifecycleOutcome {
+  if (isClosedError(error)) return 'denied'
+  // 响应丢失、服务端失败或同一请求仍在处理：请求可能已生效，先回读再决定能否原样重试。
+  if (!(error instanceof ApiError) || error.status >= 500 || error.code === 'record_operation_in_progress') return 'unknown'
+  return 'rejected'
+}
 
 const AUTOSAVE_MS = 2000
 const EVIDENCE_EXPIRED_MESSAGE = '有证据预览已过期，请移除后重新采集'
@@ -161,6 +223,13 @@ export function useRecordDraft(options: {
   const [conflictServer, setConflictServer] = useState<RecordDraftPayload | null>(null)
   const [publishedRecordId, setPublishedRecordId] = useState<string | null>(null)
   const [restoredToRecordId, setRestoredToRecordId] = useState<string | null>(null)
+  const [lifecycleState, setLifecycleState] = useState<{ scope: string; operation: RecordLifecycleOperation } | null>(null)
+  // 生命周期操作的同步依据与守卫：守卫覆盖提交与随后的回读，迟到结果按令牌丢弃。
+  const lifecycleRef = useRef<LifecycleAttempt | null>(null)
+  const lifecycleBusyRef = useRef<object | null>(null)
+  const retainedLifecycleRef = useRef<RetainedLifecycleAttempt | null>(null)
+  // 生命周期结果提示与其依据：之后读到的记录头变化时，提示已过时、需要清掉。
+  const lifecycleNoticeRef = useRef<{ message: string; basis: RecordDetail } | null>(null)
   const saveChainRef = useRef(Promise.resolve())
   const restoreKeyRef = useRef<string | null>(null)
   const closedRef = useRef(false)
@@ -220,6 +289,10 @@ export function useRecordDraft(options: {
     confirmedHeadRef.current = null
     destinationsRef.current = {}
     publicationRef.current = null
+    lifecycleRef.current = null
+    lifecycleBusyRef.current = null
+    retainedLifecycleRef.current = null
+    lifecycleNoticeRef.current = null
     publishingRef.current = false
     publicationSaveOwnerRef.current = null
     const nextPayload = emptyRecordDraftPayload(options.userId)
@@ -240,6 +313,7 @@ export function useRecordDraft(options: {
     setPublicationPending(false)
     setStatus(nextStatus)
     setMessage(nextMessage)
+    setLifecycleState(null)
     if (nextStatus === 'revoked' || nextStatus === 'empty') onSecurityClose?.()
   }, [onSecurityClose, options.userId])
 
@@ -361,6 +435,10 @@ export function useRecordDraft(options: {
     authorizationReadbackRef.current = null
     publishingRef.current = false
     publicationSaveOwnerRef.current = null
+    lifecycleRef.current = null
+    lifecycleBusyRef.current = null
+    retainedLifecycleRef.current = null
+    lifecycleNoticeRef.current = null
     recordLoadRef.current += 1
   }, [options.mode, options.recordId, options.revisionId, options.userId, bufferRecordId])
 
@@ -1172,8 +1250,180 @@ export function useRecordDraft(options: {
     }
   }, [closeAuthorized, options.recordId, options.revisionId, publishScope, reportSaveError])
 
+  const setLifecycle = useCallback((next: LifecycleAttempt | null) => {
+    lifecycleRef.current = next
+    if (!mountedRef.current) return
+    setLifecycleState(next ? {
+      scope: publishScope,
+      operation: { action: next.action, phase: next.phase, hidden: next.hidden, message: next.message },
+    } : null)
+  }, [publishScope])
+
+  const showLifecycleNotice = useCallback((text: string, basis: RecordDetail) => {
+    lifecycleNoticeRef.current = { message: text, basis }
+    setMessage(text)
+  }, [])
+
+  // 当前阅读态采用一次权威读取：记录、当前修订与正文来自同一次读取，一起替换；依据已变的提示与保留请求一并作废。
+  const applyCurrentReading = useCallback((latest: RecordDetail) => {
+    const nextPayload = payloadFromRevision(latest.current)
+    baseRef.current = latest
+    recordRef.current = latest
+    payloadRef.current = nextPayload
+    setRecord(latest)
+    setRevision(latest.current)
+    setPayload(nextPayload)
+    const notice = lifecycleNoticeRef.current
+    if (notice && !sameRecordHead(latest, notice.basis)) {
+      lifecycleNoticeRef.current = null
+      setMessage((current) => current === notice.message ? '' : current)
+    }
+    const retained = retainedLifecycleRef.current
+    if (retained && !sameLifecycleBasis(latest, retained.origin, retained.action)) retainedLifecycleRef.current = null
+  }, [])
+
+  const openLifecycle = useCallback((action: RecordLifecycleAction) => {
+    if (options.mode !== 'read' || status !== 'ready' || closedRef.current || authorizationReadbackRef.current
+      || lifecycleRef.current || lifecycleBusyRef.current || availableLifecycleAction(recordRef.current) !== action) return
+    const current = recordRef.current
+    const retained = retainedLifecycleRef.current
+    retainedLifecycleRef.current = null
+    lifecycleNoticeRef.current = null
+    setMessage('')
+    // 结果未确认的同一动作、记录仍与原请求依据一致：重新打开仍是那次请求，沿用原幂等键。
+    if (current && retained?.action === action && sameLifecycleBasis(current, retained.origin, action)) {
+      setLifecycle({ action, phase: 'confirming', hidden: false, message: LIFECYCLE_RETRY_MESSAGE, key: retained.key, origin: retained.origin, outcome: 'unknown' })
+      return
+    }
+    setLifecycle({ action, phase: 'confirming', hidden: false, message: '', key: null, origin: null, outcome: null })
+  }, [options.mode, setLifecycle, status])
+
+  const cancelLifecycle = useCallback(() => {
+    const attempt = lifecycleRef.current
+    if (!attempt || attempt.phase !== 'confirming' || attempt.hidden || lifecycleBusyRef.current) return
+    // 关闭的只是确认框：已发出但结果未确认的请求仍保留，再次打开时按依据决定能否沿用。
+    if (attempt.key && attempt.origin) retainedLifecycleRef.current = { action: attempt.action, key: attempt.key, origin: attempt.origin }
+    setLifecycle(null)
+  }, [setLifecycle])
+
+  // 提交（submit）或只重查：两者都以同一记录的新读取收尾；新读取之前不改动展示的生命周期。
+  const runLifecycle = useCallback(async (submit: boolean) => {
+    const attempt = lifecycleRef.current
+    const recordId = options.recordId
+    if (!attempt || !recordId || options.mode !== 'read' || closedRef.current || !mountedRef.current || lifecycleBusyRef.current) return
+    if (submit ? attempt.phase !== 'confirming' || attempt.hidden || authorizationReadbackRef.current : attempt.phase !== 'recheck') return
+    const { action } = attempt
+    let { key, origin, outcome, hidden } = attempt
+    if (submit) {
+      const current = recordRef.current
+      if (!current || availableLifecycleAction(current) !== action) {
+        setLifecycle(null)
+        if (current) showLifecycleNotice(LIFECYCLE_STALE_MESSAGE, current)
+        return
+      }
+      // 原样重试只适用于记录仍与原请求依据一致；否则要求用户重新确认，换新的请求。
+      if (key && (!origin || !sameLifecycleBasis(current, origin, action))) {
+        setLifecycle({ ...attempt, key: null, origin: null, outcome: null, message: LIFECYCLE_RECONFIRM_MESSAGE })
+        return
+      }
+      if (!key) {
+        key = newIdempotencyKey()
+        origin = current
+      }
+      outcome = null
+    }
+    const token = {}
+    lifecycleBusyRef.current = token
+    retainedLifecycleRef.current = null
+    // 之前发出的后台读取一律作废：它们的成功或失败都早于这次提交 / 重查，不能覆盖随后的回读。
+    recordLoadRef.current += 1
+    const identity = workspaceIdentityRef.current
+    const user = workspaceUserRef.current
+    const isCurrent = () => mountedRef.current && !closedRef.current && lifecycleBusyRef.current === token
+      && identity === workspaceIdentityRef.current && user === workspaceUserRef.current
+    let next: LifecycleAttempt = { ...attempt, key, origin, outcome, phase: submit ? 'submitting' : 'rechecking', message: '' }
+    setLifecycle(next)
+    try {
+      if (submit && key) {
+        try {
+          await (action === 'archive' ? archiveRecord(recordId, key) : restoreRecord(recordId, key))
+          outcome = 'committed'
+        } catch (error) {
+          if (!isCurrent()) return
+          // 401 由统一传输层处理登录失效，不再回读。
+          if (error instanceof ApiError && error.status === 401) {
+            setLifecycle(null)
+            return
+          }
+          outcome = lifecycleOutcome(error)
+        }
+        if (!isCurrent()) return
+        if (outcome === 'denied') {
+          // 资源拒绝或不透明 404：立即收起正文与协作，只有同一记录的新读取才能恢复。
+          hidden = true
+          authorizationReadbackGenerationRef.current += 1
+          authorizationReadbackRef.current = token
+          setStatus('loading')
+        }
+        next = { ...next, outcome, hidden }
+        setLifecycle(next)
+      }
+      const loadSeq = ++recordLoadRef.current
+      let latest: RecordDetail
+      try {
+        latest = await getRecord(recordId)
+      } catch (error) {
+        if (!isCurrent() || loadSeq !== recordLoadRef.current) return
+        if (isClosedError(error)) {
+          await closeAuthorized(error)
+          return
+        }
+        setLifecycle({
+          ...next,
+          phase: 'recheck',
+          message: hidden
+            ? '暂时无法确认记录访问，正文已收起，请重查状态'
+            : outcome === 'committed' ? '操作已提交，但暂时无法读取最新状态，请重查状态' : '暂时无法确认操作结果，请重查状态',
+        })
+        return
+      }
+      if (!isCurrent() || loadSeq !== recordLoadRef.current) return
+      if (latest.record_id !== recordId || latest.current?.record_id !== recordId || latest.current.revision_id !== latest.current_revision_id) {
+        await closeAuthorized(new Error('记录访问已撤销'))
+        return
+      }
+      applyCurrentReading(latest)
+      if (hidden) {
+        authorizationReadbackRef.current = null
+        setStatus('ready')
+      }
+      const reached = latest.lifecycle === (action === 'archive' ? 'archived' : 'active')
+      if (!reached && outcome !== 'committed' && availableLifecycleAction(latest) === action) {
+        const retry = outcome === 'unknown' && origin !== null && sameLifecycleBasis(latest, origin, action)
+        setLifecycle({
+          action, phase: 'confirming', hidden: false,
+          key: retry ? key : null, origin: retry ? origin : null, outcome: retry ? outcome : null,
+          message: retry ? LIFECYCLE_RETRY_MESSAGE : '记录状态已重新读取，请确认后重新提交',
+        })
+        return
+      }
+      setLifecycle(null)
+      showLifecycleNotice(reached ? (action === 'archive' ? '记录已归档' : '记录已取消归档') : LIFECYCLE_STALE_MESSAGE, latest)
+    } finally {
+      if (lifecycleBusyRef.current === token) lifecycleBusyRef.current = null
+    }
+  }, [applyCurrentReading, closeAuthorized, options.mode, options.recordId, setLifecycle, showLifecycleNotice])
+
   const revalidateAccess = useCallback(async () => {
-    if (closedRef.current || authorizationReadbackRef.current || !options.recordId || options.mode === 'new') return
+    if (closedRef.current || !options.recordId || options.mode === 'new') return
+    // 状态待重查（含正文已收起）时，回到前台或恢复联网走同一只读重查：只读详情、不再发出写入，拒绝时照常收起。
+    if (lifecycleRef.current?.phase === 'recheck' && !lifecycleBusyRef.current) {
+      await runLifecycle(false)
+      return
+    }
+    if (authorizationReadbackRef.current) return
+    // 生命周期操作提交后由它自己的回读确定状态，后台读取不能插队改写。
+    if (lifecycleBusyRef.current || (lifecycleRef.current && lifecycleRef.current.phase !== 'confirming')) return
     const loadSeq = ++recordLoadRef.current
     const workspace = bufferWorkspaceRef.current
     try {
@@ -1184,15 +1434,29 @@ export function useRecordDraft(options: {
         emptyShell('error', '记录当前不可编辑；本地未同步草稿已保留。')
         return
       }
-      setRecord(latest)
-      recordRef.current = latest
+      if (options.mode !== 'read') {
+        // 编辑态的正文是草稿、历史修订页展示的是那次修订：只更新记录头。
+        setRecord(latest)
+        recordRef.current = latest
+        return
+      }
+      applyCurrentReading(latest)
+      const attempt = lifecycleRef.current
+      if (attempt?.phase !== 'confirming' || attempt.hidden) return
+      // 打开中的确认以新读取为准：动作已不可用就关闭，沿用旧请求的依据已变就改为重新确认新请求。
+      if (availableLifecycleAction(latest) !== attempt.action) {
+        setLifecycle(null)
+        showLifecycleNotice(LIFECYCLE_STALE_MESSAGE, latest)
+      } else if (attempt.key && (!attempt.origin || !sameLifecycleBasis(latest, attempt.origin, attempt.action))) {
+        setLifecycle({ ...attempt, key: null, origin: null, outcome: null, message: LIFECYCLE_RECONFIRM_MESSAGE })
+      }
     } catch (error) {
       if (!mountedRef.current || closedRef.current || authorizationReadbackRef.current || workspace !== bufferWorkspaceRef.current || loadSeq !== recordLoadRef.current) return
       if (isClosedError(error)) {
         await closeAuthorized(error)
       }
     }
-  }, [closeAuthorized, emptyShell, options.mode, options.recordId])
+  }, [applyCurrentReading, closeAuthorized, emptyShell, options.mode, options.recordId, runLifecycle, setLifecycle, showLifecycleNotice])
 
   useEffect(() => {
     function onPageShow(event: Event) {
@@ -1267,6 +1531,7 @@ export function useRecordDraft(options: {
       conflictServer,
       publishedRecordId,
       restoredToRecordId,
+      lifecycle: lifecycleState?.scope === publishScope ? lifecycleState.operation : null,
     },
     commands: {
       patchPayload,
@@ -1280,6 +1545,10 @@ export function useRecordDraft(options: {
       closeForCleanup,
       discardPendingPublication,
       restore,
+      openLifecycle,
+      cancelLifecycle,
+      confirmLifecycle: () => { void runLifecycle(true) },
+      recheckLifecycle: () => { void runLifecycle(false) },
       resolveConflict: (next) => {
         if (closedRef.current || authorizationReadbackRef.current) return
         // 只有已加载服务端新头的修订冲突，解决后才把草稿改到这个头上。
