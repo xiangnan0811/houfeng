@@ -290,7 +290,9 @@ commit;`)))
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	for {
-		completed := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, `select count(*)
+		// A single deletion can settle more than one write obligation for the
+		// same content. Count persisted deletion tasks, rather than joined rows.
+		completed := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, `select count(distinct g.deletion_id)
 from public.blob_gc_deletions g join public.local_blob_gc_obligations l using (deletion_id)
 join public.record_write_obligations o using (obligation_id)
 where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physical_delete_result='deleted'
