@@ -27,6 +27,8 @@ export interface ModalProps {
   contentClassName?: string
   ariaLabel?: string
   dialogRole?: 'dialog' | 'alertdialog'
+  /** 不可关闭的进行中状态：关闭按钮真正禁用，Esc 与遮罩点击不再关闭。 */
+  closeDisabled?: boolean
 }
 
 export function Modal({
@@ -41,6 +43,7 @@ export function Modal({
   contentClassName,
   ariaLabel,
   dialogRole = 'dialog',
+  closeDisabled = false,
 }: ModalProps) {
   const parentModalId = useContext(ModalParentContext)
   const modalId = useId()
@@ -49,7 +52,7 @@ export function Modal({
     open,
     onClose,
     modalId,
-    !persistent,
+    !persistent && !closeDisabled,
     parentModalId,
   )
   const isTop = useSyncExternalStore(
@@ -61,7 +64,7 @@ export function Modal({
   if (!open) return null
 
   const handleBackdropClick = (e: React.MouseEvent) => {
-    if (persistent || !isTopModal(modalId) || e.target !== e.currentTarget) return
+    if (persistent || closeDisabled || !isTopModal(modalId) || e.target !== e.currentTarget) return
     onClose()
   }
 
@@ -89,7 +92,7 @@ export function Modal({
         >
           <div className="modal-header">
             <TitleHeading id={titleId} className="modal-title">{title}</TitleHeading>
-            <button type="button" className="modal-close" onClick={onClose} aria-label="关闭">
+            <button type="button" className="modal-close" onClick={onClose} aria-label="关闭" disabled={closeDisabled}>
               ✕
             </button>
           </div>

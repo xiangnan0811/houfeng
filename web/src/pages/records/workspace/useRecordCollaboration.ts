@@ -82,6 +82,8 @@ export function useRecordCollaboration(recordId: string | undefined, mode: Recor
     return () => {
       active = false
       if (generationRef.current === generation) generationRef.current += 1
+      // 门控关闭（如归档）后再打开时不能先露出上次的列表：等新读取完成。
+      setLoadedRecordId(undefined)
     }
   }, [mode, recordId])
 

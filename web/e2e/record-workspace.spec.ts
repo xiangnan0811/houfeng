@@ -1,9 +1,10 @@
 import { EventEmitter, once } from 'node:events'
 
 import AxeBuilder from '@axe-core/playwright'
+import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
-import { apiRouteKey } from './fixtures/contracts'
+import { apiRouteKey, type ApiFixtureProfile, type ApiFixtureResponse } from './fixtures/contracts'
 import { authenticatedProfile, recordDetailProfile, recordEvidenceRoutes } from './fixtures/profiles'
 import { expectLocatorNotClipped, expectNoDocumentOverflow } from './support/geometry'
 
@@ -478,4 +479,388 @@ test('an opaque revision failure hides the editor until the same editable record
   }
   await expect(page.getByLabel('保存原因')).toHaveValue('保留待修订的记录')
   expect(api.requestCount('POST', revisionPath)).toBe(1)
+})
+
+const RECORD_PAGE = '/records/rec_e2e001'
+const RECORD_PATH = '/api/records/rec_e2e001'
+const ARCHIVE_PATH = `${RECORD_PATH}/archive`
+const RESTORE_PATH = `${RECORD_PATH}/restore`
+const RECORD_KEY = apiRouteKey('GET', RECORD_PATH)
+const ARCHIVE_KEY = apiRouteKey('POST', ARCHIVE_PATH)
+const RESTORE_KEY = apiRouteKey('POST', RESTORE_PATH)
+const ARCHIVED_AT = '2026-08-20T10:00:00Z'
+const RESTORED_AT = '2026-08-20T10:05:00Z'
+const OPAQUE_NOT_FOUND = { code: 'resource_not_found', message: 'resource not found', field_errors: [] }
+
+type RecordLifecycleFixture = {
+  lifecycle: 'active' | 'archived'
+  lockVersion: number
+  authorizationEpoch?: number
+  canUpdate?: boolean
+  changedAt?: string
+}
+
+// 服务端 recordFromStored 的真实组合：编辑、草稿和归档只给在用记录，取消归档只给已归档记录，且都要求更新权。
+function lifecycleDetail(base: ApiFixtureProfile, {
+  lifecycle,
+  lockVersion,
+  authorizationEpoch = 2,
+  canUpdate = true,
+  changedAt,
+}: RecordLifecycleFixture): ApiFixtureResponse {
+  const loaded = base[RECORD_KEY]!.body as Record<string, unknown>
+  const active = lifecycle === 'active'
+  return {
+    status: 200,
+    body: {
+      ...loaded,
+      lifecycle,
+      lock_version: lockVersion,
+      authorization_epoch: authorizationEpoch,
+      capabilities: {
+        read: true,
+        update: canUpdate && active,
+        draft: canUpdate && active,
+        archive: canUpdate && active,
+        restore: canUpdate && !active,
+        permanent_delete: false,
+      },
+      ...(changedAt ? { updated_at: changedAt } : {}),
+      ...(!active && changedAt ? { archived_at: changedAt } : {}),
+    },
+  }
+}
+
+// 生命周期写入没有请求体，只带 Idempotency-Key；响应不含能力，页面必须回读详情。
+function lifecycleWrite(
+  base: ApiFixtureProfile,
+  lifecycle: 'active' | 'archived',
+  lockVersion: number,
+  changedAt: string,
+  extra: Partial<ApiFixtureResponse> = {},
+): ApiFixtureResponse {
+  const loaded = base[RECORD_KEY]!.body as { record_id: string, current_revision_id: string }
+  return {
+    status: 200,
+    expectNoBody: true,
+    body: {
+      record_id: loaded.record_id,
+      current_revision_id: loaded.current_revision_id,
+      lock_version: lockVersion,
+      authorization_epoch: 2,
+      lifecycle,
+      replayed: false,
+      changed_at: changedAt,
+    },
+    ...extra,
+  }
+}
+
+function fixtureGate() {
+  const emitter = new EventEmitter()
+  return {
+    released: once(emitter, 'release').then(() => undefined),
+    release: () => { emitter.emit('release') },
+  }
+}
+
+function captureLifecycleWrites(page: Page): Array<{ path: string, key: string | undefined }> {
+  const writes: Array<{ path: string, key: string | undefined }> = []
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return
+    const path = new URL(request.url()).pathname
+    if (path === ARCHIVE_PATH || path === RESTORE_PATH) writes.push({ path, key: request.headers()['idempotency-key'] })
+  })
+  return writes
+}
+
+test('record archive lifecycle archives and restores through authoritative detail reads on the same URL', async ({ api, page }) => {
+  const base = recordDetailProfile({ populated: true })
+  const archiveWrite = fixtureGate()
+  const archivedRead = fixtureGate()
+  const restoreWrite = fixtureGate()
+  const restoredRead = fixtureGate()
+  const writes = captureLifecycleWrites(page)
+  api.useProfile({
+    ...base,
+    [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 }),
+    [ARCHIVE_KEY]: lifecycleWrite(base, 'archived', 5, ARCHIVED_AT, { waitFor: archiveWrite.released }),
+  })
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(RECORD_PAGE)
+
+  const header = page.locator('.page__head')
+  const archiveTrigger = header.getByRole('button', { name: '归档', exact: true })
+  const restoreTrigger = header.getByRole('button', { name: '取消归档', exact: true })
+  const editLink = header.getByRole('link', { name: '编辑', exact: true })
+  const archivedBadge = header.getByText('已归档', { exact: true })
+  const collaboration = page.getByRole('heading', { name: /^行动项/ })
+  await expect(collaboration).toBeVisible()
+  await expect(editLink).toBeVisible()
+  await expect(archiveTrigger).toBeVisible()
+  await expect(restoreTrigger).toHaveCount(0)
+  await expect(archivedBadge).toHaveCount(0)
+  const readingURL = page.url()
+
+  try {
+    await archiveTrigger.click()
+    await page.getByRole('alertdialog', { name: '归档记录' }).getByRole('button', { name: '确认归档', exact: true }).click()
+    await expect.poll(() => api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+
+    // 写入已到达服务端；此后只有同一记录的详情回读决定页面状态。
+    const readsBeforeArchive = api.requestCount('GET', RECORD_PATH)
+    api.useProfile({
+      ...base,
+      [RECORD_KEY]: { ...lifecycleDetail(base, { lifecycle: 'archived', lockVersion: 5, changedAt: ARCHIVED_AT }), waitFor: archivedRead.released },
+      [ARCHIVE_KEY]: lifecycleWrite(base, 'archived', 5, ARCHIVED_AT),
+      [RESTORE_KEY]: lifecycleWrite(base, 'active', 6, RESTORED_AT, { waitFor: restoreWrite.released }),
+    })
+    archiveWrite.release()
+    await expect.poll(() => api.requestCount('GET', RECORD_PATH)).toBeGreaterThan(readsBeforeArchive)
+    await expect(archivedBadge).toHaveCount(0)
+    archivedRead.release()
+
+    await expect(archivedBadge).toBeVisible()
+    await expect(restoreTrigger).toBeVisible()
+    await expect(editLink).toHaveCount(0)
+    await expect(archiveTrigger).toHaveCount(0)
+    await expect(collaboration).toHaveCount(0)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // 成功后焦点留在仍可用的页头控件上。
+    await expect.poll(() => header.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    expect(page.url()).toBe(readingURL)
+
+    await restoreTrigger.click()
+    await page.getByRole('alertdialog', { name: '取消归档' }).getByRole('button', { name: '确认取消归档', exact: true }).click()
+    await expect.poll(() => api.requestCount('POST', RESTORE_PATH)).toBe(1)
+
+    const readsBeforeRestore = api.requestCount('GET', RECORD_PATH)
+    api.useProfile({
+      ...base,
+      [RECORD_KEY]: { ...lifecycleDetail(base, { lifecycle: 'active', lockVersion: 6, changedAt: RESTORED_AT }), waitFor: restoredRead.released },
+      [ARCHIVE_KEY]: lifecycleWrite(base, 'archived', 7, RESTORED_AT),
+      [RESTORE_KEY]: lifecycleWrite(base, 'active', 6, RESTORED_AT),
+    })
+    restoreWrite.release()
+    await expect.poll(() => api.requestCount('GET', RECORD_PATH)).toBeGreaterThan(readsBeforeRestore)
+    await expect(editLink).toHaveCount(0)
+    restoredRead.release()
+
+    await expect(archivedBadge).toHaveCount(0)
+    await expect(editLink).toBeVisible()
+    await expect(archiveTrigger).toBeVisible()
+    await expect(restoreTrigger).toHaveCount(0)
+    await expect(collaboration).toBeVisible()
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    await expect.poll(() => header.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    expect(page.url()).toBe(readingURL)
+  } finally {
+    for (const gate of [archiveWrite, archivedRead, restoreWrite, restoredRead]) gate.release()
+  }
+
+  expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+  expect(api.requestCount('POST', RESTORE_PATH)).toBe(1)
+  expect(writes.map((write) => write.path)).toEqual([ARCHIVE_PATH, RESTORE_PATH])
+  const [archiveKey, restoreKey] = writes.map((write) => write.key)
+  expect(archiveKey).toMatch(/\S/u)
+  expect(restoreKey).toMatch(/\S/u)
+  expect(restoreKey).not.toBe(archiveKey)
+})
+
+test('record archive lifecycle confirmation closes on Escape and cancel without writing at 390x900', async ({ api, page }) => {
+  const base = recordDetailProfile({ populated: true })
+  api.useProfile({ ...base, [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 }) })
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(RECORD_PAGE)
+
+  const header = page.locator('.page__head')
+  const trigger = header.getByRole('button', { name: '归档', exact: true })
+  await trigger.scrollIntoViewIfNeeded()
+  await expectLocatorNotClipped(trigger)
+  await trigger.click()
+
+  const dialog = page.getByRole('alertdialog', { name: '归档记录' })
+  await expect(dialog).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: '确认归档', exact: true })
+  const cancel = dialog.getByRole('button', { name: '取消', exact: true })
+  for (const control of [cancel, confirm]) {
+    await control.scrollIntoViewIfNeeded()
+    await expectLocatorNotClipped(control)
+  }
+  // Tab 只在确认框内循环，不会落回背后的页面。
+  for (let step = 0; step < 4; step += 1) {
+    await page.keyboard.press('Tab')
+    await expect.poll(() => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+  }
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeVisible()
+  await cancel.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+
+  expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(0)
+  await expect(header.getByText('已归档', { exact: true })).toHaveCount(0)
+  await expect(header.getByRole('link', { name: '编辑', exact: true })).toBeVisible()
+  await expectNoDocumentOverflow(page)
+})
+
+test('record archive lifecycle sends one archive write for repeated confirmation while the response is delayed', async ({ api, page }) => {
+  const base = recordDetailProfile({ populated: true })
+  const archiveWrite = fixtureGate()
+  const writes = captureLifecycleWrites(page)
+  api.useProfile({
+    ...base,
+    [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 }),
+    [ARCHIVE_KEY]: lifecycleWrite(base, 'archived', 5, ARCHIVED_AT, { waitFor: archiveWrite.released }),
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(RECORD_PAGE)
+
+  const header = page.locator('.page__head')
+  await header.getByRole('button', { name: '归档', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: '归档记录' })
+  const confirm = dialog.getByRole('button', { name: '确认归档', exact: true })
+  let readsBeforeArchive = 0
+  try {
+    await confirm.dblclick()
+    await expect.poll(() => api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+
+    readsBeforeArchive = api.requestCount('GET', RECORD_PATH)
+    api.useProfile({
+      ...base,
+      [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'archived', lockVersion: 5, changedAt: ARCHIVED_AT }),
+      [ARCHIVE_KEY]: lifecycleWrite(base, 'archived', 5, ARCHIVED_AT),
+    })
+  } finally {
+    archiveWrite.release()
+  }
+
+  await expect(header.getByText('已归档', { exact: true })).toBeVisible()
+  await expect(header.getByRole('button', { name: '取消归档', exact: true })).toBeVisible()
+  expect(api.requestCount('GET', RECORD_PATH)).toBeGreaterThan(readsBeforeArchive)
+  expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+  expect(writes).toHaveLength(1)
+  expect(writes[0]?.key).toMatch(/\S/u)
+})
+
+test('record archive lifecycle keeps keyboard focus in the pending confirmation without repeating the write', async ({ api, page }) => {
+  const base = recordDetailProfile()
+  const archiveWrite = fixtureGate()
+  api.useProfile({
+    ...base,
+    [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 }),
+    [ARCHIVE_KEY]: lifecycleWrite(base, 'archived', 5, ARCHIVED_AT, { waitFor: archiveWrite.released }),
+  })
+  await page.goto(RECORD_PAGE)
+
+  const header = page.locator('.page__head')
+  await header.getByRole('button', { name: '归档', exact: true }).press('Enter')
+  const dialog = page.getByRole('alertdialog', { name: '归档记录' })
+  const confirm = dialog.getByRole('button', { name: '确认归档', exact: true })
+  try {
+    await confirm.press('Enter')
+    const pending = dialog.getByRole('status').filter({ hasText: '正在提交并核对记录状态' })
+    await expect(pending).toBeFocused()
+    await expect(confirm).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(pending).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect.poll(() => api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+
+    api.useProfile({
+      ...base,
+      [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'archived', lockVersion: 5, changedAt: ARCHIVED_AT }),
+    })
+  } finally {
+    archiveWrite.release()
+  }
+
+  await expect(header.getByRole('button', { name: '取消归档', exact: true })).toBeFocused()
+  expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+})
+
+test('record archive lifecycle hides the record after a denied archive and re-reads it without the revoked action', async ({ api, page }) => {
+  const base = recordDetailProfile({ populated: true })
+  const deniedRead = fixtureGate()
+  api.useProfile({ ...base, [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 }) })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(RECORD_PAGE)
+
+  const header = page.locator('.page__head')
+  const archiveTrigger = header.getByRole('button', { name: '归档', exact: true })
+  const preview = page.getByRole('article', { name: '记录正文' }).locator('[data-render-contract="houfeng_markdown/v1"]')
+  await expect(preview).toBeVisible()
+  await expect(archiveTrigger).toBeVisible()
+  const readingURL = page.url()
+  const readsBeforeArchive = api.requestCount('GET', RECORD_PATH)
+  // 页面打开后更新权被收回：写入只得到不透明的 404，同一记录仍可读但不再可更新。
+  api.useProfile({
+    ...base,
+    [RECORD_KEY]: {
+      ...lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4, authorizationEpoch: 3, canUpdate: false }),
+      waitFor: deniedRead.released,
+    },
+    [ARCHIVE_KEY]: { status: 404, body: OPAQUE_NOT_FOUND, expectNoBody: true },
+  })
+
+  try {
+    await archiveTrigger.click()
+    await page.getByRole('alertdialog', { name: '归档记录' }).getByRole('button', { name: '确认归档', exact: true }).click()
+    await expect.poll(() => api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+    await expect.poll(() => api.requestCount('GET', RECORD_PATH)).toBeGreaterThan(readsBeforeArchive)
+    // 授权回读完成前，正文与协作先收起。
+    await expect(preview).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: /^行动项/ })).toHaveCount(0)
+  } finally {
+    deniedRead.release()
+  }
+
+  await expect(preview).toBeVisible()
+  await expect(header.getByRole('heading', { name: '第三晚 TCP 观测', level: 1 })).toBeVisible()
+  await expect(archiveTrigger).toHaveCount(0)
+  await expect(header.getByRole('link', { name: '编辑', exact: true })).toHaveCount(0)
+  await expect(header.getByText('已归档', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(page.url()).toBe(readingURL)
+  expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+})
+
+test('record archive lifecycle closes protected content when both the archive and its re-read are denied', async ({ api, page }) => {
+  const base = recordDetailProfile({ populated: true })
+  api.useProfile({ ...base, [RECORD_KEY]: lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 }) })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(RECORD_PAGE)
+
+  const archiveTrigger = page.locator('.page__head').getByRole('button', { name: '归档', exact: true })
+  await expect(page.getByRole('article', { name: '记录正文' }).locator('[data-render-contract="houfeng_markdown/v1"]')).toBeVisible()
+  const readingURL = page.url()
+  const readsBeforeArchive = api.requestCount('GET', RECORD_PATH)
+  api.useProfile({
+    ...base,
+    [RECORD_KEY]: { status: 404, body: OPAQUE_NOT_FOUND },
+    [ARCHIVE_KEY]: { status: 404, body: OPAQUE_NOT_FOUND, expectNoBody: true },
+  })
+
+  await archiveTrigger.click()
+  await page.getByRole('alertdialog', { name: '归档记录' }).getByRole('button', { name: '确认归档', exact: true }).click()
+
+  const revoked = page.getByRole('heading', { name: '记录访问已撤销' })
+  await expect(revoked).toBeVisible()
+  await expect(revoked).toBeFocused()
+  expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+  expect(api.requestCount('GET', RECORD_PATH)).toBeGreaterThan(readsBeforeArchive)
+  await expect(page.locator('[data-render-contract]')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '第三晚 TCP 观测' })).toHaveCount(0)
+  await expect(page.getByText('丢包集中在服务商第二跳', { exact: false })).toHaveCount(0)
+  await expect(page.getByText('收到，割接后再跑一轮 mtr 对比。')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '归档', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(page.url()).toBe(readingURL)
 })

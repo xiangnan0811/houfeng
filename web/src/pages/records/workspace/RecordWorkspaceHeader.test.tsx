@@ -24,6 +24,7 @@ function workspaceState(overrides: Partial<RecordWorkspaceState>): RecordWorkspa
     conflictServer: null,
     publishedRecordId: null,
     restoredToRecordId: null,
+    lifecycle: null,
     ...overrides,
   }
 }

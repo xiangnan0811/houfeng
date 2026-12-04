@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
+import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
 import { Button } from '../../components/atoms'
 import { RecordActionPanel } from '../../components/RecordActionPanel'
 import { RecordCommentThread } from '../../components/RecordCommentThread'
@@ -28,6 +29,7 @@ import { useRecordDraft, type RecordWorkspaceMode } from './hooks/useRecordDraft
 import { parseSubjectActivityRoute, type SubjectRouteRef } from './activity/activityQueryState'
 import { returnVPSIdFromNavigationState, withReturnVPSQuery } from '../monitoring-detail/monitoringDetailHelpers'
 import { insertMarkdownSnippet, templateMarkdownForType } from './recordWorkspaceModel'
+import { RECORD_LIFECYCLE_LABELS } from './recordLabels'
 import { recordSubjectPrefillFromSearchParams } from './searchFilterModel'
 import { DraftWriteInvalidatedError, draftBufferKey, draftBufferRecordId, openIndexedDBDraftBuffer } from './draftBuffer'
 import { emptyRecordDraftPayload } from './recordPayload'
@@ -42,6 +44,25 @@ import './RecordWorkspace.css'
 const MarkdownPreview = lazy(() => import('./editor/MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
 })))
+
+const LIFECYCLE_COPY = {
+  archive: {
+    title: '归档记录',
+    current: RECORD_LIFECYCLE_LABELS.active,
+    result: RECORD_LIFECYCLE_LABELS.archived,
+    impact: '记录转为只读，不再提供编辑、行动与评论；可在记录列表「生命周期 → 已归档」找到。',
+    unchanged: '正文、修订历史、证据与附件保持不变，当前链接仍可打开。',
+    confirmLabel: '确认归档',
+  },
+  restore: {
+    title: '取消归档',
+    current: RECORD_LIFECYCLE_LABELS.archived,
+    result: RECORD_LIFECYCLE_LABELS.active,
+    impact: '记录回到在用状态，有权限时可继续编辑并处理行动与评论。',
+    unchanged: '正文、修订历史、证据与附件保持不变，当前链接仍可打开。',
+    confirmLabel: '确认取消归档',
+  },
+} as const
 
 // 采集证据时可选的“其他 VPS”来源；模块级常量保证引用稳定。
 const OTHER_EVIDENCE_SOURCES: OtherEvidenceSourceLoaders = {
@@ -156,8 +177,51 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
     ...(seedSubjects ? { seedSubjects } : {}),
   })
   const { bindEvidenceDestination, releaseEvidenceDestination, closeForCleanup } = commands
-  const hasCollaboration = Boolean(recordId) && mode !== 'new' && state.record?.lifecycle === 'active'
+  const lifecycle = state.lifecycle
+  // 状态待重查或正文已收起时，不再展示基于旧详情的协作；恢复后按新读取的生命周期重新打开并重新加载。
+  const lifecycleUnsettled = Boolean(lifecycle && (lifecycle.hidden || lifecycle.phase === 'recheck' || lifecycle.phase === 'rechecking'))
+  const hasCollaboration = Boolean(recordId) && mode !== 'new' && state.record?.lifecycle === 'active' && !lifecycleUnsettled
   const collaboration = useRecordCollaboration(hasCollaboration ? recordId : undefined, mode)
+  const lifecycleButtonRef = useRef<HTMLButtonElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const recheckButtonRef = useRef<HTMLButtonElement>(null)
+  const lifecycleMessageRef = useRef<HTMLParagraphElement>(null)
+  const pendingStatusRef = useRef<HTMLParagraphElement>(null)
+  const accessHeadingRef = useRef<HTMLHeadingElement>(null)
+  const lifecycleView = lifecycle ? `${lifecycle.hidden ? 'hidden-' : ''}${lifecycle.phase}` : state.status === 'revoked' ? 'revoked' : 'idle'
+  const lifecycleViewRef = useRef(lifecycleView)
+  // 生命周期各阶段的焦点都落在真实存在、可聚焦的位置：提交中落在确认框内的进行提示，正文收起时落在状态标题，
+  // 访问被撤销时落在撤销标题，需再次确认时落在提示；原焦点所在元素因新状态消失时，待重查补到重查按钮、其余补到页头动作或标题。
+  useEffect(() => {
+    const previous = lifecycleViewRef.current
+    lifecycleViewRef.current = lifecycleView
+    if (previous === lifecycleView) return
+    if (lifecycleView === 'submitting') {
+      pendingStatusRef.current?.focus()
+      return
+    }
+    if (lifecycleView === 'hidden-submitting' || lifecycleView === 'hidden-rechecking') {
+      accessHeadingRef.current?.focus()
+      return
+    }
+    if (lifecycleView === 'revoked') {
+      if (previous !== 'idle') accessHeadingRef.current?.focus()
+      return
+    }
+    const active = document.activeElement
+    // 正文收起期间整页换成状态页：焦点停在状态标题上同样视为需要交接。
+    const focusLost = !active || active === document.body || !active.isConnected || previous.startsWith('hidden-')
+    if (lifecycleView.endsWith('recheck')) {
+      if (focusLost) recheckButtonRef.current?.focus()
+      return
+    }
+    if (lifecycleView === 'confirming') {
+      if (previous.endsWith('submitting') || previous.endsWith('rechecking')) lifecycleMessageRef.current?.focus()
+      return
+    }
+    // 关闭确认或结束提交时由弹窗归还焦点；原触发按钮已因新读取的状态消失时才补到页头。
+    if (focusLost) (lifecycleButtonRef.current ?? headingRef.current)?.focus()
+  }, [lifecycleView])
   useLayoutEffect(() => {
     const session = { active: true }
     previewSessionRef.current = session
@@ -441,7 +505,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
   }
 
   if (state.status === 'empty') return <PageState kind="empty" title="记录不存在" description="没有可打开的记录。" />
-  if (state.status === 'revoked') return <PageState kind="empty" title="记录访问已撤销" description="当前内容已收起。" />
+  if (state.status === 'revoked') return <PageState kind="empty" title="记录访问已撤销" description="当前内容已收起。" titleRef={accessHeadingRef} />
   if (state.status === 'error') return <PageState kind="error" title="记录工作区暂不可用" description={state.message} />
   if (mode === 'new' && !previewReady && previewReservationNotice) {
     if (!previewReservationNotice.canDiscard) return <PageState kind="error" title="记录预留暂不可用" description={previewReservationNotice.message} />
@@ -465,7 +529,12 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
       )} />
     )
   }
-  if (state.status === 'loading') return <PageState kind="loading" title="正在读取运维记录" />
+  if (lifecycle?.hidden && lifecycle.phase === 'recheck') {
+    return <PageState kind="error" title="记录访问待确认" description={lifecycle.message} action={(
+      <Button ref={recheckButtonRef} variant="secondary" size="lg" onClick={commands.recheckLifecycle}>重查状态</Button>
+    )} />
+  }
+  if (state.status === 'loading') return <PageState kind="loading" title="正在读取运维记录" titleRef={accessHeadingRef} />
 
   const showsPublishedRevision = mode === 'read' || mode === 'revision'
   const previewModel = showsPublishedRevision ? state.revision?.render_model : undefined
@@ -550,7 +619,23 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         }}
         onExport={() => setTool('export')}
         onImport={() => setTool('import')}
+        lifecycleBlocked={lifecycleUnsettled}
+        onLifecycle={commands.openLifecycle}
+        lifecycleButtonRef={lifecycleButtonRef}
+        headingRef={headingRef}
       />
+      {lifecycle && !lifecycle.hidden && (lifecycle.phase === 'recheck' || lifecycle.phase === 'rechecking') ? (
+        <div className="evidence-capture__actions">
+          <p className="record-upload__notice" role="alert">{lifecycle.phase === 'rechecking' ? '正在重查记录状态' : lifecycle.message}</p>
+          <Button
+            ref={recheckButtonRef}
+            variant="secondary"
+            size="sm"
+            aria-disabled={lifecycle.phase === 'rechecking'}
+            onClick={() => { if (lifecycle.phase === 'recheck') commands.recheckLifecycle() }}
+          >重查状态</Button>
+        </div>
+      ) : null}
       {!materialsOpen ? reservationNotice : null}
 
       <div className="record-layout">
@@ -732,6 +817,23 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         onClose={commands.dismissConflict}
         onResolve={commands.resolveConflict}
       />
+      {lifecycle && !lifecycle.hidden && (lifecycle.phase === 'confirming' || lifecycle.phase === 'submitting') ? (
+        <ActionConfirmationModal
+          open
+          {...LIFECYCLE_COPY[lifecycle.action]}
+          disabled={lifecycle.phase === 'submitting'}
+          closeDisabled={lifecycle.phase === 'submitting'}
+          onCancel={commands.cancelLifecycle}
+          onConfirm={commands.confirmLifecycle}
+        >
+          {lifecycle.phase === 'submitting' ? (
+            <p ref={pendingStatusRef} className="record-muted" role="status" tabIndex={-1}>正在提交并核对记录状态</p>
+          ) : null}
+          {lifecycle.message ? (
+            <p ref={lifecycleMessageRef} className="watchtower-runtime-error" role="alert" tabIndex={-1}>{lifecycle.message}</p>
+          ) : null}
+        </ActionConfirmationModal>
+      ) : null}
     </div>
   )
 }

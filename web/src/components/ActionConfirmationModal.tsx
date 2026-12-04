@@ -14,6 +14,8 @@ export type ActionConfirmationModalProps = {
   error?: string | null
   disabled?: boolean
   cancelDisabled?: boolean
+  /** 进行中不可关闭：右上角关闭真正禁用，Esc 与遮罩点击不再关闭。默认保持可关闭。 */
+  closeDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
   children?: ReactNode
@@ -31,6 +33,7 @@ export function ActionConfirmationModal({
   error = null,
   disabled = false,
   cancelDisabled,
+  closeDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -38,7 +41,7 @@ export function ActionConfirmationModal({
   const resolvedCancelDisabled = cancelDisabled ?? disabled
 
   return (
-    <Modal open={open} onClose={onCancel} title={title} dialogRole="alertdialog" size="md">
+    <Modal open={open} onClose={onCancel} title={title} dialogRole="alertdialog" size="md" closeDisabled={closeDisabled}>
       <div className="action-confirm__body page-stack">
         <p className="page-panel__eyebrow">操作确认</p>
         <div className="action-confirm__migration">
