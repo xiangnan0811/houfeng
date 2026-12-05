@@ -62,7 +62,7 @@ describe('searchRecordsForGlobalSearch', () => {
 
     await searchRecordsForGlobalSearch('  磁盘 IO  ', 4)
 
-    expect(api.searchRecords).toHaveBeenCalledWith({ q: '磁盘 IO', limit: 4 })
+    expect(api.searchRecords).toHaveBeenCalledWith({ q: '磁盘 IO', limit: 4, lifecycle: ['active', 'archived'] })
   })
 
   it('describes a hit by title, type, and primary subject', async () => {

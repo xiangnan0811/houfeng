@@ -1738,7 +1738,7 @@ export function comparisonWorkbenchProfile(options: {
 
 export function recordSearchProfile(): ApiFixtureProfile {
   return authenticatedProfile({
-    [apiRouteKey('GET', '/api/records/search')]: {
+    [apiRouteKey('GET', '/api/records/search?lifecycle=active&lifecycle=archived')]: {
       status: 200,
       body: {
         items: [{

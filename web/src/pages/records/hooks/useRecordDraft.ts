@@ -13,11 +13,13 @@ import {
   listRecordDrafts,
   patchRecordDraft,
   restoreRecord,
+  restoreRecordFromTrash,
   restoreRecordRevision,
+  trashRecord,
 } from '../../../lib/recordsApi'
 import { requestDigest, sameRecordAllocation, unresolvedPublicationMessage } from '../../../lib/recordAllocation'
 import { createRecordSecurityController, registerRecordClientAllocation, registerRecordClientTarget, type RecordSecurityController } from '../../../lib/recordSecurity'
-import type { RecordAllocation, RecordDetail, RecordDraft, RecordDraftPayload, RecordRevision, RecordSubjectReference } from '../../../lib/types'
+import type { RecordAllocation, RecordDetail, RecordDraft, RecordDraftPayload, RecordLifecycleBasis, RecordRevision, RecordSubjectReference } from '../../../lib/types'
 import {
   boundPublication,
   draftBufferKey,
@@ -36,9 +38,9 @@ import { emptyRecordDraftPayload, existingEvidenceItems, payloadFromRevision } f
 export type RecordWorkspaceMode = 'new' | 'edit' | 'read' | 'revision'
 export type RecordWorkspaceStatus = 'loading' | 'ready' | 'empty' | 'error' | 'revoked' | 'conflict'
 
-export type RecordLifecycleAction = 'archive' | 'restore'
+export type RecordLifecycleAction = 'archive' | 'restore' | 'trash' | 'restore_from_trash'
 
-/** 当前记录归档 / 取消归档的进行状态；null 表示没有生命周期操作。 */
+/** 当前记录生命周期操作的进行状态；null 表示没有操作。 */
 export type RecordLifecycleOperation = Readonly<{
   action: RecordLifecycleAction
   /** confirming 等待确认；submitting 请求与回读进行中；recheck 状态暂无法确认、只能重查；rechecking 重查进行中。 */
@@ -48,11 +50,16 @@ export type RecordLifecycleOperation = Readonly<{
   message: string
 }>
 
-/** 按服务端生命周期与资源能力，当前记录可做的归档动作。 */
-export function availableLifecycleAction(record: RecordDetail | null): RecordLifecycleAction | null {
-  if (record?.lifecycle === 'active' && record.capabilities.archive) return 'archive'
-  if (record?.lifecycle === 'archived' && record.capabilities.restore) return 'restore'
-  return null
+/** 按服务端生命周期与资源能力提供当前记录的动作。 */
+export function availableLifecycleActions(record: RecordDetail | null): RecordLifecycleAction[] {
+  if (!record) return []
+  if (record.lifecycle === 'active') return [
+    ...(record.capabilities.archive ? ['archive' as const] : []),
+    ...(record.capabilities.trash ? ['trash' as const] : []),
+  ]
+  if (record.lifecycle === 'archived' && record.capabilities.restore) return ['restore']
+  if (record.lifecycle === 'trashed' && record.capabilities.restore_from_trash) return ['restore_from_trash']
+  return []
 }
 
 export type RecordWorkspaceState = {
@@ -127,6 +134,7 @@ type LifecycleAttempt = RecordLifecycleOperation & Readonly<{
   /** 已发出请求的幂等键：只有记录仍与 origin 一致时才可原样重试。 */
   key: string | null
   origin: RecordDetail | null
+  body: RecordLifecycleBasis | null
   outcome: LifecycleOutcome | null
 }>
 
@@ -141,7 +149,7 @@ function sameLifecycleBasis(latest: RecordDetail, origin: RecordDetail, action: 
 }
 
 /** 结果未确认、确认框已被关闭的请求：同一工作区内按同一依据再次打开时沿用它的幂等键。 */
-type RetainedLifecycleAttempt = Readonly<{ action: RecordLifecycleAction; key: string; origin: RecordDetail }>
+type RetainedLifecycleAttempt = Readonly<{ action: RecordLifecycleAction; key: string; origin: RecordDetail; body: RecordLifecycleBasis | null }>
 
 const LIFECYCLE_RETRY_MESSAGE = '上次请求结果未确认，记录未变化；再次确认会沿用同一请求重试'
 const LIFECYCLE_STALE_MESSAGE = '记录状态已更新，请按当前状态操作'
@@ -1284,25 +1292,24 @@ export function useRecordDraft(options: {
 
   const openLifecycle = useCallback((action: RecordLifecycleAction) => {
     if (options.mode !== 'read' || status !== 'ready' || closedRef.current || authorizationReadbackRef.current
-      || lifecycleRef.current || lifecycleBusyRef.current || availableLifecycleAction(recordRef.current) !== action) return
+      || lifecycleRef.current || lifecycleBusyRef.current || !availableLifecycleActions(recordRef.current).includes(action)) return
     const current = recordRef.current
     const retained = retainedLifecycleRef.current
-    retainedLifecycleRef.current = null
     lifecycleNoticeRef.current = null
     setMessage('')
     // 结果未确认的同一动作、记录仍与原请求依据一致：重新打开仍是那次请求，沿用原幂等键。
     if (current && retained?.action === action && sameLifecycleBasis(current, retained.origin, action)) {
-      setLifecycle({ action, phase: 'confirming', hidden: false, message: LIFECYCLE_RETRY_MESSAGE, key: retained.key, origin: retained.origin, outcome: 'unknown' })
+      setLifecycle({ action, phase: 'confirming', hidden: false, message: LIFECYCLE_RETRY_MESSAGE, key: retained.key, origin: retained.origin, body: retained.body, outcome: 'unknown' })
       return
     }
-    setLifecycle({ action, phase: 'confirming', hidden: false, message: '', key: null, origin: null, outcome: null })
+    setLifecycle({ action, phase: 'confirming', hidden: false, message: '', key: null, origin: current, body: null, outcome: null })
   }, [options.mode, setLifecycle, status])
 
   const cancelLifecycle = useCallback(() => {
     const attempt = lifecycleRef.current
     if (!attempt || attempt.phase !== 'confirming' || attempt.hidden || lifecycleBusyRef.current) return
     // 关闭的只是确认框：已发出但结果未确认的请求仍保留，再次打开时按依据决定能否沿用。
-    if (attempt.key && attempt.origin) retainedLifecycleRef.current = { action: attempt.action, key: attempt.key, origin: attempt.origin }
+    if (attempt.key && attempt.origin) retainedLifecycleRef.current = { action: attempt.action, key: attempt.key, origin: attempt.origin, body: attempt.body }
     setLifecycle(null)
   }, [setLifecycle])
 
@@ -1313,22 +1320,23 @@ export function useRecordDraft(options: {
     if (!attempt || !recordId || options.mode !== 'read' || closedRef.current || !mountedRef.current || lifecycleBusyRef.current) return
     if (submit ? attempt.phase !== 'confirming' || attempt.hidden || authorizationReadbackRef.current : attempt.phase !== 'recheck') return
     const { action } = attempt
-    let { key, origin, outcome, hidden } = attempt
+    let { key, origin, body, outcome, hidden } = attempt
     if (submit) {
       const current = recordRef.current
-      if (!current || availableLifecycleAction(current) !== action) {
+      if (!current || !availableLifecycleActions(current).includes(action)) {
         setLifecycle(null)
         if (current) showLifecycleNotice(LIFECYCLE_STALE_MESSAGE, current)
         return
       }
       // 原样重试只适用于记录仍与原请求依据一致；否则要求用户重新确认，换新的请求。
-      if (key && (!origin || !sameLifecycleBasis(current, origin, action))) {
-        setLifecycle({ ...attempt, key: null, origin: null, outcome: null, message: LIFECYCLE_RECONFIRM_MESSAGE })
+      if (origin && !sameLifecycleBasis(current, origin, action)) {
+        setLifecycle({ ...attempt, key: null, origin: current, body: null, outcome: null, message: LIFECYCLE_RECONFIRM_MESSAGE })
         return
       }
       if (!key) {
         key = newIdempotencyKey()
         origin = current
+        body = { current_revision_id: current.current_revision_id, lock_version: current.lock_version, authorization_epoch: current.authorization_epoch }
       }
       outcome = null
     }
@@ -1341,12 +1349,15 @@ export function useRecordDraft(options: {
     const user = workspaceUserRef.current
     const isCurrent = () => mountedRef.current && !closedRef.current && lifecycleBusyRef.current === token
       && identity === workspaceIdentityRef.current && user === workspaceUserRef.current
-    let next: LifecycleAttempt = { ...attempt, key, origin, outcome, phase: submit ? 'submitting' : 'rechecking', message: '' }
+    let next: LifecycleAttempt = { ...attempt, key, origin, body, outcome, phase: submit ? 'submitting' : 'rechecking', message: '' }
     setLifecycle(next)
     try {
       if (submit && key) {
         try {
-          await (action === 'archive' ? archiveRecord(recordId, key) : restoreRecord(recordId, key))
+          if (action === 'archive') await archiveRecord(recordId, key)
+          else if (action === 'restore') await restoreRecord(recordId, key)
+          else if (action === 'trash') await trashRecord(recordId, body!, key)
+          else await restoreRecordFromTrash(recordId, body!, key)
           outcome = 'committed'
         } catch (error) {
           if (!isCurrent()) return
@@ -1397,18 +1408,19 @@ export function useRecordDraft(options: {
         authorizationReadbackRef.current = null
         setStatus('ready')
       }
-      const reached = latest.lifecycle === (action === 'archive' ? 'archived' : 'active')
-      if (!reached && outcome !== 'committed' && availableLifecycleAction(latest) === action) {
+      const reached = latest.lifecycle === (action === 'archive' ? 'archived' : action === 'trash' ? 'trashed' : 'active')
+      if (!reached && outcome !== 'committed' && availableLifecycleActions(latest).includes(action)) {
         const retry = outcome === 'unknown' && origin !== null && sameLifecycleBasis(latest, origin, action)
         setLifecycle({
           action, phase: 'confirming', hidden: false,
-          key: retry ? key : null, origin: retry ? origin : null, outcome: retry ? outcome : null,
+          key: retry ? key : null, origin: retry ? origin : latest, body: retry ? body : null, outcome: retry ? outcome : null,
           message: retry ? LIFECYCLE_RETRY_MESSAGE : '记录状态已重新读取，请确认后重新提交',
         })
         return
       }
       setLifecycle(null)
-      showLifecycleNotice(reached ? (action === 'archive' ? '记录已归档' : '记录已取消归档') : LIFECYCLE_STALE_MESSAGE, latest)
+      const successMessage = { archive: '记录已归档', restore: '记录已取消归档', trash: '记录已移入回收站', restore_from_trash: '记录已从回收站恢复' }[action]
+      showLifecycleNotice(reached ? successMessage : LIFECYCLE_STALE_MESSAGE, latest)
     } finally {
       if (lifecycleBusyRef.current === token) lifecycleBusyRef.current = null
     }
@@ -1444,11 +1456,11 @@ export function useRecordDraft(options: {
       const attempt = lifecycleRef.current
       if (attempt?.phase !== 'confirming' || attempt.hidden) return
       // 打开中的确认以新读取为准：动作已不可用就关闭，沿用旧请求的依据已变就改为重新确认新请求。
-      if (availableLifecycleAction(latest) !== attempt.action) {
+      if (!availableLifecycleActions(latest).includes(attempt.action)) {
         setLifecycle(null)
         showLifecycleNotice(LIFECYCLE_STALE_MESSAGE, latest)
-      } else if (attempt.key && (!attempt.origin || !sameLifecycleBasis(latest, attempt.origin, attempt.action))) {
-        setLifecycle({ ...attempt, key: null, origin: null, outcome: null, message: LIFECYCLE_RECONFIRM_MESSAGE })
+      } else if (attempt.origin && !sameLifecycleBasis(latest, attempt.origin, attempt.action)) {
+        setLifecycle({ ...attempt, key: null, origin: latest, body: null, outcome: null, message: LIFECYCLE_RECONFIRM_MESSAGE })
       }
     } catch (error) {
       if (!mountedRef.current || closedRef.current || authorizationReadbackRef.current || workspace !== bufferWorkspaceRef.current || loadSeq !== recordLoadRef.current) return

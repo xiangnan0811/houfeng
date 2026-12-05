@@ -121,7 +121,7 @@ test('narrow shell search expands on tap, keeps results tappable, and gives the 
     ...coreRouteProfile('/vps'),
     [apiRouteKey('GET', '/api/monitoring-instances')]: { status: 200, body: [] },
     [apiRouteKey('GET', '/api/targets')]: { status: 200, body: [] },
-    [apiRouteKey('GET', '/api/records/search?q=Tokyo&limit=4')]: { status: 200, body: { items: [], generation: 1 } },
+    [apiRouteKey('GET', '/api/records/search?q=Tokyo&lifecycle=active&lifecycle=archived&limit=4')]: { status: 200, body: { items: [], generation: 1 } },
     ...vpsOverviewProfile(),
   })
   await page.setViewportSize({ width: 390, height: 844 })

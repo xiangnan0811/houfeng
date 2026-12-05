@@ -56,6 +56,8 @@ type recordDeletionOperationResponse struct {
 - `field_errors` 即使为空也必须编码为 `[]`，不能是 `null`；`recovery` 只允许 handler-owned typed DTO，非 conflict 时省略。
 - `decodeRecordsRequestJSON` 统一执行 body limit、unknown/trailing JSON 拒绝；`If-Match` 与 `Idempotency-Key` 由各 mutation endpoint 在调用 application 前校验。
 - permanent-delete execute body 只允许 `reservation_id`。preview 返回的 canonical `DeletionRequestTokenV1` 本身就是 execute 的 `Idempotency-Key`；handler 只接受一个、且仅一个 canonical `Idempotency-Key` header value。token 进入 body、另造 generic key、缺失、格式错误或多个 header value 都在 application 调用前拒绝。
+- `POST /api/records/{record_id}/trash` 与 `POST /api/records/{record_id}/restore-from-trash` 使用普通 Records `Idempotency-Key`，body 必须包含有效 `current_revision_id`、正整数 `lock_version` 和正整数 `authorization_epoch`，不得携带 actor 或其他字段。handler 在 application 前校验 path、method、header、JSON 和 CAS；actor 只来自 session。两者分别请求 active→trashed 和 trashed→active，成功返回既有 lifecycle DTO（`record_id/current_revision_id/lock_version/authorization_epoch/lifecycle/replayed/changed_at`）。
+- 重试必须保留原 key 和原 CAS body；相同 key/body 返回原结果，不得依据重试时状态重做操作。当前无权访问和 root 不存在均为 opaque 404；旧 CAS 或不允许的状态转换为 `409 record_revision_conflict`。原 archive/unarchive 与历史 revision restore 路由不变，permanent-delete HTTP 保持关闭。
 
 ### 3. Contracts
 
@@ -82,6 +84,7 @@ type recordDeletionOperationResponse struct {
 | missing/invalid `If-Match`、`Idempotency-Key`、cursor/query | `400 invalid_request` 或 cursor 专用 `400 cursor_invalid` |
 | deletion execute body 携带 `deletion_request_token` 或其他未知字段 | `400 invalid_json`；application 零调用 |
 | deletion execute 缺失、格式错误或包含多个 `Idempotency-Key` header value | `400 invalid_request`；application 零调用 |
+| trash/restore-from-trash 缺失或无效 revision ID、零/缺失 CAS 版本或格式错误的普通 `Idempotency-Key` | `400 invalid_request`；application 零调用 |
 | request body 超过 limit | `413 request_too_large` |
 | denied、not found、deletion reserved、source gone | opaque `404 resource_not_found` |
 | draft ETag conflict | `409 draft_conflict` + allowlisted recovery（如有 typed conflict） |
@@ -116,6 +119,7 @@ type recordDeletionOperationResponse struct {
 ### 6. Tests Required
 
 - `internal/center/http/handlers/records_test.go`、`record_drafts_test.go`：覆盖 400/404/409/413/422/503、200/404/409/503/204 的 exact no-store header、typed recovery allowlist、persisted server/local unknown payload fail-closed、unknown/nested trusted field、数组 `[]`/`null`、raw error/evidence 禁泄露以及 application 零调用。
+- trash/restore-from-trash 两个成功路径、原 CAS 和 trusted actor、stale CAS 的 409、denied/missing 的相同 opaque 404、非法 header/body/path 在 application 前拒绝；feature-off 与 session gate 不得绕过。
 - `internal/center/http/router_test.go`：覆盖 session middleware、feature-off API 404/SPA 隔离、static/prefix route dispatch。
 - `internal/center/http/handlers/record_deletions_test.go`：覆盖 preview/execute/status allowlist、固定九项 scope、空 `surviving_copies:[]`、known/unknown `count_status` 与 unknown `copy_count:null` 的精确 JSON、无备份 `latest_expires_at:null`、非法/乱序/错 owner/known 零或空 count/unknown 带 count 的 summary fail-closed、header-only canonical token、body token/缺失/格式错误/多个 header 的 application 零调用、opaque 404、409、503、pending `202`/`Retry-After`、`not_committed`/status `online_purged` 200 和同 operation replay。
 - `internal/center/recorddeletion/preview_summary_test.go`：覆盖 adapter 与 aggregate survivor 的 nil、unknown、zero-count、known nil、unknown 带 count、unknown 错 kind/错 owner、duplicate、kind/scope 乱序拒绝；clone 不共享 count 指针；registry 拒绝非 markdown adapter 的 unknown；v2 commitment 区分 unknown 与 known 计数，v1 preview binding 在 execute 被拒绝。

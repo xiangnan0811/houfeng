@@ -107,7 +107,7 @@ describe('RecordSearchPage', () => {
     vi.restoreAllMocks()
   })
 
-  it('searches without parameters on first load and renders a result row', async () => {
+  it('defaults discovery lifecycle on first load without adding URL filters or chips', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       mockJSONResponse({ items: [searchResult()], generation: 7 }),
     )
@@ -120,7 +120,7 @@ describe('RecordSearchPage', () => {
     expect(screen.getByRole('link', { name: '协作通知' })).toHaveAttribute('href', '/record-inbox')
     await screen.findByText('东京节点磁盘 IO 抖动')
     expect(await screen.findByRole('region', { name: '记录导出' })).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledWith('/api/records/search', expect.objectContaining({
+    expect(fetchMock).toHaveBeenCalledWith('/api/records/search?lifecycle=active&lifecycle=archived', expect.objectContaining({
       credentials: 'include',
     }))
     // The filter panel also offers 排障 as an option, so scope to the results.
@@ -129,6 +129,8 @@ describe('RecordSearchPage', () => {
     expect(within(results).getByText('排查中')).toBeInTheDocument()
     expect(within(results).getByText('VPS · Tokyo Edge')).toBeInTheDocument()
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('')
+    expect(screen.queryByRole('button', { name: /移除筛选 生命周期/ })).not.toBeInTheDocument()
+    expect(within(screen.getByLabelText('生命周期')).getByRole('option', { name: '在用和已归档' })).toBeInTheDocument()
   })
 
   it('opens candidate compare when visible results cover two subjects', async () => {
@@ -213,7 +215,7 @@ describe('RecordSearchPage', () => {
     ))
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/records/search?type=troubleshooting',
+      '/api/records/search?type=troubleshooting&lifecycle=active&lifecycle=archived',
       expect.any(Object),
     )
   })
@@ -224,7 +226,8 @@ describe('RecordSearchPage', () => {
       .mockResolvedValueOnce(mockJSONResponse({ items: [searchResult()], generation: 7 }))
     vi.stubGlobal('fetch', fetchMock)
     renderPage()
-    await screen.findByText('还没有运维记录')
+    await screen.findByText('没有在用或已归档的记录')
+    expect(screen.getByText(/生命周期 → 回收站/)).toBeInTheDocument()
 
     const typeSelect = screen.getByLabelText('记录类型')
     expect(within(typeSelect).getByRole('option', { name: '全部' })).toBeInTheDocument()
@@ -262,13 +265,33 @@ describe('RecordSearchPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
 
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1, '/api/records/search?q=disk&lifecycle=active&lifecycle=archived', expect.any(Object),
+    )
     await screen.findByText('第二页记录')
     expect(fetchMock).toHaveBeenLastCalledWith(
-      '/api/records/search?q=disk&cursor=cursor-2',
+      '/api/records/search?q=disk&lifecycle=active&lifecycle=archived&cursor=cursor-2',
       expect.any(Object),
     )
     expect(screen.getByText('东京节点磁盘 IO 抖动')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument()
+  })
+
+  it('keeps an explicit trashed lifecycle on the first and subsequent pages', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockJSONResponse({ items: [searchResult({ lifecycle: 'trashed' })], next_cursor: 'cursor-2', generation: 7 }))
+      .mockResolvedValueOnce(mockJSONResponse({ items: [], generation: 7 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage('/records?lifecycle=trashed')
+    await screen.findByText('东京节点磁盘 IO 抖动')
+    expect(screen.getByRole('button', { name: '移除筛选 生命周期: 回收站' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument())
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/records/search?lifecycle=trashed', expect.any(Object))
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/records/search?lifecycle=trashed&cursor=cursor-2', expect.any(Object))
+    expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?lifecycle=trashed')
   })
 
   it('restarts from the first page when the index was republished under a cursor', async () => {
@@ -297,7 +320,7 @@ describe('RecordSearchPage', () => {
 
     await screen.findByText('重建后的首页记录')
     expect(screen.getByText(/搜索索引已重建/)).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?q=disk', expect.any(Object))
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?q=disk&lifecycle=active&lifecycle=archived', expect.any(Object))
     expect(screen.queryByText('东京节点磁盘 IO 抖动')).not.toBeInTheDocument()
   })
 
@@ -353,7 +376,7 @@ describe('RecordSearchPage', () => {
 
     await screen.findByText('东京节点磁盘 IO 抖动')
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?tag=io', expect.any(Object))
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?lifecycle=active&lifecycle=archived&tag=io', expect.any(Object))
   })
 
   it('removes an applied chip from the committed query while keeping other pending edits unsubmitted', async () => {
@@ -372,7 +395,7 @@ describe('RecordSearchPage', () => {
 
     await screen.findByText('东京节点磁盘 IO 抖动')
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?tag=io', expect.any(Object))
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?lifecycle=active&lifecycle=archived&tag=io', expect.any(Object))
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
     expect(screen.getByLabelText('当前查询参数')).not.toHaveTextContent('q=')
     expect(screen.getByLabelText('关键词')).toHaveValue('未提交关键词')

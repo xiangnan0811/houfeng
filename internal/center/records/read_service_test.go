@@ -84,6 +84,52 @@ func TestRecordReadServiceAuthorizesCurrentSourcesBeforeLoadingContent(t *testin
 	}
 }
 
+func TestRecordReadServiceTrashCapabilitiesFollowLifecycleAndAuthorization(t *testing.T) {
+	input := mustCompleteRevisionInput(t, validCompleteRevisionValues(t))
+	now := time.Date(2026, time.August, 3, 10, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name      string
+		role      recordauth.Role
+		lifecycle Lifecycle
+		want      RecordCapabilities
+	}{
+		{name: "admin active", role: recordauth.RoleProjectAdmin, lifecycle: LifecycleActive, want: RecordCapabilities{Read: true, Update: true, Archive: true, Trash: true, Draft: true}},
+		{name: "admin archived", role: recordauth.RoleProjectAdmin, lifecycle: LifecycleArchived, want: RecordCapabilities{Read: true, Restore: true}},
+		{name: "admin trashed", role: recordauth.RoleProjectAdmin, lifecycle: LifecycleTrashed, want: RecordCapabilities{Read: true, RestoreFromTrash: true}},
+		{name: "viewer active", role: recordauth.RoleViewer, lifecycle: LifecycleActive, want: RecordCapabilities{Read: true}},
+		{name: "viewer archived", role: recordauth.RoleViewer, lifecycle: LifecycleArchived, want: RecordCapabilities{Read: true}},
+		{name: "viewer trashed", role: recordauth.RoleViewer, lifecycle: LifecycleTrashed, want: RecordCapabilities{Read: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			actor := mustAuthorizationActor(t, tt.role, testRecordGroupID)
+			current := &currentRecordAuthorizationSourceStub{current: CurrentRecordAuthorization{
+				RecordID: "rec_read1", CurrentRevisionID: "rrv_current1", LockVersion: 7, AuthorizationEpoch: 5,
+				Lifecycle: tt.lifecycle,
+				Evidence: RecordAuthorizationEvidence{
+					ProjectID: recordauth.ProjectIDDefault, Visibility: input.VisibilityScope(),
+					Sources: []recordauth.SourceAuthorization{input.Subjects()[0].CaptureAuthorization},
+				},
+			}}
+			store := &recordReadStoreStub{revision: StoredRecordRevision{
+				RecordID: "rec_read1", RevisionID: "rrv_current1", RevisionNo: 1, LockVersion: 7,
+				AuthorizationEpoch: 5, Lifecycle: tt.lifecycle, Input: input, CreatedAt: now,
+				RecordCreatedAt: now, RecordUpdatedAt: now,
+			}}
+			service, err := NewRecordReadService(current, &recordRevisionAuthorizationSourceStub{}, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := service.GetRecord(context.Background(), RecordGetRequest{Actor: actor, RecordID: "rec_read1"})
+			if err != nil {
+				t.Fatalf("GetRecord() error = %v", err)
+			}
+			if record.Capabilities != tt.want {
+				t.Fatalf("capabilities = %#v, want %#v", record.Capabilities, tt.want)
+			}
+		})
+	}
+}
+
 func TestRecordReadServiceReauthorizesHistoricalRevisionBeforeLoadingIt(t *testing.T) {
 	actor := mustAuthorizationActor(t, recordauth.RoleProjectAdmin, testRecordGroupID)
 	input := mustCompleteRevisionInput(t, validCompleteRevisionValues(t))

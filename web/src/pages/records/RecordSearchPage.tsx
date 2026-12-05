@@ -85,7 +85,7 @@ export function RecordSearchPage() {
     [rawSearchKey],
   )
   const appliedFilterKey = useMemo(() => recordSearchFilterKey(parsedFilters), [parsedFilters])
-  // 排序与每页条数不算筛选：无关键词和条件时的空结果说明“还没有记录”，而不是“没有匹配”。
+  // 排序与每页条数不算筛选；默认搜索范围包括在用和已归档的记录。
   const hasNarrowingFilters = useMemo(() => {
     const params = new URLSearchParams(appliedFilterKey)
     params.delete('sort')
@@ -322,8 +322,8 @@ export function RecordSearchPage() {
             kind="empty"
             surface="empty"
             eyebrow="运维记录"
-            title={hasNarrowingFilters ? '没有匹配的记录' : '还没有运维记录'}
-            description={hasNarrowingFilters ? '调整关键词或筛选条件后再试。' : '点击右上角“新建记录”，或从 VPS 详情记录一次运维操作。'}
+            title={hasNarrowingFilters ? '没有匹配的记录' : '没有在用或已归档的记录'}
+            description={hasNarrowingFilters ? '调整关键词或筛选条件后再试。' : '可通过“生命周期 → 回收站”查看回收站，或点击右上角“新建记录”。'}
           />
         ) : null}
         {visibleRecords.length > 0 ? (

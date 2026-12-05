@@ -45,9 +45,10 @@ func (store *fakeCandidateStore) ListSearchCandidates(
 }
 
 type fakeRecordReader struct {
-	denied  map[string]error
-	reads   []string
-	readErr error
+	denied     map[string]error
+	lifecycles map[string]records.Lifecycle
+	reads      []string
+	readErr    error
 }
 
 func (reader *fakeRecordReader) GetRecord(
@@ -61,7 +62,7 @@ func (reader *fakeRecordReader) GetRecord(
 	if err, blocked := reader.denied[request.RecordID]; blocked {
 		return records.Record{}, err
 	}
-	return records.Record{RecordID: request.RecordID}, nil
+	return records.Record{RecordID: request.RecordID, Lifecycle: reader.lifecycles[request.RecordID]}, nil
 }
 
 func testSearchActor(t *testing.T) recordauth.ActorScope {
@@ -202,6 +203,105 @@ func TestSearchServiceDropsUnauthorizedCandidates(t *testing.T) {
 	}
 	if len(reader.reads) != 5 {
 		t.Fatalf("hydration attempts = %d, want every candidate authorized", len(reader.reads))
+	}
+}
+
+// Candidate filtering precedes hydration, so a concurrent transition can make
+// an otherwise readable candidate no longer match the requested lifecycle.
+func TestSearchServiceRechecksHydratedLifecycle(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
+	candidates := testSearchCandidates(5, base)
+	lifecycles := map[string]records.Lifecycle{
+		candidates[0].RecordID: records.LifecycleTrashed,
+		candidates[1].RecordID: records.LifecycleActive,
+		candidates[2].RecordID: records.LifecycleArchived,
+		candidates[3].RecordID: records.LifecycleTrashed,
+		candidates[4].RecordID: records.LifecycleActive,
+	}
+	tests := []struct {
+		name       string
+		filter     []records.Lifecycle
+		wantFirst  []int
+		wantSecond []int
+	}{
+		{name: "active and archived", filter: []records.Lifecycle{records.LifecycleActive, records.LifecycleArchived}, wantFirst: []int{1, 2}, wantSecond: []int{4}},
+		{name: "trashed", filter: []records.Lifecycle{records.LifecycleTrashed}, wantFirst: []int{0, 3}},
+		{name: "unfiltered", wantFirst: []int{0, 1}, wantSecond: []int{2, 3}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := &fakeCandidateStore{generation: 2, pages: [][]Candidate{candidates}}
+			service := newTestSearchService(t, store, &fakeRecordReader{lifecycles: lifecycles})
+			query, err := NormalizeQuery(QueryValues{Text: "磁盘", Lifecycles: test.filter, PageSize: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor := testSearchActor(t)
+			first, err := service.Search(context.Background(), SearchRequest{Actor: actor, Query: query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRecords := func(got []records.Record, want []int) {
+				t.Helper()
+				if len(got) != len(want) {
+					t.Fatalf("records = %#v, want candidate indexes %v", got, want)
+				}
+				for index, candidateIndex := range want {
+					if got[index].RecordID != candidates[candidateIndex].RecordID {
+						t.Fatalf("records = %#v, want candidate indexes %v", got, want)
+					}
+				}
+			}
+			assertRecords(first.Records, test.wantFirst)
+			if len(test.wantSecond) == 0 {
+				if first.NextCursor != "" {
+					t.Fatalf("final page has cursor %q", first.NextCursor)
+				}
+				return
+			}
+			if first.NextCursor == "" {
+				t.Fatal("missing cursor for another matching record")
+			}
+			cursor, err := BindCursor(first.NextCursor, query, actor, 2, service.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lastFirst := test.wantFirst[len(test.wantFirst)-1]
+			if cursor.SortKey().RecordID != candidates[lastFirst].RecordID {
+				t.Fatalf("cursor points at %q, want %q", cursor.SortKey().RecordID, candidates[lastFirst].RecordID)
+			}
+			store.pages = append(store.pages, candidates[lastFirst+1:])
+			second, err := service.Search(context.Background(), SearchRequest{Actor: actor, Query: query, Cursor: first.NextCursor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRecords(second.Records, test.wantSecond)
+		})
+	}
+}
+
+func TestSearchServiceReadsAheadPastStaleLifecycles(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
+	first := testSearchCandidates(int(candidateBatchSize), base)
+	second := []Candidate{{RecordID: "rec_extra00000000000000001", UpdatedAt: base.Add(-time.Duration(len(first)) * time.Minute)}}
+	lifecycles := make(map[string]records.Lifecycle, len(first)+1)
+	for _, candidate := range first {
+		lifecycles[candidate.RecordID] = records.LifecycleTrashed
+	}
+	lifecycles[second[0].RecordID] = records.LifecycleActive
+	store := &fakeCandidateStore{generation: 4, pages: [][]Candidate{first, second}}
+	service := newTestSearchService(t, store, &fakeRecordReader{lifecycles: lifecycles})
+	query, err := NormalizeQuery(QueryValues{Lifecycles: []records.Lifecycle{records.LifecycleActive}, PageSize: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Search(context.Background(), SearchRequest{Actor: testSearchActor(t), Query: query})
+	if err != nil || len(result.Records) != 1 || result.Records[0].RecordID != second[0].RecordID || result.NextCursor != "" {
+		t.Fatalf("Search() = (%#v, %v), want the active record from the next batch and no cursor", result, err)
 	}
 }
 

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -114,6 +115,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState<SearchSession>(() => emptySession(0, null))
   const [open, setOpen] = useState(false)
+  const openRef = useRef(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const suppressFocusOpenRef = useRef(false)
@@ -136,17 +138,22 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     setSearch(emptySession(generationRef.current, null))
   }, [recordsEnabled])
 
+  function closePalette() {
+    openRef.current = false
+    setOpen(false)
+  }
+
   function handleContainerBlur(e: React.FocusEvent<HTMLDivElement>) {
     const nextTarget = e.relatedTarget as Node | null
     if (nextTarget && containerRef.current?.contains(nextTarget)) {
       return
     }
-    setOpen(false)
+    closePalette()
   }
   useEffect(() => {
     if (!open) return
     const close = (e: MouseEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) setOpen(false)
+      if (!containerRef.current?.contains(e.target as Node)) closePalette()
     }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
@@ -164,41 +171,6 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     document.addEventListener('pointerdown', blurOutside)
     return () => document.removeEventListener('pointerdown', blurOutside)
   }, [])
-
-  useEffect(() => {
-    function closeKeepingFocus() {
-      setOpen(false)
-      const input = inputRef.current
-      const active = document.activeElement
-      if (!input || active === input || !(active instanceof Node) || !containerRef.current?.contains(active)) return
-      // 焦点在面板里（如快捷导航）时，面板卸载会把焦点丢到 body；交回输入框，但不借这次 focus 重新打开面板。
-      suppressFocusOpenRef.current = true
-      input.focus()
-      suppressFocusOpenRef.current = false
-    }
-    function onKeyDown(e: globalThis.KeyboardEvent) {
-      // 已被处理的按键（输入框自身的 Escape、弹窗）和模态弹窗内的快捷键不归搜索。
-      if (e.defaultPrevented) return
-      if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return
-      const mod = e.metaKey || e.ctrlKey
-      if (mod && e.key === 'k') {
-        e.preventDefault()
-        if (open) {
-          closeKeepingFocus()
-        } else {
-          setOpen(true)
-          requestAnimationFrame(() => inputRef.current?.focus())
-        }
-        return
-      }
-      if (e.key === 'Escape' && open) {
-        e.preventDefault()
-        closeKeepingFocus()
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open])
 
   const session = search
 
@@ -277,6 +249,65 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     commitSource('record', generation, searched, matches, error)
   }
 
+  function openPalette() {
+    if (openRef.current) return
+    openRef.current = true
+    const searched = queryRef.current.trim()
+    if (recordsEnabledRef.current && searched && submittedRef.current === searched) {
+      // Reopening can follow a trash operation elsewhere in the same shell.
+      // Retire old requests and hide record rows before showing the palette.
+      const generation = ++generationRef.current
+      const restartAsset = search.assetPending
+      setSearch((prev) => ({
+        ...prev,
+        generation,
+        recordMatches: [],
+        recordError: null,
+        recordPending: true,
+        focusIndex: prev.assetMatches.length > 0 ? 0 : -1,
+      }))
+      if (restartAsset) void runAssetSearch(generation, searched)
+      void runRecordSearch(generation, searched)
+    }
+    setOpen(true)
+  }
+
+  const onKeyDown = useEffectEvent((e: globalThis.KeyboardEvent) => {
+    function closeKeepingFocus() {
+      closePalette()
+      const input = inputRef.current
+      const active = document.activeElement
+      if (!input || active === input || !(active instanceof Node) || !containerRef.current?.contains(active)) return
+      // 焦点在面板里（如快捷导航）时，面板卸载会把焦点丢到 body；交回输入框，但不借这次 focus 重新打开面板。
+      suppressFocusOpenRef.current = true
+      input.focus()
+      suppressFocusOpenRef.current = false
+    }
+    // 已被处理的按键（输入框自身的 Escape、弹窗）和模态弹窗内的快捷键不归搜索。
+    if (e.defaultPrevented) return
+    if (e.target instanceof Element && e.target.closest('[aria-modal="true"]')) return
+    const mod = e.metaKey || e.ctrlKey
+    if (mod && e.key === 'k') {
+      e.preventDefault()
+      if (open) {
+        closeKeepingFocus()
+      } else {
+        openPalette()
+        requestAnimationFrame(() => inputRef.current?.focus())
+      }
+      return
+    }
+    if (e.key === 'Escape' && open) {
+      e.preventDefault()
+      closeKeepingFocus()
+    }
+  })
+
+  useEffect(() => {
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   function handleSearch(e: FormEvent) {
     e.preventDefault()
     const typed = queryRef.current.trim()
@@ -287,6 +318,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
       asset: typed.length > 0,
       record: typed.length > 0 && records,
     }))
+    openRef.current = true
     setOpen(true)
     if (!typed) return
     void runAssetSearch(generation, typed)
@@ -297,7 +329,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     queryRef.current = ''
     setQuery('')
     discardInFlight()
-    setOpen(false)
+    closePalette()
   }
 
   // 面板的 mousedown 阻止了指针移走焦点；导航后把焦点交给主内容，窄屏展开的搜索框才会收回、不再盖住目标页顶栏。
@@ -345,7 +377,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     if (e.key === 'Escape') {
       if (open) {
         e.preventDefault()
-        setOpen(false)
+        closePalette()
       }
       return
     }
@@ -353,7 +385,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
     if (!open) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
-        setOpen(true)
+        openPalette()
       }
       return
     }
@@ -425,7 +457,7 @@ export function GlobalSearch({ recordsEnabled = true }: { recordsEnabled?: boole
           onChange={(e) => handleQueryChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={() => {
-            if (!suppressFocusOpenRef.current) setOpen(true)
+            if (!suppressFocusOpenRef.current) openPalette()
           }}
           aria-label="全局搜索"
           role="combobox"

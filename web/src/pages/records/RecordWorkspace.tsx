@@ -62,6 +62,22 @@ const LIFECYCLE_COPY = {
     unchanged: '正文、修订历史、证据与附件保持不变，当前链接仍可打开。',
     confirmLabel: '确认取消归档',
   },
+  trash: {
+    title: '移入回收站',
+    current: RECORD_LIFECYCLE_LABELS.active,
+    result: RECORD_LIFECYCLE_LABELS.trashed,
+    impact: '记录转为只读，不再提供编辑、行动与评论；可在记录列表「生命周期 → 回收站」找到。',
+    unchanged: '正文、修订历史、证据与附件保持不变，当前链接仍可打开。',
+    confirmLabel: '确认移入回收站',
+  },
+  restore_from_trash: {
+    title: '从回收站恢复',
+    current: RECORD_LIFECYCLE_LABELS.trashed,
+    result: RECORD_LIFECYCLE_LABELS.active,
+    impact: '记录回到在用状态，有权限时可继续编辑并处理行动与评论。',
+    unchanged: '正文、修订历史、证据与附件保持不变，当前链接仍可打开。',
+    confirmLabel: '确认从回收站恢复',
+  },
 } as const
 
 // 采集证据时可选的“其他 VPS”来源；模块级常量保证引用稳定。
@@ -183,6 +199,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
   const hasCollaboration = Boolean(recordId) && mode !== 'new' && state.record?.lifecycle === 'active' && !lifecycleUnsettled
   const collaboration = useRecordCollaboration(hasCollaboration ? recordId : undefined, mode)
   const lifecycleButtonRef = useRef<HTMLButtonElement>(null)
+  const trashButtonRef = useRef<HTMLButtonElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const recheckButtonRef = useRef<HTMLButtonElement>(null)
   const lifecycleMessageRef = useRef<HTMLParagraphElement>(null)
@@ -190,11 +207,13 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
   const accessHeadingRef = useRef<HTMLHeadingElement>(null)
   const lifecycleView = lifecycle ? `${lifecycle.hidden ? 'hidden-' : ''}${lifecycle.phase}` : state.status === 'revoked' ? 'revoked' : 'idle'
   const lifecycleViewRef = useRef(lifecycleView)
+  const lifecycleActionRef = useRef(lifecycle?.action)
   // 生命周期各阶段的焦点都落在真实存在、可聚焦的位置：提交中落在确认框内的进行提示，正文收起时落在状态标题，
   // 访问被撤销时落在撤销标题，需再次确认时落在提示；原焦点所在元素因新状态消失时，待重查补到重查按钮、其余补到页头动作或标题。
   useEffect(() => {
     const previous = lifecycleViewRef.current
     lifecycleViewRef.current = lifecycleView
+    if (lifecycle?.action) lifecycleActionRef.current = lifecycle.action
     if (previous === lifecycleView) return
     if (lifecycleView === 'submitting') {
       pendingStatusRef.current?.focus()
@@ -220,8 +239,13 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
       return
     }
     // 关闭确认或结束提交时由弹窗归还焦点；原触发按钮已因新读取的状态消失时才补到页头。
-    if (focusLost) (lifecycleButtonRef.current ?? headingRef.current)?.focus()
-  }, [lifecycleView])
+    if (focusLost) {
+      const target = lifecycleActionRef.current === 'restore_from_trash'
+        ? trashButtonRef.current ?? headingRef.current
+        : lifecycleButtonRef.current ?? trashButtonRef.current ?? headingRef.current
+      target?.focus()
+    }
+  }, [lifecycleView, lifecycle?.action])
   useLayoutEffect(() => {
     const session = { active: true }
     previewSessionRef.current = session
@@ -622,6 +646,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         lifecycleBlocked={lifecycleUnsettled}
         onLifecycle={commands.openLifecycle}
         lifecycleButtonRef={lifecycleButtonRef}
+        trashButtonRef={trashButtonRef}
         headingRef={headingRef}
       />
       {lifecycle && !lifecycle.hidden && (lifecycle.phase === 'recheck' || lifecycle.phase === 'rechecking') ? (

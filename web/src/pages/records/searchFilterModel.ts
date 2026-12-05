@@ -333,8 +333,10 @@ export function recordSearchToAPIQuery(
   filters: RecordSearchFilters,
   cursor?: string,
 ): RecordSearchFilter {
+  const parsed = recordSearchFiltersFromSearchParams(recordSearchParamsFromFilters(filters))
   return {
-    ...recordSearchFiltersFromSearchParams(recordSearchParamsFromFilters(filters)),
+    ...parsed,
+    lifecycle: parsed.lifecycle ?? ['active', 'archived'],
     ...optional('cursor', cursor),
   }
 }
