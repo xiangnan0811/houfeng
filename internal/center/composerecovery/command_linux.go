@@ -21,21 +21,23 @@ import (
 
 // Options are the inputs to the explicit, host-side ordinary Compose operation.
 type Options struct {
-	ProjectDir    string
-	ProjectName   string
-	Archive       string
-	Recipient     string
-	IdentityPath  string
-	AgentStateDir string
-	FreezeTimeout time.Duration
+	ProjectDir             string
+	ProjectName            string
+	Archive                string
+	Recipient              string
+	IdentityPath           string
+	AgentStateDir          string
+	AllowMissingAgentState bool
+	FreezeTimeout          time.Duration
 }
 
 // Report is safe to print without disclosing deployment credentials or content.
 type Report struct {
-	Stage    string                             `json:"stage"`
-	Identity recordbackup.ComposeBundleIdentity `json:"identity"`
-	Files    int                                `json:"files,omitempty"`
-	Bytes    int64                              `json:"bytes,omitempty"`
+	Stage      string                             `json:"stage"`
+	Identity   recordbackup.ComposeBundleIdentity `json:"identity"`
+	Files      int                                `json:"files,omitempty"`
+	Bytes      int64                              `json:"bytes,omitempty"`
+	AgentState recordbackup.ComposeAgentCoverage  `json:"agent_state"`
 }
 
 const localDockerSocket = "/var/run/docker.sock"
@@ -99,17 +101,47 @@ func dockerIO(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...st
 	return nil
 }
 
+// compose renders only the base asset, including during isolated restore.
 func compose(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	var output bytes.Buffer
-	if err := composeIO(ctx, dir, nil, &output, args...); err != nil {
-		return nil, err
-	}
-	return output.Bytes(), nil
+	return composeConfigCommand(ctx, dir, "", "", args...)
 }
 
-func composeIO(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer, args ...string) error {
+// composeConfigCommand never starts a project or connects an external network.
+// An overlay, when present, is selected only from the published asset names.
+func composeConfigCommand(ctx context.Context, dir, project, overlay string, args ...string) ([]byte, error) {
 	base := []string{"compose", "--project-directory", dir, "--env-file", filepath.Join(dir, ".env"), "-f", filepath.Join(dir, "compose.yaml")}
-	return dockerIO(ctx, stdin, stdout, append(base, args...)...)
+	if overlay != "" {
+		if overlay != "compose.proxy-host.yaml" && overlay != "compose.proxy-network.yaml" {
+			return nil, errors.New("invalid Compose proxy overlay")
+		}
+		base = append(base, "-f", filepath.Join(dir, overlay))
+	}
+	if project != "" {
+		base = append(base, "--project-name", project)
+	}
+	return docker(ctx, append(base, args...)...)
+}
+
+func composeEnvironment(body []byte) map[string]string {
+	values := make(map[string]string)
+	for _, line := range strings.Split(string(body), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+	return values
+}
+
+func composeProxyOverlay(files string) string {
+	switch files {
+	case "compose.yaml:compose.proxy-host.yaml":
+		return "compose.proxy-host.yaml"
+	case "compose.yaml:compose.proxy-network.yaml":
+		return "compose.proxy-network.yaml"
+	default:
+		return ""
+	}
 }
 
 func imageID(ctx context.Context, ref string) (string, error) {

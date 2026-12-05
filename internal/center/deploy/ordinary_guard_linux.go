@@ -28,17 +28,27 @@ func WithOrdinaryComposeGuard(ctx context.Context, root string, exclusive bool, 
 	return withOrdinaryComposeGuardFD(ctx, root, exclusive, func(int) error { return fn() })
 }
 
+// OrdinaryComposeBackupSource identifies the live Compose source authenticated
+// by the backup controller before it takes the ordinary guard.
+type OrdinaryComposeBackupSource struct {
+	WorkingDirectory    string
+	Project             string
+	ImageID             string
+	DatabaseContainerID string
+}
+
 // WithOrdinaryComposeBackupGuard excludes management effects during an online
 // backup cut. An unfinished cold operation must be recovered before another
 // process can declare its configuration part of a usable recovery point.
-func WithOrdinaryComposeBackupGuard(ctx context.Context, root string, fn func() error) error {
+func WithOrdinaryComposeBackupGuard(ctx context.Context, source OrdinaryComposeBackupSource, fn func() error) error {
 	if fn == nil {
 		return maintenanceGuardError("invalid ordinary backup guard invocation", unix.EINVAL)
 	}
-	if root == "" {
-		root = OrdinaryComposeGuardRoot
+	if !filepath.IsAbs(source.WorkingDirectory) || filepath.Clean(source.WorkingDirectory) != source.WorkingDirectory || source.WorkingDirectory == "/" {
+		return maintenanceGuardError("invalid ordinary guard root", unix.EINVAL)
 	}
-	return withOrdinaryComposeGuardFD(ctx, root, true, func(int) error {
+	root := filepath.Join(source.WorkingDirectory, "maintenance", "ordinary")
+	return WithOrdinaryComposeGuard(ctx, root, true, func() error {
 		dirs, err := openComposeLaunchDirectories(root)
 		if err != nil {
 			return maintenanceGuardError("open ordinary backup guard", err)
@@ -49,7 +59,7 @@ func WithOrdinaryComposeBackupGuard(ctx context.Context, root string, fn func() 
 			}
 		}()
 		current, exists, err := ordinaryReadDisposition(dirs[len(dirs)-1].fd)
-		if err != nil || !exists || (current.State != "CLEAN" && !ordinaryReadyAllowsShared(root, current)) {
+		if err != nil || !exists || (current.State != "CLEAN" && !ordinaryReadyAllowsBackup(root, current, source)) {
 			return maintenanceGuardError("ordinary backup disposition closed", unix.ESTALE)
 		}
 		return fn()

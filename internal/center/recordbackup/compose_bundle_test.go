@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"testing"
 
@@ -59,7 +60,7 @@ func TestComposeBundleRoundTrip(t *testing.T) {
 		t.Fatalf("bad summary: %+v", sealed)
 	}
 	verified, err := OpenComposeBundle(context.Background(), archive, "", key)
-	if err != nil || verified != sealed {
+	if err != nil || !reflect.DeepEqual(verified, sealed) {
 		t.Fatalf("verify: %+v %v", verified, err)
 	}
 	target := filepath.Join(t.TempDir(), "target")
@@ -67,7 +68,7 @@ func TestComposeBundleRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	opened, err := OpenComposeBundle(context.Background(), archive, target, key)
-	if err != nil || opened != sealed {
+	if err != nil || !reflect.DeepEqual(opened, sealed) {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
 	for _, name := range []string{"database.dump", "roles.sql", "sequences.json", "deployment/.env", "deployment/data/attachments/blob"} {
@@ -360,5 +361,213 @@ func TestComposeBundleRequiresSequences(t *testing.T) {
 	}
 	if _, err := SealComposeBundle(context.Background(), stage, archive, recipient, identity); err == nil {
 		t.Fatal("sealed bundle without sequences.json")
+	}
+}
+
+func TestComposeBundleAgentCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		included []string
+		omitted  []string
+		emptyDir bool
+	}{
+		{name: "legacy"},
+		{name: "partial zero pairs", omitted: []string{"mas_b"}},
+		{name: "partial empty directory", omitted: []string{"mas_b"}, emptyDir: true},
+		{name: "partial one pair", included: []string{"mas_a"}, omitted: []string{"mas_b"}},
+		{name: "sorted included", included: []string{"mas_a", "mas_z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage, archive, key, recipient, identity := composeTestFixture(t)
+			if tc.emptyDir {
+				if err := os.Mkdir(filepath.Join(stage, "agents"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range tc.included {
+				dir := filepath.Join(stage, "agents", id)
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"sync-token", "sync-queue.json"} {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			sealed, err := SealComposeBundle(context.Background(), stage, archive, recipient, identity, tc.omitted...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ComposeAgentCoverage{IncludedSessions: append([]string{}, tc.included...), OmittedActiveSessions: append([]string{}, tc.omitted...)}
+			if !reflect.DeepEqual(sealed.AgentState, want) {
+				t.Fatalf("coverage: got %+v, want %+v", sealed.AgentState, want)
+			}
+			opened, err := OpenComposeBundle(context.Background(), archive, "", key)
+			if err != nil || !reflect.DeepEqual(opened, sealed) {
+				t.Fatalf("open: %+v %v", opened, err)
+			}
+			manifest := composeTestReadManifest(t, archive, key)
+			if len(tc.omitted) == 0 && bytes.Contains(manifest, []byte("omitted_active_agent_sessions")) {
+				t.Fatalf("legacy manifest changed: %s", manifest)
+			}
+			var decoded composeBundleManifest
+			if err := json.Unmarshal(manifest, &decoded); err != nil || !reflect.DeepEqual(decoded.OmittedActiveAgentSessions, tc.omitted) {
+				t.Fatalf("manifest coverage: %s (%v)", manifest, err)
+			}
+			if len(tc.omitted) == 0 {
+				legacy, err := json.Marshal(struct {
+					Format          string                `json:"format"`
+					Identity        ComposeBundleIdentity `json:"identity"`
+					Entries         int                   `json:"entries"`
+					Files           int                   `json:"files"`
+					Bytes           int64                 `json:"bytes"`
+					InventorySHA256 string                `json:"inventory_sha256"`
+				}{decoded.Format, decoded.Identity, decoded.Entries, decoded.Files, decoded.Bytes, decoded.InventorySHA256})
+				if err != nil || !bytes.Equal(manifest, legacy) {
+					t.Fatalf("legacy encoding changed: %s", manifest)
+				}
+			}
+		})
+	}
+}
+
+func composeTestReadManifest(t *testing.T, archive, key string) []byte {
+	t.Helper()
+	k, err := os.Open(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identities, err := age.ParseIdentities(k)
+	k.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	plain, err := age.Decrypt(f, identities...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(plain)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Name == "manifest" {
+			data, err := io.ReadAll(tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+	}
+}
+
+func TestComposeBundleRejectsInvalidAgentState(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		paths   []string
+		omitted []string
+	}{
+		{name: "half pair", paths: []string{"agents/mas_a/sync-token"}},
+		{name: "extra name", paths: []string{"agents/mas_a/sync-token", "agents/mas_a/sync-queue.json", "agents/mas_a/extra"}},
+		{name: "invalid session", paths: []string{"agents/bad/sync-token", "agents/bad/sync-queue.json"}},
+		{name: "duplicate omitted", omitted: []string{"mas_a", "mas_a"}},
+		{name: "unsorted omitted", omitted: []string{"mas_b", "mas_a"}},
+		{name: "malformed omitted", omitted: []string{"mas_bad/name"}},
+		{name: "overlap", paths: []string{"agents/mas_a/sync-token", "agents/mas_a/sync-queue.json"}, omitted: []string{"mas_a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage, archive, _, recipient, identity := composeTestFixture(t)
+			for _, name := range tc.paths {
+				file := filepath.Join(stage, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := SealComposeBundle(context.Background(), stage, archive, recipient, identity, tc.omitted...); err == nil {
+				t.Fatal("sealed invalid Agent state")
+			}
+		})
+	}
+}
+
+func TestOpenComposeBundleRejectsInconsistentAgentCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		agents  []composeBundleEntry
+		omitted []string
+		valid   bool
+	}{
+		{name: "valid pair", agents: []composeBundleEntry{{Path: "agents/mas_a", Directory: true}, {Path: "agents/mas_a/sync-token"}, {Path: "agents/mas_a/sync-queue.json"}}, omitted: []string{"mas_b"}, valid: true},
+		{name: "half pair", agents: []composeBundleEntry{{Path: "agents/mas_a", Directory: true}, {Path: "agents/mas_a/sync-token"}}},
+		{name: "extra name", agents: []composeBundleEntry{{Path: "agents/mas_a", Directory: true}, {Path: "agents/mas_a/extra"}}},
+		{name: "duplicate entry", agents: []composeBundleEntry{{Path: "agents/mas_a", Directory: true}, {Path: "agents/mas_a", Directory: true}}},
+		{name: "duplicate omitted", omitted: []string{"mas_a", "mas_a"}},
+		{name: "unsorted omitted", omitted: []string{"mas_b", "mas_a"}},
+		{name: "malformed omitted", omitted: []string{"mas_bad/name"}},
+		{name: "overlap", agents: []composeBundleEntry{{Path: "agents/mas_a", Directory: true}, {Path: "agents/mas_a/sync-token"}, {Path: "agents/mas_a/sync-queue.json"}}, omitted: []string{"mas_a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, archive, key, recipient, identity := composeTestFixture(t)
+			composeTestWriteAgentArchive(t, archive, recipient, identity, tc.agents, tc.omitted)
+			_, err := OpenComposeBundle(context.Background(), archive, "", key)
+			if (err == nil) != tc.valid {
+				t.Fatalf("open valid=%v: %v", tc.valid, err)
+			}
+		})
+	}
+}
+
+func composeTestWriteAgentArchive(t *testing.T, archive, recipient string, identity ComposeBundleIdentity, agents []composeBundleEntry, omitted []string) {
+	t.Helper()
+	rec, err := age.ParseX25519Recipient(recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := age.Encrypt(f, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(enc)
+	inventory := sha256.New()
+	m := composeBundleManifest{Format: composeBundleFormat, Identity: identity, OmittedActiveAgentSessions: omitted}
+	entries := []composeBundleEntry{{Path: "database.dump"}, {Path: "roles.sql"}, {Path: "sequences.json"}, {Path: "deployment", Directory: true}}
+	if len(agents) != 0 {
+		entries = append(entries, composeBundleEntry{Path: "agents", Directory: true})
+		entries = append(entries, agents...)
+	}
+	for _, entry := range entries {
+		data, err := json.Marshal(entry)
+		if err != nil || composeTarWrite(tw, "entry", data) != nil {
+			t.Fatal("write entry", err)
+		}
+		composeInventoryEntry(inventory, data)
+		m.Entries++
+		if !entry.Directory {
+			digest := sha256.Sum256(nil)
+			inventory.Write(digest[:])
+			if composeTarWrite(tw, "payload", nil) != nil || composeTarWrite(tw, "digest", []byte(composeHex(digest[:]))) != nil {
+				t.Fatal("write empty file")
+			}
+			m.Files++
+		}
+	}
+	m.InventorySHA256 = composeHex(inventory.Sum(nil))
+	data, err := json.Marshal(m)
+	if err != nil || composeTarWrite(tw, "manifest", data) != nil || tw.Close() != nil || enc.Close() != nil || f.Close() != nil {
+		t.Fatal("write manifest", err)
 	}
 }
