@@ -63,11 +63,24 @@ type captureCompose struct {
 	Services map[string]struct {
 		Image       string             `json:"image"`
 		Environment map[string]*string `json:"environment"`
+		Networks    map[string]struct {
+			Aliases []string `json:"aliases"`
+		} `json:"networks"`
+		Ports []struct {
+			Target    int    `json:"target"`
+			Published string `json:"published"`
+			HostIP    string `json:"host_ip"`
+			Protocol  string `json:"protocol"`
+		} `json:"ports"`
 	} `json:"services"`
+	Networks map[string]struct {
+		Name string `json:"name"`
+	} `json:"networks"`
 }
 
 type captureSource struct {
 	dir, project, dbID, session string
+	proxyOverlay, proxyNetwork  string
 	identity                    recordbackup.ComposeBundleIdentity
 	containers                  map[string]captureContainer
 	config                      captureCompose
@@ -156,14 +169,6 @@ func captureSameObject(a, b string) bool {
 	return e1 == nil && e2 == nil && os.SameFile(x, y)
 }
 
-func captureComposeCommand(ctx context.Context, dir, project string, args ...string) ([]byte, error) {
-	base := []string{"compose", "--project-directory", dir, "--env-file", filepath.Join(dir, ".env"), "-f", filepath.Join(dir, "compose.yaml")}
-	if project != "" {
-		base = append(base, "--project-name", project)
-	}
-	return docker(ctx, append(base, args...)...)
-}
-
 func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	var s captureSource
 	var err error
@@ -185,6 +190,7 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		return s, errors.New("cannot discover running Compose project")
 	}
 	count := 0
+	var candidateImage string
 	for _, id := range strings.Fields(string(centers)) {
 		center, err := captureDockerInspect(ctx, id)
 		if err != nil {
@@ -192,14 +198,28 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		}
 		if center.Config.Labels["com.docker.compose.project.working_dir"] == s.dir && center.Config.Labels["com.docker.compose.oneoff"] != "True" {
 			s.project = center.Config.Labels["com.docker.compose.project"]
+			candidateImage = center.Image
 			count++
 		}
 	}
 	if count != 1 || s.project == "" || (o.ProjectName != "" && o.ProjectName != s.project) {
 		return s, errors.New("expected one matching live Compose project")
 	}
-	// Compose receives only its explicit env file and a scrubbed environment.
-	body, err := captureComposeCommand(ctx, s.dir, s.project, "config", "--format", "json")
+	// Verify all published assets before asking Compose to interpret them.
+	if err := verifyComposeAssets(ctx, s.dir, candidateImage); err != nil {
+		return captureSource{}, err
+	}
+	env, err := composeConfigCommand(ctx, s.dir, s.project, "", "config", "--environment")
+	if err != nil {
+		return captureSource{}, errors.New("cannot resolve ordinary Compose configuration")
+	}
+	values := composeEnvironment(env)
+	overlay := composeProxyOverlay(values["COMPOSE_FILE"])
+	if overlay == "" {
+		return captureSource{}, errors.New("cannot resolve ordinary Compose configuration")
+	}
+	s.proxyOverlay, s.proxyNetwork = overlay, values["HOUFENG_PROXY_NETWORK"]
+	body, err := composeConfigCommand(ctx, s.dir, s.project, overlay, "config", "--format", "json")
 	if err != nil || json.Unmarshal(body, &s.config) != nil || s.config.Name != s.project {
 		return s, errors.New("cannot resolve ordinary Compose configuration")
 	}
@@ -238,7 +258,10 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	if center.Image != processor.Image || center.Image != authority.Image {
 		return captureSource{}, errors.New("ordinary services do not run the same candidate")
 	}
-	if err := verifyComposeAssets(ctx, s.dir, center.Image); err != nil {
+	if center.Image != candidateImage {
+		return captureSource{}, errors.New("container changed during backup")
+	}
+	if err := captureIngress(s); err != nil {
 		return captureSource{}, err
 	}
 	pg, err := imageID(ctx, "postgres:16.12")
@@ -289,17 +312,6 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	if err != nil || len(secret) == 0 {
 		return captureSource{}, errors.New("cannot inspect live session secret")
 	}
-	env, err := captureComposeCommand(ctx, s.dir, s.project, "config", "--environment")
-	if err != nil {
-		return captureSource{}, errors.New("cannot inspect effective secret configuration")
-	}
-	values := make(map[string]string)
-	for _, line := range strings.Split(string(env), "\n") {
-		k, v, ok := strings.Cut(line, "=")
-		if ok {
-			values[k] = v
-		}
-	}
 	if values["HOUFENG_SESSION_HMAC_KEY"] != string(secret) {
 		return captureSource{}, errors.New("session secret differs from effective .env; reconcile configuration before backup")
 	}
@@ -331,6 +343,103 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		return captureSource{}, errors.New("Compose configuration changed during inspection")
 	}
 	return s, nil
+}
+
+// captureIngress compares both the published recipe and the observed Docker
+// bindings and attachments. The database network must be the same default.
+func captureIngress(s captureSource) error {
+	mismatch := errors.New("live Center ingress differs from effective Compose configuration")
+	center, ok := s.config.Services["houfeng"]
+	if !ok {
+		return mismatch
+	}
+	live, db := s.containers["houfeng"], s.containers["db"]
+	defaultNetwork := s.config.Networks["default"].Name
+	if defaultNetwork == "" || len(db.NetworkSettings.Networks) != 1 {
+		return mismatch
+	}
+	if _, ok := db.NetworkSettings.Networks[defaultNetwork]; !ok {
+		return mismatch
+	}
+	if len(live.NetworkSettings.Networks) != len(center.Networks) || len(center.Networks) < 1 {
+		return mismatch
+	}
+	for key, expected := range center.Networks {
+		name := s.config.Networks[key].Name
+		raw, ok := live.NetworkSettings.Networks[name]
+		var endpoint struct{ Aliases []string }
+		if name == "" || !ok || json.Unmarshal(raw, &endpoint) != nil {
+			return mismatch
+		}
+		for _, alias := range expected.Aliases {
+			found := false
+			for _, actual := range endpoint.Aliases {
+				if actual == alias {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return mismatch
+			}
+		}
+	}
+	if _, ok := center.Networks["default"]; !ok {
+		return mismatch
+	}
+	type binding struct {
+		HostIP   string `json:"HostIp"`
+		HostPort string `json:"HostPort"`
+	}
+	want := map[string][]binding{}
+	switch s.proxyOverlay {
+	case "compose.proxy-host.yaml":
+		if len(center.Networks) != 1 || len(center.Ports) != 1 {
+			return mismatch
+		}
+		port := center.Ports[0]
+		if port.Target != 16001 || port.Published != "16001" || port.HostIP != "127.0.0.1" || (port.Protocol != "" && port.Protocol != "tcp") {
+			return mismatch
+		}
+		want["16001/tcp"] = []binding{{HostIP: port.HostIP, HostPort: port.Published}}
+	case "compose.proxy-network.yaml":
+		proxy, ok := center.Networks["houfeng-proxy"]
+		if !ok || len(center.Networks) != 2 || len(center.Ports) != 0 || s.proxyNetwork == "" || s.config.Networks["houfeng-proxy"].Name != s.proxyNetwork || s.proxyNetwork == defaultNetwork {
+			return mismatch
+		}
+		found := false
+		for _, alias := range proxy.Aliases {
+			if alias == "houfeng" {
+				found = true
+			}
+		}
+		if !found {
+			return mismatch
+		}
+	default:
+		return mismatch
+	}
+	for _, ports := range []map[string]json.RawMessage{live.HostConfig.PortBindings, live.NetworkSettings.Ports} {
+		got := make(map[string][]binding)
+		for key, raw := range ports {
+			var entries []binding
+			if json.Unmarshal(raw, &entries) != nil {
+				return mismatch
+			}
+			if len(entries) != 0 {
+				got[key] = entries
+			}
+		}
+		if len(got) != len(want) {
+			return mismatch
+		}
+		for key, expected := range want {
+			if len(got[key]) != 1 || got[key][0] != expected[0] {
+				return mismatch
+			}
+		}
+	}
+	return nil
 }
 
 func captureNetworks(ctx context.Context, s captureSource) error {
@@ -472,6 +581,9 @@ func captureRecheck(ctx context.Context, s captureSource) error {
 			}
 		}
 	}
+	if err := captureIngress(observed); err != nil {
+		return err
+	}
 	if err := captureNetworks(ctx, observed); err != nil {
 		return err
 	}
@@ -527,10 +639,11 @@ func BackupPlan(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	if err := stageAgentState(ctx, s.containers["db"].ID, s.session, o.AgentStateDir, ""); err != nil {
+	coverage, err := stageAgentState(ctx, s.containers["db"].ID, s.session, o.AgentStateDir, "", "", o.AllowMissingAgentState)
+	if err != nil {
 		return Report{}, err
 	}
-	return Report{Stage: "backup_planned", Identity: s.identity}, nil
+	return Report{Stage: "backup_planned", Identity: s.identity, AgentState: coverage}, nil
 }
 
 func captureCopy(ctx context.Context, source, target string) error {
@@ -691,16 +804,23 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 		return Report{}, err
 	}
 	var snapshot *captureSnapshot
+	var coverage recordbackup.ComposeAgentCoverage
 	defer func() { snapshot.close() }()
 	err = deploy.WithOrdinaryBackupController(ctx, s.dir, func() error {
 		guardCtx, guardCancel := context.WithTimeout(ctx, o.FreezeTimeout)
 		defer guardCancel()
-		err := deploy.WithOrdinaryComposeBackupGuard(guardCtx, filepath.Join(s.dir, "maintenance", "ordinary"), func() error {
+		source := deploy.OrdinaryComposeBackupSource{
+			WorkingDirectory:    s.dir,
+			Project:             s.project,
+			ImageID:             s.identity.Build,
+			DatabaseContainerID: s.containers["db"].ID,
+		}
+		err := deploy.WithOrdinaryComposeBackupGuard(guardCtx, source, func() error {
 			current, err := captureResolve(ctx, o)
 			if err != nil {
 				return err
 			}
-			if current.identity != s.identity || current.session != s.session || current.dbID != s.dbID || current.configDigests != s.configDigests {
+			if current.dir != s.dir || current.project != s.project || current.identity != s.identity || current.session != s.session || current.dbID != s.dbID || current.containers["db"].ID != s.containers["db"].ID || current.configDigests != s.configDigests {
 				return errors.New("source configuration changed during backup")
 			}
 			cutCtx, cancel := context.WithTimeout(ctx, o.FreezeTimeout)
@@ -736,7 +856,12 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 						return errors.New("cannot stage ordinary state")
 					}
 				}
-				if err := stageAgentState(frozen, s.containers["db"].ID, s.session, o.AgentStateDir, filepath.Join(stage, "agents")); err != nil {
+				snapshot, err = captureStartSnapshot(frozen, ctx, s.containers["db"].ID)
+				if err != nil {
+					return err
+				}
+				coverage, err = stageAgentState(frozen, s.containers["db"].ID, s.session, o.AgentStateDir, filepath.Join(stage, "agents"), snapshot.id, o.AllowMissingAgentState)
+				if err != nil {
 					return err
 				}
 				globals, err := captureLimitedDocker(frozen, 1<<20, "exec", "--user", "postgres", s.containers["db"].ID, "pg_dumpall", "--globals-only", "-U", "postgres")
@@ -750,10 +875,6 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 					return err
 				}
 				if err = captureSequences(frozen, s.containers["db"].ID, stage); err != nil {
-					return err
-				}
-				snapshot, err = captureStartSnapshot(frozen, ctx, s.containers["db"].ID)
-				if err != nil {
 					return err
 				}
 				return frozen.Err()
@@ -787,9 +908,9 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 	if err != nil {
 		return Report{}, err
 	}
-	summary, err := recordbackup.SealComposeBundle(ctx, stage, o.Archive, o.Recipient, s.identity)
+	summary, err := recordbackup.SealComposeBundle(ctx, stage, o.Archive, o.Recipient, s.identity, coverage.OmittedActiveSessions...)
 	if err != nil {
 		return Report{}, err
 	}
-	return Report{Stage: "backup_created", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes}, nil
+	return Report{Stage: "backup_created", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes, AgentState: summary.AgentState}, nil
 }

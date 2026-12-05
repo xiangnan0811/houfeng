@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -172,7 +173,7 @@ func restoreNewUUID() (string, error) {
 }
 
 func restoreReport(stage string, s recordbackup.ComposeBundleSummary) Report {
-	return Report{Stage: stage, Identity: s.Identity, Files: s.Files, Bytes: s.Bytes}
+	return Report{Stage: stage, Identity: s.Identity, Files: s.Files, Bytes: s.Bytes, AgentState: s.AgentState}
 }
 
 // Only the ordinary deployment's portable state may come from the archive.
@@ -355,7 +356,7 @@ func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.C
 			files = value
 		}
 	}
-	if files != "compose.yaml:compose.proxy-host.yaml" && files != "compose.yaml:compose.proxy-network.yaml" {
+	if composeProxyOverlay(files) == "" {
 		return "", errors.New("restore requires the ordinary Compose base and exactly one proxy overlay")
 	}
 	actual, err := imageID(ctx, image)
@@ -453,17 +454,15 @@ func restoreValidatePinnedConfig(ctx context.Context, dir, project string, id re
 	if err != nil {
 		return errors.New("restored Compose configuration is invalid")
 	}
-	values := make(map[string]string)
-	for _, line := range strings.Split(string(out), "\n") {
-		key, value, found := strings.Cut(line, "=")
-		if found {
-			values[key] = value
-		}
-	}
+	values := composeEnvironment(out)
+	overlay := composeProxyOverlay(values["COMPOSE_FILE"])
 	if values["HOUFENG_IMAGE"] != id.Build || values["COMPOSE_PROJECT_NAME"] != project ||
-		(values["COMPOSE_FILE"] != "compose.yaml:compose.proxy-host.yaml" && values["COMPOSE_FILE"] != "compose.yaml:compose.proxy-network.yaml") ||
+		overlay == "" ||
 		(expectedSession != "" && values["HOUFENG_SESSION_HMAC_KEY"] != expectedSession) {
 		return errors.New("restored Compose environment does not match its operation")
+	}
+	if _, err := composeConfigCommand(ctx, dir, project, overlay, "config", "--quiet"); err != nil {
+		return errors.New("restored Compose proxy configuration is invalid")
 	}
 	pg, err := imageID(ctx, "postgres:16.12")
 	if err != nil || pg != id.DatabaseImage {
@@ -867,8 +866,18 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err = restoreInspectIsolation(ctx, dbID, op); err != nil {
 		return Report{}, err
 	}
-	if err = stageAgentState(ctx, dbID, session, filepath.Join(bundle, "agents"), ""); err != nil {
+	agentDir := filepath.Join(bundle, "agents")
+	if _, err = os.Lstat(agentDir); errors.Is(err, os.ErrNotExist) {
+		agentDir = ""
+	} else if err != nil {
+		return Report{}, errors.New("cannot inspect restored Agent state")
+	}
+	coverage, err := stageAgentState(ctx, dbID, session, agentDir, "", "", true)
+	if err != nil {
 		return Report{}, err
+	}
+	if !slices.Equal(coverage.IncludedSessions, summary.AgentState.IncludedSessions) || !slices.Equal(coverage.OmittedActiveSessions, summary.AgentState.OmittedActiveSessions) {
+		return Report{}, errors.New("restored Agent state does not match authenticated coverage")
 	}
 	out, err = docker(ctx, "exec", dbID, "psql", "-X", "-U", "postgres", "-d", "postgres", "-At", "-c", "select system_identifier::text from pg_control_system()")
 	if err != nil {

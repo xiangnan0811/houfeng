@@ -37,6 +37,9 @@ func run(ctx context.Context, args []string) error {
 	flags.StringVar(&options.Recipient, "recipient", "", "age public recipient for create")
 	flags.StringVar(&options.IdentityPath, "identity-file", "", "private age identity file for verify")
 	flags.StringVar(&options.AgentStateDir, "agent-state-directory", "", "absolute directory containing stopped Agents' coordinated state")
+	if args[0] == "plan" || args[0] == "create" {
+		flags.BoolVar(&options.AllowMissingAgentState, "allow-missing-agent-state", false, "allow omission of unavailable active Agent state")
+	}
 	flags.DurationVar(&options.FreezeTimeout, "freeze-timeout", 20*time.Second, "maximum time for the write barrier and snapshot cut")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -57,7 +60,7 @@ func run(ctx context.Context, args []string) error {
 	case "verify":
 		var summary recordbackup.ComposeBundleSummary
 		summary, err = recordbackup.OpenComposeBundle(ctx, options.Archive, "", options.IdentityPath)
-		result = composerecovery.Report{Stage: "backup_verified", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes}
+		result = composerecovery.Report{Stage: "backup_verified", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes, AgentState: summary.AgentState}
 	default:
 		return errors.New("expected backup command plan, create, or verify")
 	}

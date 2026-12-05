@@ -24,7 +24,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -167,7 +169,7 @@ commit;`)))
 	backupArgs := []string{"--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", agentDir}
 	recoveryCLI(t, ctx, "backup-plan", true, backup, append([]string{"plan"}, backupArgs...)...)
 	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())
-	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, createArgs)
+	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "backup-create", createArgs)
 	recoveryCLI(t, ctx, "backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
 	recoveryCLIFailure(t, ctx, "wrong-key", "invalid or inaccessible compose bundle", backup, "verify", "--archive", archive, "--identity-file", wrongPath)
 	truncated, err := os.ReadFile(archive)
@@ -322,6 +324,285 @@ where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physica
 	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath)
 }
 
+// The predecessor is a locally loaded, immutable v1.31.0 release. Its CLEAN
+// installation is enrolled by the candidate's real cold controller before the
+// independently extracted backup and restore executables are exercised.
+func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
+	if os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E") != "1" {
+		t.Skip("requires the isolated ordinary Compose recovery fixture")
+	}
+	const release = "sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938"
+	candidate := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE")
+	if os.Geteuid() != 0 || !strings.HasPrefix(candidate, "sha256:") || len(candidate) != 71 || candidate == release {
+		t.Fatal("requires root and distinct immutable release and candidate images")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Minute)
+	defer cancel()
+	t.Setenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE", release)
+	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, "network")
+	defer source.proxy.Close()
+	// The generic cold fixture only needs empty bind mount points; recovery
+	// also verifies the ordinary optional-secret directory ownership.
+	for _, dir := range []string{"optional-secrets", "optional-secrets/comparison-keyring", "optional-secrets/s3"} {
+		path := filepath.Join(source.work, dir)
+		if err := os.Chown(path, 10001, 10001); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source.login(t)
+	// Set the target image before sealing the request's environment commitment.
+	envPath := filepath.Join(source.work, ".env")
+	env := coldSuccessorRead(t, envPath)
+	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+release+"\n"), []byte("HOUFENG_IMAGE="+candidate+"\n"), 1)
+	if bytes.Equal(env, updated) {
+		t.Fatal("could not select candidate image in fixture environment")
+	}
+	coldWrite(t, envPath, updated, 0600)
+	request, err := ordinaryReadRequestFile(source.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ManagedLocalBoot = true
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldWrite(t, source.request, append(body, '\n'), 0600)
+	source.coldRunUpgrade(t, ctx, "recovery-managed-enrollment")
+	source.waitHTTP(t)
+	source.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	intent := source.coldIntent(t)
+	if intent.ManagedBoot == nil || intent.Request.TargetImageID != candidate || coldDisposition(filepath.Join(source.work, "maintenance", "ordinary", "disposition.json")) != "COMMITTED_READY_FOR_RESTART" {
+		t.Fatal("cold enrollment did not leave the candidate managed and READY")
+	}
+	id := coldRandom(t, 8)
+	parent := "/srv/houfeng-managed-recovery-" + id
+	if err := os.Mkdir(parent, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: "compose.proxy-network.yaml"}
+	target.proxyNetwork = target.project + "-proxy"
+	t.Cleanup(func() { target.cleanup(t) })
+	coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+	subject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery source", "lifecycle_status": "active"}, nil)), "vps_id")
+	recordBody := "# Managed recovery\n" + coldRandom(t, 16)
+	recordID, attachmentID, content := recoveryCreateRecord(t, source, subject, recordBody, "managed", true)
+	agentDir, session, token, queue := recoveryPrepareAgent(t, source, parent, subject)
+	omittedSubject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery omitted agent", "lifecycle_status": "active"}, nil)), "vps_id")
+	omittedParent := filepath.Join(parent, "omitted-agent")
+	if err := os.Mkdir(omittedParent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	omittedDir, omittedSession, _, _ := recoveryPrepareAgent(t, source, omittedParent, omittedSubject)
+	if session == omittedSession {
+		t.Fatal("fixture enrolled the same Agent session twice")
+	}
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, archive := filepath.Join(parent, "identity"), filepath.Join(parent, "managed.age")
+	coldWrite(t, key, []byte(identity.String()+"\n"), 0600)
+	backup := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-backup")
+	restore := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-restore")
+	bootDir := filepath.Join(source.work, "maintenance", "ordinary-boot")
+	opDir := filepath.Join(source.work, "maintenance", "ordinary-operations", source.operation)
+	protected := map[string][]byte{}
+	protectedInfo := map[string]os.FileInfo{}
+	for _, path := range []string{filepath.Join(bootDir, "admission.json"), filepath.Join(bootDir, "ready.json"), filepath.Join(opDir, "intent.json"), filepath.Join(opDir, "ready.json"), filepath.Join(opDir, ordinaryManagedInventoryName), filepath.Join(source.work, "maintenance", "ordinary", "disposition.json")} {
+		protected[path] = coldSuccessorRead(t, path)
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		protectedInfo[path] = info
+	}
+	assertProtected := func() {
+		t.Helper()
+		for path, want := range protected {
+			if !bytes.Equal(coldSuccessorRead(t, path), want) {
+				t.Fatalf("managed backup changed protected state %s", filepath.Base(path))
+			}
+		}
+	}
+	strictArgs := []string{"--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", agentDir}
+	strictArchive := filepath.Join(parent, "strict-refused.age")
+	strictCreate := append(append([]string{"create"}, strictArgs...), "--archive", strictArchive, "--recipient", identity.Recipient().String())
+	recoveryCLIFailure(t, ctx, "managed-strict-missing-agent", "Agent", backup, strictCreate...)
+	if _, err := os.Lstat(strictArchive); !os.IsNotExist(err) {
+		t.Fatal("strict backup with missing Agent state published an archive")
+	}
+	backupArgs := append(append([]string{}, strictArgs...), "--allow-missing-agent-state")
+	halfDir := filepath.Join(agentDir, omittedSession)
+	if err := os.Mkdir(halfDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	halfToken := filepath.Join(halfDir, "sync-token")
+	coldWrite(t, halfToken, coldSuccessorRead(t, filepath.Join(omittedDir, omittedSession, "sync-token")), 0600)
+	halfArchive := filepath.Join(parent, "half-refused.age")
+	halfCreate := append(append([]string{"create"}, backupArgs...), "--archive", halfArchive, "--recipient", identity.Recipient().String())
+	recoveryCLIFailure(t, ctx, "managed-partial-half-agent", "expected exactly the sync token and queue", backup, halfCreate...)
+	if _, err := os.Lstat(halfArchive); !os.IsNotExist(err) {
+		t.Fatal("partial backup with a half pair published an archive")
+	}
+	if err := os.Remove(halfToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(halfDir); err != nil {
+		t.Fatal(err)
+	}
+	emptyDir := filepath.Join(parent, "empty-agent-state")
+	if err := os.Mkdir(emptyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	allOmitted := []string{session, omittedSession}
+	slices.Sort(allOmitted)
+	// Exercise the installed shared-network overlay against the live source.
+	// Restore the same environment file even if a refusal assertion fails.
+	func() {
+		environment := coldSuccessorRead(t, envPath)
+		original := []byte("HOUFENG_PROXY_NETWORK=" + source.proxyNetwork + "\n")
+		if bytes.Count(environment, original) != 1 {
+			t.Fatal("fixture environment does not select the source proxy network exactly once")
+		}
+		defer coldWrite(t, envPath, environment, 0600)
+		planArgs := append([]string{"plan"}, backupArgs...)
+		coldWrite(t, envPath, bytes.Replace(environment, original, []byte("HOUFENG_PROXY_NETWORK="+source.proxyNetwork+"-different\n"), 1), 0600)
+		recoveryCLIFailure(t, ctx, "managed-backup-drifted-network", "live Center ingress differs from effective Compose configuration", backup, planArgs...)
+		coldWrite(t, envPath, bytes.Replace(environment, original, []byte("HOUFENG_PROXY_NETWORK=\n"), 1), 0600)
+		recoveryCLIFailure(t, ctx, "managed-backup-empty-network", "cannot resolve ordinary Compose configuration", backup, planArgs...)
+	}()
+	recoveryCLI(t, ctx, "managed-backup-empty-plan", true, backup, "plan", "--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", emptyDir, "--allow-missing-agent-state")
+	recoveryAssertAgentCoverage(t, "managed-backup-empty-plan", []string{}, allOmitted)
+	recoveryCLI(t, ctx, "managed-backup-plan", true, backup, append([]string{"plan"}, backupArgs...)...)
+	recoveryAssertAgentCoverage(t, "managed-backup-plan", []string{session}, []string{omittedSession})
+	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())
+	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "managed-backup-create", createArgs)
+	recoveryAssertAgentCoverage(t, "managed-backup-create", []string{session}, []string{omittedSession})
+	recoveryCLI(t, ctx, "managed-backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", key)
+	recoveryAssertAgentCoverage(t, "managed-backup-verify", []string{session}, []string{omittedSession})
+	assertProtected()
+	for path, before := range protectedInfo {
+		after, err := os.Lstat(path)
+		if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+			t.Fatalf("managed backup replaced or changed protected file %s", filepath.Base(path))
+		}
+		prior, priorOK := before.Sys().(*syscall.Stat_t)
+		current, currentOK := after.Sys().(*syscall.Stat_t)
+		if !priorOK || !currentOK || prior.Uid != current.Uid || prior.Gid != current.Gid || prior.Nlink != current.Nlink {
+			t.Fatalf("managed backup changed protected ownership of %s", filepath.Base(path))
+		}
+	}
+	// Synthesize two durable interruption boundaries on the disposable source.
+	// The disposition and operation READY receipt remain unchanged throughout.
+	bootFD, err := unix.Open(bootDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(bootFD)
+	if err := ordinaryRemoveManagedBootReady(bootFD); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(label string) {
+		t.Helper()
+		path := filepath.Join(parent, label+".age")
+		args := append(append([]string{"create"}, backupArgs...), "--archive", path, "--recipient", identity.Recipient().String())
+		recoveryCLIFailure(t, ctx, label, "ordinary backup disposition closed", backup, args...)
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatal("refused backup published an archive")
+		}
+		if coldDisposition(filepath.Join(source.work, "maintenance", "ordinary", "disposition.json")) != "COMMITTED_READY_FOR_RESTART" || !bytes.Equal(coldSuccessorRead(t, filepath.Join(opDir, "ready.json")), protected[filepath.Join(opDir, "ready.json")]) {
+			t.Fatal("refused backup changed operation READY")
+		}
+	}
+	refuse("managed-missing-boot-ready")
+	if err := ordinaryWriteManagedReady(bootFD, source.operation, protected[filepath.Join(bootDir, "ready.json")]); err != nil {
+		t.Fatal(err)
+	}
+	assertProtected()
+	handoff := ordinaryManagedHandoff{Version: 1, Previous: ordinaryIntentLink{OperationID: source.operation, IntentSHA256: ordinaryDigestHex(protected[filepath.Join(opDir, "intent.json")])}, Successor: ordinaryIntentLink{OperationID: "next" + coldRandom(t, 8), IntentSHA256: ordinaryDigestHex([]byte("synthetic successor intent"))}}
+	if selected, err := ordinarySelectManagedHandoff(bootFD, handoff, true); err != nil || !selected {
+		t.Fatal("could not publish synthetic successor handoff")
+	}
+	refuse("managed-handoff-old-boot-ready")
+	assertProtected()
+	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", key}
+	recoveryCLI(t, ctx, "managed-restore-plan", true, restore, append([]string{"plan"}, args...)...)
+	recoveryAssertAgentCoverage(t, "managed-restore-plan", []string{session}, []string{omittedSession})
+	recoveryCLI(t, ctx, "managed-restore-apply", true, restore, append([]string{"apply"}, args...)...)
+	recoveryAssertAgentCoverage(t, "managed-restore-apply", []string{session}, []string{omittedSession})
+	recoveryCLI(t, ctx, "managed-restore-verify", true, restore, append([]string{"verify"}, args...)...)
+	recoveryAssertAgentCoverage(t, "managed-restore-verify", []string{session}, []string{omittedSession})
+	omittedHandoff := filepath.Join(target.work+".houfeng-restore", "bundle", "agents", omittedSession)
+	for _, path := range []string{omittedHandoff, filepath.Join(omittedHandoff, "sync-token"), filepath.Join(omittedHandoff, "sync-queue.json")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("omitted Agent handoff path exists or cannot be inspected: %s", path)
+		}
+	}
+	handoffDir := target.work + ".houfeng-restore/bundle/agents/" + session
+	if restored := coldSuccessorRead(t, filepath.Join(handoffDir, "sync-queue.json")); !bytes.Equal(restored, queue) {
+		t.Fatal("managed recovery changed the pending Agent queue")
+	}
+	var credentials struct {
+		Instance string `json:"monitoring_instance_id"`
+		Token    string `json:"sync_token"`
+	}
+	if json.Unmarshal(coldSuccessorRead(t, filepath.Join(handoffDir, "sync-token")), &credentials) != nil || credentials.Token != token {
+		t.Fatal("managed recovery changed Agent credentials")
+	}
+	state, _, entries, err := syncqueue.DecodeRecoverySnapshot(queue)
+	if err != nil || state.SessionID != session || len(entries) != 1 || credentials.Instance != entries[0].Request.MonitoringInstanceID {
+		t.Fatal("managed recovery Agent queue is not replayable")
+	}
+	if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+target.project))); len(ids) != 0 {
+		t.Fatal("managed restore published a running deployment")
+	}
+	targetEnv := coldSuccessorRead(t, filepath.Join(target.work, ".env"))
+	targetEnv = bytes.ReplaceAll(targetEnv, []byte("COMPOSE_PROJECT_NAME="+source.project+"\n"), []byte("COMPOSE_PROJECT_NAME="+target.project+"\n"))
+	targetEnv = bytes.ReplaceAll(targetEnv, []byte("HOUFENG_PROXY_NETWORK="+source.proxyNetwork+"\n"), []byte("HOUFENG_PROXY_NETWORK="+target.proxyNetwork+"\n"))
+	coldWrite(t, filepath.Join(target.work, ".env"), targetEnv, 0600)
+	if err := os.MkdirAll(filepath.Join(target.work, "data", "clamav"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"main.cvd", "daily.cvd", "bytecode.cvd"} {
+		coldCopy(t, "/root/fixture-input/clamdb/"+name, filepath.Join(target.work, "data", "clamav", name), 0644)
+	}
+	sourceDB := recoveryDatabase(t, source)
+	sourceSystem := recoverySystemID(t, ctx, sourceDB)
+	source.compose(t, "stop")
+	proxyName := source.project + "-proxy-client"
+	coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
+	// This source-owned proxy joins the target network, so remove it before
+	// the target's cleanup runs, including when a later assertion fails.
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cleanupCancel()
+		coldCommand(t, cleanupCtx, "/usr/bin/docker", "rm", "--force", proxyName)
+	}()
+	coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	target.origin, target.client, target.password = source.origin, source.client, source.password
+	target.compose(t, "up", "-d")
+	target.waitHTTP(t)
+	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	record := coldJSON(t, target.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
+	current, ok := record["current"].(map[string]any)
+	if !ok || coldString(t, current, "body_markdown") != recordBody || !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
+		t.Fatal("managed restore changed the record or attachment")
+	}
+	targetDB := recoveryDatabase(t, target)
+	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
+		t.Fatal("managed restore did not create an independent database")
+	}
+	registrations := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, "select count(*) from public.monitoring_agent_sessions where ended_at is null and session_id in ('"+session+"','"+omittedSession+"')")))
+	if registrations != "2" {
+		t.Fatal("restored database did not retain both active Agent registrations")
+	}
+	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
+}
+
 func recoveryFixtureSQL(t *testing.T, ctx context.Context, db, query string) []byte {
 	t.Helper()
 	return coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", db, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", query)
@@ -342,7 +623,7 @@ func recoveryExtractCLI(t *testing.T, ctx context.Context, image, parent, name s
 	return path
 }
 
-func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ordinaryColdFixture, attachment string, content []byte, binary string, args []string) {
+func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ordinaryColdFixture, attachment string, content []byte, binary, label string, args []string) {
 	t.Helper()
 	dir := filepath.Join(source.work, "maintenance", "backup")
 	effect, err := os.Open(filepath.Join(dir, "effects"))
@@ -366,7 +647,7 @@ func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ord
 	defer cancel()
 	cmd := exec.CommandContext(commandCtx, binary, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin"}
-	logFile, err := os.OpenFile("/root/fixture-evidence/backup-create.log", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	logFile, err := os.OpenFile(filepath.Join("/root/fixture-evidence", label+".log"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +670,7 @@ func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ord
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("backup exited before its write gate closed: %v (private backup-create.log)", err)
+			t.Fatalf("backup exited before its write gate closed: %v (private %s.log)", err, label)
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -406,9 +687,26 @@ func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ord
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
-		t.Fatalf("backup create: %v (private backup-create.log)", err)
+		t.Fatalf("backup create: %v (private %s.log)", err, label)
 	}
 	t.Log("live backup allowed authenticated reads and attachment download while it refused a new mutation")
+}
+
+func recoveryAssertAgentCoverage(t *testing.T, label string, included, omitted []string) {
+	t.Helper()
+	var report struct {
+		AgentState *struct {
+			IncludedSessions      []string `json:"included_sessions"`
+			OmittedActiveSessions []string `json:"omitted_active_sessions"`
+		} `json:"agent_state"`
+	}
+	if err := json.Unmarshal(coldSuccessorRead(t, filepath.Join("/root/fixture-evidence", label+".log")), &report); err != nil {
+		t.Fatalf("%s did not produce a JSON report: %v", label, err)
+	}
+	if report.AgentState == nil || report.AgentState.IncludedSessions == nil || report.AgentState.OmittedActiveSessions == nil ||
+		!slices.Equal(report.AgentState.IncludedSessions, included) || !slices.Equal(report.AgentState.OmittedActiveSessions, omitted) {
+		t.Fatalf("%s reported unexpected Agent state coverage: %+v", label, report.AgentState)
+	}
 }
 
 func recoveryCLI(t *testing.T, ctx context.Context, label string, success bool, binary string, args ...string) {
@@ -502,7 +800,7 @@ func recoveryCreateRecord(t *testing.T, f *ordinaryColdFixture, subject, body, l
 // Agent's own durable credential and queue files are staged for the cut.
 func recoveryPrepareAgent(t *testing.T, f *ordinaryColdFixture, parent, subject string) (string, string, string, []byte) {
 	t.Helper()
-	created := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps/"+subject+"/monitoring-instances", map[string]any{}, map[string]string{"Idempotency-Key": "ordinary-recovery-agent"}))
+	created := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps/"+subject+"/monitoring-instances", map[string]any{}, map[string]string{"Idempotency-Key": "ordinary-recovery-agent-" + subject}))
 	instance := coldString(t, created, "monitoring_instance_id")
 	issued := coldJSON(t, f.requestHTTP(t, 200, "POST", "/api/monitoring-instances/"+instance+"/enrollment-token", map[string]any{}, nil))
 	fingerprint := "recovery-fixture-" + coldRandom(t, 8)

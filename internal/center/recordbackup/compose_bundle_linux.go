@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -29,12 +30,19 @@ type ComposeBundleIdentity struct {
 	Build, Platform, DatabaseImage, DeploymentID string
 }
 
+// ComposeAgentCoverage identifies the Agent state carried by a bundle.
+type ComposeAgentCoverage struct {
+	IncludedSessions      []string `json:"included_sessions"`
+	OmittedActiveSessions []string `json:"omitted_active_sessions"`
+}
+
 // ComposeBundleSummary describes the authenticated manifest and regular files.
 type ComposeBundleSummary struct {
 	Identity       ComposeBundleIdentity
 	Files          int
 	Bytes          int64
 	ManifestSHA256 string
+	AgentState     ComposeAgentCoverage
 }
 
 // Format houfeng-compose-bundle/v1 is an age X25519 encrypted, uncompressed
@@ -69,12 +77,13 @@ type composeBundleEntry struct {
 }
 
 type composeBundleManifest struct {
-	Format          string                `json:"format"`
-	Identity        ComposeBundleIdentity `json:"identity"`
-	Entries         int                   `json:"entries"`
-	Files           int                   `json:"files"`
-	Bytes           int64                 `json:"bytes"`
-	InventorySHA256 string                `json:"inventory_sha256"`
+	Format                     string                `json:"format"`
+	Identity                   ComposeBundleIdentity `json:"identity"`
+	Entries                    int                   `json:"entries"`
+	Files                      int                   `json:"files"`
+	Bytes                      int64                 `json:"bytes"`
+	InventorySHA256            string                `json:"inventory_sha256"`
+	OmittedActiveAgentSessions []string              `json:"omitted_active_agent_sessions,omitempty"`
 }
 
 type composeContextReader struct {
@@ -129,7 +138,49 @@ func composeValidPath(p string, directory bool) bool {
 	if len(parts) == 1 {
 		return (directory && (p == "deployment" || p == "agents")) || (!directory && (p == "database.dump" || p == "roles.sql" || p == "sequences.json"))
 	}
-	return parts[0] == "deployment" || parts[0] == "agents"
+	if parts[0] == "deployment" {
+		return true
+	}
+	if parts[0] != "agents" || !composeValidAgentSession(parts[1]) {
+		return false
+	}
+	return len(parts) == 2 && directory || len(parts) == 3 && !directory && (parts[2] == "sync-token" || parts[2] == "sync-queue.json")
+}
+
+func composeValidAgentSession(id string) bool {
+	if !strings.HasPrefix(id, "mas_") || len(id) < 5 || len(id) > 84 {
+		return false
+	}
+	for i := 4; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func composeAgentCoverage(seen map[string]bool, omitted []string, pathBytes int) (ComposeAgentCoverage, error) {
+	coverage := ComposeAgentCoverage{IncludedSessions: []string{}, OmittedActiveSessions: []string{}}
+	for p := range seen {
+		id, ok := strings.CutPrefix(p, "agents/")
+		if !ok || id == "" || strings.Contains(id, "/") {
+			continue
+		}
+		if !seen[p+"/sync-token"] || !seen[p+"/sync-queue.json"] {
+			return coverage, errComposeBundle
+		}
+		coverage.IncludedSessions = append(coverage.IncludedSessions, id)
+	}
+	sort.Strings(coverage.IncludedSessions)
+	for i, id := range omitted {
+		pathBytes += len(id)
+		if pathBytes > composeBundleMaxPathBytes || !composeValidAgentSession(id) || i > 0 && omitted[i-1] >= id || seen["agents/"+id] {
+			return coverage, errComposeBundle
+		}
+		coverage.OmittedActiveSessions = append(coverage.OmittedActiveSessions, id)
+	}
+	return coverage, nil
 }
 
 func composeIdentityValid(id ComposeBundleIdentity) bool {
@@ -259,7 +310,7 @@ func composeWalk(root string, visit func(string, os.DirEntry, error) error) erro
 }
 
 // SealComposeBundle streams a private staged tree to a new, durable encrypted file.
-func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient string, identity ComposeBundleIdentity) (ComposeBundleSummary, error) {
+func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient string, identity ComposeBundleIdentity, omittedActiveSessions ...string) (ComposeBundleSummary, error) {
 	var result ComposeBundleSummary
 	if ctx == nil || !composeIdentityValid(identity) {
 		return result, errComposeBundle
@@ -390,6 +441,11 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 	if err != nil || !seen["database.dump"] || !seen["roles.sql"] || !seen["sequences.json"] || !seen["deployment"] {
 		return result, errComposeBundle
 	}
+	coverage, err := composeAgentCoverage(seen, omittedActiveSessions, pathBytes)
+	if err != nil {
+		return result, errComposeBundle
+	}
+	manifest.OmittedActiveAgentSessions = coverage.OmittedActiveSessions
 	manifest.InventorySHA256 = composeHex(inventory.Sum(nil))
 	data, err := json.Marshal(manifest)
 	if err != nil || len(data) > composeBundleMaxRecord {
@@ -405,7 +461,7 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 		return result, errComposeBundle
 	}
 	sum := sha256.Sum256(data)
-	return ComposeBundleSummary{Identity: identity, Files: manifest.Files, Bytes: manifest.Bytes, ManifestSHA256: composeHex(sum[:])}, nil
+	return ComposeBundleSummary{Identity: identity, Files: manifest.Files, Bytes: manifest.Bytes, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}, nil
 }
 
 func composeReadHeader(tr *tar.Reader) (*tar.Header, error) {
@@ -506,6 +562,10 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 			if composeDecodeCanonical(data, &m) != nil || m.Format != composeBundleFormat || !composeIdentityValid(m.Identity) || m.Entries != entries || m.Files != files || m.Bytes != total || m.InventorySHA256 != composeHex(inventory.Sum(nil)) || !seen["database.dump"] || !seen["roles.sql"] || !seen["sequences.json"] || !seen["deployment"] {
 				return result, errComposeBundle
 			}
+			coverage, err := composeAgentCoverage(seen, m.OmittedActiveAgentSessions, pathBytes)
+			if err != nil {
+				return result, errComposeBundle
+			}
 			before := counted.n
 			if _, err = tr.Next(); err != io.EOF || counted.n-before != 1024+(512-h.Size%512)%512 {
 				return result, errComposeBundle
@@ -526,7 +586,7 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 				}
 			}
 			sum := sha256.Sum256(data)
-			return ComposeBundleSummary{Identity: m.Identity, Files: files, Bytes: total, ManifestSHA256: composeHex(sum[:])}, nil
+			return ComposeBundleSummary{Identity: m.Identity, Files: files, Bytes: total, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}, nil
 		}
 		if h.Name != "entry" || entries >= composeBundleMaxEntries {
 			return result, errComposeBundle

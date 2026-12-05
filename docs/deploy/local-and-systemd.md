@@ -624,8 +624,13 @@ identity independently of the source and its backup files. Use its public
 `age1…` recipient on the source. Give the private identity file to the verifier
 or recovery host only, with mode `0600`.
 
-Keep source `.env` and deployment assets private, and verify that they match
-the effective Compose deployment. Before choosing a cut, stop the Agents that
+For managed local boot, `create` requires the current boot and committed
+operation to be ready. If a cold upgrade or startup was interrupted, complete
+it before creating the backup.
+
+Keep source `.env` and deployment assets private. They must describe the live
+Compose deployment, including its proxy mode and binding or shared network.
+Before choosing a cut, stop the Agents that
 will be recovered, including still-running evidence-only Agents, and collect
 their current credential files and durable v2 buffers under one root-owned
 private directory as `<session-id>/sync-token` and `<session-id>/sync-queue.json`.
@@ -645,6 +650,14 @@ files. The source continues to serve reads while the cut pauses writes. If the c
 times out, retry the capture after the reported cause clears. Transfer the
 verified ciphertext off-host. Use a backup produced by your own trusted
 deployment and an empty target with the same two immutable images available.
+
+When some Agent hosts are unavailable, pass `--allow-missing-agent-state` to
+`plan` and `create`. Supply complete file pairs for the Agents you can stop and
+collect. Each supplied pair must pass the same validation. The reports list
+the included sessions and active sessions whose local files are missing. The
+database retains every registration and all committed data. After restore,
+only the included sessions have files in the handoff directory. Work pending
+only in an omitted Agent's local queue remains with that Agent or another backup.
 
 ```bash
 houfeng-restore plan --project-directory /srv/houfeng-restored \

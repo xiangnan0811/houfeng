@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
 	"houfeng/agent/syncqueue"
+	"houfeng/internal/center/recordbackup"
 	"houfeng/internal/center/store"
 	"houfeng/internal/contracts/agentapi"
 )
@@ -47,64 +49,89 @@ type recoverySession struct {
 	Receipts  map[string]string `json:"receipts"`
 }
 
-func stageAgentState(ctx context.Context, dbID, sessionHMAC, sourceDir, destinationDir string) error {
-	body, err := docker(ctx, "exec", "--user", "postgres", dbID, "psql", "-X", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", recoverySessionsSQL)
+func stageAgentState(ctx context.Context, dbID, sessionHMAC, sourceDir, destinationDir, snapshot string, allowMissing bool) (recordbackup.ComposeAgentCoverage, error) {
+	query := recoverySessionsSQL
+	if snapshot != "" {
+		if !captureSnapshotPattern.MatchString(snapshot) {
+			return recordbackup.ComposeAgentCoverage{}, errors.New("invalid backup snapshot identity")
+		}
+		query = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '" + snapshot + "'; " + query + "; COMMIT;"
+	}
+	body, err := docker(ctx, "exec", "--user", "postgres", dbID, "psql", "-X", "-qAt", "-w", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", query)
 	if err != nil {
-		return errors.New("read coordinated Agent sessions")
+		return recordbackup.ComposeAgentCoverage{}, errors.New("read coordinated Agent sessions")
 	}
 	var sessions []recoverySession
 	if err := json.Unmarshal(body, &sessions); err != nil || sessions == nil {
-		return errors.New("invalid coordinated Agent session inventory")
+		return recordbackup.ComposeAgentCoverage{}, errors.New("invalid coordinated Agent session inventory")
 	}
+	return stageAgentInventory(ctx, sessions, sessionHMAC, sourceDir, destinationDir, allowMissing)
+}
+
+func stageAgentInventory(ctx context.Context, sessions []recoverySession, sessionHMAC, sourceDir, destinationDir string, allowMissing bool) (recordbackup.ComposeAgentCoverage, error) {
+	coverage := recordbackup.ComposeAgentCoverage{IncludedSessions: []string{}, OmittedActiveSessions: []string{}}
 	known := make(map[string]recoverySession, len(sessions))
 	required := 0
 	for _, session := range sessions {
+		if !recoverySessionName.MatchString(session.ID) {
+			return coverage, errors.New("invalid coordinated Agent session inventory")
+		}
+		if _, exists := known[session.ID]; exists {
+			return coverage, errors.New("invalid coordinated Agent session inventory")
+		}
 		known[session.ID] = session
 		if session.Required {
 			required++
 		}
 	}
+	var entries []os.DirEntry
 	if sourceDir == "" {
-		if required == 0 {
-			return nil
+		if required > 0 && !allowMissing {
+			return coverage, errors.New("active Agent sessions require stopped Agent credentials and v2 queues at the same recovery point")
 		}
-		return errors.New("active Agent sessions require stopped Agent credentials and v2 queues at the same recovery point")
-	}
-	if err := privateRecoveryDirectory(sourceDir); err != nil {
-		if errors.Is(err, os.ErrNotExist) && required == 0 {
-			return nil
+	} else if err := privateRecoveryDirectory(sourceDir); err != nil {
+		if !allowMissing && errors.Is(err, os.ErrNotExist) && required == 0 {
+			return coverage, nil
 		}
-		return errors.New("Agent state directory must be a private root-owned directory")
-	}
-	entries, err := os.ReadDir(sourceDir)
-	if err != nil || len(entries) < required {
-		return errors.New("Agent state directory does not match the active session inventory")
-	}
-	if destinationDir != "" {
-		if err := os.Mkdir(destinationDir, 0700); err != nil {
-			return errors.New("create private Agent recovery stage")
+		return coverage, errors.New("Agent state directory must be a private root-owned directory")
+	} else {
+		var err error
+		entries, err = os.ReadDir(sourceDir)
+		if err != nil || (!allowMissing && len(entries) < required) {
+			return coverage, errors.New("Agent state directory does not match the active session inventory")
+		}
+		if destinationDir != "" {
+			if err := os.Mkdir(destinationDir, 0700); err != nil {
+				return coverage, errors.New("create private Agent recovery stage")
+			}
 		}
 	}
 	verifier := store.NewPostgresSyncRepositoryWithTokenHMACKey(nil, []byte(sessionHMAC))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return err
+			return coverage, err
 		}
 		session, exists := known[entry.Name()]
-		if !exists || !recoverySessionName.MatchString(session.ID) || !entry.IsDir() {
-			return errors.New("unknown Agent session in recovery input")
+		if !exists || !entry.IsDir() {
+			return coverage, errors.New("unknown Agent session in recovery input")
 		}
 		delete(known, session.ID)
 		if err := stageAgentSession(sourceDir, destinationDir, session, verifier); err != nil {
-			return fmt.Errorf("Agent %s: %w", session.ID, err)
+			return coverage, fmt.Errorf("Agent %s: %w", session.ID, err)
 		}
+		coverage.IncludedSessions = append(coverage.IncludedSessions, session.ID)
 	}
 	for _, session := range known {
 		if session.Required {
-			return errors.New("missing active Agent session in recovery input")
+			if !allowMissing {
+				return coverage, errors.New("missing active Agent session in recovery input")
+			}
+			coverage.OmittedActiveSessions = append(coverage.OmittedActiveSessions, session.ID)
 		}
 	}
-	return nil
+	sort.Strings(coverage.IncludedSessions)
+	sort.Strings(coverage.OmittedActiveSessions)
+	return coverage, nil
 }
 
 func stageAgentSession(origin, destination string, session recoverySession, verifier *store.PostgresSyncRepository) error {
