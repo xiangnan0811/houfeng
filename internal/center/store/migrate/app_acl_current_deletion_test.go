@@ -44,7 +44,7 @@ func TestAppACLCurrentDeletionWorkerBindingAndHistoricalC80(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(transitions) != 19 || len(appACLCurrentAcceptedPredecessorProfileChains) != 393215 {
+	if len(transitions) != 20 || len(appACLCurrentAcceptedPredecessorProfileChains) != 786431 {
 		t.Fatal("successor omitted registered upgrade histories")
 	}
 	c80 := transitions[17]
@@ -69,7 +69,7 @@ func TestAppACLCurrentDeletionRevocationRejectsUnownedAuthority(t *testing.T) {
 			for index, fragment := range appACLCurrentMigrationFragments {
 				fragments[index] = cloneAppACLCurrentMigrationFragment(fragment)
 			}
-			last := &fragments[len(fragments)-2]
+			last := &fragments[len(fragments)-3]
 			last.RevokedPrivileges = []AppACLPrivilege{granted}
 			switch tc {
 			case "missing":

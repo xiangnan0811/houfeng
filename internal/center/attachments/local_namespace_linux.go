@@ -188,7 +188,11 @@ func openLocalRoot(path string, create bool, uid, gid uint32) (int, error) {
 }
 
 func openLocalProvisionLock(ctx context.Context, root int, provision, create bool, uid, gid uint32) (int, error) {
-	fd, err := openLocalAt(root, localProvisionLockName, unix.O_RDWR, 0)
+	flags := unix.O_RDONLY
+	if create {
+		flags = unix.O_RDWR
+	}
+	fd, err := openLocalAt(root, localProvisionLockName, flags, 0)
 	if errors.Is(err, unix.ENOENT) && create {
 		fd, err = openLocalAt(root, localProvisionLockName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0o600)
 		if errors.Is(err, unix.EEXIST) {

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -413,7 +414,7 @@ func testPostgresLegacyHeartbeatFence(t *testing.T) {
 	}
 }
 
-func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
+func TestPostgresIntegrationOrdinaryComposeC82ToC83(t *testing.T) {
 	for _, launchInstalled := range []bool{false, true} {
 		name := "without_launch"
 		if launchInstalled {
@@ -421,7 +422,7 @@ func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			profile := appACLCurrentReleasedPostgresProfile(t, recordDeletionSuccessorMigration)
+			profile := appACLCurrentReleasedPostgresProfile(t, agentOnlineUpgradeMigration)
 			fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
 			db := fixture.openRolePool(t, ctx, fixture.migratorRole)
 			previous, _, _ := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, profile)
@@ -432,11 +433,11 @@ func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
 				t.Fatal(err)
 			}
 			ordinary, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
-			if err != nil || !ordinary.LegacyC81 || ordinary.LegacyC80 || ordinary.Manifest.Head == nil || ordinary.Manifest.Head.ManifestDigest != previous.ManifestDigest {
-				t.Fatalf("ordinary C81 snapshot = %#v, %v", ordinary, err)
+			if err != nil || !ordinary.LegacyC82 || ordinary.LegacyC81 || ordinary.LegacyC80 || ordinary.Manifest.Head == nil || ordinary.Manifest.Head.ManifestDigest != previous.ManifestDigest {
+				t.Fatalf("ordinary C82 snapshot = %#v, %v", ordinary, err)
 			}
 			if _, err := ReadAppACLMaintenanceSnapshotInTransaction(ctx, tx, nil); err == nil {
-				t.Fatal("generic maintenance accepted C81")
+				t.Fatal("generic maintenance accepted C82")
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
@@ -457,7 +458,7 @@ func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, drifted); err == nil {
-				t.Fatal("ordinary C81 reader accepted catalog privilege drift")
+				t.Fatal("ordinary C82 reader accepted catalog privilege drift")
 			}
 			_ = drifted.Rollback(ctx)
 			if _, err := db.Exec(ctx, `revoke delete on public.record_deletion_gates from `+pgx.Identifier{fixture.runtimeRole}.Sanitize()); err != nil {
@@ -469,32 +470,32 @@ func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
 			if err := db.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activationBytes, rotationBytes).Scan(&oldReceipt); err != nil {
 				t.Fatal(err)
 			}
+			var launchRevision int64
 			if launchInstalled {
 				center, processor := birthLaunchFixturePair(activation.DeploymentID, activation.ActivationBundleDigest, nil)
-				revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
-				birthLaunchOpen(t, ctx, db, revision)
-				birthLaunchClose(t, ctx, db, revision)
+				launchRevision = birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
+				birthLaunchOpen(t, ctx, db, launchRevision)
 			}
 			successor, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if successor.PreviousManifestDigest != previous.ManifestDigest {
-				t.Fatal("C82 successor lost its predecessor")
+				t.Fatal("C83 successor lost its predecessor")
 			}
 			current, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
 				t.Fatal(err)
 			}
 			currentSnapshot, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, current)
-			if err != nil || currentSnapshot.LegacyC80 || currentSnapshot.LegacyC81 || currentSnapshot.Manifest.Head == nil || currentSnapshot.Manifest.Head.ManifestDigest != successor.ManifestDigest {
-				t.Fatalf("ordinary C82 snapshot = %#v, %v", currentSnapshot, err)
+			if err != nil || currentSnapshot.LegacyC80 || currentSnapshot.LegacyC81 || currentSnapshot.LegacyC82 || currentSnapshot.Manifest.Head == nil || currentSnapshot.Manifest.Head.ManifestDigest != successor.ManifestDigest {
+				t.Fatalf("ordinary C83 snapshot = %#v, %v", currentSnapshot, err)
 			}
 			if err := current.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := ProjectComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes); err == nil {
-				t.Fatal("standalone convergence allowed C81 inventory replay")
+				t.Fatal("standalone convergence allowed C82 inventory replay")
 			}
 			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, [32]byte{}); err == nil {
 				t.Fatal("zero predecessor accepted")
@@ -510,10 +511,30 @@ func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
 				}
 				return
 			}
+			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest); err == nil {
+				t.Fatal("binding accepted an open predecessor launch")
+			}
+			birthLaunchClose(t, ctx, db, launchRevision)
 			other := append([]byte(nil), rotationBytes...)
 			other[348] ^= 1
 			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, other, previous.ManifestDigest); err == nil {
 				t.Fatal("binding accepted different rotation bytes")
+			}
+			for _, seed := range []string{
+				`insert into public.source_authority_admission(singleton,deployment_id,witness_domain_id,witness_system_identifier,witness_database_oid,witness_database_name,witness_identity_epoch,generation,mode) values(true,'dp-'||repeat('a',64),'rd-'||repeat('a',64),'1',1,'checkpoint_fixture',1,1,'active')`,
+				`insert into record_platform_internal.record_birth_lineage(authority_id,lineage_id) values ('rd-'||repeat('a',64),'bl-'||repeat('b',64))`,
+			} {
+				tx, err := db.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, seed); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, `select record_platform_internal.bind_compose_membership_c83($1::bytea,$2::bytea,$3::bytea)`, previous.ManifestDigest[:], activationBytes, rotationBytes); err == nil {
+					t.Fatal("binding accepted source or birth lineage")
+				}
+				_ = tx.Rollback(ctx)
 			}
 			receipt, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 			if err != nil || !bytes.Equal(receipt, oldReceipt) {
@@ -527,9 +548,9 @@ func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
 	}
 }
 
-func TestPostgresIntegrationOrdinaryComposeC81V1InventoryRetry(t *testing.T) {
+func TestPostgresIntegrationOrdinaryComposeC82V1InventoryRetry(t *testing.T) {
 	ctx := context.Background()
-	profile := appACLCurrentReleasedPostgresProfile(t, recordDeletionSuccessorMigration)
+	profile := appACLCurrentReleasedPostgresProfile(t, agentOnlineUpgradeMigration)
 	fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
 	db := fixture.openRolePool(t, ctx, fixture.migratorRole)
 	previous, _, _ := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, profile)
@@ -550,7 +571,7 @@ func TestPostgresIntegrationOrdinaryComposeC81V1InventoryRetry(t *testing.T) {
 	}
 	receipt, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 	if err != nil {
-		t.Fatalf("first C82 inventory: %v", err)
+		t.Fatalf("first C83 inventory: %v", err)
 	}
 	assertProjectorCASReceipt(t, rotationBytes, receipt)
 	var closed bool
@@ -559,6 +580,97 @@ func TestPostgresIntegrationOrdinaryComposeC81V1InventoryRetry(t *testing.T) {
 	}
 	again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 	if err != nil || !bytes.Equal(receipt, again) {
-		t.Fatalf("first C82 inventory retry = %x, error %v", again, err)
+		t.Fatalf("first C83 inventory retry = %x, error %v", again, err)
+	}
+}
+
+func TestPostgresIntegrationOrdinaryComposeC81C82C83StickyBinding(t *testing.T) {
+	ctx := context.Background()
+	oldProfile := appACLCurrentReleasedPostgresProfile(t, recordDeletionSuccessorMigration)
+	profile := appACLCurrentReleasedPostgresProfile(t, agentOnlineUpgradeMigration)
+	fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
+	db := fixture.openRolePool(t, ctx, fixture.migratorRole)
+	old, _, _ := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, oldProfile)
+	activation, activationBytes, rotationBytes, _ := composeMembershipFixture(t)
+	var oldReceipt []byte
+	if err := db.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activationBytes, rotationBytes).Scan(&oldReceipt); err != nil {
+		t.Fatal(err)
+	}
+	center, processor := birthLaunchFixturePair(activation.DeploymentID, activation.ActivationBundleDigest, nil)
+	centerBytes, processorBytes := birthLaunchEncode(t, center), birthLaunchEncode(t, processor)
+	revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), centerBytes, processorBytes, 0)
+	birthLaunchOpen(t, ctx, db, revision)
+	birthLaunchClose(t, ctx, db, revision)
+	predecessor, err := appendAppACLCurrentReleasedSuccessor(t, ctx, fixture, db, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `select record_platform_internal.bind_compose_membership_c82($1::bytea,$2::bytea,$3::bytea)`, old.ManifestDigest[:], activationBytes, rotationBytes); err != nil {
+		t.Fatal(err)
+	}
+	var receipt []byte
+	if err := db.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activationBytes, rotationBytes).Scan(&receipt); err != nil || !bytes.Equal(receipt, oldReceipt) {
+		t.Fatalf("C82 replay: %x, %v", receipt, err)
+	}
+	revision = birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), centerBytes, processorBytes, revision)
+	birthLaunchOpen(t, ctx, db, revision)
+	birthLaunchClose(t, ctx, db, revision)
+	if _, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole); err != nil {
+		t.Fatal(err)
+	}
+	roles := platformmigrate.AppRoleSetV2{CenterRuntime: fixture.runtimeRole, PlatformAdmin: fixture.adminRole, DeletionWorker: fixture.deletionWorkerRole, Migrator: fixture.migratorRole}
+	receipt, err = ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, predecessor.ManifestDigest)
+	if err != nil || !bytes.Equal(receipt, oldReceipt) {
+		t.Fatalf("C83 sticky binding: %x, %v", receipt, err)
+	}
+	again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, predecessor.ManifestDigest)
+	if err != nil || !bytes.Equal(again, oldReceipt) {
+		t.Fatalf("C83 sticky replay: %x, %v", again, err)
+	}
+}
+
+// Exercise the original C81 -> C82 edge under its historical target catalog;
+// current projection intentionally supports only the direct C82 -> C83 edge.
+func TestPostgresIntegrationOrdinaryComposeC81ToC82(t *testing.T) {
+	ctx := context.Background()
+	c81 := appACLCurrentReleasedPostgresProfile(t, recordDeletionSuccessorMigration)
+	c82 := appACLCurrentReleasedPostgresProfile(t, agentOnlineUpgradeMigration)
+	fixture := newExactAppACLCurrentSuccessorPostgresFixture(t, ctx)
+	db := fixture.openRolePool(t, ctx, fixture.migratorRole)
+	previous, _, input := seedAppACLCurrentReleasedGenesis(t, ctx, fixture, db, c81)
+	before := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, input)
+	activation, activationBytes, rotationBytes, _ := composeMembershipFixture(t)
+	var oldReceipt []byte
+	if err := db.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activationBytes, rotationBytes).Scan(&oldReceipt); err != nil {
+		t.Fatal(err)
+	}
+	center, processor := birthLaunchFixturePair(activation.DeploymentID, activation.ActivationBundleDigest, nil)
+	revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
+	birthLaunchOpen(t, ctx, db, revision)
+	birthLaunchClose(t, ctx, db, revision)
+	next, err := appendAppACLCurrentReleasedSuccessor(t, ctx, fixture, db, c82)
+	if err != nil || next.PreviousManifestDigest != previous.ManifestDigest {
+		t.Fatalf("historical C82 successor: %v", err)
+	}
+	_, _, c82Input := appACLCurrentReleasedFixtureContract(t, fixture, c82)
+	after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, c82Input)
+	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, agentOnlineUpgradeMigration)
+	assertAppACLCurrentManifestHistoryPrefix(t, before.Manifest.Manifests, after.Manifest.Manifests)
+	if projected := appACLCurrentCatalogBeforeAgentUpgrade(t, before.Catalog, after.Catalog); !reflect.DeepEqual(projected, before.Catalog) {
+		t.Fatal("historical C82 catalog changed beyond its registered delta")
+	}
+	wrong := previous.ManifestDigest
+	wrong[0] ^= 1
+	if _, err := db.Exec(ctx, `select record_platform_internal.bind_compose_membership_c82($1::bytea,$2::bytea,$3::bytea)`, wrong[:], activationBytes, rotationBytes); err == nil {
+		t.Fatal("C82 binder accepted wrong predecessor")
+	}
+	for range 2 {
+		if _, err := db.Exec(ctx, `select record_platform_internal.bind_compose_membership_c82($1::bytea,$2::bytea,$3::bytea)`, previous.ManifestDigest[:], activationBytes, rotationBytes); err != nil {
+			t.Fatal(err)
+		}
+		var receipt []byte
+		if err := db.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activationBytes, rotationBytes).Scan(&receipt); err != nil || !bytes.Equal(receipt, oldReceipt) {
+			t.Fatalf("historical C82 replay: %x, %v", receipt, err)
+		}
 	}
 }

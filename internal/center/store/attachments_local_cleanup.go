@@ -59,11 +59,17 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.
 			  and not exists(select 1 from public.blob_publication_intents p where p.backend_kind='local' and p.blob_key=b.blob_key
 			    and p.publication_state<>'completed')
 			union all
-			select distinct on (o.canonical_key) 2,'',o.namespace_id,o.incarnation_id,o.canonical_key,
+			select distinct on (o.canonical_key) 2,'',o.namespace_id,n.current_incarnation_id,o.canonical_key,
 			       coalesce(o.object_version,''),o.size_bytes,o.created_at,o.sha256_digest
 			from public.record_write_obligations o join public.local_blob_namespaces n
-			  on n.namespace_id=o.namespace_id and n.current_incarnation_id=o.incarnation_id
+			  on n.namespace_id=o.namespace_id
 			where $3='ordinary' and o.namespace_id=$1::uuid and n.admission_state='active'
+			  and (o.incarnation_id=n.current_incarnation_id or (o.dispatched_at is not null and o.returned_at is not null and o.object_version is not null
+			    and exists(select 1 from public.local_blob_key_anchors old_anchor
+			      join public.local_blob_key_anchors current_anchor on current_anchor.namespace_id=old_anchor.namespace_id
+			        and current_anchor.canonical_key=old_anchor.canonical_key and current_anchor.lock_nonce=old_anchor.lock_nonce
+			      where old_anchor.namespace_id=o.namespace_id and old_anchor.incarnation_id=o.incarnation_id
+			        and old_anchor.canonical_key=o.canonical_key and current_anchor.incarnation_id=n.current_incarnation_id)))
 			  and o.operation_id is null and o.cleanup_completed_at is null and o.created_at<=$6
 			  and (o.handed_off_at is not null or o.outcome in ('failed','local_excluded')
 			    or exists(select 1 from public.attachment_uploads u where o.origin_kind='upload' and u.upload_id=o.origin_id

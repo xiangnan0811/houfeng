@@ -42,6 +42,7 @@ type ProcessorWorkerConfig struct {
 	Backoff            func(int64) time.Duration
 	NewWorkspaceID     func(ProcessorClaim) (string, error)
 	Scan               ProcessorScanner
+	AcquireEffect      func(context.Context) (func(), error)
 	Cutpoint           func(ProcessorWorkerCutpoint) error
 }
 
@@ -90,7 +91,12 @@ func (worker *ProcessorWorker) Run(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		release, err := worker.acquireEffect(ctx)
+		if err != nil {
+			return err
+		}
 		claimed, err := worker.runOnce(ctx)
+		release()
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
@@ -110,8 +116,23 @@ func (worker *ProcessorWorker) Run(ctx context.Context) error {
 
 // RunOnce performs one bounded claim/process/complete cycle.
 func (worker *ProcessorWorker) RunOnce(ctx context.Context) error {
-	_, err := worker.runOnce(ctx)
+	if ctx == nil || worker == nil {
+		return ErrInvalidProcessorCommand
+	}
+	release, err := worker.acquireEffect(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = worker.runOnce(ctx)
 	return err
+}
+
+func (worker *ProcessorWorker) acquireEffect(ctx context.Context) (func(), error) {
+	if worker.config.AcquireEffect == nil {
+		return func() {}, nil
+	}
+	return worker.config.AcquireEffect(ctx)
 }
 
 func (worker *ProcessorWorker) runOnce(ctx context.Context) (bool, error) {

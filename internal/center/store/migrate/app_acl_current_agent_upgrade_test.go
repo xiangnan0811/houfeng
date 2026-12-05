@@ -41,7 +41,7 @@ func TestAppACLCurrentAgentUpgradeIndependentPredecessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	predecessor := transitions[18]
-	if predecessor.profile != appACLCurrentProfileP81 || !bytes.Equal(predecessor.predecessor.sources.canonicalSet, appACLCurrentC81MigrationGolden) || !bytes.Equal(predecessor.predecessorPrivilegeBody, appACLCurrentC81PrivilegeGolden) || !reflect.DeepEqual(predecessor.successor.names, []string{"0082_agent_online_upgrade.sql"}) {
+	if predecessor.profile != appACLCurrentProfileP81 || !bytes.Equal(predecessor.predecessor.sources.canonicalSet, appACLCurrentC81MigrationGolden) || !bytes.Equal(predecessor.predecessorPrivilegeBody, appACLCurrentC81PrivilegeGolden) || !reflect.DeepEqual(predecessor.successor.names, []string{agentOnlineUpgradeMigration, composeLocalRestoreMigration}) {
 		t.Fatal("P81 does not match frozen C81 and exact successor")
 	}
 	want := map[string][]AppACLPrivilegeKind{
@@ -162,7 +162,7 @@ func TestPostgresIntegrationAppACLCurrentAgentUpgrade(t *testing.T) {
 	assertAgentUpgradeMaintenanceAdmission(t, ctx, db, false)
 	_, _, currentInput := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 	after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)
-	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, agentOnlineUpgradeMigration)
+	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
 	assertAppACLCurrentManifestHistoryPrefix(t, before.Manifest.Manifests, after.Manifest.Manifests)
 	repeated, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
 	if err != nil || repeated.ManifestDigest != next.ManifestDigest || !reflect.DeepEqual(after, readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)) {
@@ -232,6 +232,8 @@ func appACLCurrentCatalogBeforeAgentUpgrade(t *testing.T, before, after AppACLEf
 	t.Helper()
 	const bindMembership = "bind_compose_membership_c82(predecessor_manifest bytea, activation bytea, rotation bytea)"
 	const matchMembership = "compose_membership_matches_manifest(original_manifest bytea, original_migrations bytea, current_manifest bytea, current_migrations bytea)"
+	const bindC83 = "bind_compose_membership_c83(predecessor_manifest bytea, activation bytea, rotation bytea)"
+	const restoreMatches = "local_blob_restore_matches(uuid, uuid, text)"
 	objects := map[string]AppACLObjectClass{
 		"agent_upgrade_hosts":            AppACLObjectClassTable,
 		"agent_upgrade_batches":          AppACLObjectClassTable,
@@ -244,8 +246,19 @@ func appACLCurrentCatalogBeforeAgentUpgrade(t *testing.T, before, after AppACLEf
 		bindMembership:                   AppACLObjectClassFunction,
 		matchMembership:                  AppACLObjectClassFunction,
 	}
+	functionCount := 2
+	for _, owner := range after.Owners {
+		if owner.SchemaName == "record_platform_internal" && owner.ObjectIdentity == "compose_membership_c83_binding" {
+			objects["local_blob_restore_provenance"] = AppACLObjectClassTable
+			objects["compose_membership_c83_binding"] = AppACLObjectClassTable
+			objects[bindC83] = AppACLObjectClassFunction
+			objects[restoreMatches] = AppACLObjectClassFunction
+			functionCount = 4
+			break
+		}
+	}
 	objectSchema := func(identity string) string {
-		if identity == "compose_membership_c82_binding" || identity == bindMembership || identity == matchMembership {
+		if identity == "compose_membership_c82_binding" || identity == "compose_membership_c83_binding" || identity == bindMembership || identity == matchMembership || identity == bindC83 || identity == restoreMatches {
 			return "record_platform_internal"
 		}
 		return "public"
@@ -328,8 +341,8 @@ func appACLCurrentCatalogBeforeAgentUpgrade(t *testing.T, before, after AppACLEf
 		}
 		seenFunctions[identity] = true
 	}
-	if len(seenFunctions) != 2 {
-		t.Fatalf("upgrade function count = %d, want 2", len(seenFunctions))
+	if len(seenFunctions) != functionCount {
+		t.Fatalf("upgrade function count = %d, want %d", len(seenFunctions), functionCount)
 	}
 	return result
 }

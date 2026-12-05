@@ -147,6 +147,21 @@ func ReadExistingProducer(path, session string) (string, error) {
 	return state.ProducerID, nil
 }
 
+// DecodeRecoverySnapshot checks a stopped Agent's v2 queue without acquiring
+// its writer lock or modifying its durable counters or entries.
+func DecodeRecoverySnapshot(payload []byte) (ReplayState, int64, []Entry, error) {
+	state, err := decodeEnvelope(payload)
+	if err != nil {
+		return ReplayState{}, 0, nil, err
+	}
+	return ReplayState{
+		SessionID:        state.SessionID,
+		ProducerID:       state.ProducerID,
+		AllocatedThrough: state.LastAllocatedBatchSeq,
+		RetiredThrough:   state.RetiredBatchFloor,
+	}, state.LiveReservedThrough, state.Entries, nil
+}
+
 // OpenSession validates existing bytes before writing anything. Only a missing
 // file or an empty legacy array can bootstrap. An explicit session change first
 // durably retires the old authority's entries, then initializes a new producer.

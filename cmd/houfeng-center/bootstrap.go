@@ -25,6 +25,7 @@ import (
 	centerapp "houfeng/internal/center/app"
 	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/auth"
+	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/config"
 	"houfeng/internal/center/enrollment"
 	centerevidence "houfeng/internal/center/evidence"
@@ -64,6 +65,7 @@ type postgresDB interface {
 }
 
 type bootstrapDeps struct {
+	backupFence                 *backupfence.Participant
 	openPostgres                func(context.Context, string) (postgresDB, error)
 	applyMigrations             func(context.Context, postgresDB) error
 	admitRuntime                func(context.Context, postgresDB) error
@@ -571,6 +573,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	router = centerhttp.SecurityHeaders(strings.HasPrefix(cfg.PublicBaseURL, "https://"))(router)
 	router = centerhttp.RequireAllowedHost(cfg.PublicBaseURL)(router)
 
+	router = centerhttp.BackupFence(deps.backupFence, router)
 	workers := []centerapp.Worker{
 		incidentSvc,
 		retentionWorker,
@@ -624,7 +627,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		workers = append(workers, activityWorker)
 	}
 	transferred = true
-	return deps.newApp(cfg.HTTPAddr, router, workers...), cleanup, nil
+	return deps.newApp(cfg.HTTPAddr, router, centerapp.FenceWorkers(deps.backupFence, workers)...), cleanup, nil
 }
 
 func newActivityExportReader(pool *pgxpool.Pool) (*activity.ExportReader, error) {

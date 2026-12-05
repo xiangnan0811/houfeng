@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/deploy"
 )
 
@@ -96,7 +97,14 @@ func runComposeStoragePreparation(args []string) error {
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return errComposeStoragePreparation
 	}
-	return prepareComposeStorageGuard("/var/lib/houfeng-maintenance")
+	const root = "/var/lib/houfeng-maintenance"
+	if err := prepareComposeStorageGuard(root); err != nil {
+		return err
+	}
+	if err := backupfence.Prepare(filepath.Join(root, "backup")); err != nil {
+		return errComposeStoragePreparation
+	}
+	return nil
 }
 
 // The mount root is an operator-owned precondition, never repaired here.

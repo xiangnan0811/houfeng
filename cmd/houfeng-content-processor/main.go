@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"houfeng/internal/center/backupfence"
 )
 
 func main() {
@@ -28,7 +30,26 @@ func runContentProcessorCommand() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return runContentProcessor(ctx, config, processorBootstrapDeps{})
+	var fence *backupfence.Participant
+	var releaseStartup func()
+	if os.Getenv(backupfence.RequiredEnv) == "true" {
+		fence, releaseStartup, err = backupfence.Join(ctx, backupfence.RuntimeDir, "processor")
+		if err != nil {
+			return err
+		}
+		defer fence.Close()
+		defer func() {
+			if releaseStartup != nil {
+				releaseStartup()
+			}
+		}()
+	}
+	return runContentProcessor(ctx, config, processorBootstrapDeps{backupFence: fence, releaseStartup: func() {
+		if releaseStartup != nil {
+			releaseStartup()
+			releaseStartup = nil
+		}
+	}})
 }
 
 func runContentProcessor(
@@ -41,6 +62,9 @@ func runContentProcessor(
 		return err
 	}
 	defer cleanup()
+	if dependencies.releaseStartup != nil {
+		dependencies.releaseStartup()
+	}
 	return runtime.Run(ctx)
 }
 

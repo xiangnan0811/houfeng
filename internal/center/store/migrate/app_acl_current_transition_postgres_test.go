@@ -498,7 +498,7 @@ func TestAppACLCurrentTransitionCollectionScopeSuffixClassification(t *testing.T
 		{name: "reordered", names: []string{"0078_ip_quality_collection_scope.sql", "0077_ip_quality_product.sql"}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration)
+			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
 			got, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(appACLCurrentTransition{
 				profile: appACLCurrentProfileP77, successor: migrationSourceSnapshot{names: tc.names},
 			})
@@ -524,7 +524,7 @@ func TestAppACLCurrentTransitionCacheExpirySuffixClassification(t *testing.T) {
 		{name: "reordered", names: []string{"0079_ip_quality_cache_expiry.sql", "0078_ip_quality_collection_scope.sql"}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration)
+			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
 			got, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(appACLCurrentTransition{
 				profile: appACLCurrentProfileP78, successor: migrationSourceSnapshot{names: tc.names},
 			})
@@ -571,6 +571,7 @@ func appACLCurrentTransitionTestSuffix(t *testing.T, firstMigration string) []st
 		"0080_bound_agent_sync_replay.sql",
 		"0081_record_deletion_successor.sql",
 		"0082_agent_online_upgrade.sql",
+		"0083_compose_local_restore.sql",
 	}
 	for i, name := range names {
 		if name == firstMigration {

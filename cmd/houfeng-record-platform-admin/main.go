@@ -252,6 +252,21 @@ func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependenc
 			return runComposeDeployInitWithDeps(ctx, args, deps.composeInit)
 		case "deploy-local-namespace":
 			return runComposeLocalNamespace(ctx, args, deps.namespace)
+		case "deploy-verify-backup-local-namespace":
+			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
+				return errors.New("only deploy-verify-backup-local-namespace --scope compose is supported")
+			}
+			return centerdeploy.VerifyComposeBackupLocalNamespace(ctx)
+		case "deploy-restore-local-namespace":
+			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
+				return errors.New("only deploy-restore-local-namespace --scope compose is supported")
+			}
+			return centerdeploy.RestoreComposeLocalNamespace(ctx)
+		case "deploy-verify-restored-local-namespace":
+			if len(args) != 1 {
+				return errors.New("deploy-verify-restored-local-namespace takes no arguments")
+			}
+			return centerdeploy.VerifyComposeRestoredLocalNamespace(ctx)
 		case "deploy-prepare-storage":
 			return runComposeStoragePreparation(args)
 		case "deploy-ordinary-upgrade":

@@ -140,6 +140,7 @@ type WriteObligation struct {
 	ProjectID          string      `json:"project_id"`
 	NamespaceID        *string     `json:"namespace_id"`
 	IncarnationID      *string     `json:"incarnation_id"`
+	RestoreID          *string     `json:"restore_incarnation_id,omitempty"`
 	BackendKind        BackendKind `json:"backend_kind"`
 	StorageBinding     *string     `json:"storage_binding"`
 	Key                string      `json:"canonical_key"`

@@ -49,7 +49,7 @@ func classifyAppACLCurrentManifestShape(
 		}
 		return appACLCurrentManifestShape{kind: appACLCurrentManifestShapeGenesis, latest: latest}, nil
 	}
-	if len(transitions) != 19 ||
+	if len(transitions) != 20 ||
 		transitions[0].profile != appACLCurrentProfileP62 ||
 		transitions[1].profile != appACLCurrentProfileP64 ||
 		transitions[2].profile != appACLCurrentProfileP63 ||
@@ -68,8 +68,9 @@ func classifyAppACLCurrentManifestShape(
 		transitions[15].profile != appACLCurrentProfileP78 ||
 		transitions[16].profile != appACLCurrentProfileP79 ||
 		transitions[17].profile != appACLCurrentProfileP80 ||
-		transitions[18].profile != appACLCurrentProfileP81 {
-		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact P62 through P81 profile set")
+		transitions[18].profile != appACLCurrentProfileP81 ||
+		transitions[19].profile != appACLCurrentProfileP82 {
+		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact P62 through P82 profile set")
 	}
 	for _, manifest := range manifests[:len(manifests)-1] {
 		if manifest.MigratorCatalogRole != migratorRole {
@@ -78,32 +79,30 @@ func classifyAppACLCurrentManifestShape(
 	}
 
 	isCurrent := bytes.Equal(latest.CanonicalMigrationSet, current.sources.canonicalSet)
+	var profileBuffer [20]appACLCurrentProfileID
 	var predecessorProfiles []appACLCurrentProfileID
 	var predecessorTransition *appACLCurrentTransition
-	switch {
-	case isCurrent && len(manifests) == 1:
-		// The complete current target may be installed directly as a genesis.
-	case isCurrent:
-		for _, profileChain := range appACLCurrentAcceptedPredecessorProfileChains {
-			if appACLCurrentManifestMatchesProfileChain(manifests[:len(manifests)-1], profileChain, transitions) {
-				predecessorProfiles = profileChain
-				break
-			}
-		}
-		if len(predecessorProfiles) == 0 {
+	predecessorManifests := manifests
+	if isCurrent {
+		predecessorManifests = manifests[:len(manifests)-1]
+	}
+	if len(predecessorManifests) > 0 {
+		if len(predecessorManifests) > len(profileBuffer) {
 			return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError(
 				"APP manifest and migration ledger do not match a registered current shape",
 			)
 		}
-		predecessorTransition = appACLCurrentTransitionForProfile(transitions, predecessorProfiles[len(predecessorProfiles)-1])
-	default:
-		for _, profileChain := range appACLCurrentAcceptedPredecessorProfileChains {
-			if appACLCurrentManifestMatchesProfileChain(manifests, profileChain, transitions) {
-				predecessorProfiles = profileChain
-				break
+		predecessorProfiles = profileBuffer[:len(predecessorManifests)]
+		for index, manifest := range predecessorManifests {
+			for transitionIndex := range transitions {
+				transition := &transitions[transitionIndex]
+				if bytes.Equal(manifest.CanonicalMigrationSet, transition.predecessor.sources.canonicalSet) {
+					predecessorProfiles[index] = transition.profile
+					break
+				}
 			}
 		}
-		if len(predecessorProfiles) == 0 {
+		if !appACLCurrentProfileChainAccepted(predecessorProfiles) {
 			return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError(
 				"APP manifest and migration ledger do not match a registered current shape",
 			)
@@ -182,21 +181,38 @@ func classifyAppACLCurrentManifestShape(
 	}, nil
 }
 
-func appACLCurrentManifestMatchesProfileChain(
-	manifests []AppACLManifestPersistedV1,
-	profiles []appACLCurrentProfileID,
-	transitions []appACLCurrentTransition,
-) bool {
-	if len(manifests) != len(profiles) {
-		return false
-	}
-	for index, profile := range profiles {
-		transition := appACLCurrentTransitionForProfile(transitions, profile)
-		if transition == nil || !bytes.Equal(manifests[index].CanonicalMigrationSet, transition.predecessor.sources.canonicalSet) {
-			return false
+// The registry has 20 ordered profiles. Strict ordering makes each subset's
+// bitmask an exact representation of its sequence, including its length.
+func appACLCurrentProfileChainMask(profiles []appACLCurrentProfileID) (uint32, bool) {
+	var mask uint32
+	var previous appACLCurrentProfileID
+	for _, profile := range profiles {
+		if profile <= previous || profile > appACLCurrentProfileP82 {
+			return 0, false
 		}
+		mask |= 1 << (profile - 1)
+		previous = profile
 	}
-	return true
+	return mask, mask != 0
+}
+
+// This compact index is derived from the authoritative registered chains, not
+// a separate description of which histories are accepted.
+var appACLCurrentAcceptedProfileChainBits = func() [1 << 14]uint64 {
+	var bits [1 << 14]uint64
+	for _, chain := range appACLCurrentAcceptedPredecessorProfileChains {
+		mask, ok := appACLCurrentProfileChainMask(chain)
+		if !ok {
+			panic("registered APP predecessor profile chain is not strictly ordered")
+		}
+		bits[mask>>6] |= uint64(1) << (mask & 63)
+	}
+	return bits
+}()
+
+func appACLCurrentProfileChainAccepted(profiles []appACLCurrentProfileID) bool {
+	mask, ok := appACLCurrentProfileChainMask(profiles)
+	return ok && appACLCurrentAcceptedProfileChainBits[mask>>6]&(uint64(1)<<(mask&63)) != 0
 }
 
 func appACLCurrentTransitionForProfile(

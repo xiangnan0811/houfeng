@@ -2,50 +2,61 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
+	"houfeng/internal/center/composerecovery"
 	"houfeng/internal/center/recordrestore"
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
 		slog.Error("houfeng-restore failed", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: houfeng-restore plan|apply|verify [--profile local|s3]")
+		return errors.New("usage: houfeng-restore plan|apply|verify [options]")
 	}
-	command := strings.TrimSpace(args[0])
-	flags := flag.NewFlagSet("houfeng-restore", flag.ContinueOnError)
-	profile := flags.String("profile", "local", "restore profile: local or s3")
+	var options composerecovery.Options
+	flags := flag.NewFlagSet("houfeng-restore "+args[0], flag.ContinueOnError)
+	profile := flags.String("profile", "local", "ordinary local Compose profile")
+	flags.StringVar(&options.ProjectDir, "project-directory", "", "absolute destination Compose directory")
+	flags.StringVar(&options.ProjectName, "project-name", "", "isolated Compose project name when different from the directory")
+	flags.StringVar(&options.Archive, "archive", "", "absolute encrypted backup filename")
+	flags.StringVar(&options.IdentityPath, "identity-file", "", "private age identity file")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	_ = profile
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	service, err := recordrestore.NewService(recordrestore.Options{})
-	if err != nil {
-		switch command {
-		case "plan", "apply", "verify":
-			return fmt.Errorf("%w: %s", recordrestore.ErrRestoreUnavailable, command)
-		default:
-			return fmt.Errorf("unknown command %q", command)
-		}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected restore arguments")
 	}
-	_ = ctx
-	_ = service
-	return fmt.Errorf("%w: %s", recordrestore.ErrRestoreUnavailable, command)
+	if *profile != "local" {
+		return recordrestore.ErrRestoreUnavailable
+	}
+	var result composerecovery.Report
+	var err error
+	switch args[0] {
+	case "plan":
+		result, err = composerecovery.RestorePlan(ctx, options)
+	case "apply":
+		result, err = composerecovery.RestoreApply(ctx, options)
+	case "verify":
+		result, err = composerecovery.RestoreVerify(ctx, options)
+	default:
+		return errors.New("expected restore command plan, apply, or verify")
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }

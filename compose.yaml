@@ -203,6 +203,7 @@ services:
       clamav:
         condition: service_healthy
     environment:
+      HOUFENG_BACKUP_FENCE_REQUIRED: "true"
       HOUFENG_DATABASE_USER: houfeng_runtime
       HOUFENG_DATABASE_NAME: houfeng
       HOUFENG_DATABASE_PASSWORD_FILE: /run/secrets/houfeng_runtime_password
@@ -255,6 +256,7 @@ services:
       start_period: 10s
     volumes:
       - ./data/attachments:/var/lib/houfeng/attachments
+      - ./maintenance/backup:/run/houfeng-backup:ro
       - ./data/center-config:/run/houfeng/records-authority:ro
       - ./optional-secrets/comparison-keyring:/run/houfeng/optional-secrets/comparison-keyring:ro
       - ./optional-secrets/s3:/run/houfeng/optional-secrets/s3:ro
@@ -285,6 +287,7 @@ services:
       clamav:
         condition: service_healthy
     environment:
+      HOUFENG_BACKUP_FENCE_REQUIRED: "true"
       HOUFENG_DATABASE_USER: houfeng_runtime
       HOUFENG_DATABASE_NAME: houfeng
       HOUFENG_DATABASE_PASSWORD_FILE: /run/secrets/houfeng_runtime_password
@@ -329,6 +332,7 @@ services:
       - /var/lib/houfeng/processor-workspace:rw,noexec,nosuid,nodev,size=536870912,mode=0700,uid=10001,gid=10001
     volumes:
       - ./data/attachments:/var/lib/houfeng/attachments
+      - ./maintenance/backup:/run/houfeng-backup:ro
       - ./data/center-config:/run/houfeng/records-authority:ro
       - ./optional-secrets/s3:/run/houfeng/optional-secrets/s3:ro
       - ./data/secrets/processor:/run/secrets:ro

@@ -189,7 +189,7 @@ func ordinaryVerifyManagedBootBaseline(ctx context.Context, observer *pgx.Conn, 
 		{Type: "bind", Source: baseline.IdentityDir, Target: composeNamespaceIdentityDir},
 	}}
 	catalog, err := ordinaryObservePredecessorCatalog(ctx, observer)
-	if err != nil || (catalog.class != ordinaryPredecessorC81 && catalog.class != ordinaryPredecessorC81Exact) {
+	if err != nil || (catalog.class != ordinaryPredecessorC81 && catalog.class != ordinaryPredecessorC81Exact && catalog.class != ordinaryPredecessorC82Exact) {
 		return errOrdinaryUpgrade
 	}
 	current, err := ordinaryCaptureManagedBootBaseline(ctx, observer, recipe, physical, catalog.class, continuity, baseline.BootDirectoryDevice, baseline.BootDirectoryInode)
