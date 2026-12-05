@@ -155,6 +155,13 @@
 * **web:** stabilize service Modal information groups and full-width entry copying, align stale observation source times and adjacent refresh actions, clarify actual report destinations and pending-cancellation billing dates, and prevent short dialogs from scrolling the main workspace underneath.
 * **web:** restore the monitoring detail mount guard during StrictMode effect replay so successful linked-VPS reads appear and the real VPS return link becomes available, while retaining route and request ownership guards.
 
+## [1.32.1](https://github.com/xiangnan0811/houfeng/compare/v1.32.0...v1.32.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* support managed Compose backups with partial Agent state ([#667](https://github.com/xiangnan0811/houfeng/issues/667)) ([2491946](https://github.com/xiangnan0811/houfeng/commit/2491946989b27938d93266c0240257d2804560cf))
+
 ## [1.32.0](https://github.com/xiangnan0811/houfeng/compare/v1.31.0...v1.32.0) (2026-12-05)
 
 
