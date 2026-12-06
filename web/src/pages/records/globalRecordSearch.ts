@@ -1,7 +1,7 @@
 import { searchRecords } from '../../lib/recordsApi'
 import type { RecordDetail } from '../../lib/types'
 import { RECORD_TYPE_LABELS } from './recordLabels'
-import { recordSearchParamsFromFilters } from './searchFilterModel'
+import { recordSearchParamsFromFilters, recordSearchToAPIQuery } from './searchFilterModel'
 import { BUSINESS_STATUS_LABELS } from './recordWorkspaceModel'
 
 /**
@@ -48,7 +48,7 @@ export async function searchRecordsForGlobalSearch(
   const q = query.trim()
   if (!q) return { matches: [], error: null }
   try {
-    const response = await searchRecords({ q, limit })
+    const response = await searchRecords(recordSearchToAPIQuery({ q, limit }))
     const items = Array.isArray(response.items) ? response.items : []
     const hits: GlobalRecordSearchHit[] = items.slice(0, limit).map((record) => ({
       id: record.record_id,

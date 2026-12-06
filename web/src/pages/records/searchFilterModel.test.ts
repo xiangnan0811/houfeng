@@ -160,11 +160,16 @@ describe('record search filter model', () => {
     expect(formatFilterValueList(undefined)).toBe('')
   })
 
-  it('sends only the filters the caller set, and never the cursor from the URL', () => {
+  it('defaults discovery lifecycle at the API boundary and keeps the cursor out of URL state', () => {
     // The cursor is page state, not filter state: keeping it in a shareable URL
     // would pin the link to a generation that has probably been republished.
     const query = recordSearchToAPIQuery(parse('q=disk&type=migration&cursor=leaked'), 'live-cursor')
-    expect(query).toEqual({ q: 'disk', type: ['migration'], cursor: 'live-cursor' })
-    expect(recordSearchToAPIQuery(DEFAULT_RECORD_SEARCH_FILTERS)).toEqual({})
+    expect(query).toEqual({
+      q: 'disk', type: ['migration'], lifecycle: ['active', 'archived'], cursor: 'live-cursor',
+    })
+    expect(recordSearchToAPIQuery(DEFAULT_RECORD_SEARCH_FILTERS)).toEqual({ lifecycle: ['active', 'archived'] })
+    expect(recordSearchFilterChips(DEFAULT_RECORD_SEARCH_FILTERS)).toEqual([])
+    expect(recordSearchToAPIQuery(parse('lifecycle=trashed&lifecycle=archived'), 'next'))
+      .toEqual({ lifecycle: ['trashed', 'archived'], cursor: 'next' })
   })
 })

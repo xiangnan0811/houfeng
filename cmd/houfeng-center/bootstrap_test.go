@@ -310,15 +310,19 @@ func TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled(t *testing
 		t.Fatal("missing IP quality intelligence lifecycle worker")
 	}
 	actor := mustBootstrapRecordsActor(t)
+	const trashCAS = `{"current_revision_id":"rrv_httpbase","lock_version":1,"authorization_epoch":1}`
 	for _, handlerCase := range []struct {
 		name     string
 		method   string
 		path     string
 		body     string
+		key      string
 		wantCode string
 	}{
 		{name: "records", method: http.MethodGet, path: "/api/records", wantCode: "record_service_unavailable"},
 		{name: "search", method: http.MethodGet, path: "/api/records/search?q=fixture", wantCode: "record_service_unavailable"},
+		{name: "trash", method: http.MethodPost, path: "/api/records/rec_httpcontract/trash", body: trashCAS, key: "trash-runtime", wantCode: "record_service_unavailable"},
+		{name: "restore from trash", method: http.MethodPost, path: "/api/records/rec_httpcontract/restore-from-trash", body: trashCAS, key: "restore-trash-runtime", wantCode: "record_service_unavailable"},
 		{name: "actions", method: http.MethodGet, path: "/api/records/rec_httpcontract/actions", wantCode: "record_service_unavailable"},
 		{name: "comments", method: http.MethodGet, path: "/api/records/rec_httpcontract/comments", wantCode: "record_service_unavailable"},
 		{name: "watch", method: http.MethodGet, path: "/api/records/rec_httpcontract/watch", wantCode: "record_service_unavailable"},
@@ -335,6 +339,9 @@ func TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled(t *testing
 			request := httptest.NewRequest(handlerCase.method, handlerCase.path, strings.NewReader(handlerCase.body))
 			if handlerCase.body != "" {
 				request.Header.Set("Content-Type", "application/json")
+			}
+			if handlerCase.key != "" {
+				request.Header.Set("Idempotency-Key", handlerCase.key)
 			}
 			request = request.WithContext(sessionctx.WithActorScope(request.Context(), actor))
 			recorder := httptest.NewRecorder()

@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { Badge, Button, Timestamp } from '../../../components/atoms'
 import { capabilityFlagsForSession } from '../../../lib/auth-client'
 import { useAuth } from '../../../lib/auth-context'
-import { availableLifecycleAction, type RecordLifecycleAction, type RecordWorkspaceState } from '../hooks/useRecordDraft'
+import { availableLifecycleActions, type RecordLifecycleAction, type RecordWorkspaceState } from '../hooks/useRecordDraft'
 import { comparisonEntryHref, comparisonSubjectsFromSources } from '../compare/comparisonQueryState'
 import { RECORD_LIFECYCLE_LABELS, RECORD_TYPE_LABELS } from '../recordLabels'
 import { BUSINESS_STATUS_LABELS } from '../recordWorkspaceModel'
@@ -34,6 +34,7 @@ type RecordWorkspaceHeaderProps = {
   lifecycleBlocked?: boolean
   onLifecycle?: (action: RecordLifecycleAction) => void
   lifecycleButtonRef?: RefObject<HTMLButtonElement | null>
+  trashButtonRef?: RefObject<HTMLButtonElement | null>
   headingRef?: RefObject<HTMLHeadingElement | null>
 }
 
@@ -83,6 +84,7 @@ export function RecordWorkspaceHeader({
   lifecycleBlocked = false,
   onLifecycle,
   lifecycleButtonRef,
+  trashButtonRef,
   headingRef,
 }: RecordWorkspaceHeaderProps) {
   const auth = useAuth()
@@ -101,7 +103,7 @@ export function RecordWorkspaceHeader({
   const businessStatus = payload.business_status ? BUSINESS_STATUS_LABELS[payload.business_status] : ''
   const inactive = (mode === 'read' || mode === 'revision') && state.record?.lifecycle !== 'active'
   const currentActions = mode === 'read' && Boolean(recordId) && !lifecycleBlocked
-  const lifecycleAction = currentActions && onLifecycle ? availableLifecycleAction(state.record) : null
+  const lifecycleActions = currentActions && onLifecycle ? availableLifecycleActions(state.record) : []
   const subjectReturn = subjectReturnHref ? (
     <Link className="text-link" to={subjectReturnHref} state={subjectReturnState}>返回主体</Link>
   ) : (
@@ -207,11 +209,11 @@ export function RecordWorkspaceHeader({
         {portability && (mode === 'read' || mode === 'revision' || mode === 'new') ? (
           <Button size="md" variant="secondary" onClick={onImport}>导入</Button>
         ) : null}
-        {lifecycleAction ? (
-          <Button size="md" variant="secondary" ref={lifecycleButtonRef} onClick={() => onLifecycle?.(lifecycleAction)}>
-            {lifecycleAction === 'archive' ? '归档' : '取消归档'}
+        {lifecycleActions.map((action, index) => (
+          <Button key={action} size="md" variant="secondary" ref={action === 'trash' && trashButtonRef ? trashButtonRef : index === 0 ? lifecycleButtonRef : undefined} onClick={() => onLifecycle?.(action)}>
+            {{ archive: '归档', restore: '取消归档', trash: '移入回收站', restore_from_trash: '从回收站恢复' }[action]}
           </Button>
-        ) : null}
+        ))}
         {currentActions && state.record?.lifecycle === 'active' && state.record.capabilities.update ? (
           <Link className="btn md primary" to={recordHref(`/records/${recordId}/edit`)} state={location.state}>编辑</Link>
         ) : null}

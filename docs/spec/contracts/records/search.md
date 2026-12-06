@@ -97,6 +97,8 @@ on conflict … do update … where excluded.record_lock_version >= …
 
 因此不能把游标当作能力凭证：它只保证"这一页属于同一个查询 + 同一个授权命名空间 + 同一个代次"。**每条候选记录仍然要经过 `RecordReader.GetRecord` 的完整授权水合**，索引本身不做任何授权判定，只产出候选 ID。
 
+生命周期筛选先由 SQL 对索引候选下推，授权水合后再对权威记录的当前 `lifecycle` 复核：若候选产生与水合之间发生归档、移入回收站或恢复，已不匹配显式筛选的记录跳过且不占分页名额。未传生命周期筛选的搜索 API 保持原有全生命周期语义，不在服务端隐式排除回收站；Web 默认记录列表和全局搜索显式传入 `active` 与 `archived`，需要回收站时显式传入 `trashed`。
+
 `DisallowUnknownFields` + 拒绝尾随 JSON 是有意的：不接受任何"多带一点字段"的游标。过期判定用 `!now.Before(expiresAt)`，边界时刻算过期。TTL 默认 `DefaultCursorTTL`（30 分钟）。
 
 键集排序是 `(record_updated_at, record_id)` 元组比较，两列同向。**不要只按时间排序**——同一微秒的多条记录会在翻页时丢失或重复。

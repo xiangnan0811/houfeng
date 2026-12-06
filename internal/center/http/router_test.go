@@ -1303,6 +1303,8 @@ func TestRouterKeepsRecordsRoutesAbsentWhenFeatureIsOff(t *testing.T) {
 	for _, path := range []string{
 		"/api/records",
 		"/api/records/rec_httpcontract",
+		"/api/records/rec_httpcontract/trash",
+		"/api/records/rec_httpcontract/restore-from-trash",
 		"/api/record-drafts",
 		"/api/record-drafts/rdf_httpcontract",
 		"/api/records/rec_httpcontract/permanent-delete-preview",
@@ -1313,11 +1315,15 @@ func TestRouterKeepsRecordsRoutesAbsentWhenFeatureIsOff(t *testing.T) {
 		"/api/evidence/comparisons",
 		"/api/evidence/evs_httpcontract",
 	} {
-		request := httptest.NewRequest(http.MethodGet, path, nil)
+		method := http.MethodGet
+		if strings.HasSuffix(path, "/trash") || strings.HasSuffix(path, "/restore-from-trash") {
+			method = http.MethodPost
+		}
+		request := httptest.NewRequest(method, path, nil)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusNotFound || strings.Contains(recorder.Body.String(), "spa fallback") {
-			t.Fatalf("GET %s status = %d body=%q, want API 404 without SPA fallback", path, recorder.Code, recorder.Body.String())
+			t.Fatalf("%s %s status = %d body=%q, want API 404 without SPA fallback", method, path, recorder.Code, recorder.Body.String())
 		}
 	}
 	if recordsCalls != 0 || draftCalls != 0 || deletionCalls != 0 || evidenceCalls != 0 {
@@ -1409,22 +1415,28 @@ func TestRouterProtectsAndDispatchesEnabledRecordsRoutes(t *testing.T) {
 	for _, path := range []string{
 		"/api/records",
 		"/api/records/rec_httpcontract/revisions",
+		"/api/records/rec_httpcontract/trash",
+		"/api/records/rec_httpcontract/restore-from-trash",
 		"/api/record-drafts",
 		"/api/record-drafts/rdf_httpcontract",
 		"/api/evidence/capture-previews",
 		"/api/evidence/evs_httpcontract",
 	} {
-		request := httptest.NewRequest(http.MethodGet, path, nil)
+		method := http.MethodGet
+		if strings.HasSuffix(path, "/trash") || strings.HasSuffix(path, "/restore-from-trash") {
+			method = http.MethodPost
+		}
+		request := httptest.NewRequest(method, path, nil)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusNoContent {
-			t.Fatalf("GET %s status = %d, want %d", path, recorder.Code, http.StatusNoContent)
+			t.Fatalf("%s %s status = %d, want %d", method, path, recorder.Code, http.StatusNoContent)
 		}
 	}
-	if middlewareCalls != 6 {
-		t.Fatalf("middleware calls = %d, want 6", middlewareCalls)
+	if middlewareCalls != 8 {
+		t.Fatalf("middleware calls = %d, want 8", middlewareCalls)
 	}
-	if got, want := strings.Join(recordsPaths, ","), "/api/records,/api/records/rec_httpcontract/revisions"; got != want {
+	if got, want := strings.Join(recordsPaths, ","), "/api/records,/api/records/rec_httpcontract/revisions,/api/records/rec_httpcontract/trash,/api/records/rec_httpcontract/restore-from-trash"; got != want {
 		t.Fatalf("records paths = %q, want %q", got, want)
 	}
 	if got, want := strings.Join(draftPaths, ","), "/api/record-drafts,/api/record-drafts/rdf_httpcontract"; got != want {
@@ -1432,6 +1444,30 @@ func TestRouterProtectsAndDispatchesEnabledRecordsRoutes(t *testing.T) {
 	}
 	if got, want := strings.Join(evidencePaths, ","), "/api/evidence/capture-previews,/api/evidence/evs_httpcontract"; got != want {
 		t.Fatalf("evidence paths = %q, want %q", got, want)
+	}
+}
+
+func TestRouterTrashActionsRequireSession(t *testing.T) {
+	calls := 0
+	handler := centerhttp.New(centerhttp.RouterOptions{
+		RecordsEnabled: true,
+		RecordsHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }),
+		AuthMiddleware: func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+		},
+	})
+	for _, action := range []string{"trash", "restore-from-trash"} {
+		request := httptest.NewRequest(http.MethodPost, "/api/records/rec_httpcontract/"+action, nil)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("POST %s status=%d, want 401", action, recorder.Code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("record handler calls = %d, want 0", calls)
 	}
 }
 
@@ -1542,17 +1578,23 @@ func TestRouterEnabledRecordsRoutesFailClosedWithoutAuthMiddleware(t *testing.T)
 
 	for _, path := range []string{
 		"/api/records",
+		"/api/records/rec_httpcontract/trash",
+		"/api/records/rec_httpcontract/restore-from-trash",
 		"/api/record-drafts/rdf_httpcontract",
 		"/api/records/rec_httpcontract/permanent-delete-preview",
 		"/api/record-deletions/rpo_httpcontract",
 		"/api/evidence/capture-previews",
 		"/api/evidence/evs_httpcontract",
 	} {
-		request := httptest.NewRequest(http.MethodGet, path, nil)
+		method := http.MethodGet
+		if strings.HasSuffix(path, "/trash") || strings.HasSuffix(path, "/restore-from-trash") {
+			method = http.MethodPost
+		}
+		request := httptest.NewRequest(method, path, nil)
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusInternalServerError {
-			t.Fatalf("GET %s status = %d, want %d", path, recorder.Code, http.StatusInternalServerError)
+			t.Fatalf("%s %s status = %d, want %d", method, path, recorder.Code, http.StatusInternalServerError)
 		}
 	}
 	if innerCalls != 0 {

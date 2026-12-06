@@ -53,7 +53,7 @@ export function RecordSearchFilterPanel({
 }: RecordSearchFilterPanelProps) {
   const chips = recordSearchFilterChips(filters)
 
-  // 追加式筛选：选中的值变成下方的已选条目，下拉随即复位；空选项如实显示“全部”或“已选 N”。
+  // 追加式筛选：选中的值变成下方的已选条目，下拉随即复位。
   function appendControl(label: string, field: ListFilterField, labels: Record<string, string>) {
     const selected = filters[field]?.length ?? 0
     return (
@@ -67,7 +67,7 @@ export function RecordSearchFilterPanel({
             onChange(appendListValue(filters, field, event.target.value))
           }}
         >
-          <option value="">{selected > 0 ? `已选 ${selected}` : '全部'}</option>
+          <option value="">{selected > 0 ? `已选 ${selected}` : field === 'lifecycle' ? '在用和已归档' : '全部'}</option>
           {labelOptions(labels).map((option) => (
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}

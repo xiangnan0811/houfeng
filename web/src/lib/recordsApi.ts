@@ -40,6 +40,7 @@ import type {
   RecordDraft,
   RecordDraftListFilter,
   RecordDraftListResponse,
+  RecordLifecycleBasis,
   RecordLifecycleResult,
   RecordListFilter,
   RecordListResponse,
@@ -382,6 +383,14 @@ export function archiveRecord(recordId: string, idempotencyKey: string): Promise
 
 export function restoreRecord(recordId: string, idempotencyKey: string): Promise<RecordLifecycleResult> {
   return changeRecordLifecycle(recordId, 'restore', idempotencyKey)
+}
+
+export function trashRecord(recordId: string, input: RecordLifecycleBasis, idempotencyKey: string): Promise<RecordLifecycleResult> {
+  return postIdempotentJSON(`/api/records/${encoded(recordId)}/trash`, input, idempotencyKey)
+}
+
+export function restoreRecordFromTrash(recordId: string, input: RecordLifecycleBasis, idempotencyKey: string): Promise<RecordLifecycleResult> {
+  return postIdempotentJSON(`/api/records/${encoded(recordId)}/restore-from-trash`, input, idempotencyKey)
 }
 
 export function listRecordDrafts(filter?: RecordDraftListFilter): Promise<RecordDraftListResponse> {

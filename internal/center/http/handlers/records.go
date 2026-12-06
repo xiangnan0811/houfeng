@@ -40,6 +40,7 @@ type recordHandlerApplication interface {
 	CreateRevision(context.Context, records.RecordRevisionCreateRequest) (records.RevisionCommitResult, error)
 	RestoreRevision(context.Context, records.RecordRestoreRequest) (records.RevisionCommitResult, error)
 	ChangeLifecycle(context.Context, records.RecordLifecycleChangeRequest) (records.RecordLifecycleResult, error)
+	ChangeTrashState(context.Context, records.RecordTrashStateChangeRequest) (records.RecordLifecycleResult, error)
 	PreparePublish(context.Context, records.DraftPublishRequest) (records.Draft, error)
 }
 
@@ -232,6 +233,8 @@ func handleRecordSubtree(
 		handleRecordRevisionRestore(w, request, actor, application, options, recordID, segments[2])
 	case len(segments) == 2 && (segments[1] == "archive" || segments[1] == "restore"):
 		handleRecordLifecycle(w, request, actor, application, recordID, segments[1])
+	case len(segments) == 2 && (segments[1] == "trash" || segments[1] == "restore-from-trash"):
+		handleRecordTrashState(w, request, actor, application, recordID, segments[1])
 	default:
 		writeRecordNotFound(w)
 	}
@@ -400,11 +403,52 @@ func handleRecordLifecycle(
 		writeRecordsApplicationError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, recordLifecycleResponse{
-		RecordID: result.RecordID, CurrentRevisionID: result.CurrentRevisionID,
-		LockVersion: result.LockVersion, AuthorizationEpoch: result.AuthorizationEpoch,
-		Lifecycle: result.Lifecycle, Replayed: result.Replayed, ChangedAt: result.ChangedAt.UTC(),
+	writeJSON(w, http.StatusOK, newRecordLifecycleResponse(result))
+}
+
+func handleRecordTrashState(
+	w http.ResponseWriter,
+	request *http.Request,
+	actor recordauth.ActorScope,
+	application recordHandlerApplication,
+	recordID string,
+	action string,
+) {
+	if request.Method != http.MethodPost {
+		writeRecordError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed", nil)
+		return
+	}
+	idempotencyKey, ok := recordIdempotencyKey(request)
+	key := recordplatform.IdempotencyKey{
+		ProjectID: recordplatform.ProjectID(actor.ProjectID), OperationKind: recordplatform.OperationKindRecordUpdate,
+		Key: idempotencyKey,
+	}
+	if !ok || key.Validate() != nil {
+		writeRecordError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key is required", nil)
+		return
+	}
+	var input recordTrashStateRequest
+	if !decodeRecordsRequestJSON(w, request, &input) {
+		return
+	}
+	if !validRevisionTransportID(input.CurrentRevisionID) || input.LockVersion == 0 || input.AuthorizationEpoch == 0 {
+		writeRecordError(w, http.StatusBadRequest, "invalid_request", "invalid record version", nil)
+		return
+	}
+	target := records.LifecycleTrashed
+	if action == "restore-from-trash" {
+		target = records.LifecycleActive
+	}
+	result, err := application.ChangeTrashState(request.Context(), records.RecordTrashStateChangeRequest{
+		Actor: actor, RecordID: recordID, CurrentRevisionID: input.CurrentRevisionID,
+		LockVersion: input.LockVersion, AuthorizationEpoch: input.AuthorizationEpoch,
+		TargetLifecycle: target, IdempotencyKey: idempotencyKey,
 	})
+	if err != nil {
+		writeRecordsApplicationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newRecordLifecycleResponse(result))
 }
 
 type recordPublishRequest struct {
@@ -589,6 +633,12 @@ type recordRestoreRequest struct {
 	SaveReason string `json:"save_reason"`
 }
 
+type recordTrashStateRequest struct {
+	CurrentRevisionID  string `json:"current_revision_id"`
+	LockVersion        uint64 `json:"lock_version"`
+	AuthorizationEpoch uint64 `json:"authorization_epoch"`
+}
+
 type recordDraftPayloadInput struct {
 	Title                  string                         `json:"title"`
 	BodyMarkdown           string                         `json:"body_markdown"`
@@ -759,12 +809,14 @@ type recordResponse struct {
 }
 
 type recordCapabilities struct {
-	Read            bool `json:"read"`
-	Update          bool `json:"update"`
-	Archive         bool `json:"archive"`
-	Restore         bool `json:"restore"`
-	Draft           bool `json:"draft"`
-	PermanentDelete bool `json:"permanent_delete"`
+	Read             bool `json:"read"`
+	Update           bool `json:"update"`
+	Archive          bool `json:"archive"`
+	Restore          bool `json:"restore"`
+	Trash            bool `json:"trash"`
+	RestoreFromTrash bool `json:"restore_from_trash"`
+	Draft            bool `json:"draft"`
+	PermanentDelete  bool `json:"permanent_delete"`
 }
 
 type recordRevisionResponse struct {
@@ -854,6 +906,14 @@ type recordLifecycleResponse struct {
 	ChangedAt          time.Time         `json:"changed_at"`
 }
 
+func newRecordLifecycleResponse(result records.RecordLifecycleResult) recordLifecycleResponse {
+	return recordLifecycleResponse{
+		RecordID: result.RecordID, CurrentRevisionID: result.CurrentRevisionID,
+		LockVersion: result.LockVersion, AuthorizationEpoch: result.AuthorizationEpoch,
+		Lifecycle: result.Lifecycle, Replayed: result.Replayed, ChangedAt: result.ChangedAt.UTC(),
+	}
+}
+
 func newRecordResponse(record records.Record) recordResponse {
 	archivedAt := utcTimePointer(record.ArchivedAt)
 	return recordResponse{
@@ -866,6 +926,7 @@ func newRecordResponse(record records.Record) recordResponse {
 		Capabilities: recordCapabilities{
 			Read: record.Capabilities.Read, Update: record.Capabilities.Update,
 			Archive: record.Capabilities.Archive, Restore: record.Capabilities.Restore,
+			Trash: record.Capabilities.Trash, RestoreFromTrash: record.Capabilities.RestoreFromTrash,
 			Draft: record.Capabilities.Draft, PermanentDelete: record.Capabilities.PermanentDelete,
 		},
 		CreatedAt: record.CreatedAt.UTC(), UpdatedAt: record.UpdatedAt.UTC(), ArchivedAt: archivedAt,

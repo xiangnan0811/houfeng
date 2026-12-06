@@ -30,6 +30,10 @@ const api = vi.hoisted(() => ({
   createRecordAllocation: vi.fn(),
   createRecordRevision: vi.fn(),
   restoreRecordRevision: vi.fn(),
+  archiveRecord: vi.fn(),
+  restoreRecord: vi.fn(),
+  trashRecord: vi.fn(),
+  restoreRecordFromTrash: vi.fn(),
 }))
 
 vi.mock('../../../lib/recordsApi', () => api)
@@ -65,6 +69,66 @@ describe('useRecordDraft', () => {
     expect(result.current.state.payload.title).toBe('Database outage')
     expect(result.current.state.record?.record_id).toBe('rec_001')
     expect(api.listRecordDrafts).toHaveBeenCalledWith({ limit: 100 })
+  })
+
+  it('retains an uncertain trash request when an alternate confirmation is cancelled', async () => {
+    const active = recordDetailFixture({ capabilities: { read: true, update: true, draft: true, archive: true, restore: false, permanent_delete: false, trash: true } })
+    const trashed = recordDetailFixture({ lifecycle: 'trashed', lock_version: active.lock_version + 1, capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false, restore_from_trash: true } })
+    api.getRecord.mockResolvedValueOnce(active).mockResolvedValueOnce(active).mockResolvedValueOnce(trashed)
+    api.trashRecord.mockRejectedValueOnce(new TypeError('network lost')).mockResolvedValueOnce({})
+    const store = memoryDraftBufferStore()
+    const { result } = renderHook(() => useRecordDraft({ mode: 'read', recordId: 'rec_001', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    act(() => result.current.commands.openLifecycle('trash'))
+    act(() => result.current.commands.confirmLifecycle())
+    await waitFor(() => expect(result.current.state.lifecycle?.message).toContain('沿用同一请求'))
+    act(() => result.current.commands.cancelLifecycle())
+    act(() => result.current.commands.openLifecycle('archive'))
+    act(() => result.current.commands.cancelLifecycle())
+    act(() => result.current.commands.openLifecycle('trash'))
+    expect(result.current.state.lifecycle?.message).toContain('沿用同一请求')
+    act(() => result.current.commands.confirmLifecycle())
+    await waitFor(() => expect(result.current.state.record?.lifecycle).toBe('trashed'))
+    expect(api.trashRecord).toHaveBeenCalledTimes(2)
+    expect(api.trashRecord.mock.calls[0]).toEqual(api.trashRecord.mock.calls[1])
+    expect(api.trashRecord.mock.calls[0]).toEqual(['rec_001', {
+      current_revision_id: active.current_revision_id, lock_version: active.lock_version, authorization_epoch: active.authorization_epoch,
+    }, expect.any(String)])
+    expect(api.archiveRecord).not.toHaveBeenCalled()
+  })
+
+  it('restores a trashed record using the confirmed current head and authoritative readback', async () => {
+    const trashed = recordDetailFixture({ lifecycle: 'trashed', capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false, restore_from_trash: true } })
+    const active = recordDetailFixture({ lock_version: trashed.lock_version + 1 })
+    api.getRecord.mockResolvedValueOnce(trashed).mockResolvedValueOnce(active)
+    api.restoreRecordFromTrash.mockResolvedValue({})
+    const store = memoryDraftBufferStore()
+    const { result } = renderHook(() => useRecordDraft({ mode: 'read', recordId: 'rec_001', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    act(() => result.current.commands.openLifecycle('restore_from_trash'))
+    act(() => result.current.commands.confirmLifecycle())
+    await waitFor(() => expect(result.current.state.record?.lifecycle).toBe('active'))
+    expect(api.restoreRecordFromTrash).toHaveBeenCalledWith('rec_001', {
+      current_revision_id: trashed.current_revision_id, lock_version: trashed.lock_version, authorization_epoch: trashed.authorization_epoch,
+    }, expect.any(String))
+  })
+
+  it('requires confirmation again when an open trash dialog receives a newer record head', async () => {
+    const active = recordDetailFixture({ capabilities: { read: true, update: true, draft: true, archive: true, restore: false, permanent_delete: false, trash: true } })
+    const changed = { ...active, lock_version: active.lock_version + 1 }
+    api.getRecord.mockResolvedValueOnce(active).mockResolvedValue(changed)
+    const store = memoryDraftBufferStore()
+    const { result } = renderHook(() => useRecordDraft({ mode: 'read', recordId: 'rec_001', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    act(() => result.current.commands.openLifecycle('trash'))
+    act(() => window.dispatchEvent(new Event('online')))
+    await waitFor(() => expect(result.current.state.lifecycle?.message).toContain('重新确认'))
+    expect(api.trashRecord).not.toHaveBeenCalled()
+    api.trashRecord.mockResolvedValue({})
+    act(() => result.current.commands.confirmLifecycle())
+    await waitFor(() => expect(api.trashRecord).toHaveBeenCalledWith('rec_001', {
+      current_revision_id: changed.current_revision_id, lock_version: changed.lock_version, authorization_epoch: changed.authorization_epoch,
+    }, expect.any(String)))
   })
 
   it('refuses a trashed edit workspace without discarding its unsynced buffer', async () => {

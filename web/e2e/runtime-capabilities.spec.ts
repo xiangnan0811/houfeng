@@ -18,7 +18,7 @@ test('records off direct URL stays on the feature-off state and does not load re
   await expect(page.getByRole('heading', { name: '记录平台未启用' })).toBeVisible()
   await expect(page.getByRole('link', { name: '运维记录' })).toHaveCount(0)
   await expect(page.getByRole('link', { name: '命令审计' })).toBeVisible()
-  expect(api.requestCount('GET', '/api/records/search')).toBe(0)
+  expect(api.requestCount('GET', '/api/records/search?lifecycle=active&lifecycle=archived')).toBe(0)
   expect(api.requestCount('GET', '/api/record-notifications/unread-count')).toBe(0)
   expect(api.requestCount('GET', '/api/subjects/vps/vps_001/activity')).toBe(0)
 })
@@ -40,7 +40,7 @@ test('records off still loads independent asset decisions', async ({ api, page }
     'GET',
     '/api/asset-decisions/records?view=needs_decision&renew_within_days=30',
   )).toBeGreaterThan(0)
-  expect(api.requestCount('GET', '/api/records/search')).toBe(0)
+  expect(api.requestCount('GET', '/api/records/search?lifecycle=active&lifecycle=archived')).toBe(0)
 })
 
 test('comparison off blocks the compare page without comparison requests', async ({ api, page }) => {
@@ -74,7 +74,7 @@ test('portability and comparison off hide export, import, and compare entry poin
   await expect(page.getByRole('link', { name: '横向比较' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '导入' })).toHaveCount(0)
   await expect(page.getByText('导出选中记录')).toHaveCount(0)
-  expect(api.requestCount('GET', '/api/records/search')).toBeGreaterThan(0)
+  expect(api.requestCount('GET', '/api/records/search?lifecycle=active&lifecycle=archived')).toBeGreaterThan(0)
   expect(api.requestCount('POST', '/api/record-export-previews')).toBe(0)
 })
 

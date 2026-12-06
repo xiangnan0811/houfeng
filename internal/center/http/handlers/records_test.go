@@ -410,8 +410,12 @@ func TestRecordsHandlerGetsAllowlistedCurrentRecordWithoutAuthorizationEvidence(
 		}
 	}
 	var response struct {
-		RecordID string `json:"record_id"`
-		Current  struct {
+		RecordID     string `json:"record_id"`
+		Capabilities struct {
+			Trash            *bool `json:"trash"`
+			RestoreFromTrash *bool `json:"restore_from_trash"`
+		} `json:"capabilities"`
+		Current struct {
 			RevisionID          string   `json:"revision_id"`
 			Title               string   `json:"title"`
 			Tags                []string `json:"tags"`
@@ -438,6 +442,10 @@ func TestRecordsHandlerGetsAllowlistedCurrentRecordWithoutAuthorizationEvidence(
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
+	if response.Capabilities.Trash == nil || !*response.Capabilities.Trash ||
+		response.Capabilities.RestoreFromTrash == nil || *response.Capabilities.RestoreFromTrash {
+		t.Fatalf("capabilities = %#v", response.Capabilities)
+	}
 	if response.RecordID != want.RecordID || response.Current.RevisionID != want.CurrentRevisionID ||
 		response.Current.Title != "Database outage" || response.Current.Tags == nil ||
 		response.Current.Subjects == nil || len(response.Current.Subjects) != 1 ||
@@ -451,6 +459,34 @@ func TestRecordsHandlerGetsAllowlistedCurrentRecordWithoutAuthorizationEvidence(
 		len(response.Current.RenderModel.Nodes) == 0 || response.Current.RenderModel.Nodes[0].Type != "heading" ||
 		response.Current.RenderModelStatus != "ready" {
 		t.Fatalf("response = %#v", response)
+	}
+}
+
+func TestRecordsHandlerReturnsTrashRestoreCapability(t *testing.T) {
+	actor := mustRecordsHandlerActor(t)
+	record := mustRecordsHandlerRecord(t, actor)
+	record.Lifecycle = records.LifecycleTrashed
+	record.Capabilities = records.RecordCapabilities{Read: true, RestoreFromTrash: true}
+	handler := RecordsWithOptions(&recordsHandlerApplicationStub{
+		getRecord: func(context.Context, records.RecordGetRequest) (records.Record, error) { return record, nil },
+	}, RecordHandlerOptions{})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, recordsHandlerRequest(t, actor, http.MethodGet, "/api/records/rec_httpcontract", ""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Capabilities struct {
+			Trash            *bool `json:"trash"`
+			RestoreFromTrash *bool `json:"restore_from_trash"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Capabilities.Trash == nil || *response.Capabilities.Trash ||
+		response.Capabilities.RestoreFromTrash == nil || !*response.Capabilities.RestoreFromTrash {
+		t.Fatalf("capabilities = %#v", response.Capabilities)
 	}
 }
 
@@ -684,6 +720,157 @@ func TestRecordsHandlerRoutesRevisionRestoreAndLifecycleActions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRecordsHandlerChangesTrashState(t *testing.T) {
+	actor := mustRecordsHandlerActor(t)
+	changedAt := time.Date(2026, time.August, 5, 8, 30, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	for _, tt := range []struct {
+		name     string
+		action   string
+		target   records.Lifecycle
+		replayed bool
+	}{
+		{name: "trash", action: "trash", target: records.LifecycleTrashed},
+		{name: "restore", action: "restore-from-trash", target: records.LifecycleActive, replayed: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			handler := RecordsWithOptions(&recordsHandlerApplicationStub{
+				changeTrashState: func(_ context.Context, request records.RecordTrashStateChangeRequest) (records.RecordLifecycleResult, error) {
+					calls++
+					if !reflect.DeepEqual(request.Actor, actor) || request.RecordID != "rec_httpcontract" ||
+						request.CurrentRevisionID != "rrv_httpbase" || request.LockVersion != 7 ||
+						request.AuthorizationEpoch != 5 || request.TargetLifecycle != tt.target || request.IdempotencyKey != "trash-key" {
+						t.Fatalf("ChangeTrashState() request = %#v", request)
+					}
+					return records.RecordLifecycleResult{
+						RecordID: "rec_httpcontract", CurrentRevisionID: "rrv_httpbase", LockVersion: 8,
+						AuthorizationEpoch: 6, Lifecycle: tt.target, Replayed: tt.replayed, ChangedAt: changedAt,
+					}, nil
+				},
+			}, RecordHandlerOptions{})
+			request := recordsHandlerRequest(t, actor, http.MethodPost, "/api/records/rec_httpcontract/"+tt.action,
+				`{"current_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":5}`)
+			request.Header.Set("Idempotency-Key", " trash-key ")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusOK || calls != 1 {
+				t.Fatalf("status=%d calls=%d body=%s", recorder.Code, calls, recorder.Body.String())
+			}
+			if recorder.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("Cache-Control = %q", recorder.Header().Get("Cache-Control"))
+			}
+			var response recordLifecycleResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			want := recordLifecycleResponse{
+				RecordID: "rec_httpcontract", CurrentRevisionID: "rrv_httpbase", LockVersion: 8,
+				AuthorizationEpoch: 6, Lifecycle: tt.target, Replayed: tt.replayed, ChangedAt: changedAt.UTC(),
+			}
+			if !reflect.DeepEqual(response, want) {
+				t.Fatalf("response = %#v, want %#v", response, want)
+			}
+		})
+	}
+}
+
+func TestRecordsHandlerTrashErrorsAreOpaqueAndStable(t *testing.T) {
+	actor := mustRecordsHandlerActor(t)
+	for _, action := range []string{"trash", "restore-from-trash"} {
+		for _, tt := range []struct {
+			name   string
+			err    error
+			status int
+			code   string
+		}{
+			{name: "stale CAS", err: records.ErrRecordRevisionConflict, status: http.StatusConflict, code: "record_revision_conflict"},
+			{name: "denied", err: recordauth.ErrDenied, status: http.StatusNotFound, code: "resource_not_found"},
+			{name: "missing", err: records.ErrRecordNotFound, status: http.StatusNotFound, code: "resource_not_found"},
+			{name: "key reused", err: recordplatform.ErrIdempotencyKeyReused, status: http.StatusConflict, code: "idempotency_key_reused"},
+			{name: "admission unavailable", err: store.ErrRecordPlatformAdmissionUnavailable, status: http.StatusServiceUnavailable, code: "record_service_unavailable"},
+		} {
+			t.Run(action+"/"+tt.name, func(t *testing.T) {
+				handler := RecordsWithOptions(&recordsHandlerApplicationStub{
+					changeTrashState: func(context.Context, records.RecordTrashStateChangeRequest) (records.RecordLifecycleResult, error) {
+						return records.RecordLifecycleResult{}, tt.err
+					},
+				}, RecordHandlerOptions{})
+				request := recordsHandlerRequest(t, actor, http.MethodPost, "/api/records/rec_httpcontract/"+action,
+					`{"current_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":5}`)
+				request.Header.Set("Idempotency-Key", "trash-key")
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, request)
+				assertRecordsHandlerError(t, recorder, tt.status, tt.code)
+				if recorder.Header().Get("Cache-Control") != "private, no-store" {
+					t.Fatalf("Cache-Control = %q", recorder.Header().Get("Cache-Control"))
+				}
+				if tt.status == http.StatusNotFound && strings.TrimSpace(recorder.Body.String()) !=
+					`{"code":"resource_not_found","message":"resource not found","field_errors":[]}` {
+					t.Fatalf("opaque response = %s", recorder.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func TestRecordsHandlerRejectsInvalidTrashRequestsBeforeApplication(t *testing.T) {
+	actor := mustRecordsHandlerActor(t)
+	const validBody = `{"current_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":5}`
+	for _, action := range []string{"trash", "restore-from-trash"} {
+		for _, tt := range []struct {
+			name   string
+			method string
+			path   string
+			body   string
+			key    string
+			status int
+			code   string
+		}{
+			{name: "missing key", body: validBody, status: 400, code: "invalid_request"},
+			{name: "invalid key", body: validBody, key: "bad key", status: 400, code: "invalid_request"},
+			{name: "oversized key", body: validBody, key: strings.Repeat("k", 201), status: 400, code: "invalid_request"},
+			{name: "missing CAS", body: `{}`, key: "key", status: 400, code: "invalid_request"},
+			{name: "null body", body: `null`, key: "key", status: 400, code: "invalid_request"},
+			{name: "invalid revision", body: `{"current_revision_id":"rrv_INVALID","lock_version":7,"authorization_epoch":5}`, key: "key", status: 400, code: "invalid_request"},
+			{name: "zero lock", body: `{"current_revision_id":"rrv_httpbase","lock_version":0,"authorization_epoch":5}`, key: "key", status: 400, code: "invalid_request"},
+			{name: "null epoch", body: `{"current_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":null}`, key: "key", status: 400, code: "invalid_request"},
+			{name: "negative lock", body: `{"current_revision_id":"rrv_httpbase","lock_version":-1,"authorization_epoch":5}`, key: "key", status: 400, code: "invalid_json"},
+			{name: "unknown actor", body: `{"current_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":5,"actor":"admin"}`, key: "key", status: 400, code: "invalid_json"},
+			{name: "trailing JSON", body: validBody + `{}`, key: "key", status: 400, code: "invalid_json"},
+			{name: "oversized body", body: `{"current_revision_id":"` + strings.Repeat("x", DefaultJSONBodyLimit) + `"}`, key: "key", status: 413, code: "request_too_large"},
+			{name: "wrong method", method: http.MethodGet, body: validBody, key: "key", status: 405, code: "method_not_allowed"},
+			{name: "invalid path", path: "/api/records/invalid/" + action, body: validBody, key: "key", status: 404, code: "resource_not_found"},
+			{name: "extra path", path: "/api/records/rec_httpcontract/" + action + "/extra", body: validBody, key: "key", status: 404, code: "resource_not_found"},
+		} {
+			t.Run(action+"/"+tt.name, func(t *testing.T) {
+				calls := 0
+				handler := RecordsWithOptions(&recordsHandlerApplicationStub{
+					changeTrashState: func(context.Context, records.RecordTrashStateChangeRequest) (records.RecordLifecycleResult, error) {
+						calls++
+						return records.RecordLifecycleResult{}, nil
+					},
+				}, RecordHandlerOptions{})
+				path := tt.path
+				if path == "" {
+					path = "/api/records/rec_httpcontract/" + action
+				}
+				method := tt.method
+				if method == "" {
+					method = http.MethodPost
+				}
+				request := recordsHandlerRequest(t, actor, method, path, tt.body)
+				request.Header.Set("Idempotency-Key", tt.key)
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, request)
+				assertRecordsHandlerError(t, recorder, tt.status, tt.code)
+				if calls != 0 {
+					t.Fatalf("application calls = %d, want 0", calls)
+				}
+			})
+		}
 	}
 }
 
@@ -953,6 +1140,8 @@ func TestRecordsHandlerRequiresIdempotencyKeyBeforeFormalMutations(t *testing.T)
 		{name: "create revision", path: "/api/records/rec_httpcontract/revisions", body: `{}`},
 		{name: "restore revision", path: "/api/records/rec_httpcontract/revisions/rrv_httpbase/restore", body: `{}`},
 		{name: "archive", path: "/api/records/rec_httpcontract/archive"},
+		{name: "trash", path: "/api/records/rec_httpcontract/trash", body: `{}`},
+		{name: "restore from trash", path: "/api/records/rec_httpcontract/restore-from-trash", body: `{}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			request := recordsHandlerRequest(t, actor, http.MethodPost, tt.path, tt.body)
@@ -1014,15 +1203,16 @@ func TestRecordsHandlerUsesExactSubtreesAndMethodBoundaries(t *testing.T) {
 }
 
 type recordsHandlerApplicationStub struct {
-	getRecord       func(context.Context, records.RecordGetRequest) (records.Record, error)
-	listRecords     func(context.Context, records.RecordListRequest) (records.RecordListResult, error)
-	getRevision     func(context.Context, records.RecordRevisionGetRequest) (records.RecordRevision, error)
-	listRevisions   func(context.Context, records.RecordRevisionListRequest) ([]records.RecordRevision, error)
-	createRecord    func(context.Context, records.RecordCreateRequest) (records.RevisionCommitResult, error)
-	createRevision  func(context.Context, records.RecordRevisionCreateRequest) (records.RevisionCommitResult, error)
-	restoreRevision func(context.Context, records.RecordRestoreRequest) (records.RevisionCommitResult, error)
-	changeLifecycle func(context.Context, records.RecordLifecycleChangeRequest) (records.RecordLifecycleResult, error)
-	preparePublish  func(context.Context, records.DraftPublishRequest) (records.Draft, error)
+	getRecord        func(context.Context, records.RecordGetRequest) (records.Record, error)
+	listRecords      func(context.Context, records.RecordListRequest) (records.RecordListResult, error)
+	getRevision      func(context.Context, records.RecordRevisionGetRequest) (records.RecordRevision, error)
+	listRevisions    func(context.Context, records.RecordRevisionListRequest) ([]records.RecordRevision, error)
+	createRecord     func(context.Context, records.RecordCreateRequest) (records.RevisionCommitResult, error)
+	createRevision   func(context.Context, records.RecordRevisionCreateRequest) (records.RevisionCommitResult, error)
+	restoreRevision  func(context.Context, records.RecordRestoreRequest) (records.RevisionCommitResult, error)
+	changeLifecycle  func(context.Context, records.RecordLifecycleChangeRequest) (records.RecordLifecycleResult, error)
+	changeTrashState func(context.Context, records.RecordTrashStateChangeRequest) (records.RecordLifecycleResult, error)
+	preparePublish   func(context.Context, records.DraftPublishRequest) (records.Draft, error)
 }
 
 func (stub *recordsHandlerApplicationStub) GetRecord(ctx context.Context, request records.RecordGetRequest) (records.Record, error) {
@@ -1079,6 +1269,13 @@ func (stub *recordsHandlerApplicationStub) ChangeLifecycle(ctx context.Context, 
 		return records.RecordLifecycleResult{}, errors.New("unexpected ChangeLifecycle call")
 	}
 	return stub.changeLifecycle(ctx, request)
+}
+
+func (stub *recordsHandlerApplicationStub) ChangeTrashState(ctx context.Context, request records.RecordTrashStateChangeRequest) (records.RecordLifecycleResult, error) {
+	if stub.changeTrashState == nil {
+		return records.RecordLifecycleResult{}, errors.New("unexpected ChangeTrashState call")
+	}
+	return stub.changeTrashState(ctx, request)
 }
 
 func (stub *recordsHandlerApplicationStub) PreparePublish(ctx context.Context, request records.DraftPublishRequest) (records.Draft, error) {
@@ -1157,7 +1354,7 @@ func mustRecordsHandlerRecord(t *testing.T, actor recordauth.ActorScope) records
 			Input:      input,
 			CreatedAt:  createdAt,
 		},
-		Capabilities: records.RecordCapabilities{Read: true, Update: true, Archive: true, Draft: true},
+		Capabilities: records.RecordCapabilities{Read: true, Update: true, Archive: true, Trash: true, Draft: true},
 		CreatedAt:    createdAt,
 		UpdatedAt:    createdAt,
 	}

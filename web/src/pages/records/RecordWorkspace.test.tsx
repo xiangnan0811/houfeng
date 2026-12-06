@@ -21,6 +21,10 @@ const api = vi.hoisted(() => ({
   createRecordAllocation: vi.fn(),
   createRecordRevision: vi.fn(),
   restoreRecordRevision: vi.fn(),
+  archiveRecord: vi.fn(),
+  restoreRecord: vi.fn(),
+  trashRecord: vi.fn(),
+  restoreRecordFromTrash: vi.fn(),
   createAttachmentUpload: vi.fn(),
   uploadAttachmentContent: vi.fn(),
   completeAttachmentUpload: vi.fn(),
@@ -1025,6 +1029,43 @@ describe('RecordWorkspace', () => {
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '返回主体' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '编辑' })).toHaveAttribute('href', `/records/${NEW_RECORD_ID}/edit`)
+  })
+
+  it('shows trash actions only for the matching lifecycle and server capability', async () => {
+    const active = recordDetailFixture({ capabilities: { read: true, update: true, draft: true, archive: true, restore: false, permanent_delete: false, trash: true } })
+    const trashed = recordDetailFixture({ lifecycle: 'trashed', lock_version: active.lock_version + 1, capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false, restore_from_trash: true } })
+    api.getRecord.mockResolvedValueOnce(active).mockResolvedValueOnce(trashed)
+    api.trashRecord.mockResolvedValue({})
+    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    expect(await screen.findByRole('button', { name: '归档' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '移入回收站' }))
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '移入回收站' })).getByRole('button', { name: '确认移入回收站' }))
+    expect(await screen.findByRole('button', { name: '从回收站恢复' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '编辑' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])('focuses the trash action or heading after restore (trash capability: %s)', async (canTrash) => {
+    const trashed = recordDetailFixture({ lifecycle: 'trashed', capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false, restore_from_trash: true } })
+    const active = recordDetailFixture({ capabilities: { read: true, update: true, draft: true, archive: true, restore: false, permanent_delete: false, trash: canTrash } })
+    api.getRecord.mockResolvedValueOnce(trashed).mockResolvedValueOnce(active)
+    api.restoreRecordFromTrash.mockResolvedValue({})
+    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    const restore = await screen.findByRole('button', { name: '从回收站恢复' })
+    restore.focus()
+    fireEvent.click(restore)
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '从回收站恢复' })).getByRole('button', { name: '确认从回收站恢复' }))
+    await waitFor(() => expect(canTrash
+      ? screen.getByRole('button', { name: '移入回收站' })
+      : screen.getByRole('heading', { name: 'Database outage' })).toHaveFocus())
+  })
+
+  it('does not offer trash actions when older or denying detail omits the capability', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture({ lifecycle: 'trashed', capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false } }))
+    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '从回收站恢复' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '移入回收站' })).not.toBeInTheDocument()
   })
 
   it('keeps a trashed historical revision readable without restore or collaboration controls', async () => {

@@ -98,12 +98,14 @@ type RecordRevisionAuthorizationSource interface {
 }
 
 type RecordCapabilities struct {
-	Read            bool
-	Update          bool
-	Archive         bool
-	Restore         bool
-	Draft           bool
-	PermanentDelete bool
+	Read             bool
+	Update           bool
+	Archive          bool
+	Restore          bool
+	Trash            bool
+	RestoreFromTrash bool
+	Draft            bool
+	PermanentDelete  bool
 }
 
 type RecordRevision struct {
@@ -479,13 +481,14 @@ func recordFromStored(actor recordauth.ActorScope, current CurrentRecordAuthoriz
 	canUpdate := AuthorizeRecordResource(actor, recordauth.CapabilityRecordUpdate, current.Evidence) == nil
 	canDraft := AuthorizeRecordResource(actor, recordauth.CapabilityDraftCreate, current.Evidence) == nil
 	capabilities := RecordCapabilities{
-		Read:   true,
-		Update: canUpdate && current.Lifecycle == LifecycleActive,
-		Draft:  canDraft && current.Lifecycle == LifecycleActive,
-	}
-	if canUpdate {
-		capabilities.Archive = current.Lifecycle == LifecycleActive
-		capabilities.Restore = current.Lifecycle == LifecycleArchived
+		Read:             true,
+		Update:           canUpdate && current.Lifecycle == LifecycleActive,
+		Archive:          canUpdate && current.Lifecycle == LifecycleActive,
+		Restore:          canUpdate && current.Lifecycle == LifecycleArchived,
+		RestoreFromTrash: canUpdate && current.Lifecycle == LifecycleTrashed,
+		Draft:            canDraft && current.Lifecycle == LifecycleActive,
+		Trash: current.Lifecycle == LifecycleActive &&
+			AuthorizeRecordResource(actor, recordauth.CapabilityRecordDelete, current.Evidence) == nil,
 	}
 	return Record{
 		RecordID:           stored.RecordID,

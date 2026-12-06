@@ -3346,6 +3346,8 @@ export type RecordCapabilities = {
   update: boolean
   archive: boolean
   restore: boolean
+  trash?: boolean
+  restore_from_trash?: boolean
   draft: boolean
   permanent_delete: boolean
 }
@@ -3361,6 +3363,7 @@ export type RecordDetail = {
   created_at: string
   updated_at: string
   archived_at?: string
+  trashed_at?: string | null
 }
 
 export type RecordListResponse = {
@@ -3518,6 +3521,12 @@ export type RecordMutationResult = {
   /** APP has committed; the independent birth confirmation remains pending. */
   certification_pending?: boolean
 }
+
+export type RecordLifecycleBasis = Readonly<{
+  current_revision_id: string
+  lock_version: number
+  authorization_epoch: number
+}>
 
 export type RecordLifecycleResult = {
   record_id: string

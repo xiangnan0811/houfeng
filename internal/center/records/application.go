@@ -303,8 +303,8 @@ func (application *Application) ChangeLifecycle(
 	})
 }
 
-// ChangeTrashState is an internal application operation. It does not enable a
-// trash HTTP endpoint or permanent deletion.
+// ChangeTrashState moves an active record to trash or restores a trashed record.
+// It does not permanently delete records.
 func (application *Application) ChangeTrashState(
 	ctx context.Context,
 	request RecordTrashStateChangeRequest,

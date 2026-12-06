@@ -212,6 +212,11 @@ describe('GlobalSearch', () => {
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(screen.getByText('Tokyo VPS')).toBeInTheDocument())
     expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
+    expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
+    expect(api.listVPSAssets).toHaveBeenCalledTimes(1)
   })
 
   it('matches records across assets and observation objects with grouped links', async () => {
@@ -292,6 +297,95 @@ describe('GlobalSearch', () => {
     expect(screen.getByRole('option', { name: /东京节点磁盘 IO 抖动/ }))
       .toHaveAttribute('href', '/records/rec_001')
     expect(screen.getByRole('option', { name: /Tokyo VPS(?! 的订阅)/ })).toBeInTheDocument()
+  })
+
+  it.each(['focus', 'shortcut', 'ArrowDown', 'ArrowUp'] as const)(
+    'revalidates records on %s reopening without showing cached trashed rows',
+    async (method) => {
+      let releaseRefresh: ((value: { matches: typeof recordHit[]; error: string | null }) => void) | undefined
+      searchRecordsForGlobalSearch
+        .mockResolvedValueOnce({ matches: [recordHit], error: null })
+        .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve }))
+      render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
+      const input = screen.getByRole('combobox', { name: '全局搜索' })
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: 'tokyo' } })
+      fireEvent.submit(input.closest('form')!)
+      await screen.findByText(recordHit.label)
+      await screen.findByText('Tokyo VPS')
+
+      if (method === 'focus') {
+        fireEvent.blur(input, { relatedTarget: document.body })
+        fireEvent.focus(input)
+      } else {
+        fireEvent.keyDown(input, { key: 'Escape' })
+        if (method === 'shortcut') fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
+        else fireEvent.keyDown(input, { key: method })
+      }
+
+      expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
+      expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
+      expect(screen.getByText('正在加载…')).toBeInTheDocument()
+      await waitFor(() => expect(releaseRefresh).toEqual(expect.any(Function)))
+      await act(async () => { releaseRefresh?.({ matches: [], error: null }) })
+      expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
+      expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
+      expect(searchRecordsForGlobalSearch).toHaveBeenCalledTimes(2)
+      expect(api.listVPSAssets).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('discards an old in-flight record response after reopening', async () => {
+    let releaseOld: ((value: { matches: typeof recordHit[]; error: string | null }) => void) | undefined
+    let releaseRefresh: ((value: { matches: typeof recordHit[]; error: string | null }) => void) | undefined
+    searchRecordsForGlobalSearch
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve }))
+    render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
+    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    fireEvent.change(input, { target: { value: 'tokyo' } })
+    fireEvent.submit(input.closest('form')!)
+    await waitFor(() => expect(releaseOld).toEqual(expect.any(Function)))
+    await screen.findByText('Tokyo VPS')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    await waitFor(() => expect(releaseRefresh).toEqual(expect.any(Function)))
+    await act(async () => { releaseOld?.({ matches: [recordHit], error: null }) })
+    expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
+    expect(screen.getByText('正在加载…')).toBeInTheDocument()
+    await act(async () => { releaseRefresh?.({ matches: [], error: null }) })
+    expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
+    expect(screen.queryByText('正在加载…')).not.toBeInTheDocument()
+  })
+
+  it('restarts an in-flight asset search when reopening invalidates its generation', async () => {
+    let releaseOld: ((value: typeof mockVPS) => void) | undefined
+    vi.spyOn(api, 'listVPSAssets')
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve }))
+      .mockResolvedValue(mockVPS)
+    render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
+    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    fireEvent.change(input, { target: { value: 'tokyo' } })
+    fireEvent.submit(input.closest('form')!)
+    await waitFor(() => expect(releaseOld).toEqual(expect.any(Function)))
+    fireEvent.keyDown(input, { key: 'Escape' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    await screen.findByText('Tokyo VPS')
+    await act(async () => { releaseOld?.([]) })
+    expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
+    expect(api.listVPSAssets).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not search an unsubmitted query on reopening', () => {
+    render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
+    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'tokyo' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByText('按 Enter 搜索')).toBeInTheDocument()
+    expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
+    expect(api.listVPSAssets).not.toHaveBeenCalled()
   })
 
   it('offers the way through to the full records result set', async () => {

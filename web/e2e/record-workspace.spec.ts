@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
 import { apiRouteKey, type ApiFixtureProfile, type ApiFixtureResponse } from './fixtures/contracts'
-import { authenticatedProfile, recordDetailProfile, recordEvidenceRoutes } from './fixtures/profiles'
+import { authenticatedProfile, RECORD_ATTACHMENT_METADATA, recordDetailProfile, recordEvidenceRoutes, recordSearchProfile } from './fixtures/profiles'
 import { expectLocatorNotClipped, expectNoDocumentOverflow } from './support/geometry'
 
 const VIEWPORTS = [
@@ -863,4 +863,151 @@ test('record archive lifecycle closes protected content when both the archive an
   await expect(page.getByRole('button', { name: '归档', exact: true })).toHaveCount(0)
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   expect(page.url()).toBe(readingURL)
+})
+
+const TRASH_PATH = `${RECORD_PATH}/trash`
+const TRASH_RESTORE_PATH = `${RECORD_PATH}/restore-from-trash`
+const TRASH_KEY = apiRouteKey('POST', TRASH_PATH)
+const TRASH_RESTORE_KEY = apiRouteKey('POST', TRASH_RESTORE_PATH)
+const DEFAULT_SEARCH_KEY = apiRouteKey('GET', '/api/records/search?lifecycle=active&lifecycle=archived')
+const TRASH_SEARCH_KEY = apiRouteKey('GET', '/api/records/search?lifecycle=trashed')
+const LIFECYCLE_BODY_KEYS = ['current_revision_id', 'lock_version', 'authorization_epoch'] as const
+
+function trashDetail(base: ApiFixtureProfile, lifecycle: 'active' | 'trashed', lockVersion: number, authorizationEpoch = 2): ApiFixtureResponse {
+  const detail = lifecycleDetail(base, { lifecycle: 'active', lockVersion, authorizationEpoch })
+  const body = detail.body as Record<string, unknown>
+  return {
+    ...detail,
+    body: {
+      ...body,
+      lifecycle,
+      capabilities: {
+        read: true, update: lifecycle === 'active', draft: lifecycle === 'active',
+        archive: lifecycle === 'active', restore: false, permanent_delete: false,
+        trash: lifecycle === 'active', restore_from_trash: lifecycle === 'trashed',
+      },
+    },
+  }
+}
+
+function trashWrite(base: ApiFixtureProfile, lifecycle: 'active' | 'trashed', lockVersion: number, authorizationEpoch: number, extra: Partial<ApiFixtureResponse> = {}): ApiFixtureResponse {
+  const loaded = base[RECORD_KEY]!.body as { record_id: string; current_revision_id: string }
+  return {
+    status: 200,
+    expectedBodyKeys: LIFECYCLE_BODY_KEYS,
+    body: { record_id: loaded.record_id, current_revision_id: loaded.current_revision_id, lock_version: lockVersion, authorization_epoch: authorizationEpoch, lifecycle, replayed: false, changed_at: RESTORED_AT },
+    ...extra,
+  }
+}
+
+test('trash and restore preserve readable content and discoverability through lifecycle search', async ({ api, page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium lifecycle fixture regression')
+  const base = { ...recordSearchProfile(), ...recordDetailProfile({ populated: true }) }
+  const trashed = trashDetail(base, 'trashed', 5, 3)
+  const restoredDetail = trashDetail(base, 'active', 6, 4)
+  const moveGate = fixtureGate()
+  const restoreGate = fixtureGate()
+  const previewPath = `/api/attachments/${RECORD_ATTACHMENT_METADATA.attachment_id}/content?variant=preview`
+  const profile = {
+    ...base,
+    [DEFAULT_SEARCH_KEY]: { status: 200, body: { items: [], generation: 1 } },
+    [TRASH_SEARCH_KEY]: { status: 200, body: { items: [trashed.body], generation: 1 } },
+    [apiRouteKey('GET', previewPath)]: { status: 200, body: null, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, rawBody: 'trash attachment remains readable' },
+    [apiRouteKey('GET', `/api/attachments/${RECORD_ATTACHMENT_METADATA.attachment_id}/content`)]: { status: 200, body: null, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': 'attachment' }, rawBody: 'trash attachment remains readable' },
+    [TRASH_KEY]: trashWrite(base, 'trashed', 5, 3, { waitFor: moveGate.released }),
+    [TRASH_RESTORE_KEY]: trashWrite(base, 'active', 6, 4, { waitFor: restoreGate.released }),
+  }
+  api.useProfile({ ...profile, [RECORD_KEY]: trashDetail(base, 'active', 4) })
+  await page.goto(RECORD_PAGE)
+  await expect(page.getByRole('button', { name: '归档', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  const movedRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_PATH)
+  await page.getByRole('alertdialog', { name: '移入回收站' }).getByRole('button', { name: '确认移入回收站' }).click()
+  const moved = await movedRequest
+  const initialDetail = base[RECORD_KEY]!.body as { current_revision_id: string } // The local profile defines this fixture.
+  expect(moved.postDataJSON()).toEqual({ current_revision_id: initialDetail.current_revision_id, lock_version: 4, authorization_epoch: 2 })
+  expect(moved.headers()['idempotency-key']).toMatch(/\S/u)
+  try {
+    api.useProfile({ ...profile, [RECORD_KEY]: trashed })
+    moveGate.release()
+    await expect(page.getByRole('button', { name: '从回收站恢复', exact: true })).toBeVisible()
+    await expect.poll(() => page.locator('.page__head').evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await expect(page.getByRole('link', { name: '编辑', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: /^行动项/ })).toHaveCount(0)
+    const aside = page.getByRole('complementary', { name: '记录信息' })
+    await aside.getByRole('button', { name: `预览${RECORD_ATTACHMENT_METADATA.display_name}` }).click()
+    await expect(page.getByRole('dialog', { name: RECORD_ATTACHMENT_METADATA.display_name }).getByText('trash attachment remains readable')).toBeVisible()
+    await page.keyboard.press('Escape')
+    const download = page.waitForEvent('download')
+    await aside.getByRole('button', { name: `下载${RECORD_ATTACHMENT_METADATA.display_name}` }).click()
+    expect((await download).suggestedFilename()).toBe(RECORD_ATTACHMENT_METADATA.display_name)
+
+    await page.goto('/records/rec_e2e001/revisions/rrv_e2e001')
+    await expect(page.getByText('历史修订 #2')).toBeVisible()
+    await expect(page.getByRole('button', { name: '恢复为新修订' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: `预览${RECORD_ATTACHMENT_METADATA.display_name}` })).toBeVisible()
+
+    await page.goto('/records')
+    await expect(page.getByText('没有在用或已归档的记录')).toBeVisible()
+    await expect(page.getByText('生命周期 → 回收站', { exact: false })).toBeVisible()
+    expect(api.requestCount('GET', '/api/records/search?lifecycle=active&lifecycle=archived')).toBeGreaterThan(0)
+    await page.getByRole('combobox', { name: '生命周期', exact: true }).selectOption('trashed')
+    await page.getByRole('form', { name: '记录搜索筛选' }).getByRole('button', { name: '搜索' }).click()
+    await expect(page.getByRole('table', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ })).toBeVisible()
+    expect(api.requestCount('GET', '/api/records/search?lifecycle=trashed')).toBeGreaterThan(0)
+    await page.getByRole('table', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ }).click()
+    await page.getByRole('button', { name: '从回收站恢复', exact: true }).click()
+    const restoredRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_RESTORE_PATH)
+    await page.getByRole('alertdialog', { name: '从回收站恢复' }).getByRole('button', { name: '确认从回收站恢复' }).click()
+    const restored = await restoredRequest
+    expect(restored.postDataJSON()).toEqual({ current_revision_id: initialDetail.current_revision_id, lock_version: 5, authorization_epoch: 3 })
+    expect(restored.headers()['idempotency-key']).toMatch(/\S/u)
+    expect(restored.headers()['idempotency-key']).not.toBe(moved.headers()['idempotency-key'])
+    api.useProfile({ ...profile, [RECORD_KEY]: restoredDetail, [DEFAULT_SEARCH_KEY]: { status: 200, body: { items: [restoredDetail.body], generation: 2 } } })
+    restoreGate.release()
+    await expect(page.getByRole('link', { name: '编辑', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '移入回收站', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '移入回收站', exact: true })).toBeFocused()
+    await page.goto('/records')
+    await expect(page.getByRole('table', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ })).toBeVisible()
+  } finally {
+    moveGate.release()
+    restoreGate.release()
+  }
+})
+
+test('uncertain trash retry keeps its key and body after cancelling archive confirmation', async ({ api, page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium lifecycle fixture regression')
+  const base = recordDetailProfile({ populated: true })
+  const retryGate = fixtureGate()
+  api.useProfile({
+    ...base,
+    [RECORD_KEY]: trashDetail(base, 'active', 4),
+    [TRASH_KEY]: { status: 503, body: { code: 'unavailable', message: 'unavailable' }, expectedBodyKeys: LIFECYCLE_BODY_KEYS },
+  })
+  await page.goto(RECORD_PAGE)
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  const firstRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_PATH)
+  await page.getByRole('alertdialog', { name: '移入回收站' }).getByRole('button', { name: '确认移入回收站' }).click()
+  const first = await firstRequest
+  await expect(page.getByText(/沿用同一请求重试/)).toBeVisible()
+  await page.getByRole('alertdialog').getByRole('button', { name: '取消', exact: true }).click()
+  await page.getByRole('button', { name: '归档', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '取消', exact: true }).click()
+  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  await expect(page.getByText(/沿用同一请求重试/)).toBeVisible()
+  api.useProfile({ ...base, [RECORD_KEY]: trashDetail(base, 'active', 4), [TRASH_KEY]: trashWrite(base, 'trashed', 5, 3, { waitFor: retryGate.released }) })
+  const retryRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_PATH)
+  try {
+    await page.getByRole('alertdialog').getByRole('button', { name: '确认移入回收站' }).click()
+    const retry = await retryRequest
+    expect(retry.headers()['idempotency-key']).toBe(first.headers()['idempotency-key'])
+    expect(retry.postData()).toBe(first.postData())
+    api.useProfile({ ...base, [RECORD_KEY]: trashDetail(base, 'trashed', 5, 3) })
+    retryGate.release()
+    await expect(page.getByRole('button', { name: '从回收站恢复' })).toBeVisible()
+    expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(0)
+  } finally {
+    retryGate.release()
+  }
 })

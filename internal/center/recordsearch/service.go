@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"houfeng/internal/center/recordauth"
@@ -176,6 +177,12 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (Resu
 					continue
 				}
 				return Result{}, err
+			}
+			// A lifecycle transition may commit between the indexed candidate read
+			// and hydration. Only explicit filters constrain the authoritative row;
+			// an unfiltered query preserves the existing all-lifecycle behavior.
+			if len(request.Query.lifecycles) > 0 && !slices.Contains(request.Query.lifecycles, record.Lifecycle) {
+				continue
 			}
 			matched = append(matched, candidate)
 			hydrated = append(hydrated, record)
