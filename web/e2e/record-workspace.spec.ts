@@ -1011,3 +1011,206 @@ test('uncertain trash retry keeps its key and body after cancelling archive conf
     retryGate.release()
   }
 })
+
+const RECORD_EDIT_PAGE = `${RECORD_PAGE}/edit`
+const ACTIONS_PATH = `${RECORD_PATH}/actions`
+const ACTIONS_LIST_PATH = `${ACTIONS_PATH}?limit=50`
+const ACTIONS_LIST_KEY = apiRouteKey('GET', ACTIONS_LIST_PATH)
+const ACTION_CREATE_KEY = apiRouteKey('POST', ACTIONS_PATH)
+const ACTION_CREATE_BODY_KEYS = ['title', 'details', 'assignee_id', 'due_at', 'subject_revision_id'] as const
+const PROMOTED_ACTION_ID = 'ract_e2e003'
+const PROMOTED_AT = '2026-08-20T11:00:00Z'
+const PROMOTION_VIEWPORTS = [
+  { width: 1440, height: 1000 },
+  { width: 390, height: 900 },
+] as const
+
+async function expectNoSeriousDialogViolations(page: Page): Promise<void> {
+  const result = await new AxeBuilder({ page }).include('[role="alertdialog"]').analyze()
+  expect(result.violations.filter((violation) => (
+    violation.impact === 'serious' || violation.impact === 'critical'
+  )).map((violation) => ({
+    id: violation.id,
+    impact: violation.impact,
+    targets: violation.nodes.map((node) => node.target),
+  }))).toEqual([])
+}
+
+for (const viewport of PROMOTION_VIEWPORTS) {
+  test(`checklist promotion waits for collaboration, sends one create and recovers the list read at ${viewport.width}x${viewport.height}`, async ({ api, page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Chromium checklist promotion regression')
+    const base = recordDetailProfile({ populated: true })
+    const detail = base[RECORD_KEY]!.body as { current_revision_id: string; current: { body_markdown: string } }
+    // authenticatedProfile 与 recordDetailProfile 定义了这两份夹具体。
+    const session = base[apiRouteKey('GET', '/api/auth/me')]!.body as { user_id: string }
+    const listed = base[ACTIONS_LIST_KEY]!.body as { items: Array<Record<string, unknown>> }
+    const sessionUserId = session.user_id
+    const existingActions = listed.items
+    const sourceMarkdown = detail.current.body_markdown
+    const promotedTitle = '联系服务商核对上游线路'
+    const promotedRow = {
+      action_id: PROMOTED_ACTION_ID, record_id: 'rec_e2e001', version: 1, status: 'open',
+      title: promotedTitle, details: promotedTitle, assignee_id: sessionUserId, due_at: null, completed_at: null,
+      subject_revision_id: detail.current_revision_id, created_at: PROMOTED_AT, updated_at: PROMOTED_AT,
+    }
+    const initialRead = fixtureGate()
+    const createWrite = fixtureGate()
+    const refreshRead = fixtureGate()
+    const creates: Array<{ key: string | undefined, body: unknown }> = []
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === ACTIONS_PATH) {
+        creates.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() })
+      }
+    })
+    // 协作首读被挂起；创建写入只接受这五个字段，回执里没有行。
+    api.useProfile({
+      ...base,
+      [ACTIONS_LIST_KEY]: { ...base[ACTIONS_LIST_KEY]!, waitFor: initialRead.released },
+      [ACTION_CREATE_KEY]: {
+        status: 201,
+        expectedBodyKeys: ACTION_CREATE_BODY_KEYS,
+        body: {
+          action_id: PROMOTED_ACTION_ID, record_id: 'rec_e2e001', version: 1, status: 'open',
+          event_kind: 'created', replayed: false, changed_at: PROMOTED_AT,
+        },
+        waitFor: createWrite.released,
+      },
+    })
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(RECORD_EDIT_PAGE)
+
+    const source = page.getByLabel('Markdown 源文')
+    await expect(source).toHaveValue(sourceMarkdown)
+    const trigger = page.getByRole('region', { name: '正文编辑' }).getByRole('button', { name: '提升勾选为行动', exact: true })
+    const dialog = page.getByRole('alertdialog', { name: '提升为行动项' })
+    const firstItem = dialog.getByRole('radio', { name: '确认监控告警时间线' })
+    const secondItem = dialog.getByRole('radio', { name: promotedTitle })
+    const previewButton = dialog.getByRole('button', { name: '预览行动项', exact: true })
+    const confirm = dialog.getByRole('button', { name: '确认创建行动项', exact: true })
+    const previewNotice = dialog.getByText(`将创建标题为“${promotedTitle}”的行动项`)
+
+    try {
+      await trigger.scrollIntoViewIfNeeded()
+      await expectLocatorNotClipped(trigger)
+      await trigger.focus()
+      await page.keyboard.press('Enter')
+      await expect(dialog).toBeVisible()
+
+      // 协作仍在读取：可以选择并预览，但确认保持禁用且没有写入。
+      await expect(dialog.getByText('正在读取协作数据')).toBeVisible()
+      await firstItem.focus()
+      await page.keyboard.press('ArrowDown')
+      await expect(secondItem).toBeChecked()
+      await previewButton.press('Enter')
+      await expect(previewNotice).toBeVisible()
+      await expect(confirm).toBeDisabled()
+      for (const control of [secondItem, confirm]) {
+        await control.scrollIntoViewIfNeeded()
+        await expectLocatorNotClipped(control)
+      }
+      await expectNoDocumentOverflow(page)
+      await expectNoSeriousDialogViolations(page)
+      expect(creates).toHaveLength(0)
+
+      // 首读完成后同一弹窗原地变为可确认，所选条目与预览都保留。
+      initialRead.release()
+      await expect(confirm).toBeEnabled()
+      await expect(dialog.getByText('正在读取协作数据')).toHaveCount(0)
+      await expect(secondItem).toBeChecked()
+      await expect(previewNotice).toBeVisible()
+      expect(api.requestCount('GET', ACTIONS_LIST_PATH)).toBe(1)
+
+      // 键盘重复激活与 Esc 都不能产生第二次写入或关闭进行中的弹窗。
+      await confirm.focus()
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Space')
+      await expect(dialog.getByText('正在创建行动项')).toBeVisible()
+      await expect(confirm).toBeDisabled()
+      await expect(secondItem).toBeDisabled()
+      await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeDisabled()
+      await expect.poll(() => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+      for (const key of ['Tab', 'Shift+Tab']) {
+        await page.keyboard.press(key)
+        await expect.poll(() => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+      }
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeVisible()
+      await expect.poll(() => api.requestCount('POST', ACTIONS_PATH)).toBe(1)
+
+      // 回执到达后列表读取失败：创建结果保留在弹窗里，只提供读取重试；不再接受任何创建写入。
+      api.useProfile({
+        ...base,
+        [ACTIONS_LIST_KEY]: { status: 503, body: { code: 'unavailable', message: 'unavailable' } },
+      })
+      createWrite.release()
+      await expect(dialog.getByText('行动项已创建，列表暂未刷新')).toBeVisible()
+      const retryRead = dialog.getByRole('button', { name: '重试读取行动项', exact: true })
+      await expect(retryRead).toBeEnabled()
+      await expect(dialog.getByRole('button', { name: '重试确认' })).toHaveCount(0)
+      await expect(dialog.getByText('未能创建行动项')).toHaveCount(0)
+      await expect.poll(() => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+      expect(api.requestCount('GET', ACTIONS_LIST_PATH)).toBe(2)
+      await retryRead.scrollIntoViewIfNeeded()
+      await expectLocatorNotClipped(retryRead)
+      await expectNoDocumentOverflow(page)
+      await expectNoSeriousDialogViolations(page)
+
+      // 重试只发 GET：读取挂起时显示刷新进行中，写入计数不变。
+      api.useProfile({
+        ...base,
+        [ACTIONS_LIST_KEY]: {
+          status: 200,
+          body: { items: [existingActions[0], promotedRow, ...existingActions.slice(1)] },
+          waitFor: refreshRead.released,
+        },
+      })
+      await retryRead.focus()
+      await page.keyboard.press('Enter')
+      await expect(dialog.getByText('行动项已创建，正在刷新列表')).toBeVisible()
+      for (const key of ['Tab', 'Shift+Tab']) {
+        await page.keyboard.press(key)
+        await expect.poll(() => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+      }
+      await expect.poll(() => api.requestCount('GET', ACTIONS_LIST_PATH)).toBe(3)
+      expect(api.requestCount('POST', ACTIONS_PATH)).toBe(1)
+      refreshRead.release()
+
+      await expect(dialog).toHaveCount(0)
+      await expect(trigger).toBeFocused()
+    } finally {
+      for (const gate of [initialRead, createWrite, refreshRead]) gate.release()
+    }
+
+    const created = page.getByRole('status').filter({ hasText: '行动项已创建' })
+    await expect(created).toHaveCount(1)
+    await expect(created).toBeVisible()
+    await expect(created).not.toContainText('列表暂未刷新')
+    const actionsPanel = page.getByRole('region', { name: /^行动项/ })
+    await expect(actionsPanel.locator('.record-count')).toHaveText('3')
+    const newRow = actionsPanel.getByRole('listitem').filter({ hasText: promotedTitle }).filter({ hasText: '无截止时间' })
+    await expect(newRow).toHaveCount(1)
+    await newRow.scrollIntoViewIfNeeded()
+    await expectLocatorNotClipped(newRow)
+
+    // 提升不改写正文：源文逐字不变，预览中的勾选状态仍是原样。
+    await expect(source).toHaveValue(sourceMarkdown)
+    const preview = page.getByRole('region', { name: '正文编辑' }).locator('[data-render-contract]')
+    await expect(preview.getByRole('checkbox', { name: '已完成' })).toBeChecked()
+    await expect(preview.getByRole('checkbox', { name: '未完成' })).not.toBeChecked()
+    await expectNoDocumentOverflow(page)
+
+    expect(api.requestCount('POST', ACTIONS_PATH)).toBe(1)
+    expect(api.requestCount('GET', ACTIONS_LIST_PATH)).toBe(3)
+    expect(creates).toHaveLength(1)
+    expect(creates[0]?.key).toMatch(/\S/u)
+    expect(creates[0]?.body).toEqual({
+      title: promotedTitle,
+      details: promotedTitle,
+      assignee_id: sessionUserId,
+      due_at: null,
+      subject_revision_id: detail.current_revision_id,
+    })
+  })
+}

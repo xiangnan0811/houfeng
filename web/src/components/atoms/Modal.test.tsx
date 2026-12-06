@@ -56,6 +56,26 @@ describe('Modal', () => {
     expect(screen.getByRole('alertdialog', { name: '确认暂停' })).toBeInTheDocument()
   })
 
+  it('keeps Tab inside while the remaining form controls are disabled by a fieldset', () => {
+    render(
+      <Modal open onClose={vi.fn()} title="提交中" closeDisabled>
+        <fieldset disabled>
+          <legend>选择行动</legend>
+          <label><input type="radio" name="action" />检查日志</label>
+        </fieldset>
+        <p role="status" tabIndex={-1}>正在创建</p>
+      </Modal>,
+    )
+    const dialog = screen.getByRole('dialog', { name: '提交中' })
+    expect(dialog).toHaveFocus()
+    for (const shiftKey of [false, true]) {
+      const status = screen.getByRole('status')
+      status.focus()
+      expect(fireEvent.keyDown(status, { key: 'Tab', shiftKey })).toBe(false)
+      expect(dialog).toHaveFocus()
+    }
+  })
+
   it('generates a unique labelledby id for each dialog title', () => {
     render(
       <>
