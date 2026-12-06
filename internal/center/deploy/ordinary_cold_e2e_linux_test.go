@@ -819,8 +819,22 @@ func (f *ordinaryColdFixture) run(t *testing.T) {
 	oldHash := sha256.Sum256([]byte(oldBody))
 	upgradeCtx, cancel := context.WithTimeout(f.ctx, 8*time.Minute)
 	defer cancel()
-	f.coldRunUpgrade(t, upgradeCtx, "http-upgrade")
+	runUpgrade := func(label string) {
+		t.Helper()
+		var stdout bytes.Buffer
+		f.coldRunUpgrade(t, upgradeCtx, label, &stdout)
+		stderr, err := os.ReadFile(filepath.Join("/root/fixture-evidence", f.operation+"-"+label+"-cli.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := "Ordinary cold upgrade complete: operation_id=" + f.operation + "; target runtime checks passed\n"
+		if stdout.Len() != 0 || strings.Count(string(stderr), "Ordinary cold upgrade complete:") != 1 || !bytes.HasSuffix(stderr, []byte(line)) {
+			t.Fatalf("ordinary upgrade step %s did not report exactly one completion line on stderr with empty stdout; private stderr retained", label)
+		}
+	}
+	runUpgrade("http-upgrade")
 	f.waitHTTP(t)
+	runUpgrade("http-exact-retry")
 	// The existing session must remain valid; then prove a fresh login too.
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 	f.login(t)
@@ -1664,7 +1678,7 @@ func (f *ordinaryColdFixture) coldPrepareCutDirectories(t *testing.T) {
 	}
 }
 
-func (f *ordinaryColdFixture) coldRunUpgrade(t *testing.T, ctx context.Context, label string) {
+func (f *ordinaryColdFixture) coldRunUpgrade(t *testing.T, ctx context.Context, label string, stdout ...*bytes.Buffer) {
 	t.Helper()
 	logName := f.operation + "-" + label + "-cli.log"
 	logPath := filepath.Join("/root/fixture-evidence", logName)
@@ -1689,6 +1703,9 @@ func (f *ordinaryColdFixture) coldRunUpgrade(t *testing.T, ctx context.Context, 
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{PidFD: &pidfd}
 	cmd.Stdout, cmd.Stderr = output, output
+	if len(stdout) > 0 {
+		cmd.Stdout = stdout[0]
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

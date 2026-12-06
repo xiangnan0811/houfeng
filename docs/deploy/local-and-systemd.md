@@ -903,6 +903,8 @@ env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/r
   houfeng-record-platform-admin deploy-ordinary-upgrade --request-file /root/houfeng-upgrade-input/request.json
 ```
 
+On success the controller writes `Ordinary cold upgrade complete: operation_id=<id>; target runtime checks passed` to stderr. A successful retry of the same request also prints this line. The persisted `COMMITTED_READY_FOR_RESTART` state can appear before the runtime checks finish. Use the command's exit status and the recovery instructions below if the outcome is uncertain.
+
 The database container ID must be its full 64 lowercase hexadecimal characters;
 the image ID must be `sha256:` followed by 64 lowercase hexadecimal characters.
 The command validates the canonical paths, ownership and request shape. If the

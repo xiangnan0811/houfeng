@@ -20,24 +20,32 @@ import (
 
 // RunOrdinaryComposeUpgrade runs the host-owned cold controller for one exact
 // protected request. The target executable never receives the Docker socket.
-func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) error {
+// It returns the validated operation ID only after target runtime checks pass.
+func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) (string, error) {
 	if ctx == nil || ctx.Err() != nil {
-		return ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
+		return "", ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
 	}
 	if err := ordinaryControllerExecutablePreflight(); err != nil {
-		return ordinaryUpgradePhase("executable-preflight", err)
+		return "", ordinaryUpgradePhase("executable-preflight", err)
 	}
 	request, err := ordinaryReadRequestFile(requestFile)
 	if err != nil {
-		return ordinaryUpgradePhase("request-read", err)
+		return "", ordinaryUpgradePhase("request-read", err)
 	}
 	if request.RecoverLocalBoot {
-		return ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
+		return "", ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
 	}
+	if err := ordinaryRunComposeUpgrade(ctx, request); err != nil {
+		return "", err
+	}
+	return request.OperationID, nil
+}
+
+func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeRequest) error {
 	guardRoot := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary")
 	lockCtx, cancelLockWait := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancelLockWait()
-	err = ordinaryWithControllerLock(lockCtx, request.WorkingDirectory, func() error {
+	err := ordinaryWithControllerLock(lockCtx, request.WorkingDirectory, func() error {
 		if err := ordinaryBootstrapGuard(request.WorkingDirectory); err != nil {
 			return ordinaryUpgradePhase("bootstrap", err)
 		}
