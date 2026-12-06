@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { RecordWorkspace } from './RecordWorkspace'
 import { emptyRecordDraftPayload, recordAllocationFixture, recordDetailFixture, recordRevisionFixture } from './testFixtures'
 import { applyRecordClientCleanup, type RecordCleanupAck } from '../../lib/recordClientCleanup'
+import { ApiError } from '../../lib/apiRequest'
 import type { RecordAllocation } from '../../lib/types'
 import { memoryDraftBufferStore, type DraftBufferStore } from './draftBuffer'
 
@@ -209,33 +210,192 @@ describe('RecordWorkspace', () => {
     expect(screen.getByLabelText('Markdown 源文')).toHaveValue('## 现象\n\n## 排查\n\n## 结论')
   })
 
-  it('refreshes actions after an explicit checklist promotion', async () => {
-    api.getRecord.mockResolvedValue(recordDetailFixture({
-      current: {
-        ...recordDetailFixture().current,
-        body_markdown: '- [ ] inspect logs',
-      },
-    }))
-    collab.createRecordAction.mockResolvedValue({ action_id: 'act_1' })
-    collab.listRecordActions
-      .mockResolvedValueOnce({ items: [] })
-      .mockResolvedValueOnce({ items: [{
-        action_id: 'act_1',
-        record_id: 'rec_001',
-        title: 'inspect logs',
-        status: 'open',
-        assignee_id: 'usr_1',
-        version: 1,
-      }] })
-    render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-    expect(await screen.findByLabelText('标题')).toHaveValue('Database outage')
-    // Promotion is ignored until the collaboration lists finish loading.
-    expect(await screen.findByText('暂无行动项')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
-    fireEvent.click(screen.getByRole('button', { name: '预览行动项' }))
-    fireEvent.click(screen.getByRole('button', { name: '确认创建行动项' }))
-    await waitFor(() => expect(collab.createRecordAction).toHaveBeenCalled())
-    await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalledTimes(2))
+  describe('checklist promotion', () => {
+    const body = '- [ ] inspect logs\n- [x] rotate keys'
+    const detail = recordDetailFixture({ current: recordRevisionFixture({ body_markdown: body }) })
+    const payload = {
+      title: 'rotate keys', details: 'rotate keys', assignee_id: 'usr_1', due_at: null, subject_revision_id: detail.current_revision_id,
+    }
+    const receipt = {
+      action_id: 'act_1', record_id: 'rec_001', version: 1, status: 'open', event_kind: 'created', replayed: false,
+      changed_at: '2026-08-18T00:00:00Z',
+    }
+    const createdRow = { action_id: 'act_1', record_id: 'rec_001', title: 'rotate keys', status: 'open', assignee_id: 'usr_1', version: 1 }
+
+    async function openPreviewedPromotion() {
+      expect(await screen.findByLabelText('标题')).toHaveValue('Database outage')
+      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      fireEvent.click(screen.getByRole('radio', { name: 'rotate keys' }))
+      fireEvent.click(screen.getByRole('button', { name: '预览行动项' }))
+      return screen.getByRole('button', { name: '确认创建行动项' })
+    }
+
+    beforeEach(() => {
+      api.getRecord.mockResolvedValue(detail)
+    })
+
+    it('keeps the selection while collaboration loads and creates the action from the server list', async () => {
+      let resolveInitial!: (value: { items: unknown[] }) => void
+      collab.listRecordActions
+        .mockReturnValueOnce(new Promise((resolve) => { resolveInitial = resolve }))
+        .mockResolvedValueOnce({ items: [createdRow] })
+      collab.createRecordAction.mockResolvedValue(receipt)
+      render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+
+      const confirm = await openPreviewedPromotion()
+      expect(confirm).toBeDisabled()
+      expect(screen.getByText('正在读取协作数据')).toBeInTheDocument()
+      fireEvent.click(confirm)
+      expect(collab.createRecordAction).not.toHaveBeenCalled()
+
+      await act(async () => resolveInitial({ items: [] }))
+      await waitFor(() => expect(confirm).toBeEnabled())
+      expect(screen.getByRole('radio', { name: 'rotate keys' })).toBeChecked()
+      fireEvent.click(confirm)
+      fireEvent.click(confirm)
+
+      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(screen.getByRole('button', { name: '完成“rotate keys”' })).toBeInTheDocument()
+      expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
+      expect(collab.createRecordAction).toHaveBeenCalledWith('rec_001', payload, expect.any(String))
+      expect(screen.getByLabelText('Markdown 源文')).toHaveValue(body)
+
+      // 下一次有意的提升从干净状态开始。
+      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      expect(screen.queryByText('行动项已创建')).toBeNull()
+      expect(screen.getByRole('button', { name: '预览行动项' })).toBeEnabled()
+    })
+
+    it('shows a known rejection in the dialog and allows another explicit confirmation', async () => {
+      collab.createRecordAction
+        .mockRejectedValueOnce(new ApiError(422, 'action content is invalid', { code: 'action_invalid' }))
+        .mockResolvedValueOnce(receipt)
+      collab.listRecordActions.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [createdRow] })
+      render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+      await screen.findByText('暂无行动项')
+
+      fireEvent.click(await openPreviewedPromotion())
+      expect(await screen.findByText('未能创建行动项')).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: 'rotate keys' })).toBeChecked()
+
+      fireEvent.click(screen.getByRole('button', { name: '确认创建行动项' }))
+      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect(collab.createRecordAction).toHaveBeenCalledTimes(2)
+      expect(collab.createRecordAction.mock.calls[1]?.[2]).not.toBe(collab.createRecordAction.mock.calls[0]?.[2])
+    })
+
+    it('keeps the frozen unconfirmed request across close, body edits and reopen and retries it unchanged', async () => {
+      api.createRecordDraft.mockResolvedValue(draftFixture())
+      collab.createRecordAction.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({ ...receipt, replayed: true })
+      collab.listRecordActions.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [createdRow] })
+      render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+      await screen.findByText('暂无行动项')
+
+      fireEvent.click(await openPreviewedPromotion())
+      expect(await screen.findByText('暂无法确认行动项是否已创建')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '返回编辑' }))
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      fireEvent.change(screen.getByLabelText('Markdown 源文'), { target: { value: '- [ ] other task' } })
+
+      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      const dialog = screen.getByRole('alertdialog')
+      expect(within(dialog).getByText('暂无法确认行动项是否已创建')).toBeInTheDocument()
+      expect(within(dialog).getAllByText(/rotate keys/).length).toBeGreaterThan(0)
+      fireEvent.click(within(dialog).getByRole('button', { name: '重试确认' }))
+
+      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      const [first, second] = collab.createRecordAction.mock.calls
+      expect(second).toEqual(first)
+      expect(first?.[1]).toEqual(payload)
+      expect(screen.getByLabelText('Markdown 源文')).toHaveValue('- [ ] other task')
+    })
+
+    it('reopens neutrally without a retry after an ordinary write finds access lost', async () => {
+      collab.createRecordAction.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      collab.setRecordWatch.mockRejectedValueOnce(new ApiError(404, 'not found'))
+      render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+      await screen.findByText('暂无行动项')
+
+      fireEvent.click(await openPreviewedPromotion())
+      expect(await screen.findByText('暂无法确认行动项是否已创建')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '返回编辑' }))
+      fireEvent.click(screen.getByRole('button', { name: '关注全部更新' }))
+      await waitFor(() => expect(screen.getAllByText('协作权限已撤销').length).toBeGreaterThan(0))
+
+      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      const dialog = screen.getByRole('alertdialog')
+      expect(within(dialog).getByText('当前无法创建行动项')).toBeInTheDocument()
+      expect(within(dialog).queryByRole('button', { name: '重试确认' })).toBeNull()
+      expect(within(dialog).queryByText(/rotate keys/)).toBeNull()
+      expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
+    })
+
+    it('restores the action list and its commands by reading only after an unrelated watch failure', async () => {
+      collab.createRecordAction.mockResolvedValue(receipt)
+      collab.listRecordActions
+        .mockResolvedValueOnce({ items: [] })
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce({ items: [createdRow] })
+      collab.setRecordWatch.mockRejectedValueOnce(new ApiError(503, 'record service unavailable'))
+      render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+      await screen.findByText('暂无行动项')
+
+      fireEvent.click(await openPreviewedPromotion())
+      expect(await screen.findByText('行动项已创建，列表暂未刷新')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '返回编辑' }))
+      fireEvent.click(screen.getByRole('button', { name: '关注全部更新' }))
+      expect(await screen.findByText('关注状态暂不可用')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      fireEvent.click(screen.getByRole('button', { name: '重试读取行动项' }))
+      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect(screen.getByRole('button', { name: '完成“rotate keys”' })).toBeEnabled()
+      expect(screen.getByText('关注状态暂不可用')).toBeInTheDocument()
+      expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
+      expect(collab.listRecordActions).toHaveBeenCalledTimes(3)
+    })
+
+    it('retries only the action list after the creation receipt while comments stay available', async () => {
+      collab.createRecordAction.mockResolvedValue(receipt)
+      collab.listRecordActions
+        .mockResolvedValueOnce({ items: [] })
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce({ items: [createdRow] })
+      render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+      await screen.findByText('暂无行动项')
+
+      fireEvent.click(await openPreviewedPromotion())
+      expect(await screen.findByText('行动项已创建，列表暂未刷新')).toBeInTheDocument()
+      expect(screen.getByText('行动项暂不可用')).toBeInTheDocument()
+      expect(screen.getByText('暂无评论')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: '重试读取行动项' }))
+      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect(screen.getByRole('button', { name: '完成“rotate keys”' })).toBeInTheDocument()
+      expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
+      expect(collab.listRecordActions).toHaveBeenCalledTimes(3)
+      expect(screen.getByLabelText('Markdown 源文')).toHaveValue(body)
+    })
+
+    it('drops the dialog and a late receipt when the workspace closes during submission', async () => {
+      let resolvePost!: (value: typeof receipt) => void
+      collab.createRecordAction.mockReturnValueOnce(new Promise((resolve) => { resolvePost = resolve }))
+      const view = render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
+      await screen.findByText('暂无行动项')
+
+      fireEvent.click(await openPreviewedPromotion())
+      expect(await screen.findByText('正在创建行动项')).toBeInTheDocument()
+      api.getRecord.mockResolvedValue(recordDetailFixture({ record_id: 'rec_002', current: recordRevisionFixture({ record_id: 'rec_002', body_markdown: body }) }))
+      view.rerender(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_002" /></MemoryRouter>)
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      await screen.findByText('暂无行动项')
+
+      await act(async () => resolvePost(receipt))
+      expect(screen.queryByText('行动项已创建')).toBeNull()
+      // 只有两次初始读取，迟到的回执没有触发旧记录的列表刷新。
+      expect(collab.listRecordActions.mock.calls.map(([id]) => id)).toEqual(['rec_001', 'rec_002'])
+    })
   })
 
   it('lists only historical evidence and keeps materials read-only on a revision page', async () => {

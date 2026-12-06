@@ -166,6 +166,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
   const publishButtonRef = useRef<HTMLButtonElement>(null)
   const reservationRecoveryFocusRef = useRef(false)
   const previewSessionRef = useRef({ active: false })
+  const [promoteOpen, setPromoteOpen] = useState(false)
   const onSecurityClose = useCallback(() => {
     previewSessionRef.current.active = false
     reservationRecoveryFocusRef.current = false
@@ -182,6 +183,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
     setSubjectEditing(false)
     setMaterialsOpen(false)
     setPreviewing(null)
+    setPromoteOpen(false)
   }, [])
   const { state, commands } = useRecordDraft({
     mode,
@@ -393,11 +395,13 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
       if (session.active) setDiscardingReservation(false)
     }
   }, [commands, previewKey, previewStore, releaseEvidenceDestination, userId])
-  const [promoteOpen, setPromoteOpen] = useState(false)
   const [tool, setTool] = useState<RecordTool>(null)
   const [restoreReason, setRestoreReason] = useState('恢复历史修订')
   // 未决发布期间正文就是已发出的请求：只读展示，确认或放弃后才能继续编辑。
   const editable = (mode === 'new' || mode === 'edit') && !state.publicationPending
+  // 只在可编辑的已存在活跃记录上提升；范围失效（归档、待重查、未决发布）即清除弹窗意图，成功后弹窗自动收起。
+  const promotionScope = hasCollaboration && editable
+  if (promoteOpen && (!promotionScope || collaboration.promotion === 'created')) setPromoteOpen(false)
   const attachmentMetadata = useAttachmentMetadata(state.payload.attachment_ids)
   const uploads = useRecordAttachmentUploads({
     ensureDraft: commands.ensureDraft,
@@ -662,6 +666,9 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         </div>
       ) : null}
       {!materialsOpen ? reservationNotice : null}
+      {promotionScope && collaboration.promotion === 'created' ? (
+        <p className="inline-alert info" role="status">行动项已创建</p>
+      ) : null}
 
       <div className="record-layout">
         <div className="record-layout__main">
@@ -679,7 +686,11 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
                 state.payload.body_markdown,
                 templateMarkdownForType(state.payload.record_type),
               ))}
-              onPromote={recordId && mode !== 'new' ? () => setPromoteOpen(true) : undefined}
+              onPromote={promotionScope ? () => {
+                // 每次有意的提升都从干净状态开始；未确认或待刷新的操作仍保留给弹窗继续处理。
+                collaboration.dismissPromotion()
+                setPromoteOpen(true)
+              } : undefined}
             />
           ) : (
             <article className="record-section record-reading" aria-label="记录正文">
@@ -702,11 +713,11 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
           {hasCollaboration ? (
             <div className="record-layout__collab">
               <RecordActionPanel
-                state={collaboration.state}
+                state={collaboration.actionState}
                 actions={collaboration.actions}
                 members={members}
                 busy={collaboration.busy}
-                onCreate={(values) => collaboration.createAction(values)}
+                onCreate={collaboration.createAction}
                 onUpdate={collaboration.updateAction}
                 onTransition={collaboration.transitionAction}
               />
@@ -818,22 +829,28 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
           })
         }}
       />
-      <PromoteChecklistActionDialog
-        open={promoteOpen}
-        source={state.payload.body_markdown}
-        busy={collaboration.busy}
-        onClose={() => setPromoteOpen(false)}
-        onConfirm={(values) => {
-          if (!recordId) return
-          collaboration.createAction({
+      {promotionScope && promoteOpen && collaboration.promotion !== 'created' ? (
+        <PromoteChecklistActionDialog
+          open
+          source={state.payload.body_markdown}
+          phase={collaboration.promotion}
+          operationTitle={collaboration.promotionTitle}
+          retryBlocked={collaboration.busy}
+          onClose={() => {
+            setPromoteOpen(false)
+            collaboration.dismissPromotion()
+          }}
+          onConfirm={(values) => collaboration.submitPromotion({
             title: values.title,
             details: values.details,
             assignee_id: userId,
             due_at: null,
             subject_revision_id: state.record?.current_revision_id ?? state.revision?.revision_id ?? '',
-          }, () => setPromoteOpen(false))
-        }}
-      />
+          })}
+          onRetryConfirmation={collaboration.retryPromotionConfirmation}
+          onRetryRefresh={collaboration.retryPromotionRefresh}
+        />
+      ) : null}
       <AttachmentPreviewDialog attachment={previewing?.attachment ?? null} onClose={() => setPreviewing(null)} />
       <RecordConflictResolver
         open={state.status === 'conflict' && state.conflictPayload !== null}

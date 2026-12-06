@@ -117,7 +117,7 @@ export function useModalFocus<T extends HTMLElement>(
 function getFocusableElements(container: HTMLElement) {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) => {
-      if (element.tabIndex < 0) return false
+      if (element.tabIndex < 0 || element.matches(':disabled')) return false
       if (element.hidden || element.closest('[hidden]')) return false
       if (element.closest('[aria-hidden="true"]')) return false
 
