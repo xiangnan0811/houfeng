@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,85 @@ import (
 	"houfeng/internal/center/platformmigrate"
 	"houfeng/internal/center/store/migrate"
 )
+
+func TestOrdinaryUpgradeCompletionReporting(t *testing.T) {
+	args := []string{"deploy-ordinary-upgrade", "--request-file", "/protected/request.json"}
+	var stderr bytes.Buffer
+	calls := 0
+	run := func(ctx context.Context, request string) (string, error) {
+		if ctx != t.Context() || request != args[2] {
+			t.Fatal("upgrade received incorrect arguments")
+		}
+		calls++
+		return "operation123", nil
+	}
+	for range 2 {
+		stderr.Reset()
+		if err := runOrdinaryComposeUpgradeWith(t.Context(), args, &stderr, run); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := stderr.String(), "Ordinary cold upgrade complete: operation_id=operation123; target runtime checks passed\n"; got != want {
+			t.Fatalf("completion output = %q, want %q", got, want)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("controller called %d times, want 2", calls)
+	}
+	stderr.Reset()
+	if err := runOrdinaryComposeUpgradeWith(t.Context(), []string{"deploy-ordinary-upgrade", "--request-file", "relative"}, &stderr, run); err == nil || calls != 2 || stderr.Len() != 0 {
+		t.Fatalf("invalid request: error %v, calls %d, stderr %q", err, calls, stderr.String())
+	}
+	phaseErr := errors.New("runtime proof failed after commit")
+	if err := runOrdinaryComposeUpgradeWith(t.Context(), args, &stderr, func(context.Context, string) (string, error) {
+		return "operation123", phaseErr
+	}); !errors.Is(err, phaseErr) || stderr.Len() != 0 {
+		t.Fatalf("runtime failure: error %v, stderr %q", err, stderr.String())
+	}
+	if err := runOrdinaryComposeUpgradeWith(t.Context(), args, failingOrdinaryUpgradeWriter{}, run); err != nil {
+		t.Fatalf("completion reporting changed success: %v", err)
+	}
+}
+
+func TestOrdinaryUpgradeCompletionClosedStderr(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("readerless stderr pipe regression requires Linux")
+	}
+	const childEnv = "HOUFENG_TEST_UPGRADE_CLOSED_STDERR_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		called := false
+		err := runOrdinaryComposeUpgradeWith(context.Background(), []string{"deploy-ordinary-upgrade", "--request-file", "/protected/request.json"}, os.Stderr, func(context.Context, string) (string, error) {
+			called = true
+			return "operation123", nil
+		})
+		if err != nil || !called {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestOrdinaryUpgradeCompletionClosedStderr$")
+	command.Env = append(os.Environ(), childEnv+"=1")
+	command.Stderr = writer
+	if err := command.Run(); err != nil {
+		t.Fatalf("upgrade with readerless stderr did not exit successfully: %v", err)
+	}
+}
+
+type failingOrdinaryUpgradeWriter struct{}
+
+func (failingOrdinaryUpgradeWriter) Write([]byte) (int, error) {
+	return 0, errors.New("stderr unavailable")
+}
 
 func TestComposeRecordAuthorityRouteUsesOnlyFixedInternalConfiguration(t *testing.T) {
 	t.Parallel()

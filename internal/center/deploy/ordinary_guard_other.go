@@ -27,6 +27,6 @@ func RunOrdinaryNativeParticipant(context.Context) error {
 }
 
 // RunOrdinaryComposeUpgrade requires Linux Docker and process fencing.
-func RunOrdinaryComposeUpgrade(context.Context, string) error {
-	return errors.New("ordinary Compose upgrade requires Linux")
+func RunOrdinaryComposeUpgrade(context.Context, string) (string, error) {
+	return "", errors.New("ordinary Compose upgrade requires Linux")
 }
