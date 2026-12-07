@@ -899,17 +899,18 @@ func TestPublishWorkflowUploadsVersionMatchedDeploymentAssets(t *testing.T) {
 		lastStagingOffset = offset
 	}
 
-	sharedRender := `shared_network_images="$(docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-network.yaml config --images)"`
-	hostRender := `host_proxy_images="$(env -u HOUFENG_PROXY_NETWORK docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-host.yaml config --images)"`
+	sharedRender := `shared_network_images="$("${compose_env[@]}" "HOUFENG_PROXY_NETWORK=$HOUFENG_PROXY_NETWORK" docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-network.yaml config --images)"`
+	hostRender := `host_proxy_images="$("${compose_env[@]}" docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-host.yaml config --images)"`
 	for _, required := range []string{
 		"docker.io/linnea7171/houfeng:v${{ needs.resolve.outputs.version }}",
 		"HOUFENG_PROXY_NETWORK: houfeng-release-validation",
-		`sed -i "s|^HOUFENG_IMAGE=.*$|HOUFENG_IMAGE=$HOUFENG_IMAGE|" dist/compose.env.example`,
-		`grep -Fx "HOUFENG_IMAGE=$HOUFENG_IMAGE" dist/compose.env.example`,
+		`sed -i "s|^HOUFENG_IMAGE=.*$|HOUFENG_IMAGE=$RELEASE_IMAGE|" dist/compose.env.example`,
+		`"${#image_assignments[@]}" -ne 1 || "${image_assignments[0]}" != "HOUFENG_IMAGE=$RELEASE_IMAGE"`,
+		`compose_env=(env -i "PATH=$PATH" "HOME=$HOME"`,
 		sharedRender,
 		hostRender,
 		`mapfile -t project_images < <(printf '%s\n%s\n' "$shared_network_images" "$host_proxy_images" | grep -F 'docker.io/linnea7171/houfeng:' | sort -u)`,
-		`if [[ "${#project_images[@]}" -ne 1 || "${project_images[0]}" != "$HOUFENG_IMAGE" ]]; then`,
+		`if [[ "${#project_images[@]}" -ne 1 || "${project_images[0]}" != "$RELEASE_IMAGE" ]]; then`,
 	} {
 		if !strings.Contains(deploymentJob, required) {
 			t.Fatalf("publish workflow must contain deployment asset contract %q", required)
@@ -917,8 +918,8 @@ func TestPublishWorkflowUploadsVersionMatchedDeploymentAssets(t *testing.T) {
 	}
 	sharedRenderOffset := strings.Index(deploymentJob, sharedRender)
 	hostRenderOffset := strings.Index(deploymentJob, hostRender)
-	exactImageOffset := strings.Index(deploymentJob, `if [[ "${#project_images[@]}" -ne 1 || "${project_images[0]}" != "$HOUFENG_IMAGE" ]]; then`)
-	manifestOffset := strings.Index(deploymentJob, `docker buildx imagetools inspect "$HOUFENG_IMAGE"`)
+	exactImageOffset := strings.Index(deploymentJob, `if [[ "${#project_images[@]}" -ne 1 || "${project_images[0]}" != "$RELEASE_IMAGE" ]]; then`)
+	manifestOffset := strings.Index(deploymentJob, `docker buildx imagetools inspect "$RELEASE_IMAGE"`)
 	if !(lastStagingOffset < sharedRenderOffset && sharedRenderOffset < hostRenderOffset && hostRenderOffset < exactImageOffset && exactImageOffset < manifestOffset) {
 		t.Fatal("publish workflow must stage assets, render shared-network and host-proxy modes, require their one exact release image, then inspect its manifest")
 	}
@@ -929,7 +930,7 @@ func TestPublishWorkflowUploadsVersionMatchedDeploymentAssets(t *testing.T) {
 		t.Fatal("publish workflow must upload deployment assets before public verification")
 	}
 	uploadStep := deploymentJob[uploadStepOffset:verificationStepOffset]
-	expectedAssetList := "required_deployment_assets=(" + strings.Join(deploymentAssets, " ") + ")"
+	expectedAssetList := "required_deployment_assets=(" + strings.Join(append(deploymentAssets, "compose-sha256sums.txt", "compose-sha256sums.txt.minisig"), " ") + ")"
 	if !strings.Contains(uploadStep, expectedAssetList) {
 		t.Fatalf("publish workflow must use the exact ordered deployment asset list before upload: %q", expectedAssetList)
 	}
@@ -942,8 +943,8 @@ func TestPublishWorkflowUsesStablePublicComposeEnvironmentAssetName(t *testing.T
 	for _, required := range []string{
 		"cp docs/deploy/compose.env.example dist/compose.env.example",
 		"docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-network.yaml config --images",
-		"env -u HOUFENG_PROXY_NETWORK docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-host.yaml config --images",
-		"required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example)",
+		"docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-host.yaml config --images",
+		"required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example compose-sha256sums.txt compose-sha256sums.txt.minisig)",
 		"echo \"- \\`compose.env.example\\`\"",
 	} {
 		if !strings.Contains(workflow, required) {
@@ -980,7 +981,7 @@ func TestPublishWorkflowSafelyRetriesDeploymentAssetUpload(t *testing.T) {
 		`upload_check_dir="$(mktemp -d)"`,
 		`trap 'rm -rf "$upload_check_dir"' EXIT`,
 		`gh release view "$VERSION" --json assets --jq '.assets[].name'`,
-		"required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example)",
+		"required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example compose-sha256sums.txt compose-sha256sums.txt.minisig)",
 		"missing_deployment_assets=()",
 		`for asset in "${required_deployment_assets[@]}"; do`,
 		`if [[ "$release_asset" == "$asset" ]]; then`,
@@ -988,7 +989,8 @@ func TestPublishWorkflowSafelyRetriesDeploymentAssetUpload(t *testing.T) {
 		`missing_deployment_assets+=("dist/$asset")`,
 		`gh release download "$VERSION" --pattern "$asset" --dir "$upload_check_dir"`,
 		`test -f "$upload_check_dir/$asset"`,
-		`if cmp -s "dist/$asset" "$upload_check_dir/$asset"; then`,
+		`elif cmp -s "dist/$asset" "$upload_check_dir/$asset"; then`,
+		`minisign -Vm dist/compose-sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x "$upload_check_dir/$asset"`,
 		`Existing deployment asset $asset is byte-identical; retaining it.`,
 		`Existing deployment asset $asset differs from staged bytes; refusing to overwrite.`,
 		`Release contains duplicate deployment assets named $asset; refusing to mutate it.`,
@@ -1010,7 +1012,7 @@ func TestPublishWorkflowSafelyRetriesDeploymentAssetUpload(t *testing.T) {
 		}
 	}
 	cardinalityOffset := strings.Index(uploadStep, `case "$matches" in`)
-	comparisonOffset := strings.Index(uploadStep, `if cmp -s "dist/$asset" "$upload_check_dir/$asset"; then`)
+	comparisonOffset := strings.Index(uploadStep, `elif cmp -s "dist/$asset" "$upload_check_dir/$asset"; then`)
 	uploadOffset := strings.Index(uploadStep, `gh release upload "$VERSION" "${missing_deployment_assets[@]}"`)
 	if !(cardinalityOffset >= 0 && cardinalityOffset < comparisonOffset && comparisonOffset < uploadOffset) {
 		t.Fatal("deployment upload must inspect cardinality and byte-compare every existing asset before uploading any missing asset")
@@ -1038,7 +1040,8 @@ func TestPublishWorkflowVerifiesPublicDeploymentAssetsAfterUpload(t *testing.T) 
 		`verify_dir="$(mktemp -d)"`,
 		`trap 'rm -rf "$verify_dir"' EXIT`,
 		`gh release view "$VERSION" --json assets --jq '.assets[].name'`,
-		"required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example)",
+		"required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example compose-sha256sums.txt compose-sha256sums.txt.minisig)",
+		`minisign -Vm "$verify_dir/compose-sha256sums.txt" -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x "$verify_dir/compose-sha256sums.txt.minisig"`,
 		"for forbidden_asset in .env.example default.env.example; do",
 	} {
 		if !strings.Contains(verificationStep, required) {
