@@ -142,6 +142,125 @@ func TestOrdinaryColdProxyOverlays(t *testing.T) {
 	}
 }
 
+func TestOrdinaryColdLegacyHostPortCutback(t *testing.T) {
+	if os.Getenv("HOUFENG_ORDINARY_COLD_E2E") != "1" {
+		t.Skip("requires the isolated ordinary cold Docker fixture")
+	}
+	old, target := os.Getenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE"), os.Getenv("HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE")
+	if os.Geteuid() != 0 || old == "" || target == "" || old == target {
+		t.Fatal("missing isolated fixture images")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	f := newOrdinaryColdFixtureMode(t, ctx, old, target, "host")
+	defer f.proxy.Close()
+	if err := ordinaryWithControllerLock(ctx, f.work, func() error { return ordinaryBootstrapGuard(f.work) }); err != nil {
+		t.Fatalf("prepare CLEAN guard: %v", err)
+	}
+	clean := func() {
+		t.Helper()
+		state, err := ordinaryObserveDisposition(filepath.Join(f.work, "maintenance", "ordinary"))
+		if err != nil || state.State != "CLEAN" {
+			t.Fatal("ordinary guard is not CLEAN")
+		}
+	}
+	clean()
+	f.login(t)
+	subject := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "proxy cutback fixture", "lifecycle_status": "active"}, nil))
+	content := "# Proxy cutback\n" + coldRandom(t, 16)
+	draft := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/record-drafts", map[string]any{"payload": f.payload(coldString(t, subject, "vps_id"), content, []string{})}, nil))
+	record := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/records", map[string]any{"draft_id": coldString(t, draft, "draft_id"), "draft_etag": coldString(t, draft, "etag")}, map[string]string{"Idempotency-Key": "proxy-cutback"}))
+	recordID := coldString(t, record, "record_id")
+	inspect := func(service, format string) string {
+		t.Helper()
+		ids := strings.Fields(string(f.compose(t, "ps", "--quiet", service)))
+		if len(ids) != 1 {
+			t.Fatalf("expected one running %s", service)
+		}
+		return strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", format, ids[0])))
+	}
+	dependencies := map[string]string{}
+	for _, service := range []string{"db", "houfeng-record-authority", "houfeng-content-processor"} {
+		dependencies[service] = inspect(service, `{{.Id}} {{.Image}} {{.State.Status}} {{.State.StartedAt}} {{json .Mounts}}`)
+	}
+	centerRecipe := inspect("houfeng", `{{.Image}} {{range .Mounts}}{{if eq .Destination "/var/lib/houfeng/attachments"}}{{.Source}} {{.Destination}}{{end}}{{end}}`)
+	if !strings.Contains(centerRecipe, filepath.Join(f.work, "data", "attachments")) {
+		t.Fatal("Center does not use the fixture attachment bind")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPort := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	legacy := fmt.Sprintf("services:\n  houfeng:\n    ports:\n      - '127.0.0.1:%d:16001'\n", legacyPort)
+	coldWrite(t, filepath.Join(f.work, "compose.legacy-port.yaml"), []byte(legacy), 0o644)
+	envPath := filepath.Join(f.work, ".env")
+	officialEnv := coldSuccessorRead(t, envPath)
+	legacyEnv := bytes.Replace(officialEnv, []byte("COMPOSE_FILE=compose.yaml:compose.proxy-host.yaml\n"), []byte("COMPOSE_FILE=compose.yaml:compose.legacy-port.yaml\n"), 1)
+	if bytes.Equal(officialEnv, legacyEnv) {
+		t.Fatal("missing host overlay selection")
+	}
+	waitRoute := func(port int) {
+		t.Helper()
+		origin, err := url.Parse(f.origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}
+		defer client.CloseIdleConnections()
+		deadline := time.Now().Add(2 * time.Minute)
+		for time.Now().Before(deadline) && ctx.Err() == nil {
+			req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://127.0.0.1:%d/api/healthz", port), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = origin.Host
+			res, err := client.Do(req)
+			if err == nil {
+				res.Body.Close()
+				if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusNoContent {
+					return
+				}
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatalf("Center route on port %d did not become reachable", port)
+	}
+	change := func(env []byte, port int) {
+		t.Helper()
+		coldWrite(t, envPath, env, 0o600)
+		f.compose(t, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "houfeng")
+		waitRoute(port)
+		endpoint, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.proxyTarget.Store(endpoint)
+		f.client.CloseIdleConnections()
+		f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+		got := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
+		current, ok := got["current"].(map[string]any)
+		if !ok || coldString(t, current, "body_markdown") != content {
+			t.Fatal("proxy cutover changed authenticated readback")
+		}
+		if inspect("houfeng", `{{.Image}} {{range .Mounts}}{{if eq .Destination "/var/lib/houfeng/attachments"}}{{.Source}} {{.Destination}}{{end}}{{end}}`) != centerRecipe {
+			t.Fatal("Center build or data bind changed")
+		}
+		for service, before := range dependencies {
+			if inspect(service, `{{.Id}} {{.Image}} {{.State.Status}} {{.State.StartedAt}} {{json .Mounts}}`) != before {
+				t.Fatalf("%s changed during Center-only cutover", service)
+			}
+		}
+		clean()
+	}
+	change(legacyEnv, legacyPort)
+	change(officialEnv, 16001)
+	change(legacyEnv, legacyPort)
+}
+
 func (f *ordinaryColdFixture) coldStackSnapshot(t *testing.T) string {
 	t.Helper()
 	ids := strings.Fields(string(coldCommand(t, f.ctx, "/usr/bin/docker", "ps", "--all", "--no-trunc", "--quiet", "--filter", "label=com.docker.compose.project="+f.project)))
@@ -151,7 +270,7 @@ func (f *ordinaryColdFixture) coldStackSnapshot(t *testing.T) string {
 	sort.Strings(ids)
 	var snapshot strings.Builder
 	for _, id := range ids {
-		data := coldCommand(t, f.ctx, "/usr/bin/docker", "inspect", "--format", `{{.Id}} {{.Image}} {{.State.Status}} {{json .HostConfig.RestartPolicy}} {{json .NetworkSettings.Networks}}`, id)
+		data := coldCommand(t, f.ctx, "/usr/bin/docker", "inspect", "--format", `{{.Id}} {{.Image}} {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}} {{json .HostConfig.RestartPolicy}} {{json .NetworkSettings.Networks}}`, id)
 		snapshot.Write(data)
 	}
 	return snapshot.String()
@@ -223,6 +342,7 @@ type ordinaryColdFixture struct {
 	ctx                                                                               context.Context
 	work, project, operation, oldImage, targetImage, admin, request, password, origin string
 	proxy                                                                             *httptest.Server
+	proxyTarget                                                                       *atomic.Pointer[url.URL]
 	client                                                                            *http.Client
 	oldCenterHash, targetCenterHash, targetAdminHash, targetProcessorHash             [32]byte
 	overlay, proxyNetwork                                                             string
@@ -472,7 +592,12 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 		coldCommand(t, ctx, "/usr/bin/docker", "run", "--detach", "--name", name, "--label", "com.houfeng.fixture="+f.project, "--network", f.proxyNetwork, "--publish", fmt.Sprintf("127.0.0.1:%d:18080", port), "--mount", "type=bind,source=/usr/local/libexec/houfeng-fixture/deploy.test,destination=/fixture.test,readonly", "--env", "HOUFENG_ORDINARY_PROXY_HELPER=1", "--entrypoint", "/fixture.test", "postgres:16.12", "-test.run=^TestOrdinaryColdProxyHelper$", "-test.timeout=45m")
 	}
 	upstream, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
+	f.proxyTarget = &atomic.Pointer[url.URL]{}
+	f.proxyTarget.Store(upstream)
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	proxy.Director = func(request *http.Request) {
+		httputil.NewSingleHostReverseProxy(f.proxyTarget.Load()).Director(request)
+	}
 	f.proxy = httptest.NewUnstartedServer(proxy)
 	f.proxy.StartTLS()
 	f.origin = f.proxy.URL
@@ -485,7 +610,13 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	f.client = &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
 
 	released := oldImage == os.Getenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE")
-	compose, err := os.ReadFile("/root/fixture-input/compose.yaml")
+	targetPrefix := ""
+	if targetImage == os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE") {
+		targetPrefix = "v128-"
+	} else if targetImage == os.Getenv("HOUFENG_ORDINARY_COLD_C82_IMAGE") {
+		targetPrefix = "v131-"
+	}
+	compose, err := os.ReadFile("/root/fixture-input/" + targetPrefix + "compose.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +712,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	if released {
 		coldWrite(t, f.work+"/compose.yaml", []byte(compose), 0o644)
 		for _, overlay := range []string{"compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
-			coldCopy(t, "/root/fixture-input/"+overlay, f.work+"/"+overlay, 0o644)
+			coldCopy(t, "/root/fixture-input/"+targetPrefix+overlay, f.work+"/"+overlay, 0o644)
 		}
 	}
 	dbIDs := strings.Fields(string(f.compose(t, "ps", "--all", "--quiet", "db")))
@@ -821,16 +952,7 @@ func (f *ordinaryColdFixture) run(t *testing.T) {
 	defer cancel()
 	runUpgrade := func(label string) {
 		t.Helper()
-		var stdout bytes.Buffer
-		f.coldRunUpgrade(t, upgradeCtx, label, &stdout)
-		stderr, err := os.ReadFile(filepath.Join("/root/fixture-evidence", f.operation+"-"+label+"-cli.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		line := "Ordinary cold upgrade complete: operation_id=" + f.operation + "; target runtime checks passed\n"
-		if stdout.Len() != 0 || strings.Count(string(stderr), "Ordinary cold upgrade complete:") != 1 || !bytes.HasSuffix(stderr, []byte(line)) {
-			t.Fatalf("ordinary upgrade step %s did not report exactly one completion line on stderr with empty stdout; private stderr retained", label)
-		}
+		f.coldRunUpgradeWithSuccess(t, upgradeCtx, label)
 	}
 	runUpgrade("http-upgrade")
 	f.waitHTTP(t)
@@ -1749,6 +1871,20 @@ func (f *ordinaryColdFixture) coldRunUpgrade(t *testing.T, ctx context.Context, 
 		}
 		coldPersistEvidence(t, f.operation+"-"+label+"-timeout.json", append(status, '\n'))
 		t.Fatalf("ordinary upgrade step %s exceeded its deadline; joined=%t, signal error=%s (private %s)", label, joined, coldErrorString(signalErr), logName)
+	}
+}
+
+func (f *ordinaryColdFixture) coldRunUpgradeWithSuccess(t *testing.T, ctx context.Context, label string) {
+	t.Helper()
+	var stdout bytes.Buffer
+	f.coldRunUpgrade(t, ctx, label, &stdout)
+	stderr, err := os.ReadFile(filepath.Join("/root/fixture-evidence", f.operation+"-"+label+"-cli.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "Ordinary cold upgrade complete: operation_id=" + f.operation + "; target runtime checks passed\n"
+	if stdout.Len() != 0 || strings.Count(string(stderr), "Ordinary cold upgrade complete:") != 1 || !bytes.HasSuffix(stderr, []byte(line)) {
+		t.Fatalf("ordinary upgrade step %s did not report exactly one completion line on stderr with empty stdout; private stderr retained", label)
 	}
 }
 

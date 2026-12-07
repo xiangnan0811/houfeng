@@ -464,10 +464,16 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.source_ref }}
 
+      - name: Install minisign
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
       - name: Prepare and validate deployment assets
         shell: bash
         env:
-          HOUFENG_IMAGE: docker.io/linnea7171/houfeng:v${{ needs.resolve.outputs.version }}
+          RELEASE_IMAGE: docker.io/linnea7171/houfeng:v${{ needs.resolve.outputs.version }}
           HOUFENG_PROXY_NETWORK: houfeng-release-validation
           HOUFENG_PUBLIC_BASE_URL: https://center.example.invalid
           HOUFENG_INITIAL_USERNAME: release-validation
@@ -484,18 +490,97 @@ jobs:
           cp compose.proxy-network.yaml dist/compose.proxy-network.yaml
           cp compose.proxy-host.yaml dist/compose.proxy-host.yaml
           cp docs/deploy/compose.env.example dist/compose.env.example
-          sed -i "s|^HOUFENG_IMAGE=.*$|HOUFENG_IMAGE=$HOUFENG_IMAGE|" dist/compose.env.example
+          sed -i "s|^HOUFENG_IMAGE=.*$|HOUFENG_IMAGE=$RELEASE_IMAGE|" dist/compose.env.example
 
-          grep -Fx "HOUFENG_IMAGE=$HOUFENG_IMAGE" dist/compose.env.example
-          shared_network_images="$(docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-network.yaml config --images)"
-          host_proxy_images="$(env -u HOUFENG_PROXY_NETWORK docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-host.yaml config --images)"
+          mapfile -t image_assignments < <(grep -E '^[[:space:]]*(export[[:space:]]+)?HOUFENG_IMAGE[[:space:]]*[:=]' dist/compose.env.example || true)
+          if [[ "${#image_assignments[@]}" -ne 1 || "${image_assignments[0]}" != "HOUFENG_IMAGE=$RELEASE_IMAGE" ]]; then
+            echo "Deployment environment must contain exactly one active, exact release image assignment." >&2
+            exit 1
+          fi
+          # Keep validation-only values, but never let the runner environment override the staged image.
+          compose_env=(env -i "PATH=$PATH" "HOME=$HOME"
+            "HOUFENG_PUBLIC_BASE_URL=$HOUFENG_PUBLIC_BASE_URL"
+            "HOUFENG_INITIAL_USERNAME=$HOUFENG_INITIAL_USERNAME" "POSTGRES_BOOTSTRAP_PASSWORD=$POSTGRES_BOOTSTRAP_PASSWORD"
+            "HOUFENG_RUNTIME_PASSWORD=$HOUFENG_RUNTIME_PASSWORD" "HOUFENG_MIGRATOR_PASSWORD=$HOUFENG_MIGRATOR_PASSWORD"
+            "HOUFENG_PLATFORM_ADMIN_PASSWORD=$HOUFENG_PLATFORM_ADMIN_PASSWORD"
+            "HOUFENG_RECORD_DELETION_WORKER_PASSWORD=$HOUFENG_RECORD_DELETION_WORKER_PASSWORD"
+            "HOUFENG_INITIAL_PASSWORD=$HOUFENG_INITIAL_PASSWORD" "HOUFENG_SESSION_HMAC_KEY=$HOUFENG_SESSION_HMAC_KEY")
+          shared_network_images="$("${compose_env[@]}" "HOUFENG_PROXY_NETWORK=$HOUFENG_PROXY_NETWORK" docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-network.yaml config --images)"
+          host_proxy_images="$("${compose_env[@]}" docker compose --env-file dist/compose.env.example -f dist/compose.yaml -f dist/compose.proxy-host.yaml config --images)"
           mapfile -t project_images < <(printf '%s\n%s\n' "$shared_network_images" "$host_proxy_images" | grep -F 'docker.io/linnea7171/houfeng:' | sort -u)
-          if [[ "${#project_images[@]}" -ne 1 || "${project_images[0]}" != "$HOUFENG_IMAGE" ]]; then
+          if [[ "${#project_images[@]}" -ne 1 || "${project_images[0]}" != "$RELEASE_IMAGE" ]]; then
             echo "Deployment assets do not reference exactly the matching release image." >&2
             printf '%s\n%s\n' "$shared_network_images" "$host_proxy_images" >&2
             exit 1
           fi
-          docker buildx imagetools inspect "$HOUFENG_IMAGE"
+          docker buildx imagetools inspect "$RELEASE_IMAGE"
+          (
+            cd dist
+            sha256sum compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example > compose-sha256sums.txt
+          )
+
+      - name: Verify deployment release tag before signing
+        shell: bash
+        env:
+          VERSION: v${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
+        run: |
+          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/deployment-release-verification/tag"; then
+            echo "Cannot fetch required release tag ${VERSION}; deployment assets will not be signed or uploaded." >&2
+            exit 1
+          fi
+          tag_sha="$(git rev-parse --verify 'refs/deployment-release-verification/tag^{commit}')" || {
+            echo "Release tag ${VERSION} does not resolve to a commit." >&2
+            exit 1
+          }
+          checkout_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ "$tag_sha" != "$SOURCE_SHA" || "$checkout_sha" != "$SOURCE_SHA" ]]; then
+            echo "Release tag ${VERSION}, resolved source, and checkout must name the same commit; deployment assets will not be published." >&2
+            exit 1
+          fi
+
+      - name: Sign deployment checksum manifest
+        shell: bash
+        env:
+          HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY: ${{ secrets.HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY }}
+          HOUFENG_RELEASE_MINISIGN_PASSWORD: ${{ secrets.HOUFENG_RELEASE_MINISIGN_PASSWORD }}
+          VERSION: v${{ needs.resolve.outputs.version }}
+        run: |
+          if [[ -z "$HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY" ]]; then
+            echo "Secret HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY must contain the minisign secret key matching the installer-pinned public key." >&2
+            exit 1
+          fi
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s' "$HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY" > "$key_file"
+          chmod 0600 "$key_file"
+          if [[ -n "$HOUFENG_RELEASE_MINISIGN_PASSWORD" ]]; then
+            printf '%s\n' "$HOUFENG_RELEASE_MINISIGN_PASSWORD" | minisign -S -s "$key_file" -m dist/compose-sha256sums.txt -x dist/compose-sha256sums.txt.minisig -t "houfeng ${VERSION} compose checksum manifest"
+          else
+            minisign -S -s "$key_file" -m dist/compose-sha256sums.txt -x dist/compose-sha256sums.txt.minisig -t "houfeng ${VERSION} compose checksum manifest" < /dev/null
+          fi
+          test -s dist/compose-sha256sums.txt.minisig
+          minisign -Vm dist/compose-sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x dist/compose-sha256sums.txt.minisig
+
+      - name: Recheck deployment release tag before upload
+        shell: bash
+        env:
+          VERSION: v${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
+        run: |
+          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/deployment-release-verification/tag"; then
+            echo "Cannot fetch required release tag ${VERSION}; deployment assets will not be uploaded." >&2
+            exit 1
+          fi
+          tag_sha="$(git rev-parse --verify 'refs/deployment-release-verification/tag^{commit}')" || {
+            echo "Release tag ${VERSION} does not resolve to a commit." >&2
+            exit 1
+          }
+          checkout_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ "$tag_sha" != "$SOURCE_SHA" || "$checkout_sha" != "$SOURCE_SHA" ]]; then
+            echo "Release tag ${VERSION}, resolved source, and checkout must name the same commit; deployment assets will not be published." >&2
+            exit 1
+          fi
 
       - name: Upload deployment release assets
         shell: bash
@@ -509,7 +594,7 @@ jobs:
 
           release_asset_names_output="$(gh release view "$VERSION" --json assets --jq '.assets[].name')"
           mapfile -t release_asset_names <<< "$release_asset_names_output"
-          required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example)
+          required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example compose-sha256sums.txt compose-sha256sums.txt.minisig)
           missing_deployment_assets=()
 
           for asset in "${required_deployment_assets[@]}"; do
@@ -526,7 +611,9 @@ jobs:
               1)
                 gh release download "$VERSION" --pattern "$asset" --dir "$upload_check_dir"
                 test -f "$upload_check_dir/$asset"
-                if cmp -s "dist/$asset" "$upload_check_dir/$asset"; then
+                if [[ "$asset" == compose-sha256sums.txt.minisig ]]; then
+                  minisign -Vm dist/compose-sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x "$upload_check_dir/$asset"
+                elif cmp -s "dist/$asset" "$upload_check_dir/$asset"; then
                   echo "Existing deployment asset $asset is byte-identical; retaining it."
                 else
                   echo "Existing deployment asset $asset differs from staged bytes; refusing to overwrite." >&2
@@ -558,7 +645,7 @@ jobs:
 
           release_asset_names_output="$(gh release view "$VERSION" --json assets --jq '.assets[].name')"
           mapfile -t release_asset_names <<< "$release_asset_names_output"
-          required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example)
+          required_deployment_assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example compose-sha256sums.txt compose-sha256sums.txt.minisig)
           for asset in "${required_deployment_assets[@]}"; do
             matches=0
             for release_asset in "${release_asset_names[@]}"; do
@@ -572,8 +659,11 @@ jobs:
             fi
             gh release download "$VERSION" --pattern "$asset" --dir "$verify_dir"
             test -f "$verify_dir/$asset"
-            cmp -s "dist/$asset" "$verify_dir/$asset"
+            if [[ "$asset" != compose-sha256sums.txt.minisig ]]; then
+              cmp -s "dist/$asset" "$verify_dir/$asset"
+            fi
           done
+          minisign -Vm "$verify_dir/compose-sha256sums.txt" -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x "$verify_dir/compose-sha256sums.txt.minisig"
 
           for forbidden_asset in .env.example default.env.example; do
             for release_asset in "${release_asset_names[@]}"; do
@@ -597,4 +687,6 @@ jobs:
             echo "- \`compose.proxy-network.yaml\`"
             echo "- \`compose.proxy-host.yaml\`"
             echo "- \`compose.env.example\`"
+            echo "- \`compose-sha256sums.txt\`"
+            echo "- \`compose-sha256sums.txt.minisig\`"
           } >> "$GITHUB_STEP_SUMMARY"

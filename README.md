@@ -88,6 +88,9 @@ chmod 0600 .env
 ${EDITOR:-vi} .env
 ```
 
+To verify the files against a signed release before configuring Compose, see
+[Verify the Compose downloads](docs/deploy/local-and-systemd.md#verify-the-compose-downloads-optional).
+
 The optional-secret directories are owned by the image's non-root UID/GID so
 Center and the processor can traverse their scoped read-only bind mounts. Install
 any optional key file with `sudo install -o 10001 -g 10001 -m 0400 SOURCE DEST`;

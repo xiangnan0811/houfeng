@@ -15,6 +15,45 @@ The selected tests are `TestPostgresIntegrationComposeInitialize`, `TestPostgres
 
 `--internal` is the outer runner's child entry point, not a substitute for it. It requires the outer runner's ownership and run identifiers, four matching running PostgreSQL containers, and their distinct loopback endpoints. The historical source fixture uses its explicitly isolated launch seam and covers its existing source interlock, not a new source deployment scenario. The protected ordinary fixture verifies the real current executables, launch publication, membership projection, and heartbeat; it does not establish the separate two-image cold-upgrade acceptance.
 
-The released predecessor fixture is a separate build-tagged case and is not selected by this runner. Its predecessor and cold-upgrade evidence must be run and assessed separately.
+### Cold upgrades and proxy cutover
 
-The implemented cold-upgrade path has acceptance evidence from an owned nested Docker host, not a real-host installation. arm64 is cross-built only; lost-commit and pre-lock backend cases have component coverage only. Required repair coverage includes both published proxy overlays, wrong-checksum or unsupported predecessor refusal before changes, root-private secret commitments, strict released-skeleton refusal for a missing or empty BlobRoot, atomic marker publication under interruption, and verification-only namespace handling for an existing source-enrolled binding. These requirements do not assert that the repairs have already passed. G2 remains NOT_READY, permanent-deletion HTTP remains CLOSED, and the candidate has not been deployed.
+Use `scripts/test-ordinary-cold-upgrade.sh` from the checkout root on a disposable
+Linux amd64 host with rootful Docker and no user namespaces. It starts an owned
+nested daemon. Supply `HOUFENG_ORDINARY_COLD_CLAMDB` with the path to real local
+`main.cvd`, `daily.cvd`, and `bytecode.cvd` files, and pre-load `docker:29-dind`,
+`postgres:16.12`, and `clamav/clamav:1.4.3`.
+
+For the historical chain, pre-load `linnea7171/houfeng:v1.28.0` (C81) and
+`linnea7171/houfeng:v1.31.0` (C82). Use a checkout containing those release
+commits and v1.27.5. The runner takes each released Compose recipe from its
+fixed commit and archives the v1.27.5 source from
+`ddd8892517c508f0b2efd1f5cd8eb11fdfb53319`. If you supply a local archive via
+`HOUFENG_ORDINARY_COLD_RELEASE_SOURCE`, use a plain Git tar archive of that
+commit with SHA-256 `ab4ec6eb2256cb2dd893c4b29424dcf866f818e8007b29c845705eb6fc61c7a7`.
+The C81→C82 assertions belong to these versioned images. The current-checkout
+candidate is exercised against a C82 READY predecessor and separately as a
+replacement with the same migration and privilege contract. Exact replay uses
+the same request for each completed operation.
+
+To run the released predecessor, the three consecutive READY transitions, the
+database-network fence, and the custom host-port cutover and cutback:
+
+```bash
+HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
+HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY=1 \
+  bash scripts/test-ordinary-cold-upgrade.sh
+```
+
+Omit `HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY` to include the other cold-upgrade
+cases. The runner requires each selected case to pass and retains private
+evidence under `tmp/agent/`. The proxy rehearsal uses isolated HTTPS forwarding
+to exercise both routes and authenticated readback. Use the deployment guide
+to verify the actual NPM instance during a live migration.
+
+Earlier cold-upgrade acceptance used an owned nested Docker host and ran the
+historical C81→C82 path. The v1.33.2 production run separately verified a managed
+same-migration C83 successor and exact request replay on the same boot. Neither
+run establishes acceptance for a different candidate or consecutive real
+systemd boots. Arm64 cold-path evidence is cross-build only, and lost-commit and
+pre-lock backend cases have component coverage only. G2 remains NOT_READY and
+permanent-deletion HTTP remains CLOSED.

@@ -34,11 +34,11 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 	}
 	released := os.Getenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE")
 	committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE")
-	candidate := os.Getenv("HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE")
+	candidate := os.Getenv("HOUFENG_ORDINARY_COLD_C82_IMAGE")
 	if os.Geteuid() != 0 || released == "" || committed == "" || candidate == "" || released == committed || committed == candidate || released == candidate {
 		t.Fatal("expected the two released images and a distinct candidate")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
 	f := newOrdinaryColdFixtureMode(t, ctx, released, committed, "host")
 	defer f.proxy.Close()
@@ -266,6 +266,9 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 		t.Fatal("could not update target image in the fixture environment")
 	}
 	coldWrite(t, envPath, newEnv, 0o600)
+	for _, recipe := range []string{"compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
+		coldCopy(t, "/root/fixture-input/v131-"+recipe, filepath.Join(f.work, recipe), 0o644)
+	}
 
 	f.previousOperation, f.operation = f.operation, "next"+coldRandom(t, 8)
 	f.targetImage = candidate
@@ -447,6 +450,193 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 	verifySQL()
 	if query(`select row_to_json(b)::text from record_platform_internal.compose_membership_c82_binding b`) != carryReceipt {
 		t.Fatal("exact replay rewrote the C82 carry binding")
+	}
+	if !t.Run("C82ToC83", func(t *testing.T) {
+		f.coldCurrentSuccessor(t, ctx, os.Getenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE"), 82, recordID, content)
+	}) {
+		t.FailNow()
+	}
+	if !t.Run("C83ToC83", func(t *testing.T) {
+		f.coldCurrentSuccessor(t, ctx, os.Getenv("HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE"), 83, recordID, content)
+	}) {
+		t.FailNow()
+	}
+}
+
+// Continue from a real READY operation across the C82 and C83 contracts.
+func (f *ordinaryColdFixture) coldCurrentSuccessor(t *testing.T, ctx context.Context, target string, predecessorVersion uint64, recordID, content string) {
+	t.Helper()
+	previous := f.coldIntent(t)
+	contract, err := ordinaryDecodeTargetContract(previous.Target.ContractWire)
+	if err != nil || contract.SchemaVersion != predecessorVersion || target == "" || target == previous.Request.TargetImageID {
+		t.Fatal("expected a distinct image and the requested READY predecessor contract")
+	}
+	t.Logf("READY C%d predecessor image=%s target C83 image=%s", predecessorVersion, previous.Request.TargetImageID, target)
+	guard := filepath.Join(f.work, "maintenance", "ordinary")
+	priorState, err := ordinaryObserveDisposition(guard)
+	if err != nil || priorState.State != "COMMITTED_READY_FOR_RESTART" || priorState.OperationID != previous.Request.OperationID {
+		t.Fatal("predecessor is not READY")
+	}
+	if _, err := ordinaryVerifySelectedProcesses(ctx, previous); err != nil {
+		t.Fatalf("predecessor runtime is not healthy: %v", err)
+	}
+	query := func(sql string) string {
+		return strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", previous.Request.DatabaseContainerID, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", sql)))
+	}
+	const ledgerSQL = `select coalesce(json_agg(row_to_json(m) order by m.name collate "C"),'[]'::json)::text from public.schema_migrations m`
+	const manifestsSQL = `select coalesce(json_agg(row_to_json(m) order by m.manifest_revision),'[]'::json)::text from public.app_acl_manifest_revisions m`
+	const transitionSQL = `select row_to_json(t)::text from record_platform_internal.compose_membership_transition t`
+	const c82SQL = `select row_to_json(b)::text from record_platform_internal.compose_membership_c82_binding b`
+	const c83SQL = `select row_to_json(b)::text from record_platform_internal.compose_membership_c83_binding b`
+	oldLedger, oldManifests, receipt, c82 := query(ledgerSQL), query(manifestsSQL), query(transitionSQL), query(c82SQL)
+	if receipt == "" || c82 == "" {
+		t.Fatal("missing original receipt or C82 carry")
+	}
+	oldC83 := ""
+	if predecessorVersion == 83 {
+		oldC83 = query(c83SQL)
+		if oldC83 == "" {
+			t.Fatal("missing existing C83 carry")
+		}
+	}
+	witness := map[string][]byte{}
+	previousDir := filepath.Join(f.work, "maintenance", "ordinary-operations", previous.Request.OperationID)
+	for _, name := range []string{"intent.json", "ready.json", "restoring.json", "compose-override.yaml"} {
+		path := filepath.Join(previousDir, name)
+		witness[path] = coldSuccessorRead(t, path)
+	}
+	authorityRoot := filepath.Join(f.work, "data", "records-authority")
+	for _, name := range []string{"authority-key", "database-secret", "activation-ledger.jsonl", "activation-receipt.json", "membership-successor.json", "membership-rotation-receipt.json"} {
+		path := filepath.Join(authorityRoot, "private", name)
+		witness[path] = coldSuccessorRead(t, path)
+	}
+	envPath := filepath.Join(f.work, ".env")
+	env := coldSuccessorRead(t, envPath)
+	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+previous.Request.TargetImageID+"\n"), []byte("HOUFENG_IMAGE="+target+"\n"), 1)
+	if bytes.Equal(env, updated) {
+		t.Fatal("cannot select current successor image")
+	}
+	coldWrite(t, envPath, updated, 0o600)
+	for _, recipe := range []string{"compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
+		coldCopy(t, "/root/fixture-input/"+recipe, filepath.Join(f.work, recipe), 0o644)
+	}
+	f.previousOperation, f.operation = f.operation, "current"+coldRandom(t, 8)
+	f.targetImage = target
+	f.admin = filepath.Join(f.work, f.operation+"-admin")
+	f.targetAdminHash = f.extractImageBinary(t, target, "houfeng-record-platform-admin", f.admin)
+	f.targetCenterHash = f.extractImageBinary(t, target, "houfeng-center", filepath.Join(f.work, f.operation+"-center"))
+	f.targetProcessorHash = f.extractImageBinary(t, target, "houfeng-content-processor", filepath.Join(f.work, f.operation+"-processor"))
+	targetContract, err := ordinaryDecodeTargetContract(f.probeContract(t, f.admin))
+	if err != nil || targetContract.SchemaVersion != 83 {
+		t.Fatal("successor is not a C83 image")
+	}
+	if predecessorVersion == 83 && targetContract.SourceIdentitySHA256 != contract.SourceIdentitySHA256 {
+		t.Fatal("same-schema successor changed the source contract")
+	}
+	assertOrdinaryCurrentMigrations(t, targetContract)
+	request := previous.Request
+	request.OperationID, request.TargetImageID = f.operation, target
+	f.request = filepath.Join(filepath.Dir(f.request), f.operation+"-request.json")
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldWrite(t, f.request, append(body, '\n'), 0o600)
+	f.coldRunUpgradeWithSuccess(t, ctx, "current-successor")
+	f.waitHTTP(t)
+	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	got := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
+	current, ok := got["current"].(map[string]any)
+	if !ok || coldString(t, current, "body_markdown") != content {
+		t.Fatal("authenticated record changed after current successor")
+	}
+	intent := f.coldIntent(t)
+	state, err := ordinaryObserveDisposition(guard)
+	if err != nil || state.State != "COMMITTED_READY_FOR_RESTART" || state.OperationID != request.OperationID || intent.Previous == nil || *intent.Previous != (ordinaryIntentLink{OperationID: priorState.OperationID, IntentSHA256: priorState.IntentSHA256}) {
+		t.Fatal("current successor did not publish a linked READY operation")
+	}
+	if intent.Request.TargetImageID != target || intent.Target.AdminSHA256 != hex.EncodeToString(f.targetAdminHash[:]) || intent.Target.CenterSHA256 != hex.EncodeToString(f.targetCenterHash[:]) || intent.Target.ProcessorSHA256 != hex.EncodeToString(f.targetProcessorHash[:]) {
+		t.Fatal("READY intent does not bind the selected current image executables")
+	}
+	if predecessorVersion == 82 && intent.Predecessor.CatalogClass != ordinaryPredecessorC82Exact {
+		t.Fatal("C82 successor did not bind the exact C82 predecessor")
+	}
+	if _, err := ordinaryVerifySelectedProcesses(ctx, intent); err != nil {
+		t.Fatalf("current successor runtime is not healthy: %v", err)
+	}
+	if query(transitionSQL) != receipt || query(c82SQL) != c82 {
+		t.Fatal("current successor changed the original receipt or C82 carry")
+	}
+	var beforeLedger, afterLedger, beforeManifests, afterManifests []json.RawMessage
+	if json.Unmarshal([]byte(oldLedger), &beforeLedger) != nil || json.Unmarshal([]byte(query(ledgerSQL)), &afterLedger) != nil || json.Unmarshal([]byte(oldManifests), &beforeManifests) != nil || json.Unmarshal([]byte(query(manifestsSQL)), &afterManifests) != nil {
+		t.Fatal("cannot decode schema history")
+	}
+	added := 0
+	if predecessorVersion == 82 {
+		added = 1
+	}
+	if len(afterLedger) != len(beforeLedger)+added || len(afterManifests) != len(beforeManifests)+added {
+		t.Fatal("unexpected schema or manifest history length")
+	}
+	if predecessorVersion == 82 {
+		var last struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(afterLedger[len(afterLedger)-1], &last) != nil || last.Name != "0083_compose_local_restore.sql" {
+			t.Fatal("C83 migration was not appended")
+		}
+	}
+	for i := range beforeLedger {
+		if !bytes.Equal(beforeLedger[i], afterLedger[i]) {
+			t.Fatal("rewrote predecessor schema history")
+		}
+	}
+	for i := range beforeManifests {
+		if !bytes.Equal(beforeManifests[i], afterManifests[i]) {
+			t.Fatal("rewrote predecessor manifest history")
+		}
+	}
+	if predecessorVersion == 82 && query(`select coalesce((
+		b.original_manifest=t.manifest_digest and b.original_migrations=t.migration_set_digest
+		and b.predecessor_manifest=p.current_manifest and b.predecessor_migrations=p.current_migrations
+		and b.current_manifest=m.manifest_digest and b.current_migrations=m.sorted_migration_set_digest
+		and m.previous_manifest_digest=p.current_manifest)::text,'false')
+		from record_platform_internal.compose_membership_c83_binding b
+		join record_platform_internal.compose_membership_transition t on t.singleton
+		join record_platform_internal.compose_membership_c82_binding p on p.singleton
+		join public.app_acl_manifest_head h on h.singleton
+		join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest
+		where b.singleton`) != "true" {
+		t.Fatal("C83 carry does not bind the signed receipt, C82 carry and current manifest")
+	}
+	c83 := query(c83SQL)
+	if c83 == "" || (predecessorVersion == 83 && c83 != oldC83) {
+		t.Fatal("missing or rewritten C83 carry")
+	}
+	for path, expected := range witness {
+		if !bytes.Equal(coldSuccessorRead(t, path), expected) {
+			t.Fatal("successor changed prior operation or signed authority")
+		}
+	}
+	stack, ledger, manifests := f.coldStackSnapshot(t), query(ledgerSQL), query(manifestsSQL)
+	f.coldRunUpgradeWithSuccess(t, ctx, "current-replay")
+	if f.coldStackSnapshot(t) != stack || query(ledgerSQL) != ledger || query(manifestsSQL) != manifests || query(transitionSQL) != receipt || query(c82SQL) != c82 || query(c83SQL) != c83 {
+		t.Fatal("exact READY replay changed the stack, receipt or schema history")
+	}
+	replayed, err := ordinaryObserveDisposition(guard)
+	if err != nil || replayed != state {
+		t.Fatal("exact READY replay changed the disposition")
+	}
+	for path, expected := range witness {
+		if !bytes.Equal(coldSuccessorRead(t, path), expected) {
+			t.Fatal("exact replay changed prior operation or signed authority")
+		}
+	}
+	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	got = coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
+	current, ok = got["current"].(map[string]any)
+	if !ok || coldString(t, current, "body_markdown") != content {
+		t.Fatal("exact replay changed authenticated record readback")
 	}
 }
 

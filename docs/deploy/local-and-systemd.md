@@ -337,6 +337,41 @@ service pins it true because database initialization converges and admits the
 current Records ACL. Permanent deletion is pinned false because this profile
 does not deliver the required external witness.
 
+### Verify the Compose downloads (optional)
+
+To verify a signed release before a new installation or upgrade, choose its
+exact `vX.Y.Z` tag and start in an empty staging directory. Run the following
+with Bash, `curl`, `sha256sum`, `cmp`, and `minisign`. Use the project release key
+shown here from a trusted copy of this guide.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Expected Houfeng release tag (vX.Y.Z): ' release
+  [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  asset_url="https://github.com/xiangnan0811/houfeng/releases/download/$release"
+  assets=(compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example)
+  for asset in "${assets[@]}" compose-sha256sums.txt compose-sha256sums.txt.minisig; do
+    curl -fsSL "$asset_url/$asset" -o "$asset"
+  done
+  minisign -Vm compose-sha256sums.txt -x compose-sha256sums.txt.minisig \
+    -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz
+  sha256sum "${assets[@]}" | cmp - compose-sha256sums.txt
+  test "$(grep -E '^[[:space:]]*(export[[:space:]]+)?HOUFENG_IMAGE[[:space:]]*[:=]' compose.env.example)" \
+    = "HOUFENG_IMAGE=docker.io/linnea7171/houfeng:$release"
+  printf 'Verified Compose assets for %s\n' "$release"
+)
+```
+
+Continue only if the command succeeds. A signature, checksum, or release tag
+mismatch means you should discard that staging copy and download the chosen
+release again. For a fresh installation, use the verified Compose files and
+copy the verified template to `.env` before configuring it. For an upgrade,
+use the verified Compose files and update the existing private `.env` as
+described in [Upgrade, rollback, and secret rotation](#upgrade-rollback-and-secret-rotation).
+Earlier releases without the two signature assets use their original download
+instructions.
+
 ### Nginx Proxy Manager
 
 Select exactly one of the reviewed modes through `COMPOSE_FILE`. Do not load both
@@ -422,6 +457,59 @@ docker compose config
 docker compose pull
 docker compose up -d
 ```
+
+#### Move an existing custom-port installation to a published mode
+
+Schedule a brief interruption. Save the private legacy Compose files and `.env`
+and record the current NPM forward hostname and port. Keep the same project
+directory, `COMPOSE_PROJECT_NAME`, public HTTPS origin, credentials, and data
+binds. Choose the [shared-network](#shared-network-mode-default) or
+[host-proxy](#host-proxy-mode) mode that matches the existing NPM installation.
+With host-proxy mode, confirm Docker Engine 28+ and that the fixed loopback port
+16001 is available for Center. Prepare the matching release Compose files,
+select the official overlay, and render with `docker compose config`. Verify
+that Center will have precisely the network and port exposure described above
+and that database and attachment bindings are unchanged. The rendered model may
+contain credentials. Review it privately.
+
+- **Healthy ordinary `CLEAN` installation, same build.** Use the published
+  Compose assets for the running release. Verify the rendered Center image
+  resolves to the running container's image ID. Apply the configuration with
+  `docker compose up -d --no-deps --no-build --pull never houfeng` in the same
+  project directory. This switches the endpoint by recreating Center alone.
+- **Completed cold upgrade (`COMMITTED_READY_FOR_RESTART`), including managed
+  boot.** Stage the official overlay as the incoming recipe for a supported
+  [cold successor](#upgrade-rollback-and-secret-rotation). Keep the predecessor
+  healthy in its existing containers until the controller runs. Take the
+  coordinated recovery point required for that operation. When replacing a
+  bound `.env`, base file, or overlay, move the original file aside to a
+  protected directory on the same filesystem before installing its replacement.
+  Use the controller to recreate the protected services and retain the new
+  managed inventory where applicable.
+
+If an operation is in progress or its outcome is uncertain, resolve it using
+the [cold operation recovery instructions](#cold-operation-recovery) before
+changing the proxy recipe. This cutover procedure applies to ordinary deployments.
+
+Check the new endpoint from NPM's network context with `/api/healthz` and the
+public hostname as the `Host` header. Once healthy, change the NPM upstream to
+`http://houfeng:16001` or `http://127.0.0.1:16001`, as selected. Keep the public
+domain, TLS and WebSocket settings. Verify public HTTPS health, sign in and read
+an existing record or attachment, and reconfirm the socket peer if you use
+`HOUFENG_TRUSTED_PROXIES`.
+
+For a same-build `CLEAN` cutback, restore the saved private files in the same
+project, recreate only Center with the same command, verify the old endpoint,
+then restore the old NPM upstream and repeat the HTTPS and sign-in checks. For
+a cold successor that refused before publishing a new handoff or intent and
+left the predecessor healthy, move its original bound files back to their
+original paths and keep its NPM route. Restoring copies would change the file
+identities used by exact replay.
+Once the cold transition has started, preserve the bound inputs and follow the
+original request's recovery instructions. Switching NPM back can only restore
+traffic if a compatible Center is still serving the old endpoint. After commit,
+use the supported recovery path for the new deployment if the new route cannot
+be restored.
 
 ### Topology and initialization
 
@@ -784,12 +872,15 @@ the privileged helper on control EOF or SIGKILL does not change normal runtime
 container Docker SIGTERM behavior.
 
 The ordinary cold request is canonical compact JSON with one trailing newline.
-Run the implemented `houfeng-record-platform-admin deploy-ordinary-upgrade
---request-file <private-file>` path with the prerequisites above. The acceptance
-run used an owned nested Docker host, not a real-host installation; arm64 was
-cross-built only, and lost-commit and pre-lock backend cases have component
-coverage only. G2 remains NOT_READY, permanent-deletion HTTP remains CLOSED,
-and this work has not been deployed.
+Run `houfeng-record-platform-admin deploy-ordinary-upgrade --request-file
+<private-file>` with the prerequisites above. A v1.33.2 production ordinary
+successor completed with target runtime checks passed; exact request replay also
+succeeded and preserved container IDs, start times, restart counts and managed
+boot evidence. Earlier cold-path acceptance used an owned nested Docker host;
+arm64 was cross-built only, and lost-commit and pre-lock backend cases have
+component coverage only. These observations do not establish real Linux systemd
+VM acceptance across consecutive boots. G2 remains NOT_READY and
+permanent-deletion HTTP remains CLOSED.
 
 For each upgrade, extract the admin executable and systemd unit from the exact
 pinned target image after selecting its image ID as shown below. The image must
@@ -801,19 +892,18 @@ services healthy and the same PostgreSQL container, database and admitted storag
 The controller checks the last READY operation, its actual running executables
 and its database and published launch bindings. Updating the unit does not stop
 or restart the running services.
-Successors can use the same migration and privilege contract. The C83 candidate
-uses the registered C82→C83 cold operation to apply 0083 and preserve the signed
-membership binding. A C81 predecessor first uses the historical C81→C82 path
-with its matching controller and release. Normal initialization refuses a schema
-change for an active ordinary deployment.
-The operator's installed controller and the target image's admin executable
-must be byte-identical to establish support for the successor intent format.
-PostgreSQL can have restarted since the last completed operation. The new
-operation pins the current postmaster and remains bound to it during recovery.
-Once the successor is ACTIVE, only that exact request can resume the transition.
-If interrupted after the successor manifest is committed, rerun the same request
-with the same operation ID, controller and target to complete the binding,
-launch and service checks.
+Successors can use the same migration and privilege contract when supported by
+the selected controller and target. The C83 build supports the registered
+C82→C83 cold operation to apply 0083 and preserve the signed membership
+binding. An active C81 predecessor first uses the historical C81→C82 path with
+its matching controller and release; do not assume a later controller supports
+every earlier predecessor. Normal initialization refuses a schema change for an
+active ordinary deployment. The installed controller and target image's admin
+executable must be byte-identical for a successor. PostgreSQL may have restarted
+since the last completed operation; a new operation binds the current
+postmaster. Once bound, an interrupted operation must retain that postmaster for
+exact cold retry. Once the successor is ACTIVE, only that exact request can
+resume the transition, including after the successor manifest is committed.
 Run the controller to change the deployed version.
 If the preflight refuses at `predecessor-storage` with the previous READY
 still in force and no new intent, restore the existing storage settings and
@@ -828,16 +918,20 @@ controller authenticates that predecessor and verifies that the three binaries
 agree on the boot IDs and attachment marker. It checks the existing database
 incarnation and physical directory before and after fencing.
 
-For unmanaged #651 continuation, the controller mounts the verified proof
-read-only into the namespace initializer, Center, and processor. Keep the
-operation files with the deployment. An exact retry uses the original request,
-proof, and target. Continue on the same boot using the same request field and the
-retained predecessor operation. Recreate these unmanaged services using that
-operation's committed Compose recipe and generated override. A separate
+For an unmanaged #651 continuation, the controller mounts the verified proof
+read-only into the namespace initializer, Center, and processor. Keep the linked
+operation files, proof and staged credentials with the deployment. An exact
+retry uses the original request, controller, target and proof on the applicable
+boot. For later recreation use only the committed Compose recipe, including its
+selected base and proxy overlay, `.env`, and the operation's generated
+`maintenance/ordinary-operations/<operation-id>/compose-override.yaml`; the
+override supplies the proof mount and staged secret bindings. A plain Compose
+recreation without it is not a continuation. Retained starts also require the
+applicable proof for the current boot and physical namespace. A separate
 authorized recovery is required on another boot. Managed continuation uses the
 current admission below and relies on the exact retained container IDs.
 Credential rotations for either recovery path require a controlled operation
-that preserves the committed proof and staged credential bindings.
+that preserves the applicable proof and staged credential bindings.
 
 In a root shell on the Docker host, first choose a unique stable operation ID
 containing only lowercase letters, digits, `_` or `-`, at most 128 characters.
@@ -850,9 +944,10 @@ database passwords, not URLs; the last two provide Center's initial-password
 and session-HMAC secret for faithful target Compose recreation, not credentials
 for HTTP acceptance proof. The session-HMAC file must contain the old Center's
 actual key, witnessed before fencing; this operation must not rotate it
-implicitly. Keep all values out of shell arguments, environment variables,
-Compose assets, and the business data tree. Use the same protected request and
-files for an exact retry; do not recreate or edit them after the operation starts.
+implicitly. Keep these private files out of shell arguments, environment
+variables, Compose assets, and the business data tree. Preserve the original
+request and credential files, including their paths, metadata and values, after
+the controller binds them; use the same files for exact retry.
 The controller recreates the selected target using file-backed secrets from a
 root-only `0700` private store containing `0444` files. Per-secret commitments
 are stored in a root-private record; shared intent contains only its nonce-bound
@@ -860,9 +955,18 @@ digest. Raw values do not go into Docker client arguments, environment, or the
 durable journal.
 
 The following uses `jq`, an existing project named `houfeng` in `/srv/houfeng`,
-and the immutable ID of the locally present target image. The target Compose
-assets and `.env` must be root-controlled and match that image. The root-owned
-request directory must be new; do not overwrite an earlier operation:
+and the immutable ID of the locally present target image. Before the first
+controller invocation, prepare the target release's selected Compose assets
+and set `HOUFENG_IMAGE` in the existing root-controlled `.env` to the exact
+target image reference resolving to that ID. Preserve the existing secret values
+and other deployment configuration. For an intentional proxy change, follow
+[the custom-port migration procedure](#move-an-existing-custom-port-installation-to-a-published-mode).
+Keep the existing private `.env`. The running predecessor continues to use its
+existing containers until the controller performs the transition.
+The first invocation can bind `.env` and the selected Compose files. Once
+bound, preserve their contents and file identities for retry.
+The root-owned request directory must be new. Use a different directory for a
+later request.
 
 ```bash
 cd /srv/houfeng
@@ -900,17 +1004,23 @@ below. Keep the compact canonical field order. Then run:
 
 ```bash
 env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
-  houfeng-record-platform-admin deploy-ordinary-upgrade --request-file /root/houfeng-upgrade-input/request.json
+  /usr/local/bin/houfeng-record-platform-admin deploy-ordinary-upgrade --request-file /root/houfeng-upgrade-input/request.json
 ```
 
 On success the controller writes `Ordinary cold upgrade complete: operation_id=<id>; target runtime checks passed` to stderr. A successful retry of the same request also prints this line. The persisted `COMMITTED_READY_FOR_RESTART` state can appear before the runtime checks finish. Use the command's exit status and the recovery instructions below if the outcome is uncertain.
 
 The database container ID must be its full 64 lowercase hexadecimal characters;
 the image ID must be `sha256:` followed by 64 lowercase hexadecimal characters.
-The command validates the canonical paths, ownership and request shape. If the
-operation fails or its outcome is uncertain, keep the same request, target and
-private files and invoke the same command again only after correcting the
-reported external condition; do not rerun the request-creation commands.
+The command validates the canonical paths, ownership and request shape. If it
+fails or its outcome is uncertain, correct the reported external condition and
+retry the original canonical request with the same operation ID, controller and
+immutable target image. Retain the selected Compose files, `.env`, generated
+override and credential files with their original contents, paths and bound file
+identities, together with the operation, guard and any applicable proof and
+handoff records. A transition that still needs to resume requires its original
+PostgreSQL postmaster and any applicable same-boot proof. A sealed managed READY
+operation has a separate [runtime verification path](#cold-operation-recovery).
+Do not rerun request creation, reset the guard, or restart old writers while ACTIVE.
 
 ### Opt-in managed local Compose boot
 
@@ -921,10 +1031,10 @@ physical attachment namespace. It is not host migration or storage rebind.
 Use local rootful Docker without user namespaces and an ordinary local attachment
 backend. Source-enrolled, installed-birth, S3 and unbound namespaces are outside
 the supported path; changed device or inode and missing or mismatched evidence
-are refused. Active ordinary V2 with supported C81 or C82 catalog and a healthy
-clean disposition, and a supported READY ordinary predecessor including completed
-#651 recovery, enter through the existing cold successor; predecessor and target
-must satisfy its catalog and binary checks. Preserve all operation, guard and
+are refused. A healthy ordinary V2 deployment with CLEAN disposition or a
+completed READY operation, including a supported #651 recovery, can enter
+through the existing cold controller when the predecessor and target pass its
+catalog and binary checks. Preserve all operation, guard and
 namespace records.
 
 The observed filesystem, mount, device and inode pins can detect replacement of
@@ -951,14 +1061,12 @@ placing a file in the mount is not enrollment. Later cold successors inherit
 managed mode from the committed predecessor; omit `managed_local_boot` from
 their requests. They must use the current admission. A proof from an older boot
 has expired: first complete managed boot for the current boot before beginning a new successor.
-Keep the original request and private inputs for exact retry on the same
-PostgreSQL postmaster. Before granting startup to the new writers, the cold
-controller saves `managed-boot-inventory.json` in the protected operation
-directory. On a later kernel boot, the unit can resume a READY operation from
-this inventory even if power was lost before the final runtime proof. A power
-loss while ACTIVE or before inventory publication requires a separate recovery.
-Preserve the operation and evidence in that case. Starting PostgreSQL again
-changes the postmaster, so the original cold retry cannot complete.
+Keep the original request and private inputs. Before granting startup to the new
+writers, the cold controller saves `managed-boot-inventory.json` in the protected
+operation directory. On a later kernel boot, the unit can resume a READY
+operation from this inventory even if power was lost before the final runtime
+proof. A power loss while ACTIVE or before inventory publication requires
+[separate recovery](#cold-operation-recovery). Preserve the operation and evidence.
 
 For the new request above, before its first invocation, this appends the managed
 field while keeping compact JSON and its terminating newline:
@@ -1012,17 +1120,23 @@ proof through the read-only bind before startup. The cold handoff stops new
 predecessor starts even if the previous ready file survives. Already-running
 processes keep their ordinary database, lease and storage checks until the cold
 fence stops them and drains their SQL transactions before upgrading the database.
-If interrupted after handoff, preserve the records and
-retry the recorded request on the same boot with the same PostgreSQL postmaster.
-Use the retained containers for regular restarts. Manual Compose recreation
-changes their IDs and invalidates managed boot and cold successor preflight.
+If interrupted after handoff, preserve the bound inputs and follow
+[cold operation recovery](#cold-operation-recovery).
+For routine restart, use the existing retained container IDs recorded in the
+committed inventory: after the current boot's admission and ready gate are in
+place, `docker start <retained-container-id>` starts a deliberately stopped
+container, and `docker restart <retained-container-id>` restarts a running one.
+Use the ID for the intended service. Docker retains its restart policy and the
+service checks its proof at startup. Manual Compose recreation changes IDs and
+invalidates managed boot and cold successor preflight.
 
 For a later cold upgrade, follow the ordinary upgrade procedure with the current
 proof and a fresh request; managed mode is inherited. Keep external unsupervised
 writers stopped as required by that procedure. No systemd stop/start cycle is
-needed. This authorization does not enable permanent-deletion HTTP or establish
-real host/VM acceptance; a real Linux systemd VM across consecutive boots is
-required in addition to isolated nested-Docker and synthetic-boot evidence.
+needed. This authorization does not enable permanent-deletion HTTP; the
+v1.33.2 production successor and replay observations above do not establish
+real Linux systemd VM acceptance across consecutive boots, which remains separate
+from isolated nested-Docker and synthetic-boot evidence.
 
 #### Isolated acceptance rehearsal
 
@@ -1055,10 +1169,11 @@ HOUFENG_MANAGED_LOCAL_BOOT_SAME_BOOT_SUCCESSOR_IMAGE="$successor_image_id" \
   /usr/local/libexec/houfeng-managed-boot-test -test.run '^TestManagedLocalBootSameBoot$' -test.v -test.timeout=35m
 ```
 
-For the real-boot rehearsal use a supported published predecessor such as
-v1.30.3 whose C82 contract matches the candidate. Start the preparation as root
-and keep it running while configuring the unit; it intentionally remains alive
-until the VM reboot so its ordinary fixture cleanup cannot remove the project:
+For the real-boot rehearsal use a published predecessor that the target
+controller admits. For a C83 target, v1.31.0 provides a published C82
+predecessor. Start the preparation as root and keep it running while
+configuring the unit. It remains alive until the VM reboot so the fixture
+cleanup cannot remove the project:
 
 ```bash
 umask 077
@@ -1097,11 +1212,19 @@ real boots or external access; retain the separate real-boot evidence above.
 
 Keep the durable operation, its private request and the guard state. An
 interruption may leave ACTIVE even after both processes exit; protected ordinary
-work stays closed. Retry the exact same operation and target only while its pinned
-postmaster remains the same, preserving all recorded state. If PostgreSQL has
-restarted, exact retry cannot satisfy that identity; keep protected services stopped
-and preserve the evidence for a separately authorized recovery. Never delete or
-reset the guard, disposition, journal, database, or launch files to force startup.
+work stays closed. If the transition still needs to resume, retry the exact
+request and target with the original PostgreSQL postmaster and any applicable
+same-boot proof. If PostgreSQL has restarted in this case, keep protected
+services stopped and preserve the evidence for separately authorized recovery.
+Keep the guard, disposition, journal, database and launch files intact.
+
+For a managed READY operation with a sealed inventory and valid admission and
+ready gate for the current boot, the exact request can also verify the retained
+deployment after PostgreSQL has restarted. The controller checks the retained
+containers, database and attachment identity without running Compose. On a new
+boot, first let managed boot publish the valid current gate from the sealed
+inventory. Then use the original request to verify runtime readiness.
+
 Unknown state, changed physical namespace, source-enrolled/installed-birth state
 or an unsupported prior private 0081 checksum fails closed. The supported path
 preserves authentic signed V1 history and uses the same already-admitted physical
