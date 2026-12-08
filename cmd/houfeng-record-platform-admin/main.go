@@ -267,6 +267,11 @@ func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependenc
 				return errors.New("only deploy-restore-local-namespace --scope compose is supported")
 			}
 			return centerdeploy.RestoreComposeLocalNamespace(ctx)
+		case "deploy-advance-restored-local-namespace":
+			if len(args) != 1 {
+				return errors.New("deploy-advance-restored-local-namespace takes no arguments")
+			}
+			return centerdeploy.AdvanceRestoredComposeLocalNamespace(ctx)
 		case "deploy-verify-restored-local-namespace":
 			if len(args) != 1 {
 				return errors.New("deploy-verify-restored-local-namespace takes no arguments")

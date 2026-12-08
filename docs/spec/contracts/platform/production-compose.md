@@ -48,7 +48,7 @@ For an active ordinary Compose deployment, a schema change requires the cold con
 The C83 build accepts the immediate C82→C83 cold transition with the verified
 C82 manifest and retains any historical C81→C82 signed receipt binding. An
 active C81 deployment first reaches C82 using its corresponding controller.
-Portable empty-target recovery uses the separate same-build restore procedure.
+Portable empty-target recovery follows the separate [recovery contract](../records/integration-recovery.md), including its explicit ordinary C83→C84 path.
 An explicit `accept_recovered_local_boot` successor can continue a completed ordinary local-attachment recovery on the same recovered kernel boot. The controller authenticates the immutable prior READY chain, the actual C81 processes and storage, and matching recovery proofs from the three retained, digest-pinned executables. Historical `recover_local_boot` requests remain readable as predecessor evidence. The new intent records the proof and preserves the original database incarnation, marker, key anchors and signed membership history. Source enrollment, installed-birth, unbound storage, S3, and a later boot do not qualify for unmanaged continuation.
 Unmanaged #651 continuation uses the committed Compose recipe and its generated proof mount for recreation. Retained starts require the applicable proof for the current boot and physical namespace. Managed continuation uses the current admission instead of mounting that historical proof and pins the retained container IDs. Credential rotation for a continued recovery requires a controlled operation that preserves the applicable proof and staged secret bindings.
 

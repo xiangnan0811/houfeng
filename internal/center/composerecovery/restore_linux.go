@@ -47,6 +47,8 @@ type restoreOperation struct {
 	DatabaseID      string                             `json:"database_id"`
 	SystemID        string                             `json:"system_id"`
 	InventorySHA256 string                             `json:"inventory_sha256"`
+	TargetImageID   string                             `json:"target_image_id,omitempty"`
+	SelectionSHA256 string                             `json:"selection_sha256,omitempty"`
 	MarkerSHA256    string                             `json:"marker_sha256"`
 }
 
@@ -280,11 +282,11 @@ func restoreDeploymentScope(deployment string) error {
 	return nil
 }
 
-func restoreCheckImages(ctx context.Context, id recordbackup.ComposeBundleIdentity) error {
-	if !immutableImagePattern.MatchString(id.Build) || !immutableImagePattern.MatchString(id.DatabaseImage) || id.Platform == "" {
+func restoreCheckImages(ctx context.Context, id recordbackup.ComposeBundleIdentity, target string, controller bool) error {
+	if !immutableImagePattern.MatchString(id.Build) || !immutableImagePattern.MatchString(id.DatabaseImage) || !immutableImagePattern.MatchString(target) || id.Platform == "" {
 		return errors.New("restore bundle does not contain immutable image identities")
 	}
-	for _, image := range []string{id.Build, id.DatabaseImage} {
+	for _, image := range []string{id.Build, id.DatabaseImage, target} {
 		actual, err := imageID(ctx, image)
 		if err != nil || actual != image {
 			return errors.New("restore requires the exact locally available images")
@@ -294,26 +296,28 @@ func restoreCheckImages(ctx context.Context, id recordbackup.ComposeBundleIdenti
 			return errors.New("restore image platform mismatch")
 		}
 	}
-	controllerDigest, err := restoreDigestFile("/proc/self/exe")
-	if err != nil {
-		return errors.New("restore controller identity unavailable")
-	}
-	imageDigest, err := docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "sha256sum", id.Build, "/usr/local/bin/houfeng-restore")
-	if err != nil || len(strings.Fields(string(imageDigest))) < 1 || strings.Fields(string(imageDigest))[0] != controllerDigest {
-		return errors.New("restore controller does not match the candidate image")
+	if controller {
+		controllerDigest, err := restoreDigestFile("/proc/self/exe")
+		if err != nil {
+			return errors.New("restore controller identity unavailable")
+		}
+		imageDigest, err := restoreImageExecutableDigest(ctx, target, "/usr/local/bin/houfeng-restore")
+		if err != nil || imageDigest != controllerDigest {
+			return errors.New("restore controller does not match the candidate image")
+		}
 	}
 	pg, err := imageID(ctx, "postgres:16.12")
 	if err != nil || pg != id.DatabaseImage {
 		return errors.New("ordinary PostgreSQL image tag does not match the bundle")
+	}
+	if target != id.Build {
+		return restoreCheckForwardContracts(ctx, id.Build, target)
 	}
 	return nil
 }
 
 func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.ComposeBundleSummary) (string, error) {
 	id := summary.Identity
-	if err := restoreCheckImages(ctx, id); err != nil {
-		return "", err
-	}
 	deployment := filepath.Join(root, "deployment")
 	if err := restoreDeploymentScope(deployment); err != nil {
 		return "", err
@@ -359,9 +363,8 @@ func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.C
 	if composeProxyOverlay(files) == "" {
 		return "", errors.New("restore requires the ordinary Compose base and exactly one proxy overlay")
 	}
-	actual, err := imageID(ctx, image)
-	if err != nil || actual != id.Build || session == "" {
-		return "", errors.New("restore Compose image or session configuration does not match the bundle")
+	if image == "" || session == "" {
+		return "", errors.New("restore Compose image or session configuration is missing")
 	}
 	dbImage, err := imageID(ctx, "postgres:16.12")
 	if err != nil || dbImage != id.DatabaseImage {
@@ -398,10 +401,11 @@ func RestorePlan(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	if err = restoreCheckImages(ctx, summary.Identity); err != nil {
+	targetImage := restoreSelectedImage(o.TargetImageID, summary.Identity.Build)
+	if err = restoreCheckImages(ctx, summary.Identity, targetImage, true); err != nil {
 		return Report{}, err
 	}
-	return restoreReport("planned", summary), nil
+	return restoreSelectedReport("planned", summary, targetImage), nil
 }
 
 // Pin the restored project and image without requiring an extra operator edit.
@@ -643,7 +647,11 @@ func restoreDockerMount(source, target string, readOnly bool) string {
 
 func restoreNamespaceCommand(ctx context.Context, op restoreOperation, dir string, verify bool) error {
 	data := filepath.Join(dir, "data")
-	args := []string{"run", "--rm", "--pull=never", "--network", op.Network, "--user", "0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges", "--read-only", "--mount", restoreDockerMount(filepath.Join(data, "attachments"), "/var/lib/houfeng/attachments", false), "--mount", restoreDockerMount(filepath.Join(data, "local-namespace-init"), "/var/lib/houfeng/local-namespace-init", false), "--mount", restoreDockerMount(filepath.Join(data, "records-authority"), "/var/lib/houfeng/records-authority", true), "--mount", restoreDockerMount(filepath.Join(data, "center-config"), "/var/lib/houfeng/center-config", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "db-init"), "/run/houfeng-restore/db-init", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "processor"), "/run/houfeng-restore/processor", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "local-namespace-init"), "/run/houfeng-restore/local-namespace-init", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "db-init", "houfeng_migrator_password"), "/run/secrets/houfeng_migrator_password", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "local-namespace-init", "houfeng_platform_admin_password"), "/run/secrets/houfeng_platform_admin_password", true), "--mount", restoreDockerMount(filepath.Join(filepath.Dir(dir), "..", "intent.json"), "/run/houfeng-restore/intent.json", true), "--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", op.Identity.Build}
+	image := op.Identity.Build
+	if verify && op.Version == 2 {
+		image = op.TargetImageID
+	}
+	args := []string{"run", "--rm", "--pull=never", "--network", op.Network, "--user", "0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges", "--read-only", "--mount", restoreDockerMount(filepath.Join(data, "attachments"), "/var/lib/houfeng/attachments", false), "--mount", restoreDockerMount(filepath.Join(data, "local-namespace-init"), "/var/lib/houfeng/local-namespace-init", false), "--mount", restoreDockerMount(filepath.Join(data, "records-authority"), "/var/lib/houfeng/records-authority", true), "--mount", restoreDockerMount(filepath.Join(data, "center-config"), "/var/lib/houfeng/center-config", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "db-init"), "/run/houfeng-restore/db-init", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "processor"), "/run/houfeng-restore/processor", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "local-namespace-init"), "/run/houfeng-restore/local-namespace-init", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "db-init", "houfeng_migrator_password"), "/run/secrets/houfeng_migrator_password", true), "--mount", restoreDockerMount(filepath.Join(data, "secrets", "local-namespace-init", "houfeng_platform_admin_password"), "/run/secrets/houfeng_platform_admin_password", true), "--mount", restoreDockerMount(filepath.Join(filepath.Dir(dir), "..", "intent.json"), "/run/houfeng-restore/intent.json", true), "--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", image}
 	if verify {
 		args = append(args, "deploy-verify-restored-local-namespace")
 	} else {
@@ -700,7 +708,7 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	// Verify that exact target and finish its receipt instead of starting over.
 	if _, statErr := os.Lstat(target + ".houfeng-restore/operation.json"); statErr == nil {
 		if _, targetErr := os.Lstat(target); targetErr == nil {
-			report, verifyErr := RestoreVerify(ctx, o)
+			report, verifyErr := restoreVerify(ctx, o, true)
 			if verifyErr != nil {
 				return Report{}, verifyErr
 			}
@@ -738,28 +746,67 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 		return Report{}, err
 	}
 	deployment := filepath.Join(bundle, "deployment")
-	if err = os.Chown(filepath.Join(deployment, ".env"), 0, 0); err != nil {
-		return Report{}, err
-	}
-	if err = os.Chmod(filepath.Join(deployment, ".env"), 0600); err != nil {
-		return Report{}, err
-	}
-	if err = restorePinEnvironment(filepath.Join(deployment, ".env"), project, summary.Identity.Build); err != nil {
+	targetImage := restoreSelectedImage(o.TargetImageID, summary.Identity.Build)
+	if err = restoreCheckImages(ctx, summary.Identity, targetImage, true); err != nil {
 		return Report{}, err
 	}
 	session, err := restoreCheckBundle(ctx, bundle, summary)
 	if err != nil {
 		return Report{}, err
 	}
+	var config restoreConfigSnapshot
+	if targetImage != summary.Identity.Build {
+		config, err = restoreCaptureConfig(ctx, deployment)
+		if err != nil {
+			return Report{}, err
+		}
+	}
+	if targetImage != summary.Identity.Build {
+		op.Version, op.TargetImageID = 2, targetImage
+		if op.SelectionSHA256, err = restoreWriteForwardSelection(ctx, opdir, op, summary); err != nil {
+			return Report{}, err
+		}
+		if err = restoreInstallComposeAssets(ctx, deployment, targetImage); err != nil {
+			return Report{}, err
+		}
+	}
+	if err = os.Chown(filepath.Join(deployment, ".env"), 0, 0); err != nil {
+		return Report{}, err
+	}
+	if err = os.Chmod(filepath.Join(deployment, ".env"), 0600); err != nil {
+		return Report{}, err
+	}
+	if targetImage != summary.Identity.Build {
+		err = restoreMaterializeEnvironment(filepath.Join(deployment, ".env"), project, targetImage, config.values)
+	} else {
+		err = restorePinEnvironment(filepath.Join(deployment, ".env"), project, targetImage)
+	}
+	if err != nil {
+		return Report{}, err
+	}
+	if targetImage != summary.Identity.Build {
+		if err = restoreCompareConfig(ctx, deployment, project, config); err != nil {
+			return Report{}, err
+		}
+	}
 	op.Identity, op.ManifestSHA256, op.Files, op.Bytes, op.Stage = summary.Identity, summary.ManifestSHA256, summary.Files, summary.Bytes, "authenticated"
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
+		return Report{}, err
+	}
+	sealed, err := restoreReadOperation(opdir)
+	if err != nil || sealed != op {
+		return Report{}, errors.New("restore operation record changed before database startup")
+	}
+	if _, err = restoreReceiptSelection(opdir, sealed, summary); err != nil {
 		return Report{}, err
 	}
 	intent := restoreIntent{1, summary.Identity.DeploymentID, id, summary.ManifestSHA256}
 	if err = restoreWriteJSON(opdir, "intent.json", intent, 0400); err != nil {
 		return Report{}, err
 	}
-	if err = restoreValidatePinnedConfig(ctx, deployment, project, summary.Identity, session); err != nil {
+	pinnedIdentity := summary.Identity
+	pinnedIdentity.Build = targetImage
+	if err = restoreValidatePinnedConfig(ctx, deployment, project, pinnedIdentity, session); err != nil {
 		return Report{}, err
 	}
 	if err = restoreOptionalDirectories(deployment); err != nil {
@@ -849,7 +896,7 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
 		return Report{}, err
 	}
-	_, err = docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges", "--mount", restoreDockerMount(filepath.Join(deployment, "maintenance"), "/var/lib/houfeng-maintenance", false), "--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", summary.Identity.Build, "deploy-prepare-storage", "--scope", "compose")
+	_, err = docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges", "--mount", restoreDockerMount(filepath.Join(deployment, "maintenance"), "/var/lib/houfeng-maintenance", false), "--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", targetImage, "deploy-prepare-storage", "--scope", "compose")
 	if err != nil {
 		return Report{}, err
 	}
@@ -859,6 +906,11 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	op.Stage = "namespace-rebound"
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
 		return Report{}, err
+	}
+	if op.Version == 2 {
+		if err = restoreAdvanceForward(ctx, op, opdir, deployment); err != nil {
+			return Report{}, errors.New("restore forward database migration failed")
+		}
 	}
 	if err = restoreNamespaceCommand(ctx, op, deployment, true); err != nil {
 		return Report{}, err
@@ -942,12 +994,21 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
 		return Report{}, err
 	}
-	return restoreReport("applied", summary), nil
+	report, err := restoreVerify(ctx, o, true)
+	if err != nil {
+		return Report{}, err
+	}
+	report.Stage = "applied"
+	return report, nil
 }
 
 // RestoreVerify reopens the authenticated bundle and compares the durable
 // receipt with actual target files and the PostgreSQL control-file identity.
 func RestoreVerify(ctx context.Context, o Options) (Report, error) {
+	return restoreVerify(ctx, o, false)
+}
+
+func restoreVerify(ctx context.Context, o Options, completion bool) (Report, error) {
 	if err := checkLocalDocker(ctx); err != nil {
 		return Report{}, err
 	}
@@ -956,17 +1017,8 @@ func RestoreVerify(ctx context.Context, o Options) (Report, error) {
 		return Report{}, err
 	}
 	opdir := target + ".houfeng-restore"
-	var operationStat, recordStat unix.Stat_t
-	if unix.Lstat(opdir, &operationStat) != nil || operationStat.Mode&unix.S_IFMT != unix.S_IFDIR || operationStat.Mode&0777 != 0700 || operationStat.Uid != 0 || operationStat.Gid != 0 ||
-		unix.Lstat(filepath.Join(opdir, "operation.json"), &recordStat) != nil || recordStat.Mode&unix.S_IFMT != unix.S_IFREG || recordStat.Mode&0777 != 0600 || recordStat.Uid != 0 || recordStat.Gid != 0 || recordStat.Nlink != 1 {
-		return Report{}, errors.New("restore operation record is unavailable")
-	}
-	body, err := os.ReadFile(filepath.Join(opdir, "operation.json"))
-	if err != nil {
-		return Report{}, err
-	}
-	var op restoreOperation
-	if err = json.Unmarshal(body, &op); err != nil || op.Version != 1 || (op.Stage != "published" && op.Stage != "verified-private") || op.Target != target || op.Project != project {
+	op, err := restoreReadOperation(opdir)
+	if err != nil || (op.Stage != "published" && op.Stage != "verified-private") || op.Target != target || op.Project != project {
 		return Report{}, errors.New("restore operation is not complete")
 	}
 	summary, err := recordbackup.OpenComposeBundle(ctx, o.Archive, "", o.IdentityPath)
@@ -976,7 +1028,14 @@ func RestoreVerify(ctx context.Context, o Options) (Report, error) {
 	if summary.Identity != op.Identity || summary.ManifestSHA256 != op.ManifestSHA256 || summary.Files != op.Files || summary.Bytes != op.Bytes {
 		return Report{}, errors.New("restore operation does not match the authenticated bundle")
 	}
-	if err = restoreCheckImages(ctx, summary.Identity); err != nil {
+	targetImage, err := restoreReceiptSelection(opdir, op, summary)
+	if err != nil {
+		return Report{}, err
+	}
+	if completion && restoreSelectedImage(o.TargetImageID, summary.Identity.Build) != targetImage {
+		return Report{}, errors.New("restore target selection differs from the operation")
+	}
+	if err = restoreCheckImages(ctx, summary.Identity, targetImage, completion); err != nil {
 		return Report{}, err
 	}
 	if err = restoreCheckStopped(ctx, op); err != nil {
@@ -985,10 +1044,12 @@ func RestoreVerify(ctx context.Context, o Options) (Report, error) {
 	if err = restoreVerifyInventory(ctx, opdir, target, op.InventorySHA256); err != nil {
 		return Report{}, err
 	}
-	if err = verifyComposeAssets(ctx, target, op.Identity.Build); err != nil {
+	if err = verifyComposeAssets(ctx, target, targetImage); err != nil {
 		return Report{}, err
 	}
-	if err = restoreValidatePinnedConfig(ctx, target, project, op.Identity, ""); err != nil {
+	pinnedIdentity := op.Identity
+	pinnedIdentity.Build = targetImage
+	if err = restoreValidatePinnedConfig(ctx, target, project, pinnedIdentity, ""); err != nil {
 		return Report{}, err
 	}
 	marker, err := restoreDigestFile(filepath.Join(target, "data", "attachments", ".houfeng-local-namespace"))
@@ -1025,7 +1086,7 @@ func RestoreVerify(ctx context.Context, o Options) (Report, error) {
 			return Report{}, err
 		}
 	}
-	return restoreReport("verified", summary), nil
+	return restoreSelectedReport("verified", summary, targetImage), nil
 }
 
 // The inventory contains no file contents. It is streamed to the private

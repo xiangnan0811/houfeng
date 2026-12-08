@@ -705,12 +705,12 @@ current session and the final draft's subject and visibility before publishing.
 
 ### Backup, restore, and host migration
 
-Use the same-build recovery commands for an ordinary local Compose deployment
-on rootful Linux Docker. Run the `houfeng-backup` and `houfeng-restore` binaries
-extracted from the exact locally available Houfeng image. Keep the X25519 age
-identity independently of the source and its backup files. Use its public
-`age1…` recipient on the source. Give the private identity file to the verifier
-or recovery host only, with mode `0600`.
+Use `houfeng-backup` and `houfeng-restore` for ordinary local Compose on rootful
+Linux Docker. Run the backup binary from the source image and the restore binary
+from the selected target image. The default target is the exact image recorded
+in the backup. Keep the X25519 age identity independently of the source and its
+backup files. Use its public `age1…` recipient on the source. Give the private
+identity file to the verifier or recovery host only, with mode `0600`.
 
 For managed local boot, `create` requires the current boot and committed
 operation to be ready. If a cold upgrade or startup was interrupted, complete
@@ -736,8 +736,9 @@ houfeng-backup verify --archive /srv/backups/houfeng.age \
 Supply `--agent-state-directory` to `plan` and `create` for the coordinated Agent
 files. The source continues to serve reads while the cut pauses writes. If the cut
 times out, retry the capture after the reported cause clears. Transfer the
-verified ciphertext off-host. Use a backup produced by your own trusted
-deployment and an empty target with the same two immutable images available.
+verified ciphertext off-host. Use an empty target and a backup produced by your
+own trusted deployment. Keep the source Houfeng and PostgreSQL images available
+locally by their exact IDs.
 
 When some Agent hosts are unavailable, pass `--allow-missing-agent-state` to
 `plan` and `create`. Supply complete file pairs for the Agents you can stop and
@@ -755,6 +756,17 @@ houfeng-restore apply --project-directory /srv/houfeng-restored \
 houfeng-restore verify --project-directory /srv/houfeng-restored \
   --archive /srv/backups/houfeng.age --identity-file /srv/recovery-key/identity.txt
 ```
+
+For direct forward recovery from the ordinary v1.32.1 C83 contract, use a C84
+image that includes forward restore support and keep both Houfeng images
+available locally. Add `--target-image-id sha256:<target-image-id>` to both
+`plan` and `apply`, using the local image ID from `docker image inspect`.
+`plan` checks the images and archive. `apply` checks the restored C83 database
+and completes the forward transition in isolation. The output reports the
+selected target separately from the source archive identity. Run `verify`
+as shown above. It reads the image selection from the restore operation record.
+Keep the same flag and ID when repeating `apply` for the completed operation.
+Other version transitions, including downgrade, are currently refused.
 
 The resulting deployment is stopped. Preserve the private operation directory
 after an interrupted restore and choose a new empty target for retry. If the

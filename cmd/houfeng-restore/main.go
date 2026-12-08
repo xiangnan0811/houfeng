@@ -34,6 +34,9 @@ func run(ctx context.Context, args []string) error {
 	flags.StringVar(&options.ProjectName, "project-name", "", "isolated Compose project name when different from the directory")
 	flags.StringVar(&options.Archive, "archive", "", "absolute encrypted backup filename")
 	flags.StringVar(&options.IdentityPath, "identity-file", "", "private age identity file")
+	if args[0] == "plan" || args[0] == "apply" {
+		flags.StringVar(&options.TargetImageID, "target-image-id", "", "local immutable Houfeng image ID for a supported forward restore")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
