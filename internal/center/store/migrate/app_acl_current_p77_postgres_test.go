@@ -115,7 +115,7 @@ func testPostgresIntegrationAppACLCurrentP77Upgrade(t *testing.T, chained bool) 
 	if len(after.Manifest.Manifests) != len(before.Manifest.Manifests)+1 {
 		t.Fatalf("C78 changed the historical manifest inventory: %#v", after.Manifest)
 	}
-	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, appACLCurrentP78Migration, appACLCurrentP79Migration, appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
+	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, appACLCurrentP78Migration, appACLCurrentP79Migration, appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration)
 	if !reflect.DeepEqual(appACLCurrentCatalogBeforeReplay(t, before.Catalog, after.Catalog), before.Catalog) {
 		t.Fatal("current changed catalog beyond the exact C80 replay delta")
 	}

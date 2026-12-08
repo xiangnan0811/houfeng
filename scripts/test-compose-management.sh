@@ -291,6 +291,7 @@ container_id=$(docker create --name "$container_name" \
   --user 10002:10001 --cap-drop ALL --security-opt no-new-privileges \
   --read-only --network host \
   --mount "type=volume,source=$volume_name,destination=/var/lib/houfeng-maintenance,readonly,volume-nocopy" \
+  --mount "type=volume,source=$volume_name,destination=/fixture/host/maintenance/source,volume-subpath=source,volume-nocopy" \
   --tmpfs /fixture/root:rw,nosuid,nodev,noexec,uid=10002,gid=10001,mode=0750 \
   --tmpfs /fixture/tmp:rw,nosuid,nodev,noexec,uid=10002,gid=10001,mode=0700 \
   --env HOUFENG_POSTGRES_INTEGRATION --env HOUFENG_RECORD_PLATFORM_EPHEMERAL_OWNER \
@@ -300,7 +301,7 @@ container_id=$(docker create --name "$container_name" \
   --env HOUFENG_ORDINARY_GUARD_FIXTURE_ROOT --env TMPDIR=/fixture/tmp \
   --entrypoint /fixture/deploy.test "$image_id" \
   -test.v -test.count=1 -test.timeout=45m \
-  '-test.run=^(TestPostgresIntegrationComposeInitialize|TestPostgresIntegrationComposeBirthLaunchPublication|TestPostgresIntegrationComposeLocalNamespace|TestPostgresIntegrationSourceMaintenanceInterlock|TestPostgresIntegrationRecordLedgerApplicationRoleFence)$')
+  '-test.run=^(TestPostgresIntegrationComposeInitialize|TestPostgresIntegrationComposeBirthLaunchPublication|TestPostgresIntegrationComposeLocalNamespace|TestPostgresIntegrationComposeSourceV1LaunchHandoff|TestPostgresIntegrationRecordLedgerApplicationRoleFence)$')
 if [[ ! "$container_id" =~ ^[0-9a-f]{64}$ ]]; then
   printf 'compose management: fixture container identity is invalid\n' >&2
   exit 1
@@ -321,7 +322,7 @@ if [ "$docker_status" -ne 0 ] || [ "$converter_status" -ne 0 ] || [ "$state_stat
   exit 1
 fi
 if ! jq -se '
-  ["TestPostgresIntegrationComposeInitialize", "TestPostgresIntegrationComposeBirthLaunchPublication", "TestPostgresIntegrationComposeLocalNamespace", "TestPostgresIntegrationSourceMaintenanceInterlock", "TestPostgresIntegrationRecordLedgerApplicationRoleFence"] as $required |
+  ["TestPostgresIntegrationComposeInitialize", "TestPostgresIntegrationComposeBirthLaunchPublication", "TestPostgresIntegrationComposeLocalNamespace", "TestPostgresIntegrationComposeSourceV1LaunchHandoff", "TestPostgresIntegrationRecordLedgerApplicationRoleFence"] as $required |
   . as $events |
   (all($required[]; . as $name | any($events[]; .Test == $name and .Action == "run") and any($events[]; .Test == $name and .Action == "pass"))) and
   (all($events[]; .Action != "skip" and .Action != "fail")) and

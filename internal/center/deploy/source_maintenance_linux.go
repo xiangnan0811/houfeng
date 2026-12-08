@@ -46,6 +46,9 @@ type sourceConfigWire struct {
 func sourceWire(config SourceMaintenanceConfig) sourceConfigWire {
 	var w sourceConfigWire
 	w.GuardDirectory, w.ReaderDatabaseURL = config.GuardDirectory, config.ReaderDatabaseURL
+	if config.portableGuard {
+		w.GuardDirectory = "guard"
+	}
 	w.BirthInstalled, w.BirthLineageID = config.BirthInstalled, config.BirthLineageID
 	w.BirthProtocolVersion, w.BirthReaderDatabaseURL = config.BirthProtocolVersion, config.BirthReaderDatabaseURL
 	w.GuardIdentity.DirectoryDevice, w.GuardIdentity.DirectoryInode = config.GuardIdentity.DirectoryDevice, config.GuardIdentity.DirectoryInode
@@ -159,6 +162,32 @@ func checkSourceConfigParent(path string) error {
 	if !privateSourceConfigParent(fd) {
 		return errSourceMaintenance
 	}
+	// A missing control file with retained fence evidence is a partial restore,
+	// not a fresh installation. Never replace its lost guard identity.
+	var named unix.Stat_t
+	err = unix.Fstatat(fd, "fences", &named, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return errSourceMaintenance
+	}
+	fences, err := unix.Openat2(fd, "fences", &unix.OpenHow{Flags: uint64(unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW), Resolve: maintenanceGuardResolve})
+	if err != nil {
+		return errSourceMaintenance
+	}
+	file := os.NewFile(uintptr(fences), "source-fences")
+	defer file.Close()
+	var opened unix.Stat_t
+	if unix.Fstat(fences, &opened) != nil || opened.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		opened.Mode&0o7777 != 0o700 || opened.Uid != uint32(os.Geteuid()) || opened.Nlink == 0 ||
+		opened.Dev != named.Dev || opened.Ino != named.Ino {
+		return errSourceMaintenance
+	}
+	names, err := file.Readdirnames(1)
+	if len(names) != 0 || !errors.Is(err, io.EOF) {
+		return errSourceMaintenance
+	}
 	return nil
 }
 
@@ -166,6 +195,26 @@ func sameSourceFile(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Uid == b.Uid &&
 		a.Gid == b.Gid && a.Nlink == b.Nlink && a.Size == b.Size &&
 		a.Mtim == b.Mtim && a.Ctim == b.Ctim
+}
+
+func sourceConfigExists(path string) (bool, error) {
+	dir, err := sourceConfigParent(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errSourceMaintenance
+	}
+	defer unix.Close(dir)
+	var info unix.Stat_t
+	err = unix.Fstatat(dir, filepath.Base(path), &info, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errSourceMaintenance
+	}
+	return true, nil
 }
 
 func loadSourceMaintenanceConfig(path string) (SourceMaintenanceConfig, error) {
@@ -230,6 +279,10 @@ func loadSourceMaintenanceConfigInParent(path string, dir int, identity *unix.St
 		return result, errSourceMaintenance
 	}
 	result.GuardDirectory, result.ReaderDatabaseURL = w.GuardDirectory, w.ReaderDatabaseURL
+	if w.GuardDirectory == "guard" {
+		result.GuardDirectory = filepath.Join(filepath.Dir(path), "guard")
+		result.portableGuard = true
+	}
 	result.BirthInstalled, result.BirthLineageID = w.BirthInstalled, w.BirthLineageID
 	result.BirthProtocolVersion, result.BirthReaderDatabaseURL = w.BirthProtocolVersion, w.BirthReaderDatabaseURL
 	result.GuardIdentity.DirectoryDevice, result.GuardIdentity.DirectoryInode = w.GuardIdentity.DirectoryDevice, w.GuardIdentity.DirectoryInode
@@ -311,6 +364,9 @@ func syncSourceConfigReplay(path string, expected SourceMaintenanceConfig) error
 }
 
 func syncSourceConfigReplayInParent(path string, dir int, expected SourceMaintenanceConfig) error {
+	if err := rejectAlternateSourceConfig(path); err != nil {
+		return err
+	}
 	var before, after unix.Stat_t
 	current, err := loadSourceMaintenanceConfigInParent(path, dir, &before)
 	if err != nil || current != expected || validateSourceConfig(path, current) != nil {
@@ -334,6 +390,9 @@ func syncSourceConfigReplayInParent(path string, dir int, expected SourceMainten
 }
 
 func publishSourceMaintenanceConfig(path string, config SourceMaintenanceConfig) error {
+	if err := rejectAlternateSourceConfig(path); err != nil {
+		return err
+	}
 	dir, err := sourceConfigParent(path)
 	if err != nil {
 		return err
@@ -390,6 +449,9 @@ func publishSourceMaintenanceConfig(path string, config SourceMaintenanceConfig)
 // existing guard exclusively for the entire read, publication, and follow-up
 // ceremony. It does not establish participant fencing or verify W2 admission.
 func publishSourceMaintenanceConfigReplacement(path string, expected, next SourceMaintenanceConfig) error {
+	if err := rejectAlternateSourceConfig(path); err != nil {
+		return err
+	}
 	if validateSourceConfig(path, expected) != nil || validateSourceConfig(path, next) != nil ||
 		expected.GuardDirectory != next.GuardDirectory || expected.GuardIdentity != next.GuardIdentity || expected.Witness != next.Witness ||
 		expected.BirthInstalled && (!next.BirthInstalled || expected.BirthLineageID != next.BirthLineageID || expected.BirthProtocolVersion != next.BirthProtocolVersion) {
@@ -405,6 +467,7 @@ func publishSourceMaintenanceConfigReplacement(path string, expected, next Sourc
 	if err != nil || validateSourceConfig(path, current) != nil {
 		return errSourceMaintenance
 	}
+	next.portableGuard = current.portableGuard
 	if current == next {
 		return syncSourceConfigReplayInParent(path, dir, next)
 	}
@@ -452,6 +515,9 @@ func publishSourceMaintenanceConfigReplacement(path string, expected, next Sourc
 	if err != nil || current != expected || !sameSourceFile(original, beforeRename) ||
 		unix.Fstatat(dir, name, &namedTemp, unix.AT_SYMLINK_NOFOLLOW) != nil || !sameSourceFile(temp, namedTemp) {
 		return errSourceMaintenance
+	}
+	if err := rejectAlternateSourceConfig(path); err != nil {
+		return err
 	}
 	if unix.Renameat(dir, name, dir, filepath.Base(path)) != nil {
 		return errSourceMaintenance

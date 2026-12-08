@@ -42,6 +42,22 @@ var appACLCurrentC82MigrationGolden []byte
 //go:embed testdata/app_acl_current_c82_privileges.v1.bin
 var appACLCurrentC82PrivilegeGolden []byte
 
+// C83 adds no application grants to the independently frozen C82 privilege
+// set. Its migration evidence appends the immutable 0083 checksum record.
+var appACLCurrentC83MigrationGolden = func() []byte {
+	body := append([]byte(nil), appACLCurrentC82MigrationGolden...)
+	body = append(body, 0, 0, 0, byte(len(composeLocalRestoreMigration)))
+	body = append(body, composeLocalRestoreMigration...)
+	return append(body, []byte{
+		0xea, 0x04, 0x70, 0xb1, 0xe8, 0x34, 0x09, 0xf9,
+		0xc9, 0x27, 0x02, 0xff, 0x66, 0x86, 0xc4, 0x75,
+		0xc9, 0x5f, 0x3d, 0x18, 0xe9, 0x35, 0x6a, 0x82,
+		0x27, 0xd9, 0x1f, 0xae, 0x66, 0xa6, 0x19, 0xfc,
+	}...)
+}()
+
+var appACLCurrentC83PrivilegeGolden = append([]byte(nil), appACLCurrentC82PrivilegeGolden...)
+
 //go:embed testdata/app_acl_current_v0.79.4_migrations.v1.bin
 var appACLCurrentV0794MigrationGolden []byte
 
@@ -269,6 +285,7 @@ const (
 	appACLCurrentProfileP80
 	appACLCurrentProfileP81
 	appACLCurrentProfileP82
+	appACLCurrentProfileP83
 )
 
 type appACLCurrentTransitionDefinition struct {
@@ -618,12 +635,22 @@ var appACLCurrentTransitionDefinitions = func() []appACLCurrentTransitionDefinit
 	for i := range definitions {
 		definitions[i].successorMigrations = append(definitions[i].successorMigrations, composeLocalRestoreMigration)
 	}
-	return append(definitions, appACLCurrentTransitionDefinition{
+	definitions = append(definitions, appACLCurrentTransitionDefinition{
 		profile:                    appACLCurrentProfileP82,
 		predecessorLastMigration:   agentOnlineUpgradeMigration,
 		successorMigrations:        []string{composeLocalRestoreMigration},
 		predecessorMigrationGolden: appACLCurrentC82MigrationGolden,
 		predecessorPrivilegeGolden: appACLCurrentC82PrivilegeGolden,
+	})
+	for i := range definitions {
+		definitions[i].successorMigrations = append(definitions[i].successorMigrations, composeSourceMembershipMigration)
+	}
+	return append(definitions, appACLCurrentTransitionDefinition{
+		profile:                    appACLCurrentProfileP83,
+		predecessorLastMigration:   composeLocalRestoreMigration,
+		successorMigrations:        []string{composeSourceMembershipMigration},
+		predecessorMigrationGolden: appACLCurrentC83MigrationGolden,
+		predecessorPrivilegeGolden: appACLCurrentC83PrivilegeGolden,
 	})
 }()
 
@@ -820,10 +847,16 @@ func compileAppACLCurrentTransitions(
 	if len(definitions) == 0 {
 		return nil, fmt.Errorf("current APP ACL transition registry has no definitions")
 	}
-	if len(definitions) != 20 {
-		return nil, fmt.Errorf("current APP ACL transition registry must contain exactly the P62 through P82 registered profiles")
-	}
 	expectedDefinitions := cloneAppACLCurrentTransitionDefinitions(appACLCurrentTransitionDefinitions)
+	if bytes.Equal(current.sources.canonicalSet, appACLCurrentC83MigrationGolden) {
+		expectedDefinitions = expectedDefinitions[:len(expectedDefinitions)-1]
+		for i := range expectedDefinitions {
+			expectedDefinitions[i].successorMigrations = expectedDefinitions[i].successorMigrations[:len(expectedDefinitions[i].successorMigrations)-1]
+		}
+	}
+	if len(definitions) != len(expectedDefinitions) {
+		return nil, fmt.Errorf("current APP ACL transition registry does not contain the exact registered profiles")
+	}
 	compiled := make([]appACLCurrentTransition, 0, len(definitions))
 	claimedProfiles := make(map[appACLCurrentProfileID]struct{}, len(definitions))
 	for index, definition := range cloneAppACLCurrentTransitionDefinitions(definitions) {
@@ -835,7 +868,7 @@ func compileAppACLCurrentTransitions(
 			definition.profile != appACLCurrentProfileP73 && definition.profile != appACLCurrentProfileP74 &&
 			definition.profile != appACLCurrentProfileP75 && definition.profile != appACLCurrentProfileP76 &&
 			definition.profile != appACLCurrentProfileP77 && definition.profile != appACLCurrentProfileP78 &&
-			definition.profile != appACLCurrentProfileP79 && definition.profile != appACLCurrentProfileP80 && definition.profile != appACLCurrentProfileP81 && definition.profile != appACLCurrentProfileP82 {
+			definition.profile != appACLCurrentProfileP79 && definition.profile != appACLCurrentProfileP80 && definition.profile != appACLCurrentProfileP81 && definition.profile != appACLCurrentProfileP82 && definition.profile != appACLCurrentProfileP83 {
 			return nil, fmt.Errorf("current APP ACL transition %d has unknown predecessor profile", index)
 		}
 		if _, duplicate := claimedProfiles[definition.profile]; duplicate {
@@ -947,7 +980,7 @@ func validateAppACLCurrentTransitionPrivilegeDelta(
 	current appACLCurrentSourceContract,
 	profile appACLCurrentProfileID,
 ) error {
-	if profile < appACLCurrentProfileP62 || profile > appACLCurrentProfileP82 {
+	if profile < appACLCurrentProfileP62 || profile > appACLCurrentProfileP83 {
 		return fmt.Errorf("registered APP transition has unknown predecessor profile %d", profile)
 	}
 	oldSet, oldVersion, err := parseCanonicalPrivilegeSetBodyAnyVersion(predecessorPrivilegeBody)

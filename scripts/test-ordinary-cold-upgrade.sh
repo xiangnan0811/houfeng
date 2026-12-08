@@ -3,12 +3,13 @@ set -euo pipefail
 
 # Test-only nested rootful Docker host. This is not a production-host install.
 # All image builds and tests below run only when this script is explicitly invoked.
-if [ "$#" -eq 0 ]; then
+if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = --successor-only ]; }; then
   command -v timeout >/dev/null || { printf 'ordinary cold: timeout is required\n' >&2; exit 1; }
+  if [ "$#" -eq 1 ]; then export HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY=1; fi
   exec timeout --signal=TERM --kill-after=120s 120m bash "$0" --deadline-child
 fi
 if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
-  printf 'usage: %s\n' "$0" >&2
+  printf 'usage: %s [--successor-only]\n' "$0" >&2
   exit 2
 fi
 successor_only=${HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY:-0}
@@ -49,6 +50,9 @@ for signature in main.cvd daily.cvd bytecode.cvd; do
 done
 committed_tag=linnea7171/houfeng:v1.28.0
 c82_tag=linnea7171/houfeng:v1.31.0
+# The published amd64 manifest's config digest is also the Docker image ID.
+# Accept the pinned image by ID so an existing untagged cache or docker load works.
+c83_image=sha256:339bdede3bef993460bbd8a0f93b09decad1d0f3adfc035a59d36fa49db3c649
 for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3 "$committed_tag" "$c82_tag"; do
   docker image inspect "$image" >/dev/null 2>&1 || { printf 'ordinary cold: required local image missing: %s\n' "$image" >&2; exit 1; }
 done
@@ -65,6 +69,12 @@ if [ "$c82_image" != sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b90
 fi
 c82_digests=$(docker image inspect --format '{{json .RepoDigests}}' "$c82_tag")
 printf 'v1.31.0 image ID %s local repository digests %s\n' "$c82_image" "$c82_digests"
+if [ "$(docker image inspect --format '{{.Id}}|{{.Os}}/{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c83_image" 2>/dev/null)" != "$c83_image|linux/amd64|v1.33.3|472089f7cae28c4b1f92d4638817fd187355258f" ]; then
+  printf 'ordinary cold: expected the locally available published v1.33.3 Linux amd64 image %s\n' "$c83_image" >&2
+  exit 1
+fi
+c83_digests=$(docker image inspect --format '{{json .RepoDigests}}' "$c83_image")
+printf 'v1.33.3 image ID %s local repository digests %s\n' "$c83_image" "$c83_digests"
 if [[ $(docker image inspect --format '{{.Id}}' docker:29-dind) != sha256:9a5d43f7d029* ]]; then
   printf 'ordinary cold: unexpected docker:29-dind image identity\n' >&2
   exit 1
@@ -73,6 +83,7 @@ umask 077
 workspace=$(mktemp -d "$scratch/ordinary-cold.XXXXXXXX")
 workspace_identity=$(stat -c '%d:%i:%u' "$workspace")
 jq -n --arg id "$c82_image" --arg revision '1d7510ebbf8b4194ea532a22777565faf4753246' --argjson repo_digests "$c82_digests" '{image_id:$id,source_revision:$revision,local_repo_digests:$repo_digests}' >"$workspace/v131-image.json"
+jq -n --arg id "$c83_image" --arg revision '472089f7cae28c4b1f92d4638817fd187355258f' --arg manifest 'sha256:c9b5af028e3ce33debb471fc39b18939fec38a86121a485c465639551c3e0251' --arg index 'sha256:c6b2139a20a5959ee4a61b20076f912dd674be24de3141eb13f8ad5add635330' --argjson repo_digests "$c83_digests" '{image_id:$id,source_revision:$revision,published_amd64_manifest:$manifest,published_index:$index,local_repo_digests:$repo_digests}' >"$workspace/v1333-image.json"
 run=${workspace##*/}
 name="houfeng-$run"
 volume="$name-docker"
@@ -112,7 +123,7 @@ persist_success_evidence() {
     fi
   done
   evidence_dir=$(mktemp -d "$scratch/ordinary-cold-evidence.XXXXXXXX") || return 1
-  files=("$workspace"/*-pre-kill.json "$workspace"/*-pre-retry.json "$workspace"/*-cli.log "$workspace"/*-timeout.json "$workspace"/test.log "$workspace"/fence-test.log "$workspace"/inner-docker-info.json "$workspace"/released-image-id "$workspace"/v131-image.json)
+  files=("$workspace"/*-pre-kill.json "$workspace"/*-pre-retry.json "$workspace"/*-cli.log "$workspace"/*-timeout.json "$workspace"/test.log "$workspace"/fence-test.log "$workspace"/inner-docker-info.json "$workspace"/released-image-id "$workspace"/v131-image.json "$workspace"/v1333-image.json)
   if [ "$successor_only" = 0 ]; then
     files+=("$workspace"/postgres-statements.log)
   fi
@@ -264,9 +275,10 @@ fi
 for recipe in compose.yaml compose.proxy-host.yaml compose.proxy-network.yaml; do
   git show "c40082ec8b9b30cc13f80514d0f78c31956802a8:$recipe" >"$workspace/v128-$recipe"
   git show "1d7510ebbf8b4194ea532a22777565faf4753246:$recipe" >"$workspace/v131-$recipe"
+  git show "472089f7cae28c4b1f92d4638817fd187355258f:$recipe" >"$workspace/v1333-$recipe"
 done
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1
-docker save -o "$workspace/images.tar" "$old_tag" "$new_tag" "$old_base_tag" "$new_base_tag" "${released_save[@]}" "$committed_tag" "$c82_tag" postgres:16.12 clamav/clamav:1.4.3
+docker save -o "$workspace/images.tar" "$old_tag" "$new_tag" "$old_base_tag" "$new_base_tag" "${released_save[@]}" "$committed_tag" "$c82_tag" "$c83_image" postgres:16.12 clamav/clamav:1.4.3
 volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
 [ "$volume_created" = "$volume" ] || exit 1
 container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" docker:29-dind --feature=containerd-snapshotter=false)
@@ -285,6 +297,7 @@ docker cp "$root/compose.proxy-host.yaml" "$container_id:/root/fixture-input/com
 for recipe in compose.yaml compose.proxy-host.yaml compose.proxy-network.yaml; do
   docker cp "$workspace/v128-$recipe" "$container_id:/root/fixture-input/v128-$recipe"
   docker cp "$workspace/v131-$recipe" "$container_id:/root/fixture-input/v131-$recipe"
+  docker cp "$workspace/v1333-$recipe" "$container_id:/root/fixture-input/v1333-$recipe"
 done
 if [ -f "$workspace/released/compose.yaml" ]; then
   for recipe in compose.yaml compose.proxy-host.yaml compose.proxy-network.yaml; do
@@ -334,6 +347,9 @@ fi
 if [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$c82_tag")" != "$c82_image" ]; then
   printf 'ordinary cold: v1.31.0 image identity changed during transfer\n' >&2; exit 1
 fi
+if [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$c83_image")" != "$c83_image" ]; then
+  printf 'ordinary cold: v1.33.3 image identity changed during transfer\n' >&2; exit 1
+fi
 fence_image=$(docker exec "$container_id" docker image inspect --format '{{.Id}}' postgres:16.12)
 if [[ ! "$fence_image" =~ ^sha256:[0-9a-f]{64}$ ]]; then printf 'ordinary cold: nested fence image ID is invalid\n' >&2; exit 1; fi
 docker exec "$container_id" sh -ec 'mkdir -p /root/fixture-tmp; chmod 0700 /root/fixture-tmp'
@@ -349,12 +365,12 @@ cold_tests=(HTTPSegment ProxyOverlays LegacyHostPortCutback InvalidComposeFileRe
 if [ "$successor_only" = 1 ]; then
   cold_tests=(ReleasedPredecessor ConsecutiveUpgrades LegacyHostPortCutback)
 fi
-docker exec -e HOUFENG_ORDINARY_COLD_E2E=1 -e "HOUFENG_ORDINARY_COLD_OLD_IMAGE=$old_image" -e "HOUFENG_ORDINARY_COLD_TARGET_IMAGE=$new_image" -e "HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE=$old_base_image" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$new_base_image" -e "HOUFENG_ORDINARY_COLD_RELEASE_IMAGE=$released_image" -e "HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE=$committed_image" -e "HOUFENG_ORDINARY_COLD_C82_IMAGE=$c82_image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=90m -test.run "^TestOrdinaryCold($(IFS='|'; printf '%s' "${cold_tests[*]}"))\$" >"$workspace/test.log" 2>&1 || { grep -E '^[[:space:]]*(=== RUN|--- PASS:|--- FAIL:)' "$workspace/test.log" || true; printf 'ordinary cold: fixture failed; see private evidence\n' >&2; exit 1; }
+docker exec -e HOUFENG_ORDINARY_COLD_E2E=1 -e "HOUFENG_ORDINARY_COLD_OLD_IMAGE=$old_image" -e "HOUFENG_ORDINARY_COLD_TARGET_IMAGE=$new_image" -e "HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE=$old_base_image" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$new_base_image" -e "HOUFENG_ORDINARY_COLD_RELEASE_IMAGE=$released_image" -e "HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE=$committed_image" -e "HOUFENG_ORDINARY_COLD_C82_IMAGE=$c82_image" -e "HOUFENG_ORDINARY_COLD_C83_IMAGE=$c83_image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=90m -test.run "^TestOrdinaryCold($(IFS='|'; printf '%s' "${cold_tests[*]}"))\$" >"$workspace/test.log" 2>&1 || { grep -E '^[[:space:]]*(=== RUN|--- PASS:|--- FAIL:)' "$workspace/test.log" || true; printf 'ordinary cold: fixture failed; see private evidence\n' >&2; exit 1; }
 missing=0
 for name in "${cold_tests[@]}"; do
   grep -q "^--- PASS: TestOrdinaryCold$name " "$workspace/test.log" || missing=1
 done
-for case_name in C82ToC83 C83ToC83; do
+for case_name in C82ToC83 C83ToC84 C84ToC84; do
   grep -q "^[[:space:]]*--- PASS: TestOrdinaryColdConsecutiveUpgrades/$case_name " "$workspace/test.log" || missing=1
 done
 if [ "$successor_only" = 0 ]; then

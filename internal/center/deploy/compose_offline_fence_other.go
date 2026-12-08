@@ -8,3 +8,8 @@ import "context"
 func FenceComposeSource(context.Context, ComposeOfflineFenceRequest, func(ComposeOfflineFence) error) error {
 	return ErrMaintenanceGuardMismatch
 }
+
+// FenceComposeSourceWithLaunchIntent requires the Linux maintenance guard.
+func FenceComposeSourceWithLaunchIntent(context.Context, ComposeOfflineFenceRequest, func(ComposeOfflineFence, SourceLaunchIntentCapture) error) error {
+	return ErrMaintenanceGuardMismatch
+}

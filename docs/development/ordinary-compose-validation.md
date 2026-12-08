@@ -1,6 +1,6 @@
 # Ordinary Compose management verification
 
-`scripts/test-compose-management.sh --outer` runs the protected ordinary Compose producer and database integration fixtures against the current checkout. It uses the ownership-checked record-platform PostgreSQL runner to create four isolated host-network databases, then builds the current center, content processor, admin, and deploy test executables with the current Go toolchain and `CGO_ENABLED=0`.
+`scripts/test-compose-management.sh --outer` runs the protected ordinary Compose and isolated source V1 launch fixtures against the current checkout. It uses the ownership-checked record-platform PostgreSQL runner to create four isolated host-network databases, then builds the current Center, content processor, admin, and deploy test executables with the current Go toolchain and `CGO_ENABLED=0`.
 
 Run on a Linux host with a rootful Docker daemon, Go, `jq`, and the other standard shell utilities used by the record-platform runner. The caller must first have an immutable, locally available Linux image for the host architecture and supply its exact image ID:
 
@@ -9,11 +9,13 @@ HOUFENG_COMPOSE_TEST_BASE_IMAGE_ID=sha256:1f2403136cb0aef651921f255f5155701f3608
   scripts/test-compose-management.sh --outer
 ```
 
-The shown ID is the supplied local fixture base; the runner checks that the image exists locally and that its ID, OS, and architecture match. It does not pull an image. The checkout must have a real `tmp/agent` directory. Four loopback ports selected by the outer runner must be available, as must `127.0.0.2:5432` for the role-fence fixture. A separate root container runs the actual `deploy-prepare-storage --scope compose` command against a private maintenance volume, creating the root marker and ordinary guard. The test container mounts that same volume read-only, runs as UID 10002/GID 10001 with all capabilities dropped, and uses a read-only image, private writable tmpfs directories, and host networking. Neither container receives a Docker socket. The fixed `/usr/local/bin` paths contain the newly built executables; they are fixture executables and are not a production image deployment.
+The runner checks the exact local fixture image ID, OS, and architecture without pulling an image. The checkout needs a real `tmp/agent` directory. Four loopback ports selected by the outer runner must be available, as must `127.0.0.2:5432` for the role-fence fixture. A root container runs the actual `deploy-prepare-storage --scope compose` command against a private maintenance volume to prepare the ordinary guard and private source directory. The test container mounts the maintenance root read-only and the same `source/` child at a separate writable path for the host view. It runs as UID 10002/GID 10001 with all capabilities dropped and uses a read-only image, private writable tmpfs directories, and host networking. Both containers run without a Docker socket. The fixed `/usr/local/bin` paths contain the current fixture executables.
 
-The selected tests are `TestPostgresIntegrationComposeInitialize`, `TestPostgresIntegrationComposeBirthLaunchPublication`, `TestPostgresIntegrationComposeLocalNamespace`, `TestPostgresIntegrationSourceMaintenanceInterlock`, and `TestPostgresIntegrationRecordLedgerApplicationRoleFence`. The runner converts the test binary's verbose stream with `go tool test2json` and requires RUN and PASS evidence for each selected test and every observed descendant; skips, failures, missing parents, and execution or evidence-conversion errors fail the run. It reports test names rather than printing PostgreSQL URLs or credentials. Temporary resources have per-run ownership labels and are removed only after ownership checks.
+The selected tests are `TestPostgresIntegrationComposeInitialize`, `TestPostgresIntegrationComposeBirthLaunchPublication`, `TestPostgresIntegrationComposeLocalNamespace`, `TestPostgresIntegrationComposeSourceV1LaunchHandoff`, and `TestPostgresIntegrationRecordLedgerApplicationRoleFence`. The runner converts the test binary's verbose stream with `go tool test2json` and requires RUN and PASS evidence for each selected test and every observed descendant. Skips, failures, missing parents, and execution or evidence-conversion errors fail the run. It reports test names without printing PostgreSQL URLs or credentials. Temporary resources have per-run ownership labels and are removed only after ownership checks.
 
-`--internal` is the outer runner's child entry point, not a substitute for it. It requires the outer runner's ownership and run identifiers, four matching running PostgreSQL containers, and their distinct loopback endpoints. The historical source fixture uses its explicitly isolated launch seam and covers its existing source interlock, not a new source deployment scenario. The protected ordinary fixture verifies the real current executables, launch publication, membership projection, and heartbeat; it does not establish the separate two-image cold-upgrade acceptance.
+`--internal` requires the outer runner's ownership and run identifiers, four matching running PostgreSQL containers, and their distinct loopback endpoints. The source V1 handoff fixture starts with quiescent, independent APP and W2 databases. It verifies real enrollment, replacement and readback of the protected launch files for the current executables, and the resulting APP admission and V1 heartbeat. The plain PostgreSQL `TestPostgresIntegrationSourceMaintenanceInterlock` covers source interlock behavior with its isolated launch seam. Actual Compose writer fencing and network handoff require separate deployment evidence. The ordinary fixture covers protected launch, membership projection, and heartbeat. Two-image cold-upgrade acceptance uses the separate runner below.
+
+The source fixture verifies that both mount views load the same protected configuration and guard identity, and that an exclusive lock through the host view blocks a shared lock through the container view.
 
 ### Cold upgrades and proxy cutover
 
@@ -23,29 +25,38 @@ nested daemon. Supply `HOUFENG_ORDINARY_COLD_CLAMDB` with the path to real local
 `main.cvd`, `daily.cvd`, and `bytecode.cvd` files, and pre-load `docker:29-dind`,
 `postgres:16.12`, and `clamav/clamav:1.4.3`.
 
-For the historical chain, pre-load `linnea7171/houfeng:v1.28.0` (C81) and
-`linnea7171/houfeng:v1.31.0` (C82). Use a checkout containing those release
-commits and v1.27.5. The runner takes each released Compose recipe from its
-fixed commit and archives the v1.27.5 source from
-`ddd8892517c508f0b2efd1f5cd8eb11fdfb53319`. If you supply a local archive via
-`HOUFENG_ORDINARY_COLD_RELEASE_SOURCE`, use a plain Git tar archive of that
-commit with SHA-256 `ab4ec6eb2256cb2dd893c4b29424dcf866f818e8007b29c845705eb6fc61c7a7`.
-The C81→C82 assertions belong to these versioned images. The current-checkout
-candidate is exercised against a C82 READY predecessor and separately as a
-replacement with the same migration and privilege contract. Exact replay uses
-the same request for each completed operation.
+For the historical chain, use locally available `linnea7171/houfeng:v1.28.0`
+(C81), `linnea7171/houfeng:v1.31.0` (C82), and the published v1.33.3 Linux
+amd64 image (C83). The C83 image may be untagged or loaded from an existing
+cache: the runner uses its exact image ID
+`sha256:339bdede3bef993460bbd8a0f93b09decad1d0f3adfc035a59d36fa49db3c649`,
+the config digest of published amd64 manifest
+`sha256:c9b5af028e3ce33debb471fc39b18939fec38a86121a485c465639551c3e0251`
+in release index `sha256:c6b2139a20a5959ee4a61b20076f912dd674be24de3141eb13f8ad5add635330`.
+It verifies the ID, platform, release version and source revision before copying
+the image into the nested daemon; no image pull is performed for it.
 
-To run the released predecessor, the three consecutive READY transitions, the
+Use a checkout containing those release commits and v1.27.5. The runner takes
+each released Compose recipe from its fixed commit and archives the v1.27.5
+source from `ddd8892517c508f0b2efd1f5cd8eb11fdfb53319`. If you supply a local
+archive via `HOUFENG_ORDINARY_COLD_RELEASE_SOURCE`, use a plain Git tar archive
+of that commit with SHA-256 `ab4ec6eb2256cb2dd893c4b29424dcf866f818e8007b29c845705eb6fc61c7a7`.
+The C81→C82 and C82→C83 assertions use the versioned released images. The
+current-checkout C84 candidate follows the exact C83 READY predecessor and then
+a different current image replaces it with the same migration and privilege
+contract. Exact replay uses the same request for each completed operation.
+
+To run the released predecessor, the consecutive READY transitions, the
 database-network fence, and the custom host-port cutover and cutback:
 
 ```bash
 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
-HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY=1 \
-  bash scripts/test-ordinary-cold-upgrade.sh
+  bash scripts/test-ordinary-cold-upgrade.sh --successor-only
 ```
 
-Omit `HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY` to include the other cold-upgrade
-cases. The runner requires each selected case to pass and retains private
+Omit `--successor-only` to include the other cold-upgrade cases. The existing
+`HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY=1` selection also remains available.
+The runner requires each selected case to pass and retains private
 evidence under `tmp/agent/`. The proxy rehearsal uses isolated HTTPS forwarding
 to exercise both routes and authenticated readback. Use the deployment guide
 to verify the actual NPM instance during a live migration.

@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -551,5 +552,471 @@ func TestSourceMaintenanceConfigReplacementRejectsUnsafePaths(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSourceMaintenancePortableGuardWire(t *testing.T) {
+	path, config := maintenanceTestConfig(t)
+	config.portableGuard = true
+	if err := publishSourceMaintenanceConfig(path, config); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire sourceConfigWire
+	if err := json.Unmarshal(data, &wire); err != nil || wire.GuardDirectory != "guard" {
+		t.Fatalf("portable wire: %q, %v", wire.GuardDirectory, err)
+	}
+	loaded, err := LoadSourceMaintenanceConfig(path)
+	if err != nil || loaded != config {
+		t.Fatalf("portable load: %v", err)
+	}
+	if err := WithMaintenanceGuard(t.Context(), loaded.GuardDirectory, loaded.GuardIdentity, false, func() error { return nil }); err != nil {
+		t.Fatalf("original guard: %v", err)
+	}
+
+	otherPath, otherConfig := maintenanceTestConfig(t)
+	if err := os.WriteFile(otherPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := LoadSourceMaintenanceConfig(otherPath)
+	if err != nil || other.GuardDirectory != otherConfig.GuardDirectory || other.GuardIdentity != config.GuardIdentity {
+		t.Fatalf("second view did not resolve its own sibling: %v", err)
+	}
+	if err := WithMaintenanceGuard(t.Context(), other.GuardDirectory, other.GuardIdentity, false, func() error { return nil }); !errors.Is(err, ErrMaintenanceGuardMismatch) {
+		t.Fatalf("different physical guard accepted: %v", err)
+	}
+
+	for _, relative := range []string{".", "./guard", "../guard", "other", "guard/child", ""} {
+		wire.GuardDirectory = relative
+		bad, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(otherPath, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSourceMaintenanceConfig(otherPath); !errors.Is(err, errSourceMaintenance) {
+			t.Fatalf("relative guard %q accepted: %v", relative, err)
+		}
+	}
+	wire.GuardDirectory = config.GuardDirectory
+	legacy, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSourceMaintenanceConfig(otherPath); !errors.Is(err, errSourceMaintenance) {
+		t.Fatalf("foreign absolute guard accepted: %v", err)
+	}
+}
+
+func TestSourceMaintenanceWirePreservedOnReplayAndReplacement(t *testing.T) {
+	for _, portable := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy", true: "portable"}[portable], func(t *testing.T) {
+			path, config := maintenanceTestConfig(t)
+			config.portableGuard = portable
+			if err := publishSourceMaintenanceConfig(path, config); err != nil {
+				t.Fatal(err)
+			}
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syncSourceConfigReplay(path, config); err != nil {
+				t.Fatal(err)
+			}
+			replayed, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(original, replayed) {
+				t.Fatalf("replay changed bytes: %v", err)
+			}
+			next := installedMaintenanceTestConfig(config)
+			next.portableGuard = !portable
+			if err := replaceMaintenanceTestConfig(t, path, config, config, next); err != nil {
+				t.Fatal(err)
+			}
+			replaced, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire sourceConfigWire
+			if err := json.Unmarshal(replaced, &wire); err != nil {
+				t.Fatal(err)
+			}
+			want := config.GuardDirectory
+			if portable {
+				want = "guard"
+			}
+			if wire.GuardDirectory != want {
+				t.Fatalf("replacement changed guard wire: got %q, want %q", wire.GuardDirectory, want)
+			}
+		})
+	}
+}
+
+func TestSourceMaintenanceStockLayoutSelection(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "maintenance")
+	if err := os.MkdirAll(filepath.Join(root, SourceMaintenanceSubdirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(root, "source-authority.json")
+	newPath := filepath.Join(root, SourceMaintenanceSubdirectory, "source-authority.json")
+	_, config := maintenanceTestConfig(t)
+	config.GuardDirectory = filepath.Join(root, "guard")
+	var err error
+	config.GuardIdentity, err = ProvisionMaintenanceGuard(config.GuardDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishSourceMaintenanceConfig(legacyPath, config); err != nil {
+		t.Fatal(err)
+	}
+	got, selected, err := loadSourceMaintenanceForRuntime(newPath, true)
+	if err != nil || selected != legacyPath || got != config {
+		t.Fatalf("legacy selection: %q, %v", selected, err)
+	}
+	if _, selected, err := loadSourceMaintenanceForRuntime(newPath, false); err == nil || selected != newPath {
+		t.Fatalf("explicit path switched to legacy: %q, %v", selected, err)
+	}
+	if err := os.WriteFile(newPath, []byte("malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadSourceMaintenanceForRuntime(newPath, true); !errors.Is(err, errSourceMaintenance) {
+		t.Fatalf("dual layout accepted: %v", err)
+	}
+	for _, path := range []string{legacyPath, newPath} {
+		if _, err := LoadSourceMaintenanceConfig(path); !errors.Is(err, errSourceMaintenance) {
+			t.Fatalf("dual layout accepted for %s: %v", path, err)
+		}
+	}
+	if err := os.Remove(legacyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(newPath); err != nil {
+		t.Fatal(err)
+	}
+	config.GuardDirectory = filepath.Join(filepath.Dir(newPath), "guard")
+	config.GuardIdentity, err = ProvisionMaintenanceGuard(config.GuardDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.portableGuard = true
+	if err := publishSourceMaintenanceConfig(newPath, config); err != nil {
+		t.Fatal(err)
+	}
+	got, selected, err = loadSourceMaintenanceForRuntime(newPath, true)
+	if err != nil || selected != newPath || got != config {
+		t.Fatalf("new layout selection: %q, %v", selected, err)
+	}
+	if err := WithMaintenanceGuard(t.Context(), got.GuardDirectory, got.GuardIdentity, false, func() error {
+		if err := os.Symlink("missing", legacyPath); err != nil {
+			return err
+		}
+		_, _, err := loadSourceMaintenanceForRuntime(newPath, true)
+		if !errors.Is(err, errSourceMaintenance) {
+			t.Fatalf("guarded recheck accepted alternate: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSourceMaintenanceProvisionRejectsAlternateBeforeSideEffects(t *testing.T) {
+	for _, nestedTarget := range []bool{false, true} {
+		for _, symlink := range []bool{false, true} {
+			root := filepath.Join(t.TempDir(), "maintenance")
+			if err := os.MkdirAll(filepath.Join(root, SourceMaintenanceSubdirectory), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			legacyPath := filepath.Join(root, "source-authority.json")
+			newPath := filepath.Join(root, SourceMaintenanceSubdirectory, "source-authority.json")
+			target, alternate := legacyPath, newPath
+			if nestedTarget {
+				target, alternate = newPath, legacyPath
+			}
+			if symlink {
+				if err := os.Symlink("missing", alternate); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(alternate, []byte("malformed"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, config := maintenanceTestConfig(t)
+			if _, err := ProvisionSourceMaintenanceConfig(target, config.Witness, config.ReaderDatabaseURL); !errors.Is(err, errSourceMaintenance) {
+				t.Fatalf("alternate accepted: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(target), "guard")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("provisioning created a guard: %v", err)
+			}
+			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("provisioning created a config: %v", err)
+			}
+		}
+	}
+}
+
+func TestSourceMaintenanceProvisionRetainedFences(t *testing.T) {
+	witness := sourceretirement.DomainIdentity{ID: "rd-" + strings.Repeat("a", 64), SystemIdentifier: "123", DatabaseOID: 42, DatabaseName: "witness", Epoch: 1}
+	const readerURL = "postgres://reader:secret@example.invalid:5432/witness?sslmode=require"
+	originalWitness := provisionSourceWitness
+	t.Cleanup(func() { provisionSourceWitness = originalWitness })
+	called := 0
+	provisionSourceWitness = func(_ context.Context, got sourceretirement.DomainIdentity, dsn string) error {
+		called++
+		if got != witness || dsn != readerURL {
+			t.Fatal("provisioning changed the witness input")
+		}
+		return nil
+	}
+
+	for _, scenario := range []string{"journal", "receipt", "journal-link", "receipt-link", "malformed-entry", "directory-symlink", "dangling-symlink", "directory-file", "unsafe-mode", "absent", "empty", "legacy-replay", "portable-replay"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "maintenance")
+			parent := filepath.Join(root, SourceMaintenanceSubdirectory)
+			if err := os.MkdirAll(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(parent, "source-authority.json")
+			fences := filepath.Join(parent, "fences")
+			var evidencePath string
+			var evidence []byte
+			var originalConfig []byte
+			var expected SourceMaintenanceConfig
+			switch scenario {
+			case "directory-symlink", "dangling-symlink":
+				target := filepath.Join(root, "elsewhere")
+				if scenario == "directory-symlink" {
+					if err := os.Mkdir(target, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(target, fences); err != nil {
+					t.Fatal(err)
+				}
+			case "directory-file":
+				if err := os.WriteFile(fences, []byte("invalid"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "unsafe-mode":
+				if err := os.Mkdir(fences, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(fences, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "empty":
+				if err := os.Mkdir(fences, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "absent":
+			default:
+				if strings.HasSuffix(scenario, "-replay") {
+					identity, err := ProvisionMaintenanceGuard(filepath.Join(parent, "guard"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					expected = SourceMaintenanceConfig{GuardDirectory: filepath.Join(parent, "guard"), GuardIdentity: identity, Witness: witness, ReaderDatabaseURL: readerURL, portableGuard: scenario == "portable-replay"}
+					if err := publishSourceMaintenanceConfig(path, expected); err != nil {
+						t.Fatal(err)
+					}
+					originalConfig, err = os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				dir, err := fenceJournalDir(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "malformed-entry" {
+					evidencePath = filepath.Join(fences, "unexpected")
+					err = os.WriteFile(evidencePath, []byte("malformed"), 0o600)
+				} else if strings.HasPrefix(scenario, "receipt") {
+					evidencePath = filepath.Join(fences, "rid.network.json")
+					err = fencePublish(dir, "rid.network.json", fenceNetworkReceipt{Version: 1, RecoveryID: "rid", NetworkID: strings.Repeat("b", 64)})
+				} else {
+					evidencePath = filepath.Join(fences, "rid.json")
+					request := ComposeOfflineFenceRequest{RecoveryID: "rid", Project: "project", WorkingDirectory: root, DatabaseContainerID: strings.Repeat("a", 64), ControlConfigPath: path}
+					err = fencePublish(dir, "rid.json", fenceJournal{Version: 1, Request: request, Containers: []fenceContainer{{ID: request.DatabaseContainerID, Service: "db"}}})
+				}
+				unix.Close(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasSuffix(scenario, "-link") {
+					if err := os.Link(evidencePath, filepath.Join(fences, ".tmp-"+strings.Repeat("a", 32))); err != nil {
+						t.Fatal(err)
+					}
+				}
+				evidence, err = os.ReadFile(evidencePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			before := called
+			got, err := ProvisionSourceMaintenanceConfig(path, witness, readerURL)
+			if called != before+1 {
+				t.Fatal("public provisioning did not use the fake witness")
+			}
+			allowed := scenario == "absent" || scenario == "empty" || strings.HasSuffix(scenario, "-replay")
+			if allowed {
+				if err != nil {
+					t.Fatalf("provisioning rejected %s: %v", scenario, err)
+				}
+				if strings.HasSuffix(scenario, "-replay") {
+					if got != expected {
+						t.Fatal("replay changed the guard identity")
+					}
+					data, err := os.ReadFile(path)
+					if err != nil || !bytes.Equal(data, originalConfig) {
+						t.Fatalf("replay changed config wire: %v", err)
+					}
+				} else if _, err := os.Stat(filepath.Join(parent, "guard", maintenanceGuardFilename)); err != nil {
+					t.Fatalf("fresh provisioning did not create guard: %v", err)
+				}
+				if loaded, err := LoadSourceMaintenanceConfig(path); err != nil || loaded != got {
+					t.Fatalf("provisioned config did not load: %v", err)
+				}
+			} else {
+				if !errors.Is(err, errSourceMaintenance) {
+					t.Fatalf("retained or unsafe fences accepted: %v", err)
+				}
+				for _, name := range []string{path, filepath.Join(parent, "guard")} {
+					if _, err := os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("rejected provisioning changed %s: %v", name, err)
+					}
+				}
+			}
+			if evidencePath != "" {
+				data, err := os.ReadFile(evidencePath)
+				if err != nil || !bytes.Equal(data, evidence) {
+					t.Fatalf("fence evidence changed: %v", err)
+				}
+				if strings.HasSuffix(scenario, "-link") {
+					info, err := os.Lstat(filepath.Join(fences, ".tmp-"+strings.Repeat("a", 32)))
+					if err != nil || !info.Mode().IsRegular() {
+						t.Fatalf("pending fence link changed: %v", err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSourceMaintenanceProvisionRetainedFencesInExplicitLayouts(t *testing.T) {
+	witness := sourceretirement.DomainIdentity{ID: "rd-" + strings.Repeat("a", 64), SystemIdentifier: "123", DatabaseOID: 42, DatabaseName: "witness", Epoch: 1}
+	const readerURL = "postgres://reader:secret@example.invalid:5432/witness?sslmode=require"
+	originalWitness := provisionSourceWitness
+	t.Cleanup(func() { provisionSourceWitness = originalWitness })
+	provisionSourceWitness = func(_ context.Context, got sourceretirement.DomainIdentity, dsn string) error {
+		if got != witness || dsn != readerURL {
+			t.Fatal("provisioning changed the witness input")
+		}
+		return nil
+	}
+
+	for _, layout := range []string{"custom", "relocated"} {
+		for _, scenario := range []string{"retained", "absent", "empty", "absolute-replay"} {
+			t.Run(layout+"/"+scenario, func(t *testing.T) {
+				root := t.TempDir()
+				parent := filepath.Join(root, "custom-control")
+				name := "control.json"
+				if layout == "relocated" {
+					parent = filepath.Join(root, "relocated-mount", SourceMaintenanceSubdirectory)
+					name = "source-authority.json"
+				}
+				if err := os.MkdirAll(parent, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(parent, name)
+				guard := filepath.Join(parent, "guard")
+				fences := filepath.Join(parent, "fences")
+				var expected SourceMaintenanceConfig
+				var configBytes, guardBytes, fenceBytes []byte
+				if scenario == "absolute-replay" {
+					identity, err := ProvisionMaintenanceGuard(guard)
+					if err != nil {
+						t.Fatal(err)
+					}
+					expected = SourceMaintenanceConfig{GuardDirectory: guard, GuardIdentity: identity, Witness: witness, ReaderDatabaseURL: readerURL}
+					if err := publishSourceMaintenanceConfig(path, expected); err != nil {
+						t.Fatal(err)
+					}
+					configBytes, err = os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					guardBytes, err = os.ReadFile(filepath.Join(guard, maintenanceGuardFilename))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "empty" {
+					if err := os.Mkdir(fences, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "retained" || scenario == "absolute-replay" {
+					dir, err := fenceJournalDir(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					request := ComposeOfflineFenceRequest{RecoveryID: "rid", Project: "project", WorkingDirectory: root, DatabaseContainerID: strings.Repeat("a", 64), ControlConfigPath: path}
+					err = fencePublish(dir, "rid.json", fenceJournal{Version: 1, Request: request, Containers: []fenceContainer{{ID: request.DatabaseContainerID, Service: "db"}}})
+					unix.Close(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fenceBytes, err = os.ReadFile(filepath.Join(fences, "rid.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				got, err := ProvisionSourceMaintenanceConfig(path, witness, readerURL)
+				if scenario == "retained" {
+					if !errors.Is(err, errSourceMaintenance) {
+						t.Fatalf("retained fence accepted: %v", err)
+					}
+					for _, missing := range []string{path, guard} {
+						if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("rejected provisioning changed %s: %v", missing, err)
+						}
+					}
+				} else {
+					if err != nil {
+						t.Fatalf("provisioning rejected %s: %v", scenario, err)
+					}
+					if scenario == "absolute-replay" && got != expected {
+						t.Fatal("replay changed the guard identity or wire format")
+					}
+					if loaded, err := LoadSourceMaintenanceConfig(path); err != nil || loaded != got {
+						t.Fatalf("provisioned config did not load: %v", err)
+					}
+				}
+				for _, check := range []struct {
+					path string
+					want []byte
+				}{
+					{path, configBytes},
+					{filepath.Join(guard, maintenanceGuardFilename), guardBytes},
+					{filepath.Join(fences, "rid.json"), fenceBytes},
+				} {
+					if check.want == nil {
+						continue
+					}
+					data, err := os.ReadFile(check.path)
+					if err != nil || !bytes.Equal(data, check.want) {
+						t.Fatalf("provisioning changed %s: %v", check.path, err)
+					}
+				}
+			})
+		}
 	}
 }

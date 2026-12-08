@@ -217,19 +217,20 @@ func sourceEnrollmentPrivateFile(info os.FileInfo) bool {
 		(info.Mode().Perm() == 0o600 || info.Mode().Perm() == 0o400) && stat.Uid == uint32(os.Geteuid())
 }
 
-func sourceMaintenanceConfigPath() string {
-	if value := os.Getenv(sourceMaintenanceConfigEnv); value != "" {
-		return value
-	}
-	return deploy.SourceMaintenanceConfigPath
-}
-
 // enroll-offline is a low-level trusted operator entrypoint: its caller must
 // externally stop and isolate all old writers and endpoints through activation.
 // enroll-compose fences the known Compose project, but still requires the
 // operator to prevent unsupervised host writers and external restarts.
 func runSourceEnrollmentCommand(ctx context.Context, args []string) error {
-	if len(args) != 4 || args[0] != "source-authority" || args[2] != "--request-file" || args[3] == "" || (args[1] != "maintenance-provision" && args[1] != "enroll-offline" && args[1] != "enroll-compose") {
+	if len(args) < 2 || args[0] != "source-authority" {
+		return errSourceEnrollmentInput
+	}
+	dual := args[1] == "prepare-compose-dual-admission"
+	if dual {
+		if len(args) != 6 || args[2] != "--request-file" || args[3] == "" || args[4] != "--target-image-id" || !validSourceTargetImageID(args[5]) {
+			return errSourceEnrollmentInput
+		}
+	} else if len(args) != 4 || args[2] != "--request-file" || args[3] == "" || (args[1] != "maintenance-provision" && args[1] != "enroll-offline" && args[1] != "enroll-compose" && args[1] != "continue-compose-launch") {
 		return errSourceEnrollmentInput
 	}
 	body, err := readSourceEnrollmentRequest(args[3])
@@ -254,10 +255,16 @@ func runSourceEnrollmentCommand(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	if args[1] == "enroll-compose" {
+	if args[1] == "enroll-compose" || args[1] == "continue-compose-launch" || dual {
 		var request sourceComposeEnrollmentRequest
 		if decodeSourceEnrollmentRequest(body, &request, sourceComposeEnrollSchema) != nil {
 			return errSourceEnrollmentInput
+		}
+		if dual {
+			return prepareSourceComposeDualAdmission(ctx, request, args[5])
+		}
+		if args[1] == "continue-compose-launch" {
+			return continueSourceComposeLaunch(ctx, request)
 		}
 		return enrollSourceCompose(ctx, request)
 	}
@@ -266,6 +273,18 @@ func runSourceEnrollmentCommand(ctx context.Context, args []string) error {
 		return errSourceEnrollmentInput
 	}
 	return enrollSourceOffline(ctx, request)
+}
+
+func validSourceTargetImageID(id string) bool {
+	if len(id) != len("sha256:")+64 || !strings.HasPrefix(id, "sha256:") {
+		return false
+	}
+	for _, c := range id[len("sha256:"):] {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // enrollSourceOffline relies on the operator's external offline fence; neither
@@ -472,7 +491,7 @@ func enrollSourceCompose(ctx context.Context, request sourceComposeEnrollmentReq
 	}
 	var enrollment sourceretirement.ApplicationEnrollment
 	var observation deploy.ComposeOfflineFence
-	err = deploy.FenceComposeSource(ctx, fenceRequest, func(fence deploy.ComposeOfflineFence) error {
+	err = deploy.FenceComposeSourceWithLaunchIntent(ctx, fenceRequest, func(fence deploy.ComposeOfflineFence, capture deploy.SourceLaunchIntentCapture) error {
 		current, err := deploy.LoadSourceMaintenanceConfig(request.ConfigPath)
 		if err != nil || current != expectedConfig {
 			return errSourceComposeEnrollment
@@ -524,8 +543,12 @@ func enrollSourceCompose(ctx context.Context, request sourceComposeEnrollmentReq
 		if err != nil {
 			return errSourceComposeEnrollment
 		}
+		enrollmentConfig := request.Config.enrollmentConfig()
+		enrollmentConfig.BeforeWrite = func(ctx context.Context, verifiedApp sourceretirement.DomainIdentity, pristine bool) error {
+			return capture(ctx, app, verifiedApp, request.Config.DeploymentID, pristine)
+		}
 		enrollment, err = sourceenrollment.Enroll(ctx, app, witnessBootstrap, authority,
-			sourceComposeIdentityGate{membership: membership, expected: expectedApp}, request.Config.enrollmentConfig())
+			sourceComposeIdentityGate{membership: membership, expected: expectedApp}, enrollmentConfig)
 		if err != nil || enrollment.Application != expectedApp {
 			return errSourceComposeEnrollment
 		}

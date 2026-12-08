@@ -29,7 +29,7 @@ func StageComposeSecrets(ctx context.Context, config ComposeInitConfig) error {
 		return ErrComposeSecretStage
 	}
 	defer pool.Close()
-	if err := WithSourceMaintenance(ctx, pool, SourceMaintenanceConfigPath, false, func(maintenance *SourceMaintenanceConfig) error {
+	if err := WithComposeSourceMaintenance(ctx, pool, false, func(maintenance *SourceMaintenanceConfig) error {
 		state, stateErr := recordauthority.LoadComposeState(config.AuthorityStateRoot)
 		if stateErr != nil && !errors.Is(stateErr, recordauthority.ErrComposeStateAbsent) {
 			return ErrComposeSecretStage

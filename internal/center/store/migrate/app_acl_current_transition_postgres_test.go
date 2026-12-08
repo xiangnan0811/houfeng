@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -498,7 +499,7 @@ func TestAppACLCurrentTransitionCollectionScopeSuffixClassification(t *testing.T
 		{name: "reordered", names: []string{"0078_ip_quality_collection_scope.sql", "0077_ip_quality_product.sql"}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
+			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration)
 			got, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(appACLCurrentTransition{
 				profile: appACLCurrentProfileP77, successor: migrationSourceSnapshot{names: tc.names},
 			})
@@ -524,7 +525,7 @@ func TestAppACLCurrentTransitionCacheExpirySuffixClassification(t *testing.T) {
 		{name: "reordered", names: []string{"0079_ip_quality_cache_expiry.sql", "0078_ip_quality_collection_scope.sql"}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
+			tc.names = append(append([]string(nil), tc.names...), appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration)
 			got, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(appACLCurrentTransition{
 				profile: appACLCurrentProfileP78, successor: migrationSourceSnapshot{names: tc.names},
 			})
@@ -546,8 +547,46 @@ func TestAppACLCurrentRegisteredSuffixesPreservePolicyClassification(t *testing.
 	}
 }
 
+func TestAppACLCurrentHistoricalC83SuffixesPreservePolicyClassification(t *testing.T) {
+	fsys := appACLCurrentTransitionTestFS(t)
+	delete(fsys, composeSourceMembershipMigration)
+	fragments := make([]AppACLCurrentMigrationFragment, 0, len(appACLCurrentMigrationFragments)-1)
+	for _, fragment := range appACLCurrentMigrationFragments {
+		if fragment.Migration != composeSourceMembershipMigration {
+			fragments = append(fragments, fragment)
+		}
+	}
+	source, err := compileAppACLCurrentSourceContract(fsys, fragments)
+	if err != nil || !bytes.Equal(source.sources.canonicalSet, appACLCurrentC83MigrationGolden) {
+		t.Fatalf("compile frozen C83 source: %v", err)
+	}
+	transitions, err := compileAppACLCurrentTransitions(source, historicalC83Transitions())
+	if err != nil {
+		t.Fatalf("compile frozen C83 transition registry: %v", err)
+	}
+	for _, transition := range transitions {
+		got, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition)
+		if err != nil || got != (transition.profile == appACLCurrentProfileP62) {
+			t.Fatalf("historical C83 profile %d heartbeat classification = %t/%v", transition.profile, got, err)
+		}
+		corrupt := transition
+		corrupt.successor.names = append([]string(nil), transition.successor.names...)
+		corrupt.successor.names[len(corrupt.successor.names)-1] = "0083_future.sql"
+		if _, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(corrupt); err == nil {
+			t.Fatalf("historical C83 profile %d accepted a changed terminal migration", transition.profile)
+		}
+		transition.successor.names = transition.successor.names[:len(transition.successor.names)-1]
+		if _, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition); err == nil {
+			t.Fatalf("historical C83 profile %d accepted a further truncated suffix", transition.profile)
+		}
+	}
+	if _, err := appACLCurrentTransitionAppliesHeartbeatPolicyMigration(appACLCurrentTransition{profile: appACLCurrentProfileP83}); err == nil {
+		t.Fatal("historical C83 accepted the P83 empty suffix")
+	}
+}
+
 // Keep handcrafted current-suffix consumers independent of the production
-// registry while including every migration through the current C82 target.
+// registry while including every migration through the current C84 target.
 func appACLCurrentTransitionTestSuffix(t *testing.T, firstMigration string) []string {
 	t.Helper()
 	names := []string{
@@ -572,6 +611,7 @@ func appACLCurrentTransitionTestSuffix(t *testing.T, firstMigration string) []st
 		"0081_record_deletion_successor.sql",
 		"0082_agent_online_upgrade.sql",
 		"0083_compose_local_restore.sql",
+		"0084_compose_source_membership.sql",
 	}
 	for i, name := range names {
 		if name == firstMigration {

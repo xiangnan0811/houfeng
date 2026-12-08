@@ -31,6 +31,10 @@ type Config struct {
 	AuthorityRole string
 	Passwords     platformmigrate.ComposeRolePasswords
 	Producer      platformmigrate.SourceRoleCredential
+	// BeforeWrite runs after read-only enrollment checks and before the first
+	// witness mutation. Pristine is false if either database has prior source
+	// enrollment, activation, or credential evidence.
+	BeforeWrite func(context.Context, sourceretirement.DomainIdentity, bool) error
 }
 
 // Enroll performs only generation-one enrollment or exact explicit resume.
@@ -57,11 +61,12 @@ func Enroll(ctx context.Context, appBootstrap, witnessBootstrap *pgxpool.Pool, w
 		seen[credential.Principal] = true
 	}
 
-	app, err := readApplication(ctx, appBootstrap, gate, config, credentials[:5])
+	app, appPristine, err := readApplication(ctx, appBootstrap, gate, config, credentials[:5])
 	if err != nil {
 		return empty, err
 	}
-	if err := checkWitness(ctx, witnessBootstrap, config); err != nil {
+	witnessPristine, err := checkWitness(ctx, witnessBootstrap, config)
+	if err != nil {
 		return empty, err
 	}
 	if app.SystemIdentifier == config.Witness.SystemIdentifier {
@@ -84,6 +89,11 @@ func Enroll(ctx context.Context, appBootstrap, witnessBootstrap *pgxpool.Pool, w
 		witnessPrincipals[i] = credentials[source].Principal
 		witnessCommitments[i] = commitments[source]
 		witnessFingerprints[i] = CredentialSecretFingerprint(credentials[source].Password)
+	}
+	if config.BeforeWrite != nil {
+		if err := config.BeforeWrite(ctx, app, appPristine && witnessPristine); err != nil {
+			return empty, fmt.Errorf("prepare source enrollment: %w", err)
+		}
 	}
 	if err := witnessProvisioner.EnrollApplication(ctx, config.DeploymentID, app); err != nil {
 		return empty, fmt.Errorf("enroll witness application: %w", err)
@@ -202,21 +212,28 @@ func checkEnrollment(enrollment sourceretirement.ApplicationEnrollment, deployme
 	return nil
 }
 
-func readApplication(ctx context.Context, pool *pgxpool.Pool, gate AdmissionGate, config Config, credentials []platformmigrate.SourceRoleCredential) (sourceretirement.DomainIdentity, error) {
+func readApplication(ctx context.Context, pool *pgxpool.Pool, gate AdmissionGate, config Config, credentials []platformmigrate.SourceRoleCredential) (sourceretirement.DomainIdentity, bool, error) {
 	var empty sourceretirement.DomainIdentity
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return empty, fmt.Errorf("begin application enrollment observation: %w", err)
+		return empty, false, fmt.Errorf("begin application enrollment observation: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	identity, err := checkApplication(ctx, tx, gate, config, credentials)
 	if err != nil {
-		return empty, err
+		return empty, false, err
+	}
+	var pristine bool
+	if config.BeforeWrite != nil {
+		if err := tx.QueryRow(ctx, `select not exists(select 1 from public.source_authority_admission)
+			and not exists(select 1 from public.source_application_principals)`).Scan(&pristine); err != nil {
+			return empty, false, fmt.Errorf("read application enrollment history: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return empty, fmt.Errorf("commit application enrollment observation: %w", err)
+		return empty, false, fmt.Errorf("commit application enrollment observation: %w", err)
 	}
-	return identity, nil
+	return identity, pristine, nil
 }
 
 func checkApplication(ctx context.Context, tx pgx.Tx, gate AdmissionGate, config Config, credentials []platformmigrate.SourceRoleCredential) (sourceretirement.DomainIdentity, error) {
@@ -229,8 +246,10 @@ func checkApplication(ctx context.Context, tx pgx.Tx, gate AdmissionGate, config
 	if err := platformmigrate.VerifySourceRoleCredentials(ctx, tx, credentials); err != nil {
 		return empty, fmt.Errorf("verify application credentials: %w", err)
 	}
-	if err := gate.Admit(ctx, tx); err != nil {
-		return empty, fmt.Errorf("application deployment admission: %w", err)
+	if gate != nil {
+		if err := gate.Admit(ctx, tx); err != nil {
+			return empty, fmt.Errorf("application deployment admission: %w", err)
+		}
 	}
 	var matches bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from public.deployment_contract_state where project_id='default' and deployment_id=$1 and activation_sequence=1 and active_profile in ('postgres_sync','s3_worm') and minimum_fence_contract_version > 0)`, config.DeploymentID).Scan(&matches); err != nil {
@@ -314,14 +333,25 @@ func verifyManifest(ctx context.Context, tx pgx.Tx, roles platformmigrate.AppRol
 	return nil
 }
 
-func checkWitness(ctx context.Context, pool *pgxpool.Pool, config Config) error {
+func checkWitness(ctx context.Context, pool *pgxpool.Pool, config Config) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return fmt.Errorf("begin witness bootstrap observation: %w", err)
+		return false, fmt.Errorf("begin witness bootstrap observation: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	pristine, err := checkWitnessInTx(ctx, tx, config)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit witness bootstrap observation: %w", err)
+	}
+	return pristine, nil
+}
+
+func checkWitnessInTx(ctx context.Context, tx pgx.Tx, config Config) (bool, error) {
 	var valid bool
-	err = tx.QueryRow(ctx, `select current_setting('server_version_num')::integer / 10000 = 16
+	err := tx.QueryRow(ctx, `select current_setting('server_version_num')::integer / 10000 = 16
 		and session_user = current_user and (select oid=10 and rolsuper from pg_catalog.pg_roles where rolname=current_user)
 		and (select count(*)=1 from public.record_platform_domain_identity)
 		and exists (select 1 from public.record_platform_domain_identity d where d.domain_kind='deletion_witness' and d.identity_mode='postgres_system'
@@ -332,18 +362,23 @@ func checkWitness(ctx context.Context, pool *pgxpool.Pool, config Config) error 
 		and exists (select 1 from public.source_authority_principals where principal=$6::name and purpose='producer' and generation=1 and recovery_id is null)`,
 		config.Witness.ID, int64(config.Witness.Epoch), config.Witness.SystemIdentifier, config.Witness.DatabaseOID, config.Witness.DatabaseName, config.Producer.Principal).Scan(&valid)
 	if err != nil {
-		return fmt.Errorf("read witness bootstrap identity: %w", err)
+		return false, fmt.Errorf("read witness bootstrap identity: %w", err)
 	}
 	if !valid {
-		return fmt.Errorf("witness bootstrap identity or producer binding mismatch")
+		return false, fmt.Errorf("witness bootstrap identity or producer binding mismatch")
 	}
 	if err := platformmigrate.VerifySourceRoleCredentials(ctx, tx, []platformmigrate.SourceRoleCredential{config.Producer}); err != nil {
-		return fmt.Errorf("verify witness producer credentials: %w", err)
+		return false, fmt.Errorf("verify witness producer credentials: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit witness bootstrap observation: %w", err)
+	var pristine bool
+	if config.BeforeWrite != nil {
+		if err := tx.QueryRow(ctx, `select not exists(select 1 from public.source_application_enrollments)
+			and not exists(select 1 from public.source_application_activations)
+			and not exists(select 1 from public.source_authority_credentials)`).Scan(&pristine); err != nil {
+			return false, fmt.Errorf("read witness enrollment history: %w", err)
+		}
 	}
-	return nil
+	return pristine, nil
 }
 
 func commitApplication(ctx context.Context, pool *pgxpool.Pool, gate AdmissionGate, config Config, credentials []platformmigrate.SourceRoleCredential, commitments [6][32]byte, expected sourceretirement.DomainIdentity, activated bool) error {

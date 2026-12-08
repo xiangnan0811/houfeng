@@ -4,12 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"houfeng/internal/center/deploy"
 )
 
 const validSourceEnrollmentRequest = `{
@@ -24,6 +23,12 @@ const validSourceEnrollmentRequest = `{
   },
   "membership":{"instance_id":"instance","deployment_id":"deployment","project_id":"project","instance_kind":"api","capability":"records.runtime"}
 }`
+
+func validSourceComposeEnrollmentRequest() string {
+	return strings.TrimSuffix(validSourceEnrollmentRequest, "}") + `,
+		"application":{"id":"domain","system_identifier":"456","database_oid":2,"database_name":"houfeng","epoch":1},
+		"fence":{"recovery_id":"rid","project":"project","working_directory":"/private","database_container_id":"container","control_config_path":"/private/source.json"}}`
+}
 
 func TestSourceEnrollmentStrictRequestSchema(t *testing.T) {
 	validProvision := `{"config_path":"/private/source.json","witness":{"id":"domain","system_identifier":"123","database_oid":1,"database_name":"witness","epoch":1},"reader_database_url":"postgres://reader:secret@localhost:5432/witness?sslmode=disable"}`
@@ -123,23 +128,23 @@ func TestSourceEnrollmentRequiresExistingMaintenanceConfig(t *testing.T) {
 	}
 }
 
-func TestSourceMaintenanceConfigPath(t *testing.T) {
-	t.Setenv(sourceMaintenanceConfigEnv, "")
-	if got := sourceMaintenanceConfigPath(); got != deploy.SourceMaintenanceConfigPath {
-		t.Fatalf("default config path = %q", got)
-	}
-	t.Setenv(sourceMaintenanceConfigEnv, "/private/guard.json")
-	if got := sourceMaintenanceConfigPath(); got != "/private/guard.json" {
-		t.Fatalf("explicit config path = %q", got)
-	}
-}
-
 func TestSourceEnrollmentRejectsMalformedInvocation(t *testing.T) {
 	for _, args := range [][]string{
 		{"source-authority", "enroll-offline", "--fenced", "true"},
 		{"source-authority", "maintenance-provision", "--request-file"},
 		{"source-authority", "enroll-offline", "--request-file", ""},
 		{"source-authority", "enroll-offline", "--request-file", "secret", "--fenced"},
+		{"source-authority", "continue-compose-launch", "--request-file"},
+		{"source-authority", "continue-compose-launch", "--request-file", ""},
+		{"source-authority", "continue-compose-launch", "--request-file", "secret", "--resume"},
+		{"source-authority", "continue-compose-launch", "--request-file=secret"},
+		{"source-authority", "prepare-compose-dual-admission", "--request-file", "secret"},
+		{"source-authority", "prepare-compose-dual-admission", "--request-file", "secret", "--target-image-id", ""},
+		{"source-authority", "prepare-compose-dual-admission", "--request-file", "secret", "--target-image-id", "latest"},
+		{"source-authority", "prepare-compose-dual-admission", "--request-file", "secret", "--target-image-id", "sha256:" + strings.Repeat("a", 63)},
+		{"source-authority", "prepare-compose-dual-admission", "--request-file", "secret", "--target-image-id", "sha256:" + strings.Repeat("A", 64)},
+		{"source-authority", "prepare-compose-dual-admission", "--target-image-id", "sha256:" + strings.Repeat("a", 64), "--request-file", "secret"},
+		{"source-authority", "prepare-compose-dual-admission", "--request-file", "secret", "--target-image-id", "sha256:" + strings.Repeat("a", 64), "--extra"},
 	} {
 		err := runSourceAuthority(context.Background(), args)
 		if err == nil || strings.Contains(err.Error(), "secret") {
@@ -149,9 +154,7 @@ func TestSourceEnrollmentRejectsMalformedInvocation(t *testing.T) {
 }
 
 func TestSourceComposeEnrollmentStrictRequest(t *testing.T) {
-	valid := strings.TrimSuffix(validSourceEnrollmentRequest, "}") + `,
-		"application":{"id":"domain","system_identifier":"456","database_oid":2,"database_name":"houfeng","epoch":1},
-		"fence":{"recovery_id":"rid","project":"project","working_directory":"/private","database_container_id":"container","control_config_path":"/private/source.json"}}`
+	valid := validSourceComposeEnrollmentRequest()
 	for _, tc := range []struct {
 		name  string
 		body  string
@@ -172,6 +175,80 @@ func TestSourceComposeEnrollmentStrictRequest(t *testing.T) {
 				t.Fatalf("decode error = %v, valid = %v", err, tc.valid)
 			}
 		})
+	}
+}
+
+func TestSourceDualAdmissionRequiresPrivateComposeRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request.json")
+	args := []string{"source-authority", "prepare-compose-dual-admission", "--request-file", path, "--target-image-id", "sha256:" + strings.Repeat("a", 64)}
+	if err := os.WriteFile(path, []byte(validSourceEnrollmentRequest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSourceAuthority(context.Background(), args); err != errSourceEnrollmentInput {
+		t.Fatalf("incomplete compose request: %v", err)
+	}
+	configPath := filepath.Join(filepath.Dir(path), "missing-source.json")
+	body := strings.ReplaceAll(validSourceComposeEnrollmentRequest(), `"/private/source.json"`, strconv.Quote(configPath))
+	body = strings.Replace(body, `"instance_id":"instance"`, `"instance_id":"compose-center"`, 1)
+	body = strings.Replace(body, `"project_id":"project"`, `"project_id":"default"`, 1)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSourceAuthority(context.Background(), args); err != errSourceComposeEnrollment {
+		t.Fatalf("valid invocation did not reach maintenance config: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(validSourceComposeEnrollmentRequest()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSourceAuthority(context.Background(), args); err != errSourceEnrollmentInput {
+		t.Fatalf("unprotected request: %v", err)
+	}
+}
+
+func TestSourceComposeContinuationRejectsInvalidRequestFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, []byte(validSourceEnrollmentRequest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runSourceEnrollmentCommand(context.Background(), []string{"source-authority", "continue-compose-launch", "--request-file", path})
+	if err != errSourceEnrollmentInput {
+		t.Fatalf("incomplete compose request: %v", err)
+	}
+}
+
+func TestSourceComposeContinuationRejectsUnprotectedRequestFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "request.json")
+	configPath := filepath.Join(dir, "missing-source.json")
+	body := strings.ReplaceAll(validSourceComposeEnrollmentRequest(), `"/private/source.json"`, strconv.Quote(configPath))
+	body = strings.Replace(body, `"instance_id":"instance"`, `"instance_id":"compose-center"`, 1)
+	body = strings.Replace(body, `"project_id":"project"`, `"project_id":"default"`, 1)
+	var request sourceComposeEnrollmentRequest
+	if err := decodeSourceEnrollmentRequest([]byte(body), &request, sourceComposeEnrollSchema); err != nil {
+		t.Fatalf("valid compose request rejected: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"source-authority", "continue-compose-launch", "--request-file", path}
+	if err := runSourceEnrollmentCommand(context.Background(), args); err != errSourceComposeEnrollment {
+		t.Fatalf("private request did not reach missing maintenance config: %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSourceEnrollmentRequest(path); err != errSourceEnrollmentInput {
+		t.Fatalf("unprotected request read: %v", err)
+	}
+	if err := runSourceEnrollmentCommand(context.Background(), args); err != errSourceEnrollmentInput {
+		t.Fatalf("unprotected request command: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "request.json" {
+		t.Fatalf("request handling changed directory contents: %v, %v", entries, err)
 	}
 }
 

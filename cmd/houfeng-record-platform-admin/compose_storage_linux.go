@@ -62,9 +62,9 @@ func composeStorageRefreshCreatedParent(dirs []composeStorageDirectory) bool {
 	return true
 }
 
-func composeStorageOrdinaryUnchanged(parent, fd int, before unix.Stat_t) bool {
+func composeStorageChildUnchanged(parent, fd int, name string, before unix.Stat_t) bool {
 	var current, named unix.Stat_t
-	if unix.Fstat(fd, &current) != nil || unix.Fstatat(parent, "ordinary", &named, unix.AT_SYMLINK_NOFOLLOW) != nil {
+	if unix.Fstat(fd, &current) != nil || unix.Fstatat(parent, name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil {
 		return false
 	}
 	matches := func(st *unix.Stat_t) bool {
@@ -155,6 +155,42 @@ func prepareComposeStorageGuard(root string) error {
 	if markerErr != nil && !errors.Is(markerErr, unix.ENOENT) {
 		return errComposeStoragePreparation
 	}
+	// The source control directory shares the stock maintenance bind, but is
+	// private to the existing management identity.
+	createdSource := false
+	if err := unix.Mkdirat(parent, deploy.SourceMaintenanceSubdirectory, 0o700); err == nil {
+		createdSource = true
+		if !composeStorageRefreshCreatedParent(dirs) {
+			return errComposeStoragePreparation
+		}
+	} else if !errors.Is(err, unix.EEXIST) {
+		return errComposeStoragePreparation
+	}
+	sourceFD, err := unix.Openat2(parent, deploy.SourceMaintenanceSubdirectory, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	if err != nil {
+		return errComposeStoragePreparation
+	}
+	defer unix.Close(sourceFD)
+	var source unix.Stat_t
+	if unix.Fstat(sourceFD, &source) != nil || source.Dev != dirs[len(dirs)-1].stat.Dev || source.Mode&unix.S_IFMT != unix.S_IFDIR || source.Nlink == 0 {
+		return errComposeStoragePreparation
+	}
+	pristineSource := source.Uid == 0 && source.Gid == 0 && source.Mode&0o7777 == 0o700
+	if createdSource || pristineSource {
+		if !pristineSource || !composeStorageDirectoriesUnchanged(dirs) || !composeStorageChildUnchanged(parent, sourceFD, deploy.SourceMaintenanceSubdirectory, source) ||
+			!composeStorageDirectoryEmpty(sourceFD) || !composeStorageDirectoriesUnchanged(dirs) || !composeStorageChildUnchanged(parent, sourceFD, deploy.SourceMaintenanceSubdirectory, source) {
+			return errComposeStoragePreparation
+		}
+		before := source
+		if unix.Fchown(sourceFD, 10002, 10002) != nil || unix.Fchmod(sourceFD, 0o700) != nil || unix.Fsync(sourceFD) != nil || unix.Fsync(parent) != nil ||
+			unix.Fstat(sourceFD, &source) != nil || before.Dev != source.Dev || before.Ino != source.Ino {
+			return errComposeStoragePreparation
+		}
+	}
+	if source.Uid != 10002 || source.Gid != 10002 || source.Mode&0o7777 != 0o700 || !composeStorageDirectoriesUnchanged(dirs) ||
+		!composeStorageChildUnchanged(parent, sourceFD, deploy.SourceMaintenanceSubdirectory, source) {
+		return errComposeStoragePreparation
+	}
 	created := false
 	if err := unix.Mkdirat(parent, "ordinary", 0o700); err == nil {
 		created = true
@@ -176,8 +212,8 @@ func prepareComposeStorageGuard(root string) error {
 	pristine := ordinary.Uid == 0 && ordinary.Gid == 0 && ordinary.Mode&0o7777 == 0o755
 	if created || pristine {
 		if (created && (ordinary.Uid != 0 || ordinary.Mode&0o7777 != 0o700)) ||
-			!composeStorageDirectoriesUnchanged(dirs) || !composeStorageOrdinaryUnchanged(parent, fd, ordinary) ||
-			!composeStorageDirectoryEmpty(fd) || !composeStorageDirectoriesUnchanged(dirs) || !composeStorageOrdinaryUnchanged(parent, fd, ordinary) {
+			!composeStorageDirectoriesUnchanged(dirs) || !composeStorageChildUnchanged(parent, fd, "ordinary", ordinary) ||
+			!composeStorageDirectoryEmpty(fd) || !composeStorageDirectoriesUnchanged(dirs) || !composeStorageChildUnchanged(parent, fd, "ordinary", ordinary) {
 			return errComposeStoragePreparation
 		}
 		before := ordinary
@@ -187,7 +223,7 @@ func prepareComposeStorageGuard(root string) error {
 		}
 	}
 	if !composeStorageSafeAncestor(ordinary) || ordinary.Uid != 10002 || ordinary.Gid != 10001 || ordinary.Mode&0o7777 != 0o750 ||
-		!composeStorageDirectoriesUnchanged(dirs) || !composeStorageOrdinaryUnchanged(parent, fd, ordinary) {
+		!composeStorageDirectoriesUnchanged(dirs) || !composeStorageChildUnchanged(parent, fd, "ordinary", ordinary) {
 		return errComposeStoragePreparation
 	}
 	if err := deploy.ProvisionOrdinaryComposeGuard(filepath.Join(root, "ordinary")); err != nil {
@@ -209,7 +245,10 @@ func prepareComposeStorageGuard(root string) error {
 	} else {
 		return errComposeStoragePreparation
 	}
-	if !composeStorageDirectoriesUnchanged(dirs) || !composeStorageOrdinaryUnchanged(parent, fd, ordinary) {
+	if !composeStorageDirectoriesUnchanged(dirs) || !composeStorageChildUnchanged(parent, fd, "ordinary", ordinary) {
+		return errComposeStoragePreparation
+	}
+	if !composeStorageChildUnchanged(parent, sourceFD, deploy.SourceMaintenanceSubdirectory, source) {
 		return errComposeStoragePreparation
 	}
 	return nil

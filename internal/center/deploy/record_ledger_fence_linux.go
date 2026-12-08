@@ -178,7 +178,7 @@ func withRecordLedgerMaintenanceMode(ctx context.Context, request RecordLedgerMa
 			return err
 		}
 		defer ledgerCloseCgroups(groups)
-		project, err := fenceInventory(ctx, request.Compose)
+		project, err := fenceSourceInventory(ctx, request.Compose, &cfg)
 		if err != nil || !ledgerInventoryMatches(project, request.ComposeContainerIDs) {
 			return ErrRecordLedgerFence
 		}
@@ -186,7 +186,7 @@ func withRecordLedgerMaintenanceMode(ctx context.Context, request RecordLedgerMa
 		if err != nil {
 			return ErrRecordLedgerFence
 		}
-		_, _, err = fenceReadJournal(fenceDir, request.Compose)
+		_, _, err = fenceReadJournal(fenceDir, request.Compose, fenceJournalGuard(&cfg))
 		_ = unix.Close(fenceDir)
 		if err != nil {
 			return ErrRecordLedgerFence
@@ -256,7 +256,7 @@ func withRecordLedgerMaintenanceMode(ctx context.Context, request RecordLedgerMa
 			return err
 		}
 		var compose ComposeOfflineFence
-		if err := fencePerform(ctx, request.Compose, &compose); err != nil {
+		if err := fencePerformMode(ctx, request.Compose, &compose, nil, &cfg); err != nil {
 			return ErrRecordLedgerFence
 		}
 		if err := primary.fenceWriters(ctx); err != nil {
@@ -347,7 +347,7 @@ func withRecordLedgerMaintenanceMode(ctx context.Context, request RecordLedgerMa
 }
 
 func (f *RecordLedgerFence) verifyCompose(ctx context.Context) error {
-	project, err := fenceInventory(ctx, f.request.Compose)
+	project, err := fenceSourceInventory(ctx, f.request.Compose, &f.config)
 	if err != nil || !ledgerInventoryMatches(project, f.request.ComposeContainerIDs) || len(project) != len(f.journal.Containers) {
 		return ErrRecordLedgerFence
 	}

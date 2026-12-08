@@ -179,7 +179,7 @@ func defaultAppMigrationDependencies() appMigrationDependencies {
 			pool.Close()
 		},
 		converge: func(ctx context.Context, pool *pgxpool.Pool, runtimeRole, adminRole, deletionWorkerRole string) error {
-			return centerdeploy.WithSourceMaintenance(ctx, pool, centerdeploy.SourceMaintenanceConfigPath, false, func(*centerdeploy.SourceMaintenanceConfig) error {
+			return centerdeploy.WithComposeSourceMaintenance(ctx, pool, false, func(*centerdeploy.SourceMaintenanceConfig) error {
 				_, err := migrate.ConvergeAppACLCurrent(ctx, pool, runtimeRole, adminRole, deletionWorkerRole)
 				return err
 			})
@@ -195,7 +195,7 @@ func defaultAppACLR2BootstrapDependencies() appACLR2BootstrapDependencies {
 			pool.Close()
 		},
 		bootstrap: func(ctx context.Context, pool *pgxpool.Pool) error {
-			return centerdeploy.WithSourceMaintenance(ctx, pool, centerdeploy.SourceMaintenanceConfigPath, false, func(*centerdeploy.SourceMaintenanceConfig) error {
+			return centerdeploy.WithComposeSourceMaintenance(ctx, pool, false, func(*centerdeploy.SourceMaintenanceConfig) error {
 				return migrate.BootstrapAppACLR2(ctx, pool)
 			})
 		},
@@ -210,7 +210,7 @@ func defaultAppACLR2FinalizeDependencies() appACLR2FinalizeDependencies {
 			pool.Close()
 		},
 		finalize: func(ctx context.Context, pool *pgxpool.Pool) error {
-			return centerdeploy.WithSourceMaintenance(ctx, pool, centerdeploy.SourceMaintenanceConfigPath, false, func(*centerdeploy.SourceMaintenanceConfig) error {
+			return centerdeploy.WithComposeSourceMaintenance(ctx, pool, false, func(*centerdeploy.SourceMaintenanceConfig) error {
 				return migrate.FinalizeAppACLR2(ctx, pool)
 			})
 		},
@@ -220,6 +220,11 @@ func defaultAppACLR2FinalizeDependencies() appACLR2FinalizeDependencies {
 func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependencies) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "__source-compose-activation":
+			if len(args) != 1 {
+				return errSourceComposeEnrollment
+			}
+			return runSourceActivationParticipant(ctx)
 		case "_ordinary-launch-target":
 			return runOrdinaryTargetLauncher(args)
 		case "_ordinary-target-contract":

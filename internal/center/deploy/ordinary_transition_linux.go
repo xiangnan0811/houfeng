@@ -63,7 +63,7 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	if err != nil || !ordinaryParticipantRegistryExpected(registry, manifest, head, intent) {
 		return errOrdinaryUpgrade
 	}
-	if (p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact) && registry != nil && registry.opened {
+	if (p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact) && registry != nil && registry.opened {
 		phase = ordinaryNativeLaunchClose
 		if err := ordinaryCloseExactLaunch(ctx, migrator.pool, intent); err != nil {
 			return errOrdinaryUpgrade
@@ -133,7 +133,7 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
 	phase = ordinaryNativeProject
 	var receipt []byte
-	if p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact {
+	if p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact {
 		var predecessor [32]byte
 		decoded, decodeErr := hex.DecodeString(p.CatalogManifestSHA256)
 		if decodeErr != nil || len(decoded) != len(predecessor) {

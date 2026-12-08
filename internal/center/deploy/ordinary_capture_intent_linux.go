@@ -92,7 +92,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		return intent, ordinaryUpgradePhase("predecessor-catalog", err)
 	}
 	class := catalog.class
-	if (class == ordinaryPredecessorC81Exact && image.Contract.SchemaVersion != 82) || (class == ordinaryPredecessorC82Exact && image.Contract.SchemaVersion != 83) {
+	if (class == ordinaryPredecessorC81Exact && image.Contract.SchemaVersion != 82) || (class == ordinaryPredecessorC82Exact && image.Contract.SchemaVersion != 83) || (class == ordinaryPredecessorC83Exact && image.Contract.SchemaVersion != 84) {
 		return intent, ordinaryUpgradePhase("predecessor-catalog", errOrdinaryUpgrade)
 	}
 	state, predecessor, err := ordinaryCapturePredecessorAuthority(filepath.Join(request.WorkingDirectory, "data", "records-authority"))
@@ -100,13 +100,13 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		return intent, ordinaryUpgradePhase("predecessor-authority", err)
 	}
 	predecessor.CatalogClass = class
-	if class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact {
+	if class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact || class == ordinaryPredecessorC83Exact {
 		predecessor.CatalogManifestSHA256 = hex.EncodeToString(catalog.head[:])
 	}
 	if err := ordinaryCaptureLaunchPredecessor(ctx, observer, request.WorkingDirectory, &predecessor); err != nil {
 		return intent, ordinaryUpgradePhase("launch-predecessor", err)
 	}
-	if (class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact) && predecessor.RegistryRevision > 0 && predecessor.RegistryManifestSHA256 != predecessor.CatalogManifestSHA256 {
+	if (class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact || class == ordinaryPredecessorC83Exact) && predecessor.RegistryRevision > 0 && predecessor.RegistryManifestSHA256 != predecessor.CatalogManifestSHA256 {
 		return intent, ordinaryUpgradePhase("launch-predecessor", errOrdinaryUpgrade)
 	}
 	activation, err1 := state.ActivationCommand.MarshalBinary()
@@ -114,7 +114,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	if err1 != nil || err2 != nil {
 		return intent, ordinaryUpgradePhase("predecessor-authority", errOrdinaryUpgrade)
 	}
-	if class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact {
+	if class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact || class == ordinaryPredecessorC83Exact {
 		if err := ordinaryVerifyC81Predecessor(ctx, observer, request.WorkingDirectory, predecessor, activation, rotation, false); err != nil {
 			return intent, ordinaryUpgradePhase("c81-predecessor", err)
 		}
@@ -122,7 +122,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	if previous != nil {
 		priorContract, err := ordinaryDecodeTargetContract(previous.intent.Target.ContractWire)
 		if err != nil || !predecessor.RegistryOpened ||
-			!((class == ordinaryPredecessorC81 && image.Contract.SourceIdentitySHA256 == previous.intent.Target.C81Identity) || (class == ordinaryPredecessorC81Exact && priorContract.SchemaVersion == 81 && image.Contract.SchemaVersion == 82) || (class == ordinaryPredecessorC82Exact && priorContract.SchemaVersion == 82 && image.Contract.SchemaVersion == 83)) ||
+			!((class == ordinaryPredecessorC81 && image.Contract.SourceIdentitySHA256 == previous.intent.Target.C81Identity) || (class == ordinaryPredecessorC81Exact && priorContract.SchemaVersion == 81 && image.Contract.SchemaVersion == 82) || (class == ordinaryPredecessorC82Exact && priorContract.SchemaVersion == 82 && image.Contract.SchemaVersion == 83) || (class == ordinaryPredecessorC83Exact && priorContract.SchemaVersion == 83 && image.Contract.SchemaVersion == 84)) ||
 			!bytes.Equal(predecessor.CenterLaunch, previous.intent.Target.CenterLaunch) || !bytes.Equal(predecessor.ProcessorLaunch, previous.intent.Target.ProcessorLaunch) {
 			return intent, ordinaryUpgradePhase("ready-predecessor-launch", errOrdinaryUpgrade)
 		}

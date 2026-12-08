@@ -427,7 +427,7 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 	}
 
 	t.Run("independent oracle matches indexed histories", func(t *testing.T) {
-		var expected [1 << 14]uint64
+		var expected [1 << 15]uint64
 		for _, tc := range allTestChains {
 			var mask uint32
 			for _, profile := range tc.profiles {
@@ -438,14 +438,24 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 				t.Fatalf("independent oracle contains duplicate profile subset: %s", tc.name)
 			}
 			expected[mask>>6] |= bit
+			withP83 := mask | (uint32(1) << (appACLCurrentProfileP83 - 1))
+			expected[withP83>>6] |= uint64(1) << (withP83 & 63)
+			if !appACLCurrentProfileChainAccepted(append(append([]appACLCurrentProfileID(nil), tc.profiles...), appACLCurrentProfileP83)) {
+				t.Fatalf("C83 successor history rejected: %s", tc.name)
+			}
 			if !appACLCurrentProfileChainAccepted(tc.profiles) {
 				t.Fatalf("registered history rejected: %s", tc.name)
 			}
 		}
+		p83 := uint32(1) << (appACLCurrentProfileP83 - 1)
+		expected[p83>>6] |= uint64(1) << (p83 & 63)
+		if !appACLCurrentProfileChainAccepted([]appACLCurrentProfileID{appACLCurrentProfileP83}) {
+			t.Fatal("exact C83 predecessor rejected")
+		}
 		if expected != appACLCurrentAcceptedProfileChainBits {
 			t.Fatal("indexed histories differ from independent exhaustive oracle")
 		}
-		for first := appACLCurrentProfileP62; first <= appACLCurrentProfileP82; first++ {
+		for first := appACLCurrentProfileP62; first <= appACLCurrentProfileP83; first++ {
 			for second := appACLCurrentProfileP62; second <= first; second++ {
 				if appACLCurrentProfileChainAccepted([]appACLCurrentProfileID{first, second}) {
 					t.Fatalf("duplicate or reversed profiles accepted: %d, %d", first, second)
@@ -606,6 +616,120 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestClassifyAppACLCurrentManifestShapeC83AndC84Registries(t *testing.T) {
+	c84, err := compileAppACLCurrentSourceContract(migrations.FS, appACLCurrentMigrationFragments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c84Transitions, err := compileAppACLCurrentTransitions(c84, appACLCurrentTransitionDefinitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p83 := c84Transitions[len(c84Transitions)-1]
+	c83 := p83.predecessor
+	c83Transitions, err := compileAppACLCurrentTransitions(c83, historicalC83Transitions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p82 := c83Transitions[len(c83Transitions)-1]
+	c84Privileges, err := appACLCurrentTransitionPrivilegeBody(c84)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c83Privileges := p83.predecessorPrivilegeBody
+	p82Manifest := appACLCurrentShapeManifest(t, 1, [32]byte{}, p82.predecessor, p82.predecessorPrivilegeBody)
+	c83AfterP82 := appACLCurrentShapeManifest(t, 2, p82Manifest.ManifestDigest, c83, c83Privileges)
+	c83Genesis := appACLCurrentShapeManifest(t, 1, [32]byte{}, c83, c83Privileges)
+	c84Genesis := appACLCurrentShapeManifest(t, 1, [32]byte{}, c84, c84Privileges)
+	c84AfterC83 := appACLCurrentShapeManifest(t, 2, c83Genesis.ManifestDigest, c84, c84Privileges)
+
+	for _, tc := range []struct {
+		name        string
+		current     appACLCurrentSourceContract
+		transitions []appACLCurrentTransition
+		applied     appACLCurrentSourceContract
+		manifests   []AppACLManifestPersistedV1
+		privileges  []byte
+		kind        appACLCurrentManifestShapeKind
+		profile     appACLCurrentProfileID
+	}{
+		{"C83 genesis", c83, c83Transitions, c83, []AppACLManifestPersistedV1{c83Genesis}, c83Privileges, appACLCurrentManifestShapeGenesis, 0},
+		{"C83 predecessor", c83, c83Transitions, p82.predecessor, []AppACLManifestPersistedV1{p82Manifest}, c83Privileges, appACLCurrentManifestShapePredecessor, appACLCurrentProfileP82},
+		{"C83 successor", c83, c83Transitions, c83, []AppACLManifestPersistedV1{p82Manifest, c83AfterP82}, c83Privileges, appACLCurrentManifestShapeSuccessor, appACLCurrentProfileP82},
+		{"C84 genesis", c84, c84Transitions, c84, []AppACLManifestPersistedV1{c84Genesis}, c84Privileges, appACLCurrentManifestShapeGenesis, 0},
+		{"C84 predecessor", c84, c84Transitions, c83, []AppACLManifestPersistedV1{c83Genesis}, c84Privileges, appACLCurrentManifestShapePredecessor, appACLCurrentProfileP83},
+		{"C84 successor", c84, c84Transitions, c84, []AppACLManifestPersistedV1{c83Genesis, c84AfterC83}, c84Privileges, appACLCurrentManifestShapeSuccessor, appACLCurrentProfileP83},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shape, err := appACLCurrentClassifyShape(t, tc.current, tc.transitions, appACLCurrentShapeApplied(t, tc.applied), tc.manifests, "houfeng", appACLCurrentTransitionBindingsV2, tc.privileges)
+			if err != nil || shape.kind != tc.kind {
+				t.Fatalf("shape = %#v, error = %v, want kind %d", shape, err, tc.kind)
+			}
+			if tc.profile == 0 {
+				if shape.transition != nil {
+					t.Fatalf("genesis has transition %#v", shape.transition)
+				}
+			} else if shape.transition == nil || shape.transition.profile != tc.profile {
+				t.Fatalf("shape transition = %#v, want profile %d", shape.transition, tc.profile)
+			}
+		})
+	}
+
+	reordered := append([]appACLCurrentTransition(nil), c84Transitions...)
+	reordered[1], reordered[2] = reordered[2], reordered[1]
+	duplicate := append([]appACLCurrentTransition(nil), c84Transitions...)
+	duplicate[len(duplicate)-1] = duplicate[len(duplicate)-2]
+	unsupported := c84
+	unsupported.sources.names = append([]string(nil), c84.sources.names...)
+	unsupported.sources.names[len(unsupported.sources.names)-1] = "9999_unknown.sql"
+	driftedC83 := c83
+	driftedC83.sources.canonicalSet = append([]byte(nil), c83.sources.canonicalSet...)
+	driftedC83.sources.canonicalSet[0] ^= 1
+	for _, tc := range []struct {
+		name        string
+		current     appACLCurrentSourceContract
+		transitions []appACLCurrentTransition
+		applied     appACLCurrentSourceContract
+		manifest    AppACLManifestPersistedV1
+		privileges  []byte
+	}{
+		{"C84 missing P83", c84, c84Transitions[:len(c84Transitions)-1], c83, c83Genesis, c84Privileges},
+		{"C83 with P83", c83, c84Transitions, p82.predecessor, p82Manifest, c83Privileges},
+		{"reordered profiles", c84, reordered, c83, c83Genesis, c84Privileges},
+		{"duplicate profile", c84, duplicate, c83, c83Genesis, c84Privileges},
+		{"unknown head", unsupported, c84Transitions, c83, c83Genesis, c84Privileges},
+		{"drifted historical head", driftedC83, c83Transitions, p82.predecessor, p82Manifest, c83Privileges},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := appACLCurrentClassifyShape(t, tc.current, tc.transitions, appACLCurrentShapeApplied(t, tc.applied), []AppACLManifestPersistedV1{tc.manifest}, "houfeng", appACLCurrentTransitionBindingsV2, tc.privileges)
+			if !errors.Is(err, ErrDevelopmentDatabaseRebuildRequired) {
+				t.Fatalf("registry error = %v, want rebuild-required", err)
+			}
+		})
+	}
+
+	for _, includeP63 := range []bool{false, true} {
+		var manifests []AppACLManifestPersistedV1
+		var previous [32]byte
+		for _, transition := range c84Transitions {
+			if !includeP63 && transition.profile == appACLCurrentProfileP63 {
+				continue
+			}
+			manifest := appACLCurrentShapeManifest(t, uint64(len(manifests)+1), previous, transition.predecessor, transition.predecessorPrivilegeBody)
+			manifests = append(manifests, manifest)
+			previous = manifest.ManifestDigest
+		}
+		shape, err := appACLCurrentClassifyShape(t, c84, c84Transitions, appACLCurrentShapeApplied(t, c83), manifests, "houfeng", appACLCurrentTransitionBindingsV2, c84Privileges)
+		if includeP63 {
+			if !errors.Is(err, ErrDevelopmentDatabaseRebuildRequired) {
+				t.Fatalf("incompatible 21-profile history error = %v, want rebuild-required", err)
+			}
+		} else if err != nil || shape.kind != appACLCurrentManifestShapePredecessor || shape.transition == nil || shape.transition.profile != appACLCurrentProfileP83 {
+			t.Fatalf("long C84 predecessor shape = %#v, error = %v", shape, err)
+		}
 	}
 }
 

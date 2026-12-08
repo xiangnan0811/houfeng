@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 
@@ -9,25 +10,46 @@ import (
 
 	"houfeng/db/migrations"
 	"houfeng/internal/center/platformmigrate"
+	"houfeng/internal/center/recordplatform"
 )
 
 // ProjectComposeMembershipV2 verifies the executable's current APP contract
 // and projects the signed Compose successor in the same serializable transaction.
 // A returned receipt is usable only because the transaction has committed.
 func ProjectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte) ([]byte, error) {
-	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, nil)
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, nil, nil)
 }
 
-// ProjectOrdinaryComposeMembershipV2 binds an exact C82 predecessor to its
-// direct C83 successor before projecting the ordinary Compose inventory.
+// ProjectOrdinaryComposeMembershipV2 binds an exact C83 predecessor to its
+// direct C84 successor before projecting the ordinary Compose inventory.
 func ProjectOrdinaryComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest [32]byte) ([]byte, error) {
 	if predecessorManifest == ([32]byte{}) {
 		return nil, fmt.Errorf("ordinary Compose inventory requires a predecessor manifest")
 	}
-	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, &predecessorManifest)
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, &predecessorManifest, nil)
 }
 
-func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest *[32]byte) ([]byte, error) {
+// SourceComposeMembershipC84 identifies the sealed source preparation and the
+// enrolled witness which authorize one C83 to C84 membership projection.
+type SourceComposeMembershipC84 struct {
+	Activation, Rotation                    []byte
+	RID                                     string
+	IntentDigest, PredecessorManifest       [32]byte
+	PreparedRevision                        int64
+	CenterPredecessor, ProcessorPredecessor []byte
+	CenterTarget, ProcessorTarget           []byte
+	WitnessID, WitnessSystemIdentifier      string
+	WitnessOID                              uint32
+	WitnessDatabase                         string
+	WitnessEpoch                            int64
+	EnrollmentActivation                    [32]byte
+}
+
+func ProjectSourceComposeMembershipC84(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, p SourceComposeMembershipC84) ([]byte, error) {
+	return projectComposeMembershipV2(ctx, db, roles, p.Activation, p.Rotation, &p.PredecessorManifest, &p)
+}
+
+func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest *[32]byte, sourceProjection *SourceComposeMembershipC84) ([]byte, error) {
 	if db == nil {
 		return nil, fmt.Errorf("Compose inventory has no PostgreSQL pool")
 	}
@@ -97,11 +119,11 @@ func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 		}
 		if predecessorManifest != nil {
 			if shape.kind != appACLCurrentManifestShapeSuccessor || shape.transition == nil ||
-				shape.transition.profile != appACLCurrentProfileP82 ||
-				len(shape.transition.successor.names) != 1 || shape.transition.successor.names[0] != composeLocalRestoreMigration ||
+				shape.transition.profile != appACLCurrentProfileP83 ||
+				len(shape.transition.successor.names) != 1 || shape.transition.successor.names[0] != composeSourceMembershipMigration ||
 				len(snapshot.Manifests) < 2 || snapshot.Manifests[len(snapshot.Manifests)-2].ManifestDigest != *predecessorManifest ||
 				shape.latest.PreviousManifestDigest != *predecessorManifest {
-				return fmt.Errorf("ordinary Compose inventory requires the exact C82 to C83 manifest edge")
+				return fmt.Errorf("Compose inventory requires the exact C83 to C84 manifest edge")
 			}
 		}
 		input, err := newAppACLEffectiveCatalogVerifierInput(contract, roles.Migrator)
@@ -115,16 +137,24 @@ func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 		if err := verifyAppACLEffectiveCatalogSnapshot(catalog, input); err != nil {
 			return fmt.Errorf("verify Compose inventory catalog: %w", err)
 		}
-		if predecessorManifest != nil {
-			if _, err := tx.Exec(ctx, `select record_platform_internal.bind_compose_membership_c83($1::bytea,$2::bytea,$3::bytea)`, predecessorManifest[:], activation, rotation); err != nil {
-				return fmt.Errorf("bind ordinary Compose inventory: %w", err)
+		var tentative []byte
+		if sourceProjection != nil {
+			p := sourceProjection
+			if err := tx.QueryRow(ctx, `select record_platform_internal.project_source_compose_membership_c84($1::bytea,$2::bytea,$3::text,$4::bytea,$5::bytea,$6::bigint,$7::bytea,$8::bytea,$9::text,$10::text,$11::oid,$12::text,$13::bigint,$14::bytea,$15::bytea,$16::bytea)`, activation, rotation, p.RID, p.IntentDigest[:], p.PredecessorManifest[:], p.PreparedRevision, p.CenterPredecessor, p.ProcessorPredecessor, p.WitnessID, p.WitnessSystemIdentifier, p.WitnessOID, p.WitnessDatabase, p.WitnessEpoch, p.EnrollmentActivation[:], p.CenterTarget, p.ProcessorTarget).Scan(&tentative); err != nil {
+				return fmt.Errorf("project source Compose inventory: %w", err)
+			}
+		} else {
+			if predecessorManifest != nil {
+				if _, err := tx.Exec(ctx, `select record_platform_internal.bind_compose_membership_c84($1::bytea,$2::bytea,$3::bytea)`, predecessorManifest[:], activation, rotation); err != nil {
+					return fmt.Errorf("bind ordinary Compose inventory: %w", err)
+				}
+			}
+			if err := tx.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activation, rotation).Scan(&tentative); err != nil {
+				return fmt.Errorf("project Compose inventory: %w", err)
 			}
 		}
-		var tentative []byte
-		if err := tx.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activation, rotation).Scan(&tentative); err != nil {
-			return fmt.Errorf("project Compose inventory: %w", err)
-		}
-		if len(tentative) != 32 {
+		expectedReceipt := recordplatform.ProjectionCASReceiptDigestV1(rotation)
+		if !bytes.Equal(tentative, expectedReceipt[:]) {
 			return fmt.Errorf("Compose inventory returned invalid receipt")
 		}
 		if err := tx.Commit(ctx); err != nil {
