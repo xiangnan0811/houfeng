@@ -669,15 +669,16 @@ func appACLCurrentConvergenceTestDependencies() appACLCurrentConvergenceDependen
 		readPhaseState: func(context.Context, pgx.Tx) (appACLConvergencePhaseState, error) {
 			return appACLConvergencePhaseState{}, nil
 		},
-		lockLedger:        func(context.Context, pgx.Tx) error { return nil },
-		rejectFresh:       func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error { return nil },
-		ensureLedger:      func(context.Context, pgx.Tx, map[string]migrationSource) error { return nil },
-		readApplied:       func(context.Context, pgx.Tx) ([]MigrationChecksumEntry, error) { return nil, nil },
-		applyPending:      func(context.Context, pgx.Tx, migrationSourceSnapshot, []MigrationChecksumEntry) error { return nil },
-		readManifests:     func(context.Context, pgx.Tx) ([]AppACLManifestPersistedV1, error) { return nil, nil },
-		readHead:          func(context.Context, pgx.Tx) (*AppACLManifestHeadV1, error) { return nil, nil },
-		readHeadForUpdate: func(context.Context, pgx.Tx) (*AppACLManifestHeadV1, error) { return nil, nil },
-		applyDCL:          func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error { return nil },
+		readSourceAdmission: func(context.Context, pgx.Tx) (bool, error) { return false, nil },
+		lockLedger:          func(context.Context, pgx.Tx) error { return nil },
+		rejectFresh:         func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error { return nil },
+		ensureLedger:        func(context.Context, pgx.Tx, map[string]migrationSource) error { return nil },
+		readApplied:         func(context.Context, pgx.Tx) ([]MigrationChecksumEntry, error) { return nil, nil },
+		applyPending:        func(context.Context, pgx.Tx, migrationSourceSnapshot, []MigrationChecksumEntry) error { return nil },
+		readManifests:       func(context.Context, pgx.Tx) ([]AppACLManifestPersistedV1, error) { return nil, nil },
+		readHead:            func(context.Context, pgx.Tx) (*AppACLManifestHeadV1, error) { return nil, nil },
+		readHeadForUpdate:   func(context.Context, pgx.Tx) (*AppACLManifestHeadV1, error) { return nil, nil },
+		applyDCL:            func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error { return nil },
 		readCatalog: func(context.Context, pgx.Tx, appACLEffectiveCatalogVerifierInput) (AppACLEffectiveCatalogSnapshotR1, error) {
 			return AppACLEffectiveCatalogSnapshotR1{}, nil
 		},

@@ -167,9 +167,8 @@ func runSourceRetirement(ctx context.Context, args []string) error {
 	if err := app.Ping(ctx); err != nil {
 		return errSourceRetirementConnection
 	}
-	configPath := sourceMaintenanceConfigPath()
 	var output any
-	err = deploy.WithSourceMaintenance(ctx, app, configPath, false, func(config *deploy.SourceMaintenanceConfig) error {
+	operation := func(config *deploy.SourceMaintenanceConfig) error {
 		if config == nil || config.Witness != identity {
 			return errSourceRetirementOperation
 		}
@@ -202,7 +201,12 @@ func runSourceRetirement(ctx context.Context, args []string) error {
 			}{argument, true}
 		}
 		return err
-	})
+	}
+	if configPath := os.Getenv(sourceMaintenanceConfigEnv); configPath != "" {
+		err = deploy.WithSourceMaintenance(ctx, app, configPath, false, operation)
+	} else {
+		err = deploy.WithComposeSourceMaintenance(ctx, app, false, operation)
+	}
 	if err != nil {
 		return errSourceRetirementOperation
 	}

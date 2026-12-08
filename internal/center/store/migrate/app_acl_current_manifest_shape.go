@@ -49,28 +49,24 @@ func classifyAppACLCurrentManifestShape(
 		}
 		return appACLCurrentManifestShape{kind: appACLCurrentManifestShapeGenesis, latest: latest}, nil
 	}
-	if len(transitions) != 20 ||
-		transitions[0].profile != appACLCurrentProfileP62 ||
-		transitions[1].profile != appACLCurrentProfileP64 ||
-		transitions[2].profile != appACLCurrentProfileP63 ||
-		transitions[3].profile != appACLCurrentProfileP66 ||
-		transitions[4].profile != appACLCurrentProfileP67 ||
-		transitions[5].profile != appACLCurrentProfileP68 ||
-		transitions[6].profile != appACLCurrentProfileP69 ||
-		transitions[7].profile != appACLCurrentProfileP70 ||
-		transitions[8].profile != appACLCurrentProfileP71 ||
-		transitions[9].profile != appACLCurrentProfileP72 ||
-		transitions[10].profile != appACLCurrentProfileP73 ||
-		transitions[11].profile != appACLCurrentProfileP74 ||
-		transitions[12].profile != appACLCurrentProfileP75 ||
-		transitions[13].profile != appACLCurrentProfileP76 ||
-		transitions[14].profile != appACLCurrentProfileP77 ||
-		transitions[15].profile != appACLCurrentProfileP78 ||
-		transitions[16].profile != appACLCurrentProfileP79 ||
-		transitions[17].profile != appACLCurrentProfileP80 ||
-		transitions[18].profile != appACLCurrentProfileP81 ||
-		transitions[19].profile != appACLCurrentProfileP82 {
-		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact P62 through P82 profile set")
+	// Profile IDs encode the compiler's registered order, including P64 before
+	// P63. C83 is the only historical target with the shorter registry.
+	var expectedProfileCount int
+	switch {
+	case bytes.Equal(current.sources.canonicalSet, appACLCurrentC83MigrationGolden):
+		expectedProfileCount = int(appACLCurrentProfileP82)
+	case len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == composeSourceMembershipMigration:
+		expectedProfileCount = int(appACLCurrentProfileP83)
+	default:
+		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry has an unsupported current migration head")
+	}
+	if len(transitions) != expectedProfileCount {
+		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact registered profile set")
+	}
+	for index, transition := range transitions {
+		if transition.profile != appACLCurrentProfileP62+appACLCurrentProfileID(index) {
+			return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP transition registry is not the exact registered profile set")
+		}
 	}
 	for _, manifest := range manifests[:len(manifests)-1] {
 		if manifest.MigratorCatalogRole != migratorRole {
@@ -79,7 +75,7 @@ func classifyAppACLCurrentManifestShape(
 	}
 
 	isCurrent := bytes.Equal(latest.CanonicalMigrationSet, current.sources.canonicalSet)
-	var profileBuffer [20]appACLCurrentProfileID
+	var profileBuffer [appACLCurrentProfileP83]appACLCurrentProfileID
 	var predecessorProfiles []appACLCurrentProfileID
 	var predecessorTransition *appACLCurrentTransition
 	predecessorManifests := manifests
@@ -181,13 +177,13 @@ func classifyAppACLCurrentManifestShape(
 	}, nil
 }
 
-// The registry has 20 ordered profiles. Strict ordering makes each subset's
+// The registry has 21 ordered profiles. Strict ordering makes each subset's
 // bitmask an exact representation of its sequence, including its length.
 func appACLCurrentProfileChainMask(profiles []appACLCurrentProfileID) (uint32, bool) {
 	var mask uint32
 	var previous appACLCurrentProfileID
 	for _, profile := range profiles {
-		if profile <= previous || profile > appACLCurrentProfileP82 {
+		if profile <= previous || profile > appACLCurrentProfileP83 {
 			return 0, false
 		}
 		mask |= 1 << (profile - 1)
@@ -198,15 +194,19 @@ func appACLCurrentProfileChainMask(profiles []appACLCurrentProfileID) (uint32, b
 
 // This compact index is derived from the authoritative registered chains, not
 // a separate description of which histories are accepted.
-var appACLCurrentAcceptedProfileChainBits = func() [1 << 14]uint64 {
-	var bits [1 << 14]uint64
+var appACLCurrentAcceptedProfileChainBits = func() [1 << 15]uint64 {
+	var bits [1 << 15]uint64
 	for _, chain := range appACLCurrentAcceptedPredecessorProfileChains {
 		mask, ok := appACLCurrentProfileChainMask(chain)
 		if !ok {
 			panic("registered APP predecessor profile chain is not strictly ordered")
 		}
 		bits[mask>>6] |= uint64(1) << (mask & 63)
+		withP83 := mask | (uint32(1) << (appACLCurrentProfileP83 - 1))
+		bits[withP83>>6] |= uint64(1) << (withP83 & 63)
 	}
+	p83 := uint32(1) << (appACLCurrentProfileP83 - 1)
+	bits[p83>>6] |= uint64(1) << (p83 & 63)
 	return bits
 }()
 

@@ -18,8 +18,13 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"houfeng/internal/center/sourceretirement"
 )
 
 var errComposeOfflineFence = errors.New("compose offline fence rejected or operation uncertain")
@@ -110,12 +115,15 @@ type fenceObservation struct {
 	published   bool
 	networks    map[string]fenceNetwork
 	mounts      []fenceRuntimeMount
+	tmpfs       map[string]string
+	oneOff      bool
 	scheduler   bool
 }
 type fenceJournal struct {
-	Version    int                        `json:"version"`
-	Request    ComposeOfflineFenceRequest `json:"request"`
-	Containers []fenceContainer           `json:"containers"`
+	Version       int                        `json:"version"`
+	Request       ComposeOfflineFenceRequest `json:"request"`
+	Containers    []fenceContainer           `json:"containers"`
+	GuardIdentity *MaintenanceGuardIdentity  `json:"guard_identity,omitempty"`
 }
 type fenceNetworkReceipt struct {
 	Version    int    `json:"version"`
@@ -125,7 +133,8 @@ type fenceNetworkReceipt struct {
 
 // The template emits only fields needed for the inventory. In particular it never
 // requests Config.Env, command arguments, container logs or credential material.
-const fenceInspectTemplate = `{{json .Id}}	{{json .Image}}	{{json .Name}}	{{json .Config.Labels}}	{{json .HostConfig.RestartPolicy}}	{{json .Mounts}}	{{json .NetworkSettings.Networks}}	{{json .State.Status}}	{{json .HostConfig.NetworkMode}}	{{json .HostConfig.PidMode}}	{{json .HostConfig.PortBindings}}	{{json .NetworkSettings.Ports}}`
+// Docker omits HostConfig.Tmpfs when empty. Indexing the object keeps that field optional.
+const fenceInspectTemplate = `{{json .Id}}	{{json .Image}}	{{json .Name}}	{{json .Config.Labels}}	{{json .HostConfig.RestartPolicy}}	{{json .Mounts}}	{{json .NetworkSettings.Networks}}	{{json .State.Status}}	{{json .HostConfig.NetworkMode}}	{{json .HostConfig.PidMode}}	{{json .HostConfig.PortBindings}}	{{json .NetworkSettings.Ports}}	{{json (index .HostConfig "Tmpfs")}}`
 
 func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 	var o fenceObservation
@@ -134,13 +143,13 @@ func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 		return o, err
 	}
 	fields := strings.Split(strings.TrimSpace(string(data)), "\t")
-	if len(fields) != 12 {
+	if len(fields) != 13 {
 		return o, errComposeOfflineFence
 	}
 	var labels map[string]string
 	var mounts []fenceRuntimeMount
 	var bindings, ports map[string]json.RawMessage
-	targets := []any{&o.anchor.ID, &o.anchor.Image, &o.anchor.Name, &labels, &o.anchor.Restart, &mounts, &o.networks, &o.state, &o.networkMode, &o.pidMode, &bindings, &ports}
+	targets := []any{&o.anchor.ID, &o.anchor.Image, &o.anchor.Name, &labels, &o.anchor.Restart, &mounts, &o.networks, &o.state, &o.networkMode, &o.pidMode, &bindings, &ports, &o.tmpfs}
 	for i := range targets {
 		if json.Unmarshal([]byte(fields[i]), targets[i]) != nil {
 			return fenceObservation{}, errComposeOfflineFence
@@ -152,6 +161,7 @@ func fenceInspect(ctx context.Context, id string) (fenceObservation, error) {
 	o.anchor.Project = labels["com.docker.compose.project"]
 	o.anchor.Service = labels["com.docker.compose.service"]
 	o.anchor.WorkingDirectory = labels["com.docker.compose.project.working_dir"]
+	o.oneOff = strings.EqualFold(labels["com.docker.compose.oneoff"], "true")
 	for k := range labels {
 		if strings.HasPrefix(k, "com.docker.swarm.") || strings.HasPrefix(k, "com.docker.stack.") || strings.HasPrefix(k, "io.kubernetes.") || strings.HasPrefix(k, "com.hashicorp.nomad.") {
 			o.scheduler = true
@@ -271,7 +281,138 @@ func fenceMountsOverlap(a, b fenceMount) (bool, error) {
 	return fenceOverlap(aa, bb), nil
 }
 
+func fenceStockSourcePath(r ComposeOfflineFenceRequest) bool {
+	return r.ControlConfigPath == filepath.Join(r.WorkingDirectory, "maintenance", "source", "source-authority.json")
+}
+
+// The exception belongs only to callers holding the authenticated source guard.
+// Open the maintenance root without symlinks and prohibit a mount boundary at
+// the source child; the containing filesystem itself may be separately mounted.
+func fenceStockSourceRoot(r ComposeOfflineFenceRequest) (string, bool) {
+	root := filepath.Join(r.WorkingDirectory, "maintenance")
+	if !fenceStockSourcePath(r) {
+		return "", false
+	}
+	fd, err := unix.Openat2(unix.AT_FDCWD, root, &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW, Resolve: unix.RESOLVE_NO_SYMLINKS})
+	if err != nil {
+		return "", false
+	}
+	defer unix.Close(fd)
+	child, err := unix.Openat2(fd, "source", &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW, Resolve: maintenanceGuardResolve})
+	if err != nil {
+		return "", false
+	}
+	unix.Close(child)
+	return root, true
+}
+
+func fenceSourceMounts(r ComposeOfflineFenceRequest, project, foreign []fenceObservation, cfg *SourceMaintenanceConfig) error {
+	return fenceSourceMountsWithResolver(r, project, foreign, cfg, fenceReadMountResolver)
+}
+
+func fenceSourceMountsWithResolver(r ComposeOfflineFenceRequest, project, foreign []fenceObservation, cfg *SourceMaintenanceConfig, load func() (*fenceMountResolver, error)) error {
+	control, err := filepath.EvalSymlinks(filepath.Dir(r.ControlConfigPath))
+	if err != nil {
+		return errComposeOfflineFence
+	}
+	root, stock := "", false
+	var mounts *fenceMountResolver
+	if cfg != nil {
+		if cfg.portableGuard && fenceStockSourcePath(r) {
+			root, stock = fenceStockSourceRoot(r)
+			if !stock {
+				return errComposeOfflineFence
+			}
+		}
+		mounts, err = load()
+		if err != nil {
+			return errComposeOfflineFence
+		}
+	}
+	const destination = "/var/lib/houfeng-maintenance"
+	for _, p := range project {
+		writable, consumer := false, true
+		switch p.anchor.Service {
+		case "houfeng-storage-init", "houfeng-secrets-init", "houfeng-db-init", "houfeng-record-authority":
+			writable = true
+		case "houfeng-local-namespace-init":
+		default:
+			consumer = false
+		}
+		matched := false
+		for _, m := range p.mounts {
+			allowed := stock && consumer && m.Type == "bind" && m.Source == root && m.Destination == destination && m.RW != nil && *m.RW == writable
+			if allowed {
+				if matched {
+					return errComposeOfflineFence
+				}
+				matched = true
+			} else if stock && (!filepath.IsAbs(m.Destination) || filepath.Clean(m.Destination) != m.Destination || fenceOverlap(m.Destination, destination)) {
+				return errComposeOfflineFence
+			}
+			if m.Type == "bind" || m.Type == "volume" {
+				resolved, err := filepath.EvalSymlinks(m.Source)
+				if err != nil || (!allowed && fenceOverlap(control, resolved)) {
+					return errComposeOfflineFence
+				}
+				if cfg != nil && !allowed {
+					overlap, err := mounts.overlap(control, resolved)
+					if err != nil || overlap {
+						return errComposeOfflineFence
+					}
+				}
+			}
+			for _, f := range foreign {
+				for _, n := range f.anchor.Mounts {
+					overlap, err := fenceMountsOverlap(m.fenceMount, n)
+					if err != nil || overlap {
+						return errComposeOfflineFence
+					}
+				}
+			}
+		}
+		if stock {
+			if consumer && !matched {
+				return errComposeOfflineFence
+			}
+			for target := range p.tmpfs {
+				if !filepath.IsAbs(target) || filepath.Clean(target) != target || fenceOverlap(target, destination) {
+					return errComposeOfflineFence
+				}
+			}
+		}
+	}
+	if cfg != nil {
+		for _, f := range foreign {
+			for _, m := range f.anchor.Mounts {
+				if m.Type == "bind" || m.Type == "volume" {
+					resolved, err := filepath.EvalSymlinks(m.Source)
+					if err != nil || fenceOverlap(control, resolved) {
+						return errComposeOfflineFence
+					}
+					physicalRoot := control
+					if stock {
+						physicalRoot = root
+					}
+					overlap, err := mounts.overlap(physicalRoot, resolved)
+					if err != nil || overlap {
+						return errComposeOfflineFence
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func fenceInventory(ctx context.Context, r ComposeOfflineFenceRequest, allowedRestarting ...map[string]string) ([]fenceObservation, error) {
+	return fenceInventoryMode(ctx, r, nil, allowedRestarting...)
+}
+
+func fenceSourceInventory(ctx context.Context, r ComposeOfflineFenceRequest, cfg *SourceMaintenanceConfig, allowedRestarting ...map[string]string) ([]fenceObservation, error) {
+	return fenceInventoryMode(ctx, r, cfg, allowedRestarting...)
+}
+func fenceInventoryMode(ctx context.Context, r ComposeOfflineFenceRequest, cfg *SourceMaintenanceConfig, allowedRestarting ...map[string]string) ([]fenceObservation, error) {
 	ids, err := fenceListContainers(ctx)
 	if err != nil {
 		return nil, err
@@ -304,26 +445,8 @@ func fenceInventory(ctx context.Context, r ComposeOfflineFenceRequest, allowedRe
 	if dbs != 1 {
 		return nil, errComposeOfflineFence
 	}
-	// Conservatively protect every project mount, including authority and secret
-	// roots, rather than guessing which service owns a sensitive bind.
-	for _, p := range project {
-		for _, m := range p.anchor.Mounts {
-			if m.Type == "bind" || m.Type == "volume" {
-				control, e1 := filepath.EvalSymlinks(filepath.Dir(r.ControlConfigPath))
-				source, e2 := filepath.EvalSymlinks(m.Source)
-				if e1 != nil || e2 != nil || fenceOverlap(control, source) {
-					return nil, errComposeOfflineFence
-				}
-			}
-			for _, f := range foreign {
-				for _, n := range f.anchor.Mounts {
-					overlap, e := fenceMountsOverlap(m, n)
-					if e != nil || overlap {
-						return nil, errComposeOfflineFence
-					}
-				}
-			}
-		}
+	if err := fenceSourceMounts(r, project, foreign, cfg); err != nil {
+		return nil, err
 	}
 	return project, nil
 }
@@ -389,6 +512,19 @@ func fenceAllowedNetworks(original fenceContainer, observed fenceObservation, ma
 // caller must keep external restart mechanisms and host writers stopped through
 // the ceremony. Neither success nor failure restores any resource.
 func FenceComposeSource(ctx context.Context, r ComposeOfflineFenceRequest, fn func(ComposeOfflineFence) error) error {
+	if fn == nil {
+		return errComposeOfflineFence
+	}
+	return fenceComposeSource(ctx, r, false, func(result ComposeOfflineFence, _ SourceLaunchIntentCapture) error { return fn(result) })
+}
+
+// FenceComposeSourceWithLaunchIntent makes capture available only within fn,
+// under the same exclusive guard used for the source fence.
+func FenceComposeSourceWithLaunchIntent(ctx context.Context, r ComposeOfflineFenceRequest, fn func(ComposeOfflineFence, SourceLaunchIntentCapture) error) error {
+	return fenceComposeSource(ctx, r, true, fn)
+}
+
+func fenceComposeSource(ctx context.Context, r ComposeOfflineFenceRequest, launchIntent bool, fn func(ComposeOfflineFence, SourceLaunchIntentCapture) error) error {
 	var result ComposeOfflineFence
 	if ctx == nil || fn == nil || !fenceRequestValid(r) {
 		return errComposeOfflineFence
@@ -398,19 +534,61 @@ func FenceComposeSource(ctx context.Context, r ComposeOfflineFenceRequest, fn fu
 		return errComposeOfflineFence
 	}
 	var callbackErr error
-	err = WithMaintenanceGuard(ctx, cfg.GuardDirectory, cfg.GuardIdentity, true, func() error {
+	err = withMaintenanceGuardFD(ctx, cfg.GuardDirectory, cfg.GuardIdentity, true, func(guardFD int) error {
 		now, e := LoadSourceMaintenanceConfig(r.ControlConfigPath)
 		if e != nil || now != cfg || !fenceRequestValid(r) {
 			return errComposeOfflineFence
 		}
-		if e = fenceDockerPerform(ctx, r, &result); e != nil {
-			return e
+		sealed := false
+		if launchIntent {
+			dir, e := fenceJournalDir(r.ControlConfigPath)
+			if e != nil {
+				return e
+			}
+			intent, _, exists, readErr := readSourceLaunchIntent(dir, r.RecoveryID)
+			if readErr == nil && exists {
+				sealed = true
+				if readErr = fenceValidateDocker(ctx); readErr == nil {
+					_, result, readErr = sourceLaunchObserveFence(ctx, r, cfg, guardFD, dir)
+				}
+				if readErr == nil && !sourceLaunchIntentHeaderValid(intent, r, cfg, result) {
+					readErr = errComposeOfflineFence
+				}
+			}
+			unix.Close(dir)
+			if readErr != nil {
+				return readErr
+			}
+		}
+		if !sealed {
+			if e = fenceDockerPerformSource(ctx, r, &result, &cfg); e != nil {
+				return e
+			}
 		}
 		now, e = LoadSourceMaintenanceConfig(r.ControlConfigPath)
 		if e != nil || now != cfg || ctx.Err() != nil {
 			return errComposeOfflineFence
 		}
-		callbackErr = fn(result)
+		var mu sync.Mutex
+		active := true
+		defer func() {
+			mu.Lock()
+			active = false
+			mu.Unlock()
+		}()
+		capture := func(captureCtx context.Context, app *pgxpool.Pool, identity sourceretirement.DomainIdentity, deploymentID string, pristine bool) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if !active || ctx.Err() != nil {
+				return errComposeOfflineFence
+			}
+			err := captureSourceLaunchIntent(captureCtx, r, cfg, guardFD, result, app, identity, deploymentID, pristine)
+			if ctx.Err() != nil {
+				return errComposeOfflineFence
+			}
+			return err
+		}
+		callbackErr = fn(result, capture)
 		return callbackErr
 	})
 	if callbackErr != nil {
@@ -425,6 +603,21 @@ func FenceComposeSource(ctx context.Context, r ComposeOfflineFenceRequest, fn fu
 // fenceDockerPerform is shared by offline coordinators that have already
 // acquired their own exclusive management guard and validated their intent.
 func fenceDockerPerform(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence) error {
+	return fenceDockerPerformMode(ctx, r, result, nil)
+}
+
+func fenceDockerPerformSource(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, cfg *SourceMaintenanceConfig) error {
+	return fenceDockerPerformMode(ctx, r, result, cfg)
+}
+
+func fenceDockerPerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, cfg *SourceMaintenanceConfig) error {
+	if err := fenceValidateDocker(ctx); err != nil {
+		return err
+	}
+	return fencePerformMode(ctx, r, result, nil, cfg)
+}
+
+func fenceValidateDocker(ctx context.Context) error {
 	if err := fenceDockerBinary(); err != nil {
 		return err
 	}
@@ -432,7 +625,7 @@ func fenceDockerPerform(ctx context.Context, r ComposeOfflineFenceRequest, resul
 	if err != nil || strings.TrimSpace(string(swarm)) != "inactive" {
 		return errComposeOfflineFence
 	}
-	return fencePerform(ctx, r, result)
+	return nil
 }
 
 func fencePerform(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence) error {
@@ -442,22 +635,34 @@ func fencePerform(ctx context.Context, r ComposeOfflineFenceRequest, result *Com
 // The ordinary controller may prove client quiescence after the stopped
 // inventory is joined and before the database loses its original networks.
 func fencePerformWithDrain(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, drain func() error, allowedRestarting ...map[string]string) error {
+	return fencePerformMode(ctx, r, result, drain, nil, allowedRestarting...)
+}
+
+func fenceJournalGuard(cfg *SourceMaintenanceConfig) *MaintenanceGuardIdentity {
+	if cfg != nil && cfg.portableGuard {
+		return &cfg.GuardIdentity
+	}
+	return nil
+}
+
+func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, drain func() error, cfg *SourceMaintenanceConfig, allowedRestarting ...map[string]string) error {
 	dir, err := fenceJournalDir(r.ControlConfigPath)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(dir)
-	project, err := fenceInventory(ctx, r, allowedRestarting...)
+	journalGuard := fenceJournalGuard(cfg)
+	stored, exists, err := fenceReadJournal(dir, r, journalGuard)
 	if err != nil {
 		return err
 	}
-	journal := fenceJournal{Version: 1, Request: r}
+	project, err := fenceInventoryMode(ctx, r, cfg, allowedRestarting...)
+	if err != nil {
+		return err
+	}
+	journal := fenceJournal{Version: 1, Request: r, GuardIdentity: journalGuard}
 	for _, o := range project {
 		journal.Containers = append(journal.Containers, o.anchor)
-	}
-	stored, exists, err := fenceReadJournal(dir, r)
-	if err != nil {
-		return err
 	}
 	if !exists {
 		if err = fencePublish(dir, r.RecoveryID+".json", journal); err != nil {
@@ -513,7 +718,7 @@ func fencePerformWithDrain(ctx context.Context, r ComposeOfflineFenceRequest, re
 		}
 	}
 	// A stopped inspection after docker stop is the join; created/exited are also stopped.
-	project, err = fenceInventory(ctx, r)
+	project, err = fenceInventoryMode(ctx, r, cfg)
 	if err != nil {
 		return err
 	}
@@ -597,7 +802,7 @@ func fencePerformWithDrain(ctx context.Context, r ComposeOfflineFenceRequest, re
 	if !fenceJournalDirMatches(r.ControlConfigPath, dir) {
 		return errComposeOfflineFence
 	}
-	project, err = fenceInventory(ctx, r)
+	project, err = fenceInventoryMode(ctx, r, cfg)
 	if err != nil || len(project) != len(stored.Containers) {
 		return errComposeOfflineFence
 	}
@@ -809,8 +1014,15 @@ func fenceDecode(data []byte, v any) error {
 	}
 	return nil
 }
-func fenceReadJournal(dir int, r ComposeOfflineFenceRequest) (fenceJournal, bool, error) {
+func fenceReadJournal(dir int, r ComposeOfflineFenceRequest, guard ...*MaintenanceGuardIdentity) (fenceJournal, bool, error) {
 	var result fenceJournal
+	var expected *MaintenanceGuardIdentity
+	if len(guard) > 1 {
+		return result, false, errComposeOfflineFence
+	}
+	if len(guard) == 1 {
+		expected = guard[0]
+	}
 	// Reject another RID for the same project or DB; do not silently take over.
 	copyFD, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -835,7 +1047,7 @@ func fenceReadJournal(dir int, r ComposeOfflineFenceRequest) (fenceJournal, bool
 			return result, false, errComposeOfflineFence
 		}
 		if j.Request.RecoveryID == r.RecoveryID {
-			if j.Request != r {
+			if j.Request != r || (j.GuardIdentity == nil) != (expected == nil) || (expected != nil && *j.GuardIdentity != *expected) {
 				return result, false, errComposeOfflineFence
 			}
 			result = j

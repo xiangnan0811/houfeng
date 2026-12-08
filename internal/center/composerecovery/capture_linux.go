@@ -181,7 +181,7 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	if s.configDigests, err = captureConfigDigests(s.dir); err != nil {
 		return captureSource{}, err
 	}
-	if _, err = os.Lstat(filepath.Join(s.dir, "maintenance", "source-authority.json")); !errors.Is(err, os.ErrNotExist) {
+	if !deploy.OrdinaryComposeSourceAbsent(s.dir) {
 		return s, errors.New("source-enrolled deployments are outside ordinary backup")
 	}
 	// Select the project from the running Center, not the directory basename.

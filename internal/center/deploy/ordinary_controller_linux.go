@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +18,47 @@ import (
 
 	"houfeng/internal/center/recordbirth"
 )
+
+// OrdinaryComposeSourceAbsent rejects either stock source enrollment path and
+// errors inspecting them. A symlinked source directory is also not absent.
+func OrdinaryComposeSourceAbsent(work string) bool {
+	maintenance := filepath.Join(work, "maintenance")
+	name := filepath.Base(SourceMaintenanceConfigPath)
+	if _, err := os.Lstat(filepath.Join(maintenance, name)); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	source := filepath.Join(maintenance, SourceMaintenanceSubdirectory)
+	info, err := os.Lstat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(source, name))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// A request with an existing valid intent may finish its established recovery
+// path even if a source enrollment file appears later.
+func ordinaryHasDurableRequest(request ordinaryUpgradeRequest) bool {
+	if !fenceRID.MatchString(request.OperationID) || !filepath.IsAbs(request.WorkingDirectory) || filepath.Clean(request.WorkingDirectory) != request.WorkingDirectory {
+		return false
+	}
+	path := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID)
+	dirs, err := ordinaryImageDirectories(path)
+	if err != nil {
+		return false
+	}
+	defer func() {
+		for _, dir := range dirs {
+			_ = unix.Close(dir.fd)
+		}
+	}()
+	body, exists, err := ordinaryReadOperationFile(dirs[len(dirs)-1].fd, "intent.json")
+	var intent ordinaryUpgradeIntent
+	return err == nil && exists && fenceDecode(body, &intent) == nil && ordinaryValidateIntent(intent) == nil && intent.Request == request
+}
 
 // RunOrdinaryComposeUpgrade runs the host-owned cold controller for one exact
 // protected request. The target executable never receives the Docker socket.
@@ -42,10 +84,16 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) (string,
 }
 
 func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeRequest) error {
+	if !OrdinaryComposeSourceAbsent(request.WorkingDirectory) && !ordinaryHasDurableRequest(request) {
+		return ordinaryUpgradePhase("source-preflight", errOrdinaryUpgrade)
+	}
 	guardRoot := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary")
 	lockCtx, cancelLockWait := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancelLockWait()
 	err := ordinaryWithControllerLock(lockCtx, request.WorkingDirectory, func() error {
+		if !OrdinaryComposeSourceAbsent(request.WorkingDirectory) && !ordinaryHasDurableRequest(request) {
+			return ordinaryUpgradePhase("source-preflight", errOrdinaryUpgrade)
+		}
 		if err := ordinaryBootstrapGuard(request.WorkingDirectory); err != nil {
 			return ordinaryUpgradePhase("bootstrap", err)
 		}
@@ -463,7 +511,7 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	if err := ordinaryObserverRequireIntentSourceAbsent(ctx, observer, intent); err != nil {
 		return ordinaryUpgradePhase("predecessor-catalog", err)
 	}
-	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC82Exact {
+	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC82Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC83Exact {
 		if err := ordinaryVerifyC81Predecessor(ctx, observer, intent.Request.WorkingDirectory, intent.Predecessor, intent.Target.ActivationCommand, intent.Target.RotationCommand, true); err != nil {
 			return ordinaryUpgradePhase("c81-predecessor-recheck", err)
 		}

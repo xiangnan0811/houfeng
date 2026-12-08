@@ -15,7 +15,10 @@ import (
 	"houfeng/internal/center/sourceretirement"
 )
 
-const SourceMaintenanceConfigPath = "/var/lib/houfeng-maintenance/source-authority.json"
+const (
+	SourceMaintenanceSubdirectory = "source"
+	SourceMaintenanceConfigPath   = "/var/lib/houfeng-maintenance/" + SourceMaintenanceSubdirectory + "/source-authority.json"
+)
 
 // SourceMaintenanceConfig is provisioned outside the application recovery unit.
 // Both database URLs contain secrets and must never be logged.
@@ -28,6 +31,7 @@ type SourceMaintenanceConfig struct {
 	BirthLineageID         string                          `json:"birth_lineage_id"`
 	BirthProtocolVersion   uint64                          `json:"birth_protocol_version"`
 	BirthReaderDatabaseURL string                          `json:"birth_reader_database_url"`
+	portableGuard          bool
 }
 
 var errSourceMaintenance = errors.New("source maintenance admission rejected")
@@ -76,9 +80,67 @@ func validateSourceConfig(path string, config SourceMaintenanceConfig) error {
 	return nil
 }
 
+// sourceStockAlternate recognizes only the two stock host or container shapes.
+func sourceStockAlternate(path string) (string, bool, bool) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) != "source-authority.json" {
+		return "", false, false
+	}
+	parent := filepath.Dir(path)
+	root := parent
+	nested := filepath.Base(parent) == SourceMaintenanceSubdirectory
+	if nested {
+		root = filepath.Dir(parent)
+	}
+	if filepath.Base(root) != "maintenance" && root != "/var/lib/houfeng-maintenance" {
+		return "", false, false
+	}
+	if nested {
+		return filepath.Join(root, "source-authority.json"), true, true
+	}
+	return filepath.Join(root, SourceMaintenanceSubdirectory, "source-authority.json"), false, true
+}
+
+func rejectAlternateSourceConfig(path string) error {
+	alternate, _, stock := sourceStockAlternate(path)
+	if !stock {
+		return nil
+	}
+	exists, err := sourceConfigExists(alternate)
+	if err != nil || exists {
+		return errSourceMaintenance
+	}
+	return nil
+}
+
+// Only the runtime default may choose the legacy stock location.
+func loadSourceMaintenanceForRuntime(path string, useDefault bool) (SourceMaintenanceConfig, string, error) {
+	if useDefault {
+		alternate, nested, stock := sourceStockAlternate(path)
+		if !stock || !nested {
+			return SourceMaintenanceConfig{}, "", errSourceMaintenance
+		}
+		present, err := sourceConfigExists(path)
+		if err != nil {
+			return SourceMaintenanceConfig{}, "", errSourceMaintenance
+		}
+		legacy, err := sourceConfigExists(alternate)
+		if err != nil || present && legacy {
+			return SourceMaintenanceConfig{}, "", errSourceMaintenance
+		}
+		if !present && legacy {
+			path = alternate
+		}
+	}
+	config, err := LoadSourceMaintenanceConfig(path)
+	return config, path, err
+}
+
 // LoadSourceMaintenanceConfig loads a protected immutable control file. An absent
 // file is distinguishable from every unsafe or malformed configuration.
 func LoadSourceMaintenanceConfig(path string) (SourceMaintenanceConfig, error) {
+	if err := rejectAlternateSourceConfig(path); err != nil {
+		return SourceMaintenanceConfig{}, err
+	}
 	config, err := loadSourceMaintenanceConfig(path)
 	if err != nil {
 		return SourceMaintenanceConfig{}, err
@@ -98,14 +160,12 @@ func ProvisionSourceMaintenanceConfig(path string, witness sourceretirement.Doma
 	if err := validateSourceConfig(path, provisional); err != nil {
 		return SourceMaintenanceConfig{}, err
 	}
-	ctx := context.Background()
-	pool, observation, err := sourceWitness(ctx, witness, readerDatabaseURL)
-	if err != nil {
+	if err := rejectAlternateSourceConfig(path); err != nil {
 		return SourceMaintenanceConfig{}, err
 	}
-	pool.Close()
-	if observation.Domain != witness {
-		return SourceMaintenanceConfig{}, errSourceMaintenance
+	ctx := context.Background()
+	if err := provisionSourceWitness(ctx, witness, readerDatabaseURL); err != nil {
+		return SourceMaintenanceConfig{}, err
 	}
 	if err := finishSourceConfigPublication(path); err != nil {
 		return SourceMaintenanceConfig{}, err
@@ -138,6 +198,8 @@ func ProvisionSourceMaintenanceConfig(path string, witness sourceretirement.Doma
 		return SourceMaintenanceConfig{}, err
 	}
 	config := SourceMaintenanceConfig{GuardDirectory: guard, GuardIdentity: identity, Witness: witness, ReaderDatabaseURL: readerDatabaseURL}
+	_, nested, stock := sourceStockAlternate(path)
+	config.portableGuard = stock && nested
 	if err := validateSourceConfig(path, config); err != nil {
 		return SourceMaintenanceConfig{}, err
 	}
@@ -173,6 +235,19 @@ func readSourceAdmission(ctx context.Context, app *pgxpool.Pool) (*sourceAdmissi
 	}
 	value.Witness.Epoch = uint64(epoch)
 	return &value, nil
+}
+
+// Provisioning authenticates the witness before touching protected state.
+var provisionSourceWitness = func(ctx context.Context, witness sourceretirement.DomainIdentity, dsn string) error {
+	pool, observation, err := sourceWitness(ctx, witness, dsn)
+	if err != nil {
+		return err
+	}
+	pool.Close()
+	if observation.Domain != witness {
+		return errSourceMaintenance
+	}
+	return nil
 }
 
 // sourceWitness authenticates both the physical domain and the actual direct
@@ -212,9 +287,18 @@ func sourceActive(admission *sourceAdmission, config *SourceMaintenanceConfig, s
 		state.Mode == "active" && state.HandoffCompleted && admission.RecoveryID == state.RecoveryID
 }
 
+// WithComposeSourceMaintenance selects either stock layout for Compose runtime.
+func WithComposeSourceMaintenance(ctx context.Context, app *pgxpool.Pool, exclusive bool, fn func(*SourceMaintenanceConfig) error) error {
+	return withSourceMaintenance(ctx, app, SourceMaintenanceConfigPath, true, exclusive, fn)
+}
+
 // WithSourceMaintenance keeps the configured guard over the complete callback.
 // Enrollment must hold its exclusive side while creating the admission row.
 func WithSourceMaintenance(ctx context.Context, app *pgxpool.Pool, configPath string, exclusive bool, fn func(*SourceMaintenanceConfig) error) error {
+	return withSourceMaintenance(ctx, app, configPath, false, exclusive, fn)
+}
+
+func withSourceMaintenance(ctx context.Context, app *pgxpool.Pool, configPath string, useDefault, exclusive bool, fn func(*SourceMaintenanceConfig) error) error {
 	if ctx == nil || fn == nil {
 		return errSourceMaintenance
 	}
@@ -222,7 +306,7 @@ func WithSourceMaintenance(ctx context.Context, app *pgxpool.Pool, configPath st
 	if err != nil {
 		return err
 	}
-	config, err := LoadSourceMaintenanceConfig(configPath)
+	config, selectedPath, err := loadSourceMaintenanceForRuntime(configPath, useDefault)
 	if errors.Is(err, os.ErrNotExist) {
 		if before != nil {
 			return errSourceMaintenance
@@ -241,8 +325,8 @@ func WithSourceMaintenance(ctx context.Context, app *pgxpool.Pool, configPath st
 	}
 	return WithMaintenanceGuard(ctx, config.GuardDirectory, config.GuardIdentity, exclusive, func() error {
 		// Detect replacement between the initial load and acquisition.
-		current, err := LoadSourceMaintenanceConfig(configPath)
-		if err != nil || current != config {
+		current, currentPath, err := loadSourceMaintenanceForRuntime(configPath, useDefault)
+		if err != nil || currentPath != selectedPath || current != config {
 			return errSourceMaintenance
 		}
 		pool, state, err := sourceWitness(ctx, config.Witness, config.ReaderDatabaseURL)

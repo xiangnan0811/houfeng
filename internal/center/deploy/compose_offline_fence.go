@@ -1,5 +1,17 @@
 package deploy
 
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"houfeng/internal/center/sourceretirement"
+)
+
+// SourceLaunchIntentCapture binds an eligible launch predecessor and target
+// while the source fence callback holds its exclusive maintenance guard.
+type SourceLaunchIntentCapture func(context.Context, *pgxpool.Pool, sourceretirement.DomainIdentity, string, bool) error
+
 // ComposeOfflineFenceRequest identifies one explicitly authorized offline operation.
 type ComposeOfflineFenceRequest struct {
 	RecoveryID          string

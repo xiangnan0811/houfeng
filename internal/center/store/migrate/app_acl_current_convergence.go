@@ -23,6 +23,8 @@ type appACLCurrentConvergenceDependencies struct {
 	rejectMisplaced         func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error
 	rejectLegacy            func(context.Context, pgx.Tx, migrationSourceSnapshot, appACLEffectiveCatalogContract, string) error
 	readPhaseState          func(context.Context, pgx.Tx) (appACLConvergencePhaseState, error)
+	readSourceAdmission     func(context.Context, pgx.Tx) (bool, error)
+	sourcePredecessor       *[32]byte
 	lockLedger              func(context.Context, pgx.Tx) error
 	rejectFresh             func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error
 	ensureLedger            func(context.Context, pgx.Tx, map[string]migrationSource) error
@@ -45,23 +47,24 @@ type appACLCurrentConvergenceDependencies struct {
 
 func defaultAppACLCurrentConvergenceDependencies() appACLCurrentConvergenceDependencies {
 	return appACLCurrentConvergenceDependencies{
-		readDatabaseName:  readAppACLConvergenceDatabaseName,
-		resolveRoles:      resolveAppACLCurrentConvergenceRoles,
-		rejectMisplaced:   rejectMisplacedAppACLManagedObjectForContractInTx,
-		rejectLegacy:      rejectNonPublicAppACLLegacyLedgerForContractInTx,
-		readPhaseState:    readAppACLConvergencePhaseStateInTx,
-		lockLedger:        lockAppACLConvergenceLedgerInTx,
-		rejectFresh:       rejectFreshAppACLManagedStateForContractInTx,
-		ensureLedger:      ensureMigrationLedgerInTx,
-		readApplied:       readAppliedAppMigrationsV1,
-		applyPending:      applyPendingMigrationSourcesInTx,
-		readManifests:     readAppACLManifestRevisionsV1,
-		readHead:          readAppACLManifestHeadV1,
-		readHeadForUpdate: readAppACLManifestHeadForUpdateV1,
-		applyDCL:          applyAppACLConvergenceDCLForContractInTx,
-		readCatalog:       readAppACLEffectiveCatalogSnapshotInTx,
-		verifyCatalog:     verifyAppACLEffectiveCatalogSnapshot,
-		insertGenesis:     insertAppACLManifestGenesisV1,
+		readDatabaseName:    readAppACLConvergenceDatabaseName,
+		resolveRoles:        resolveAppACLCurrentConvergenceRoles,
+		rejectMisplaced:     rejectMisplacedAppACLManagedObjectForContractInTx,
+		rejectLegacy:        rejectNonPublicAppACLLegacyLedgerForContractInTx,
+		readPhaseState:      readAppACLConvergencePhaseStateInTx,
+		readSourceAdmission: readSourceAdmissionForC84InTx,
+		lockLedger:          lockAppACLConvergenceLedgerInTx,
+		rejectFresh:         rejectFreshAppACLManagedStateForContractInTx,
+		ensureLedger:        ensureMigrationLedgerInTx,
+		readApplied:         readAppliedAppMigrationsV1,
+		applyPending:        applyPendingMigrationSourcesInTx,
+		readManifests:       readAppACLManifestRevisionsV1,
+		readHead:            readAppACLManifestHeadV1,
+		readHeadForUpdate:   readAppACLManifestHeadForUpdateV1,
+		applyDCL:            applyAppACLConvergenceDCLForContractInTx,
+		readCatalog:         readAppACLEffectiveCatalogSnapshotInTx,
+		verifyCatalog:       verifyAppACLEffectiveCatalogSnapshot,
+		insertGenesis:       insertAppACLManifestGenesisV1,
 		transitionDefinitions: cloneAppACLCurrentTransitionDefinitions(
 			appACLCurrentTransitionDefinitions,
 		),
@@ -117,6 +120,27 @@ func ConvergeAppACLCurrent(
 		appACLCurrentMigrationFragments,
 		defaultAppACLCurrentConvergenceDependencies(),
 	)
+}
+
+// ConvergeSourceComposeAppACLCurrentC84 is reserved for the source launch
+// path, which holds the external fence and verifies the source preparation.
+// The predecessor is checked again against the owner transaction's manifest.
+func ConvergeSourceComposeAppACLCurrentC84(
+	ctx context.Context,
+	db *pgxpool.Pool,
+	runtimeRole, adminRole, deletionWorkerRole string,
+	predecessorManifest [32]byte,
+) (AppACLManifestPersistedV1, error) {
+	if db == nil {
+		return AppACLManifestPersistedV1{}, fmt.Errorf("current app ACL convergence has no PostgreSQL pool")
+	}
+	if predecessorManifest == ([32]byte{}) {
+		return AppACLManifestPersistedV1{}, fmt.Errorf("source C84 convergence requires a predecessor manifest")
+	}
+	dependencies := defaultAppACLCurrentConvergenceDependencies()
+	dependencies.sourcePredecessor = &predecessorManifest
+	return convergeAppACLCurrentWithDependencies(ctx, db.BeginTx, runtimeRole, adminRole, deletionWorkerRole,
+		migrations.FS, appACLCurrentMigrationFragments, dependencies)
 }
 
 func convergeAppACLCurrentWithDependencies(
@@ -233,6 +257,18 @@ func convergeAppACLCurrentInTx(
 	exactCandidate := phase.LedgerExists && phase.ManifestRevisionsExists && phase.ManifestHeadExists
 	switch {
 	case fresh:
+		if dependencies.sourcePredecessor != nil {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("source C84 convergence requires the exact admitted C83 predecessor")
+		}
+		if _, pending := source.sources.sources[composeSourceMembershipMigration]; pending {
+			admitted, err := dependencies.readSourceAdmission(ctx, tx)
+			if err != nil {
+				return AppACLManifestPersistedV1{}, err
+			}
+			if admitted {
+				return AppACLManifestPersistedV1{}, fmt.Errorf("source admission requires guarded C84 convergence")
+			}
+		}
 		if err := dependencies.rejectMisplaced(ctx, tx, contract); err != nil {
 			return AppACLManifestPersistedV1{}, err
 		}
@@ -291,6 +327,27 @@ func verifyExactAppACLCurrentInTx(
 	)
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
+	}
+	if dependencies.sourcePredecessor != nil {
+		if shape.transition == nil || shape.transition.profile != appACLCurrentProfileP83 ||
+			len(shape.transition.successor.names) != 1 || shape.transition.successor.names[0] != composeSourceMembershipMigration ||
+			(shape.kind == appACLCurrentManifestShapePredecessor && shape.latest.ManifestDigest != *dependencies.sourcePredecessor) ||
+			(shape.kind == appACLCurrentManifestShapeSuccessor && shape.latest.PreviousManifestDigest != *dependencies.sourcePredecessor) ||
+			(shape.kind != appACLCurrentManifestShapePredecessor && shape.kind != appACLCurrentManifestShapeSuccessor) {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("source C84 convergence requires the exact admitted C83 predecessor")
+		}
+	}
+	if shape.kind == appACLCurrentManifestShapePredecessor && appACLCurrentTransitionContainsMigration(*shape.transition, composeSourceMembershipMigration) {
+		admitted, err := dependencies.readSourceAdmission(ctx, tx)
+		if err != nil {
+			return AppACLManifestPersistedV1{}, err
+		}
+		if admitted && dependencies.sourcePredecessor == nil {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("source admission requires guarded C84 convergence")
+		}
+		if !admitted && dependencies.sourcePredecessor != nil {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("source C84 convergence requires the exact admitted C83 predecessor")
+		}
 	}
 	priorSource := source
 	priorVerifier := verifierInput
@@ -485,6 +542,24 @@ func convergeFreshAppACLCurrentInTx(
 	return *persisted, nil
 }
 
+// A historical target does not call this helper. The admission table is absent
+// on a genuinely fresh APP, but an existing row must not be bypassed merely
+// because the APP ledger is missing or the source is in a non-active mode.
+func readSourceAdmissionForC84InTx(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var exists bool
+	if err := tx.QueryRow(ctx, `select pg_catalog.to_regclass('public.source_authority_admission') is not null`).Scan(&exists); err != nil {
+		return false, fmt.Errorf("inspect source admission for C84 convergence: %w", err)
+	}
+	if !exists {
+		return false, nil
+	}
+	var admitted bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from public.source_authority_admission)`).Scan(&admitted); err != nil {
+		return false, fmt.Errorf("read source admission for C84 convergence: %w", err)
+	}
+	return admitted, nil
+}
+
 func compareAppACLCurrentMigrationEntries(
 	expectedBody []byte,
 	actual []MigrationChecksumEntry,
@@ -558,6 +633,7 @@ func (dependencies appACLCurrentConvergenceDependencies) validate() error {
 		{name: "managed-object placement detector", missing: dependencies.rejectMisplaced == nil},
 		{name: "non-public legacy detector", missing: dependencies.rejectLegacy == nil},
 		{name: "phase-state reader", missing: dependencies.readPhaseState == nil},
+		{name: "source admission reader", missing: dependencies.readSourceAdmission == nil},
 		{name: "ledger locker", missing: dependencies.lockLedger == nil},
 		{name: "fresh-state detector", missing: dependencies.rejectFresh == nil},
 		{name: "ledger helper", missing: dependencies.ensureLedger == nil},

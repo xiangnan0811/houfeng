@@ -89,7 +89,7 @@ func RunComposeAuthority(ctx context.Context) error {
 		now:    func() time.Time { return time.Now().UTC() },
 		heartbeat: func(ctx context.Context, pool *pgxpool.Pool, state recordauthority.VerifiedComposeState, issuedAt time.Time) (time.Time, error) {
 			var expiry time.Time
-			err := withComposeManagementGuard(ctx, pool, SourceMaintenanceConfigPath, OrdinaryComposeGuardRoot, func(maintenance *SourceMaintenanceConfig) error {
+			err := withDefaultComposeManagementGuard(ctx, pool, OrdinaryComposeGuardRoot, func(maintenance *SourceMaintenanceConfig) error {
 				current, err := recordauthority.LoadComposeState(composeAuthorityStateRoot)
 				if err != nil || !sameVerifiedComposeAuthorityState(current, state) ||
 					recordauthority.VerifyActivationReceipt(composeAuthorityStateRoot, current) != nil {
@@ -97,6 +97,14 @@ func RunComposeAuthority(ctx context.Context) error {
 				}
 				if maintenance == nil {
 					if current.MembershipVersion != 2 || recordauthority.VerifyMembershipRotationReceipt(composeAuthorityStateRoot, current) != nil {
+						return ErrComposeAuthorityLoadState
+					}
+				} else if current.MembershipVersion == 2 {
+					if maintenance.BirthInstalled || maintenance.Witness.Epoch != 1 || recordauthority.VerifyMembershipRotationReceipt(composeAuthorityStateRoot, current) != nil {
+						return ErrComposeAuthorityLoadState
+					}
+					admission, err := readSourceAdmission(ctx, pool)
+					if err != nil || admission == nil || admission.Generation != 1 || admission.Mode != "active" || admission.RecoveryID != "" || admission.Witness != maintenance.Witness || admission.DeploymentID != string(current.DeploymentID) {
 						return ErrComposeAuthorityLoadState
 					}
 				} else if current.MembershipVersion != 1 {

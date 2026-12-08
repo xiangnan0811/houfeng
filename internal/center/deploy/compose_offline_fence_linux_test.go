@@ -53,6 +53,116 @@ func TestComposeOfflineFenceJournalExactReplay(t *testing.T) {
 	}
 }
 
+func TestComposeSourceJournalGuardIdentity(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := fenceJournalDir(filepath.Join(root, "source.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(dir)
+	r := ComposeOfflineFenceRequest{RecoveryID: "source", Project: "project", WorkingDirectory: "/work", DatabaseContainerID: strings.Repeat("a", 64), ControlConfigPath: "/work/maintenance/source/source-authority.json"}
+	guard := MaintenanceGuardIdentity{DirectoryDevice: 1, DirectoryInode: 2, FileDevice: 3, FileInode: 4, Nonce: [32]byte{5}}
+	j := fenceJournal{Version: 1, Request: r, GuardIdentity: &guard}
+	if err := fencePublish(dir, r.RecoveryID+".json", j); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := fenceReadJournal(dir, r, &guard); err != nil || !ok {
+		t.Fatalf("matching guard: %v, %v", ok, err)
+	}
+	wrong := guard
+	wrong.FileInode++
+	if _, _, err := fenceReadJournal(dir, r, &wrong); err == nil {
+		t.Fatal("accepted a different guard for the same request")
+	}
+	if _, _, err := fenceReadJournal(dir, r); err == nil {
+		t.Fatal("accepted a guarded journal without a guard")
+	}
+}
+
+func TestComposeSourceLegacyJournalEncoding(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := fenceJournalDir(filepath.Join(root, "source.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(dir)
+	r := ComposeOfflineFenceRequest{RecoveryID: "legacy", Project: "project", WorkingDirectory: "/work", DatabaseContainerID: "db", ControlConfigPath: "/work/maintenance/source/source-authority.json"}
+	j := fenceJournal{Version: 1, Request: r}
+	data, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `{"version":1,"request":{"RecoveryID":"legacy","Project":"project","WorkingDirectory":"/work","DatabaseContainerID":"db","ControlConfigPath":"/work/maintenance/source/source-authority.json"},"containers":null}`
+	if string(data) != legacy {
+		t.Fatalf("legacy journal bytes changed: %s", data)
+	}
+	if err := fencePublish(dir, r.RecoveryID+".json", j); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := fenceReadJournal(dir, r); err != nil || !ok {
+		t.Fatalf("legacy replay: %v, %v", ok, err)
+	}
+	guard := MaintenanceGuardIdentity{FileInode: 1}
+	if _, _, err := fenceReadJournal(dir, r, &guard); err == nil {
+		t.Fatal("accepted an unguarded stock journal")
+	}
+}
+
+func TestComposeSourceJournalConfigPolicy(t *testing.T) {
+	identity := MaintenanceGuardIdentity{DirectoryDevice: 1, DirectoryInode: 2, FileDevice: 3, FileInode: 4, Nonce: [32]byte{5}}
+	for _, tc := range []struct {
+		name     string
+		path     string
+		portable bool
+	}{
+		{"portable canonical", "/work/maintenance/source/source-authority.json", true},
+		{"portable custom", "/work/alias/source-authority.json", true},
+		{"legacy canonical", "/work/maintenance/source/source-authority.json", false},
+		{"legacy custom", "/work/custom/source-authority.json", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := fenceJournalDir(filepath.Join(root, "source.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(dir)
+			r := ComposeOfflineFenceRequest{RecoveryID: "source", Project: "project", WorkingDirectory: "/work", DatabaseContainerID: strings.Repeat("a", 64), ControlConfigPath: tc.path}
+			cfg := SourceMaintenanceConfig{portableGuard: tc.portable, GuardIdentity: identity}
+			var storedGuard *MaintenanceGuardIdentity
+			if tc.portable {
+				storedGuard = &identity
+			}
+			if err := fencePublish(dir, r.RecoveryID+".json", fenceJournal{Version: 1, Request: r, GuardIdentity: storedGuard}); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := fenceReadJournal(dir, r, fenceJournalGuard(&cfg)); err != nil || !ok {
+				t.Fatalf("config-selected replay: %v, %v", ok, err)
+			}
+			cfg.portableGuard = !cfg.portableGuard
+			if _, _, err := fenceReadJournal(dir, r, fenceJournalGuard(&cfg)); err == nil {
+				t.Fatal("accepted a journal with a different guard policy")
+			}
+			if tc.portable {
+				cfg.portableGuard = true
+				cfg.GuardIdentity.FileInode++
+				if _, _, err := fenceReadJournal(dir, r, fenceJournalGuard(&cfg)); err == nil {
+					t.Fatal("accepted a different portable guard identity")
+				}
+			}
+		})
+	}
+}
+
 func TestComposeOfflineFenceJournalLinkCutpoint(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Chmod(root, 0o700); err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/platformmigrate"
 	"houfeng/internal/center/recordplatform"
@@ -414,6 +415,42 @@ func testPostgresLegacyHeartbeatFence(t *testing.T) {
 	}
 }
 
+// Exercise the released C83 owner-only binder on the independently compiled
+// C83 catalog, before a C84 binary can project its distinct successor.
+func projectHistoricalC83ComposeMembership(ctx context.Context, db *pgxpool.Pool, _ platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessor [32]byte) ([]byte, error) {
+	if predecessor == ([32]byte{}) {
+		return nil, fmt.Errorf("missing predecessor")
+	}
+	read, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, read)
+	if err != nil || !snapshot.LegacyC83 || len(snapshot.Manifest.Manifests) < 2 || snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1].PreviousManifestDigest != predecessor {
+		_ = read.Rollback(ctx)
+		return nil, fmt.Errorf("historical C83 edge mismatch")
+	}
+	if err := read.Commit(ctx); err != nil {
+		return nil, err
+	}
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select record_platform_internal.bind_compose_membership_c83($1::bytea,$2::bytea,$3::bytea)`, predecessor[:], activation, rotation); err != nil {
+		return nil, err
+	}
+	var receipt []byte
+	if err := tx.QueryRow(ctx, `select public.record_platform_compose_inventory_upgrade($1::bytea,$2::bytea)`, activation, rotation).Scan(&receipt); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
 func TestPostgresIntegrationOrdinaryComposeC82ToC83(t *testing.T) {
 	for _, launchInstalled := range []bool{false, true} {
 		name := "without_launch"
@@ -476,7 +513,7 @@ func TestPostgresIntegrationOrdinaryComposeC82ToC83(t *testing.T) {
 				launchRevision = birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
 				birthLaunchOpen(t, ctx, db, launchRevision)
 			}
-			successor, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
+			successor, err := appendAppACLCurrentReleasedSuccessor(t, ctx, fixture, db, appACLCurrentReleasedPostgresProfile(t, composeLocalRestoreMigration))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -488,7 +525,7 @@ func TestPostgresIntegrationOrdinaryComposeC82ToC83(t *testing.T) {
 				t.Fatal(err)
 			}
 			currentSnapshot, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, current)
-			if err != nil || currentSnapshot.LegacyC80 || currentSnapshot.LegacyC81 || currentSnapshot.LegacyC82 || currentSnapshot.Manifest.Head == nil || currentSnapshot.Manifest.Head.ManifestDigest != successor.ManifestDigest {
+			if err != nil || currentSnapshot.LegacyC80 || currentSnapshot.LegacyC81 || currentSnapshot.LegacyC82 || !currentSnapshot.LegacyC83 || currentSnapshot.Manifest.Head == nil || currentSnapshot.Manifest.Head.ManifestDigest != successor.ManifestDigest {
 				t.Fatalf("ordinary C83 snapshot = %#v, %v", currentSnapshot, err)
 			}
 			if err := current.Commit(ctx); err != nil {
@@ -497,27 +534,27 @@ func TestPostgresIntegrationOrdinaryComposeC82ToC83(t *testing.T) {
 			if _, err := ProjectComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes); err == nil {
 				t.Fatal("standalone convergence allowed C82 inventory replay")
 			}
-			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, [32]byte{}); err == nil {
+			if _, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, [32]byte{}); err == nil {
 				t.Fatal("zero predecessor accepted")
 			}
 			wrong := previous.ManifestDigest
 			wrong[0] ^= 1
-			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, wrong); err == nil {
+			if _, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, wrong); err == nil {
 				t.Fatal("wrong predecessor accepted")
 			}
 			if !launchInstalled {
-				if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest); err == nil {
+				if _, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest); err == nil {
 					t.Fatal("binding without the predecessor launch succeeded")
 				}
 				return
 			}
-			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest); err == nil {
+			if _, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest); err == nil {
 				t.Fatal("binding accepted an open predecessor launch")
 			}
 			birthLaunchClose(t, ctx, db, launchRevision)
 			other := append([]byte(nil), rotationBytes...)
 			other[348] ^= 1
-			if _, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, other, previous.ManifestDigest); err == nil {
+			if _, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, other, previous.ManifestDigest); err == nil {
 				t.Fatal("binding accepted different rotation bytes")
 			}
 			for _, seed := range []string{
@@ -536,11 +573,11 @@ func TestPostgresIntegrationOrdinaryComposeC82ToC83(t *testing.T) {
 				}
 				_ = tx.Rollback(ctx)
 			}
-			receipt, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+			receipt, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 			if err != nil || !bytes.Equal(receipt, oldReceipt) {
 				t.Fatalf("ordinary binding receipt = %x, error %v", receipt, err)
 			}
-			again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+			again, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 			if err != nil || !bytes.Equal(again, receipt) {
 				t.Fatalf("ordinary binding replay = %x, error %v", again, err)
 			}
@@ -566,10 +603,10 @@ func TestPostgresIntegrationOrdinaryComposeC82V1InventoryRetry(t *testing.T) {
 	revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
 	birthLaunchOpen(t, ctx, db, revision)
 	birthLaunchClose(t, ctx, db, revision)
-	if _, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole); err != nil {
+	if _, err := appendAppACLCurrentReleasedSuccessor(t, ctx, fixture, db, appACLCurrentReleasedPostgresProfile(t, composeLocalRestoreMigration)); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+	receipt, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 	if err != nil {
 		t.Fatalf("first C83 inventory: %v", err)
 	}
@@ -578,7 +615,7 @@ func TestPostgresIntegrationOrdinaryComposeC82V1InventoryRetry(t *testing.T) {
 	if err := db.QueryRow(ctx, `select not opened from record_platform_internal.record_birth_launch_state where singleton`).Scan(&closed); err != nil || !closed {
 		t.Fatalf("predecessor launch must remain closed before retry: closed=%t error=%v", closed, err)
 	}
-	again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
+	again, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, previous.ManifestDigest)
 	if err != nil || !bytes.Equal(receipt, again) {
 		t.Fatalf("first C83 inventory retry = %x, error %v", again, err)
 	}
@@ -615,15 +652,15 @@ func TestPostgresIntegrationOrdinaryComposeC81C82C83StickyBinding(t *testing.T) 
 	revision = birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), centerBytes, processorBytes, revision)
 	birthLaunchOpen(t, ctx, db, revision)
 	birthLaunchClose(t, ctx, db, revision)
-	if _, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole); err != nil {
+	if _, err := appendAppACLCurrentReleasedSuccessor(t, ctx, fixture, db, appACLCurrentReleasedPostgresProfile(t, composeLocalRestoreMigration)); err != nil {
 		t.Fatal(err)
 	}
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: fixture.runtimeRole, PlatformAdmin: fixture.adminRole, DeletionWorker: fixture.deletionWorkerRole, Migrator: fixture.migratorRole}
-	receipt, err = ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, predecessor.ManifestDigest)
+	receipt, err = projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, predecessor.ManifestDigest)
 	if err != nil || !bytes.Equal(receipt, oldReceipt) {
 		t.Fatalf("C83 sticky binding: %x, %v", receipt, err)
 	}
-	again, err := ProjectOrdinaryComposeMembershipV2(ctx, db, roles, activationBytes, rotationBytes, predecessor.ManifestDigest)
+	again, err := projectHistoricalC83ComposeMembership(ctx, db, roles, activationBytes, rotationBytes, predecessor.ManifestDigest)
 	if err != nil || !bytes.Equal(again, oldReceipt) {
 		t.Fatalf("C83 sticky replay: %x, %v", again, err)
 	}

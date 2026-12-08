@@ -97,7 +97,7 @@ func TestPostgresIntegrationRecordDeletionSuccessorAuthority(t *testing.T) {
 		}
 		_, _, currentInput := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 		after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)
-		assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
+		assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration)
 		assertAppACLCurrentManifestHistoryPrefix(t, before.Manifest.Manifests, after.Manifest.Manifests)
 		if !reflect.DeepEqual(appACLCurrentCatalogBeforeDeletion(t, before.Catalog, after.Catalog), before.Catalog) {
 			t.Fatal("C81 changed catalog outside its exact delta")

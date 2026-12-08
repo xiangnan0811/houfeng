@@ -255,7 +255,7 @@ func defaultComposeInitDependencies(
 		admitRuntime:       migrate.AdmitAppACLCurrentRuntime,
 		probeRuntime:       probeComposeRuntimeLaunch,
 		withMaintenance: func(ctx context.Context, pool *pgxpool.Pool, fn func(*SourceMaintenanceConfig) error) error {
-			return withComposeManagementGuard(ctx, pool, SourceMaintenanceConfigPath, OrdinaryComposeGuardRoot, fn)
+			return withDefaultComposeManagementGuard(ctx, pool, OrdinaryComposeGuardRoot, fn)
 		},
 		verifyCredentials: VerifySourceMaintenanceCredentials,
 	}
@@ -265,13 +265,21 @@ func defaultComposeInitDependencies(
 // source control file is absent, acquire the ordinary guard before inspecting
 // source admission and retain it through the complete operation.
 func withComposeManagementGuard(ctx context.Context, pool *pgxpool.Pool, sourcePath, ordinaryRoot string, fn func(*SourceMaintenanceConfig) error) error {
-	_, err := LoadSourceMaintenanceConfig(sourcePath)
+	return withComposeManagementGuardMode(ctx, pool, sourcePath, ordinaryRoot, false, fn)
+}
+
+func withDefaultComposeManagementGuard(ctx context.Context, pool *pgxpool.Pool, ordinaryRoot string, fn func(*SourceMaintenanceConfig) error) error {
+	return withComposeManagementGuardMode(ctx, pool, SourceMaintenanceConfigPath, ordinaryRoot, true, fn)
+}
+
+func withComposeManagementGuardMode(ctx context.Context, pool *pgxpool.Pool, sourcePath, ordinaryRoot string, useDefault bool, fn func(*SourceMaintenanceConfig) error) error {
+	_, _, err := loadSourceMaintenanceForRuntime(sourcePath, useDefault)
 	if errors.Is(err, os.ErrNotExist) {
 		return WithOrdinaryComposeGuard(ctx, ordinaryRoot, false, func() error {
-			return WithSourceMaintenance(ctx, pool, sourcePath, false, fn)
+			return withSourceMaintenance(ctx, pool, sourcePath, useDefault, false, fn)
 		})
 	}
-	return WithSourceMaintenance(ctx, pool, sourcePath, false, func(maintenance *SourceMaintenanceConfig) error {
+	return withSourceMaintenance(ctx, pool, sourcePath, useDefault, false, func(maintenance *SourceMaintenanceConfig) error {
 		if maintenance != nil {
 			return fn(maintenance)
 		}

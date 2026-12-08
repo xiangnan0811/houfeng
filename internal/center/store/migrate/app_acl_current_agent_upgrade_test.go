@@ -41,7 +41,7 @@ func TestAppACLCurrentAgentUpgradeIndependentPredecessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	predecessor := transitions[18]
-	if predecessor.profile != appACLCurrentProfileP81 || !bytes.Equal(predecessor.predecessor.sources.canonicalSet, appACLCurrentC81MigrationGolden) || !bytes.Equal(predecessor.predecessorPrivilegeBody, appACLCurrentC81PrivilegeGolden) || !reflect.DeepEqual(predecessor.successor.names, []string{agentOnlineUpgradeMigration, composeLocalRestoreMigration}) {
+	if predecessor.profile != appACLCurrentProfileP81 || !bytes.Equal(predecessor.predecessor.sources.canonicalSet, appACLCurrentC81MigrationGolden) || !bytes.Equal(predecessor.predecessorPrivilegeBody, appACLCurrentC81PrivilegeGolden) || !reflect.DeepEqual(predecessor.successor.names, []string{agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration}) {
 		t.Fatal("P81 does not match frozen C81 and exact successor")
 	}
 	want := map[string][]AppACLPrivilegeKind{
@@ -162,7 +162,7 @@ func TestPostgresIntegrationAppACLCurrentAgentUpgrade(t *testing.T) {
 	assertAgentUpgradeMaintenanceAdmission(t, ctx, db, false)
 	_, _, currentInput := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 	after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)
-	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
+	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration)
 	assertAppACLCurrentManifestHistoryPrefix(t, before.Manifest.Manifests, after.Manifest.Manifests)
 	repeated, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
 	if err != nil || repeated.ManifestDigest != next.ManifestDigest || !reflect.DeepEqual(after, readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)) {
@@ -234,6 +234,8 @@ func appACLCurrentCatalogBeforeAgentUpgrade(t *testing.T, before, after AppACLEf
 	const matchMembership = "compose_membership_matches_manifest(original_manifest bytea, original_migrations bytea, current_manifest bytea, current_migrations bytea)"
 	const bindC83 = "bind_compose_membership_c83(predecessor_manifest bytea, activation bytea, rotation bytea)"
 	const restoreMatches = "local_blob_restore_matches(uuid, uuid, text)"
+	const bindC84 = "bind_compose_membership_c84(predecessor_manifest bytea, activation bytea, rotation bytea)"
+	const projectC84 = "project_source_compose_membership_c84(activation bytea, rotation bytea, rid text, intent_digest bytea, old_manifest_digest bytea, prepared_revision bigint, center_predecessor bytea, processor_predecessor bytea, witness_id text, witness_system text, witness_oid oid, witness_database text, witness_epoch bigint, enrollment_activation bytea, center_target bytea, processor_target bytea)"
 	objects := map[string]AppACLObjectClass{
 		"agent_upgrade_hosts":            AppACLObjectClassTable,
 		"agent_upgrade_batches":          AppACLObjectClassTable,
@@ -257,8 +259,18 @@ func appACLCurrentCatalogBeforeAgentUpgrade(t *testing.T, before, after AppACLEf
 			break
 		}
 	}
+	for _, owner := range after.Owners {
+		if owner.SchemaName == "record_platform_internal" && owner.ObjectIdentity == "compose_source_membership_c84" {
+			objects["compose_source_membership_c84"] = AppACLObjectClassTable
+			objects["compose_membership_c84_binding"] = AppACLObjectClassTable
+			objects[bindC84] = AppACLObjectClassFunction
+			objects[projectC84] = AppACLObjectClassFunction
+			functionCount += 2
+			break
+		}
+	}
 	objectSchema := func(identity string) string {
-		if identity == "compose_membership_c82_binding" || identity == "compose_membership_c83_binding" || identity == bindMembership || identity == matchMembership || identity == bindC83 || identity == restoreMatches {
+		if identity == "compose_membership_c82_binding" || identity == "compose_membership_c83_binding" || identity == "compose_membership_c84_binding" || identity == "compose_source_membership_c84" || identity == bindMembership || identity == matchMembership || identity == bindC83 || identity == restoreMatches || identity == bindC84 || identity == projectC84 {
 			return "record_platform_internal"
 		}
 		return "public"

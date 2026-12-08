@@ -32,10 +32,10 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	if err != nil || len(pinned) != 32 {
 		return errOrdinaryUpgrade
 	}
-	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact
+	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact
 	if !legacy {
 		latest := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1]
-		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
+		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
 			return errOrdinaryUpgrade
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -79,6 +79,9 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 		if snapshot.LegacyC82 {
 			version = 82
 		}
+		if snapshot.LegacyC83 {
+			version = 83
+		}
 		contract := ordinaryTargetContract{SchemaVersion: version, CanonicalMigrationSet: latest.CanonicalMigrationSet, CanonicalPrivilegeSet: latest.CanonicalPrivilegeSet}
 		var proof ordinaryUpgradeIntent
 		proof.Predecessor.RegistryRevision = p.RegistryRevision
@@ -112,6 +115,12 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 
 // V1 can have no center row yet, but must not contain any partial V2 state.
 func ordinaryVerifyC81V1Projection(ctx context.Context, tx pgx.Tx, p ordinaryPredecessorIntent, a recordplatform.ContractActivationProjectionCommandV1, fenced bool) error {
+	return sourceLaunchVerifyV1Projection(ctx, tx, p, a, fenced, false)
+}
+
+// The source enrollment replay may already have installed its admission row;
+// the enrollment checker separately verifies that row's exact identity.
+func sourceLaunchVerifyV1Projection(ctx context.Context, tx pgx.Tx, p ordinaryPredecessorIntent, a recordplatform.ContractActivationProjectionCommandV1, fenced, allowSource bool) error {
 	var valid bool
 	err := tx.QueryRow(ctx, `select coalesce(
 		s.deployment_id=$1 and s.active_profile='postgres_sync' and s.activation_sequence=1 and s.activation_mutation_id=$2
@@ -123,7 +132,7 @@ func ordinaryVerifyC81V1Projection(ctx context.Context, tx pgx.Tx, p ordinaryPre
 		and s.witnessed_ledger_sequence=$13 and s.witnessed_ledger_hash=$14 and s.last_domain_identity_sequence=$13
 		and s.last_domain_identity_entry_hash=$14 and s.trust_revision=$15 and s.trust_head_hash=$16
 		and s.minimum_fence_contract_version=$17, false)
-		and not exists(select 1 from public.source_authority_admission)
+		and ($25::boolean or not exists(select 1 from public.source_authority_admission))
 		and not exists(select 1 from record_platform_internal.record_birth_lineage)
 		and not exists(select 1 from record_platform_internal.compose_membership_transition)
 		and not exists(select 1 from public.deployment_membership where deployment_id=$1 and project_id='default' and instance_id<>'compose-center')
@@ -136,7 +145,7 @@ func ordinaryVerifyC81V1Projection(ctx context.Context, tx pgx.Tx, p ordinaryPre
 		    where l.singleton and l.revision=$18 and l.runtime_principal=$19 and l.worker_principal=$20 and l.manifest_digest=h.manifest_digest
 		    and l.center_binding=$21 and l.processor_binding=$22 and (l.opened=$23 or ($24::boolean and not l.opened))))
 		from public.deployment_contract_state s where s.project_id='default'`,
-		a.DeploymentID, a.ActivationMutationID, a.PlanDigest[:], a.AuthorizationArtifactDigest[:], a.ActivationBundleDigest[:], a.InventoryDigest[:], a.ApprovalPolicyDigest[:], int64(a.AdapterPolicyGeneration), a.AdapterPolicyDigest[:], a.DrainReceiptDigest[:], int64(a.IdentitySetEpoch), a.IdentitySetDigest[:], int64(a.WitnessedLedgerSequence), a.WitnessedLedgerHash[:], int64(a.TrustRevision), a.TrustHeadHash[:], int64(a.MinimumFenceContractVersion), p.RegistryRevision, composeRuntimeRole, composeDeletionWorkerRole, p.CenterLaunch, p.ProcessorLaunch, p.RegistryOpened, fenced).Scan(&valid)
+		a.DeploymentID, a.ActivationMutationID, a.PlanDigest[:], a.AuthorizationArtifactDigest[:], a.ActivationBundleDigest[:], a.InventoryDigest[:], a.ApprovalPolicyDigest[:], int64(a.AdapterPolicyGeneration), a.AdapterPolicyDigest[:], a.DrainReceiptDigest[:], int64(a.IdentitySetEpoch), a.IdentitySetDigest[:], int64(a.WitnessedLedgerSequence), a.WitnessedLedgerHash[:], int64(a.TrustRevision), a.TrustHeadHash[:], int64(a.MinimumFenceContractVersion), p.RegistryRevision, composeRuntimeRole, composeDeletionWorkerRole, p.CenterLaunch, p.ProcessorLaunch, p.RegistryOpened, fenced, allowSource).Scan(&valid)
 	if err != nil || !valid {
 		return errOrdinaryUpgrade
 	}

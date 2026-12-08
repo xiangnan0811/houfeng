@@ -88,6 +88,8 @@ Earlier C81/C82 cold-path evidence came from an owned nested Docker host. The v1
 
 Center 默认读取 `birth-launch.json`，processor 默认读取 `birth-launch-processor.json`；两者均支持 `HOUFENG_RECORD_BIRTH_LAUNCH_FILE` 指定受保护绝对路径。已安装 lineage 还需要独立 `HOUFENG_RECORD_BIRTH_READER_DATABASE_URL`、`HOUFENG_RECORD_BIRTH_READER_IDENTITY_FILE`、`HOUFENG_RECORD_BIRTH_READER_CREDENTIAL_FILE`，URL 不含密码，凭据来自对应受限文件，不能复用 source reader 或 birth producer 主体。管理侧独立连接保存在恢复单元外的 sticky maintenance 配置中，不把该私有配置或 Docker socket 挂给 runtime。完整启停/恢复 ceremony 及 later-generation 交接仍是独立未完成门槛。
 
+对已完成 C84 双成员关闭态准备的 source，复服由显式 activation 命令接管，不调用普通初始化或 managed boot。只复用原来的两种 proxy 入口和已封存的 DB 网络；先在不暴露业务 writer 的路径以及恢复后的正式路径验证双续租，processor 启动后才释放 Center 入口。两个业务服务只从既有只读维护挂载获得独立 W2 的 reader-only 投影，不获得私有 source 配置、管理凭据或写 W2 权限。见 [Compose authority 与协调恢复](compose-authority.md)。
+
 4. **Validation & Error Matrix**
 
    | Condition | Expected behavior |

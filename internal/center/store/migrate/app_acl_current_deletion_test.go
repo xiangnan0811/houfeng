@@ -44,7 +44,7 @@ func TestAppACLCurrentDeletionWorkerBindingAndHistoricalC80(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(transitions) != 20 || len(appACLCurrentAcceptedPredecessorProfileChains) != 786431 {
+	if len(transitions) != 21 || len(appACLCurrentAcceptedPredecessorProfileChains) != 786431 {
 		t.Fatal("successor omitted registered upgrade histories")
 	}
 	c80 := transitions[17]
@@ -69,11 +69,22 @@ func TestAppACLCurrentDeletionRevocationRejectsUnownedAuthority(t *testing.T) {
 			for index, fragment := range appACLCurrentMigrationFragments {
 				fragments[index] = cloneAppACLCurrentMigrationFragment(fragment)
 			}
-			last := &fragments[len(fragments)-3]
-			last.RevokedPrivileges = []AppACLPrivilege{granted}
+			last := &fragments[appACLCurrentTransitionFragmentIndex(t, fragments, recordDeletionSuccessorMigration)]
+			grantedIndex := -1
+			for index, privilege := range last.RevokedPrivileges {
+				if privilege == granted {
+					if grantedIndex >= 0 {
+						t.Fatal("deletion successor revokes records DELETE more than once")
+					}
+					grantedIndex = index
+				}
+			}
+			if grantedIndex < 0 {
+				t.Fatal("deletion successor does not revoke records DELETE")
+			}
 			switch tc {
 			case "missing":
-				last.RevokedPrivileges[0].ObjectIdentity = "no_such_record_table"
+				last.RevokedPrivileges[grantedIndex].ObjectIdentity = "no_such_record_table"
 			case "duplicate":
 				last.RevokedPrivileges = append(last.RevokedPrivileges, granted)
 			case "regrant":

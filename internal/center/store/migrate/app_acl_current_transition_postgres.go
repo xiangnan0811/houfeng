@@ -316,14 +316,20 @@ func appACLCurrentTransitionContainsMigration(transition appACLCurrentTransition
 }
 
 func appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition appACLCurrentTransition) (bool, error) {
-	// Classify only an exact registered suffix. Maintaining another hand-built
-	// suffix grammar here can accept a truncated terminal migration or reject
-	// a newly registered successor even when the source compiler accepts it.
+	// Classify only an exact suffix for a registered endpoint. C83 is a
+	// frozen historical endpoint; its registry has the same profiles and
+	// suffixes as C84 through 0083, but does not include P83 or 0084.
 	for _, definition := range appACLCurrentTransitionDefinitions {
 		if definition.profile != transition.profile {
 			continue
 		}
-		if !equalAppACLCurrentMigrationNames(transition.successor.names, definition.successorMigrations) {
+		names := definition.successorMigrations
+		current := equalAppACLCurrentMigrationNames(transition.successor.names, names)
+		historicalC83 := len(names) >= 2 &&
+			names[len(names)-2] == composeLocalRestoreMigration &&
+			names[len(names)-1] == composeSourceMembershipMigration &&
+			equalAppACLCurrentMigrationNames(transition.successor.names, names[:len(names)-1])
+		if !current && !historicalC83 {
 			return false, fmt.Errorf("unsupported registered APP transition")
 		}
 		return appACLCurrentTransitionContainsMigration(transition, "0063_tune_heartbeat_incident_policy.sql"), nil

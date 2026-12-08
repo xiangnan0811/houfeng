@@ -174,8 +174,8 @@ func testPostgresIntegrationAgentReplayFresh(t *testing.T) {
 	assertAppACLCurrentReplayRuntime(t, ctx, runtimeDB)
 	_, _, input := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 	before := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, input)
-	if len(before.Ledger) != 84 || before.Ledger[83].Name != composeLocalRestoreMigration {
-		t.Fatalf("fresh current ledger must contain 84 sources ending 0083: %#v", before.Ledger)
+	if len(before.Ledger) != 85 || before.Ledger[84].Name != composeSourceMembershipMigration {
+		t.Fatalf("fresh current ledger must contain 85 sources ending 0084: %#v", before.Ledger)
 	}
 	facts := readAppACLCurrentReplayFacts(t, ctx, db)
 	repeated, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
@@ -206,7 +206,7 @@ func testPostgresIntegrationAgentReplayUpgrade(t *testing.T, chained bool) {
 	}
 	after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, input)
 	assertAppACLCurrentManifestHistoryPrefix(t, before.Manifest.Manifests, after.Manifest.Manifests)
-	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration)
+	assertAppACLCurrentLedgerSuffix(t, before.Ledger, after.Ledger, appACLCurrentP80Migration, recordDeletionSuccessorMigration, agentOnlineUpgradeMigration, composeLocalRestoreMigration, composeSourceMembershipMigration)
 	if len(after.Manifest.Manifests) != len(before.Manifest.Manifests)+1 {
 		t.Fatal("C80 did not append exactly one manifest")
 	}

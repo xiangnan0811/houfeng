@@ -70,6 +70,7 @@ const (
 	ordinaryPredecessorC81      = "c81-current"
 	ordinaryPredecessorC81Exact = "c81-exact"
 	ordinaryPredecessorC82Exact = "c82-exact"
+	ordinaryPredecessorC83Exact = "c83-exact"
 )
 
 // A missing source table is acceptable only for the registered exact C80
@@ -134,6 +135,8 @@ func ordinaryObservePredecessorCatalog(ctx context.Context, conn *pgx.Conn) (ord
 		catalog.class = ordinaryPredecessorC81Exact
 	} else if snapshot.LegacyC82 {
 		catalog.class = ordinaryPredecessorC82Exact
+	} else if snapshot.LegacyC83 {
+		catalog.class = ordinaryPredecessorC83Exact
 	}
 	catalog.head = snapshot.Manifest.Head.ManifestDigest
 	catalog.previous = snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1].PreviousManifestDigest
@@ -180,6 +183,11 @@ func ordinaryObserverRequireIntentSourceAbsent(ctx context.Context, conn *pgx.Co
 	case ordinaryPredecessorC82Exact:
 		pinned, err := hex.DecodeString(intent.Predecessor.CatalogManifestSHA256)
 		if err != nil || len(pinned) != 32 || !((catalog.class == ordinaryPredecessorC82Exact && bytes.Equal(catalog.head[:], pinned)) || (catalog.class == ordinaryPredecessorC81 && bytes.Equal(catalog.previous[:], pinned))) {
+			return errOrdinaryUpgrade
+		}
+	case ordinaryPredecessorC83Exact:
+		pinned, err := hex.DecodeString(intent.Predecessor.CatalogManifestSHA256)
+		if err != nil || len(pinned) != 32 || !((catalog.class == ordinaryPredecessorC83Exact && bytes.Equal(catalog.head[:], pinned)) || (catalog.class == ordinaryPredecessorC81 && bytes.Equal(catalog.previous[:], pinned))) {
 			return errOrdinaryUpgrade
 		}
 	}

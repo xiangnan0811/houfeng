@@ -1208,6 +1208,84 @@ An isolated nested VM preparation previously reached managed enrollment from a
 published C82 CLEAN predecessor. That observation does not establish consecutive
 real boots or external access; retain the separate real-boot evidence above.
 
+### Continue an offline source V1 launch after lease expiry
+
+For a standard C83/V1 source enrollment that already completed on both APP and
+W2, keep the original guarded, fenced Compose project and its private request.
+The existing local management operator can explicitly prepare the launch with:
+
+```bash
+houfeng-record-platform-admin source-authority continue-compose-launch \
+  --request-file "$ORIGINAL_PRIVATE_REQUEST"
+```
+
+This uses the existing credentials and the original sealed RID. Keep external
+writers, authority renewal, and restart controllers stopped. If the operation
+is interrupted, rerun the same command with the same request; preserve its seal,
+preparation record, registry and files. Do not make another RID, renew the old
+lease, or repair a mismatched fence to make it pass. Incomplete enrollment or
+unrecognized state is refused rather than completed by this command.
+
+`prepared_closed` means both bindings were durably published and the successor
+is still closed. It does not authorize opening launch, reconnecting networking,
+or starting services. This is not the ordinary cold-upgrade path.
+
+### Prepare source dual membership without starting services
+
+For an exact `prepared_closed` C83 source enrollment without installed birth,
+the existing operator can authorize the C84 APP upgrade and dual inventory in
+one fenced operation. Use the admin executable from the approved local C84
+image and pass that image's full immutable image ID:
+
+```bash
+houfeng-record-platform-admin source-authority prepare-compose-dual-admission \
+  --request-file "$ORIGINAL_PRIVATE_REQUEST" --target-image-id "$C84_IMAGE_ID"
+```
+
+Keep the original guard and writer isolation. Use the same request and the same
+C84 image for exact retry. This does not re-enroll or rotate W2 credentials. It
+migrates APP, creates both signed memberships pending, and prepares the matching
+C84 launch while still closed. `dual_prepared_closed` does not admit a writer,
+reconnect networking, or enable ordinary cold upgrade or managed boot for an
+existing source. Deploying the target workloads and opening their launch still
+require explicit authorization and their existing source/W2 runtime inputs.
+
+### Explicitly activate and restore the prepared source deployment
+
+`dual_prepared_closed` is not permission to start services. Once the original
+RID, fixed C84 image, existing W2 endpoint and original Compose ingress are
+approved for restoration, run the current host admin executable from the
+existing root Compose operator shell:
+
+```bash
+houfeng-record-platform-admin source-authority activate-compose-launch \
+  --request-file "$ORIGINAL_PRIVATE_REQUEST" --target-image-id "$C84_IMAGE_ID"
+```
+
+Keep the original request, image, guard, `.env`, released Compose files and
+source evidence unchanged. The controller automatically uses UID10002 for the
+private source request and launch gate; do not make the request or `.env`
+readable to a new principal. Keep unmanaged writers and external restart
+controllers stopped through restoration. The approved W2 reader endpoint must
+be reachable from the deployed containers, not just the host. The command uses
+only the existing reader in an existing read-only mount and does not require
+new operator secrets, mounts, proxy configuration or a generic `compose up`.
+
+The command opens the same revision with writers still stopped, verifies dual
+renewal first on the maintenance path and then from the normal authority,
+restores the original networking, and starts the processor before exposing the
+Center at the existing ingress. It returns `restored` only after runtime
+readback. This is not permission to run ordinary cold upgrade or managed boot
+against an enrolled source; permanent-deletion HTTP stays closed.
+The original maintenance bridge remains empty so an interrupted replay can
+isolate APP on the same network ID. Keep the bridge with the operation records.
+
+After an interruption, rerun the same command with the exact same inputs.
+Do not start containers manually, remove the journal, change the network, or
+substitute an image to get past a refusal. If a writer may have started, the
+controller must stop and join it and settle old database sessions before it
+continues. This does not reverse writes already committed.
+
 ### Cold operation recovery
 
 Keep the durable operation, its private request and the guard state. An

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/deploy"
 )
 
 func TestComposeStoragePreparationRejectsInvalidArguments(t *testing.T) {
@@ -163,6 +165,13 @@ func TestComposeStorageGuardPreparation(t *testing.T) {
 	if sys.Uid != 10002 || sys.Gid != 10001 || st.Mode().Perm() != 0o750 {
 		t.Fatalf("directory metadata = uid %d gid %d mode %v", sys.Uid, sys.Gid, st.Mode())
 	}
+	source := filepath.Join(root, deploy.SourceMaintenanceSubdirectory)
+	if err := unix.Lstat(source, &sys); err != nil || sys.Uid != 10002 || sys.Gid != 10002 || sys.Mode&0o7777 != 0o700 {
+		t.Fatalf("source directory metadata = uid %d gid %d mode %#o, error %v", sys.Uid, sys.Gid, sys.Mode&0o7777, err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "existing"), []byte("preserved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := prepareComposeStorageGuard(root); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
@@ -314,6 +323,86 @@ func TestComposeStorageDockerPrecreatedGuard(t *testing.T) {
 			if tt.entry != "" {
 				body, err := os.ReadFile(filepath.Join(ordinary, tt.entry))
 				if err != nil || string(body) != "unchanged" {
+					t.Fatalf("entry changed: %q %v", body, err)
+				}
+			}
+		})
+	}
+}
+
+func TestComposeStorageSourceExisting(t *testing.T) {
+	base := os.Getenv("HOUFENG_COMPOSE_STORAGE_TEST_ROOT")
+	if os.Getuid() != 0 || base == "" {
+		t.Skip("requires root and HOUFENG_COMPOSE_STORAGE_TEST_ROOT with protected ancestors")
+	}
+	for _, tt := range []struct {
+		name, entry string
+		uid, gid    int
+		mode        os.FileMode
+		symlink     bool
+		wantSuccess bool
+	}{
+		{name: "interrupted pristine", uid: 0, gid: 0, mode: 0o700, wantSuccess: true},
+		{name: "populated private", uid: 10002, gid: 10002, mode: 0o700, entry: "existing", wantSuccess: true},
+		{name: "occupied root owned", uid: 0, gid: 0, mode: 0o700, entry: "existing"},
+		{name: "wrong group", uid: 10002, gid: 10001, mode: 0o700},
+		{name: "wrong mode", uid: 10002, gid: 10002, mode: 0o750},
+		{name: "symlink", symlink: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root, err := os.MkdirTemp(base, "compose-source-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(root) })
+			if err := os.Chmod(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(root, deploy.SourceMaintenanceSubdirectory)
+			if tt.symlink {
+				if err := os.Symlink(root, source); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Mkdir(source, tt.mode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chown(source, tt.uid, tt.gid); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(source, tt.mode); err != nil {
+					t.Fatal(err)
+				}
+				if tt.entry != "" {
+					if err := os.WriteFile(filepath.Join(source, tt.entry), []byte("preserved"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var before, after unix.Stat_t
+			if err := unix.Lstat(source, &before); err != nil {
+				t.Fatal(err)
+			}
+			err = prepareComposeStorageGuard(root)
+			if (err == nil) != tt.wantSuccess {
+				t.Fatalf("preparation error = %v", err)
+			}
+			if err := unix.Lstat(source, &after); err != nil {
+				t.Fatal(err)
+			}
+			if before.Dev != after.Dev || before.Ino != after.Ino {
+				t.Fatal("source directory was replaced")
+			}
+			if tt.wantSuccess {
+				if after.Uid != 10002 || after.Gid != 10002 || after.Mode&0o7777 != 0o700 {
+					t.Fatalf("initialized metadata uid=%d gid=%d mode=%#o", after.Uid, after.Gid, after.Mode&0o7777)
+				}
+			} else if after.Uid != before.Uid || after.Gid != before.Gid || after.Mode != before.Mode {
+				t.Fatal("refused source metadata was changed")
+			}
+			if tt.entry != "" {
+				body, err := os.ReadFile(filepath.Join(source, tt.entry))
+				if err != nil || string(body) != "preserved" {
 					t.Fatalf("entry changed: %q %v", body, err)
 				}
 			}

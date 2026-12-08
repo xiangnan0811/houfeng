@@ -18,7 +18,8 @@ func loadSourceMaintenanceConfig(string) (SourceMaintenanceConfig, error) {
 	return SourceMaintenanceConfig{}, ErrMaintenanceGuardMismatch
 }
 
-func checkSourceConfigParent(string) error { return ErrMaintenanceGuardMismatch }
+func sourceConfigExists(string) (bool, error) { return false, ErrMaintenanceGuardMismatch }
+func checkSourceConfigParent(string) error    { return ErrMaintenanceGuardMismatch }
 func publishSourceMaintenanceConfig(string, SourceMaintenanceConfig) error {
 	return ErrMaintenanceGuardMismatch
 }

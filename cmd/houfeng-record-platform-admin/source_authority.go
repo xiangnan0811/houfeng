@@ -33,10 +33,13 @@ var (
 // runSourceAuthority performs initial W2 enrollment or an exact repeat, not
 // post-recovery bootstrap. The caller owns dispatch and signal cancellation.
 func runSourceAuthority(ctx context.Context, args []string) error {
+	if len(args) > 1 && args[1] == "activate-compose-launch" {
+		return runSourceComposeActivation(ctx, args)
+	}
 	if len(args) > 1 && (args[1] == "retirement-preview" || args[1] == "retire" || args[1] == "deliver") {
 		return runSourceRetirement(ctx, args)
 	}
-	if len(args) > 1 && (args[1] == "maintenance-provision" || args[1] == "enroll-offline" || args[1] == "enroll-compose") {
+	if len(args) > 1 && (args[1] == "maintenance-provision" || args[1] == "enroll-offline" || args[1] == "enroll-compose" || args[1] == "continue-compose-launch" || args[1] == "prepare-compose-dual-admission") {
 		return runSourceEnrollmentCommand(ctx, args)
 	}
 	config, roles, err := parseSourceAuthorityConfig(args, os.LookupEnv)

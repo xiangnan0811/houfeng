@@ -34,6 +34,7 @@ type OrdinaryComposeAppACLSnapshot struct {
 	AppACLMaintenanceSnapshot
 	LegacyC81 bool
 	LegacyC82 bool
+	LegacyC83 bool
 }
 
 // ReadAppACLMaintenanceSnapshot admits only exact C80 or the compiled current
@@ -153,6 +154,15 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 			selected = p82.predecessor
 		}
 	}
+	if allowP81 {
+		p83 := appACLCurrentTransitionForProfile(transitions, appACLCurrentProfileP83)
+		if p83 == nil {
+			return result, fmt.Errorf("APP maintenance C83 registry unavailable")
+		}
+		if bytes.Equal(latest.CanonicalMigrationSet, p83.predecessor.sources.canonicalSet) {
+			selected = p83.predecessor
+		}
+	}
 	contract, err := compileAppACLCurrentCatalogContract(selected, manifest.DatabaseName, privileges.RoleBindings, latest.MigratorCatalogRole)
 	if err != nil {
 		return result, err
@@ -182,6 +192,11 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 				return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
 			}
 			result.LegacyC82 = true
+		case appACLCurrentProfileP83:
+			if !allowP81 {
+				return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
+			}
+			result.LegacyC83 = true
 		default:
 			return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
 		}

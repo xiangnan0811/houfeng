@@ -246,7 +246,7 @@ func TestAppACLCurrentReplaySuffixClassification(t *testing.T) {
 				names := append([]string(nil), definition.successorMigrations...)
 				switch kind {
 				case "missing_replay":
-					names = names[:len(names)-1]
+					names = names[1:]
 				case "duplicate_replay":
 					names = append(names, appACLCurrentP80Migration)
 				case "unknown_tail":
