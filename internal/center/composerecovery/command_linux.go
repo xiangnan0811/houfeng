@@ -26,6 +26,7 @@ type Options struct {
 	Archive                string
 	Recipient              string
 	IdentityPath           string
+	TargetImageID          string
 	AgentStateDir          string
 	AllowMissingAgentState bool
 	FreezeTimeout          time.Duration
@@ -33,11 +34,12 @@ type Options struct {
 
 // Report is safe to print without disclosing deployment credentials or content.
 type Report struct {
-	Stage      string                             `json:"stage"`
-	Identity   recordbackup.ComposeBundleIdentity `json:"identity"`
-	Files      int                                `json:"files,omitempty"`
-	Bytes      int64                              `json:"bytes,omitempty"`
-	AgentState recordbackup.ComposeAgentCoverage  `json:"agent_state"`
+	Stage         string                             `json:"stage"`
+	Identity      recordbackup.ComposeBundleIdentity `json:"identity"`
+	TargetImageID string                             `json:"target_image_id,omitempty"`
+	Files         int                                `json:"files,omitempty"`
+	Bytes         int64                              `json:"bytes,omitempty"`
+	AgentState    recordbackup.ComposeAgentCoverage  `json:"agent_state"`
 }
 
 const localDockerSocket = "/var/run/docker.sock"

@@ -2,6 +2,9 @@
 set -euo pipefail
 
 # Explicit, isolated fixture only: the nested daemon has no host networking.
+# Same-build: HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
+# Mixed matrix (one isolated daemon per mode):
+# for mode in network host; do HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=1 HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY="$mode" scripts/test-ordinary-compose-recovery.sh || exit 1; done
 if [ "$#" -eq 0 ]; then
   exec timeout --signal=TERM --kill-after=120s 180m bash "$0" --deadline-child
 fi
@@ -34,10 +37,21 @@ done
 [ "$(docker image inspect --format '{{.Id}}' docker:29-dind)" = sha256:9a5d43f7d02971b15763b4b88d0e44cfaa858ec8a04b2fd84057b03c6f0e0f96 ] || { printf 'recovery: unexpected dind image\n' >&2; exit 1; }
 [ "$(docker image inspect --format '{{.Id}}' postgres:16.12)" = sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610 ] || { printf 'recovery: unexpected PostgreSQL image\n' >&2; exit 1; }
 [ "$(docker image inspect --format '{{.Id}}' clamav/clamav:1.4.3)" = sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669 ] || { printf 'recovery: unexpected ClamAV image\n' >&2; exit 1; }
-release=sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938
-[ "$(docker image inspect --format '{{.Id}}' "$release" 2>/dev/null)" = "$release" ] || { printf 'recovery: local v1.31.0 image missing\n' >&2; exit 1; }
-[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$release")" = linux/amd64 ] || { printf 'recovery: unexpected release image platform\n' >&2; exit 1; }
-git -C "$root" cat-file -e '1d7510ebb^{commit}' || { printf 'recovery: v1.31.0 Compose source unavailable\n' >&2; exit 1; }
+mixed=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED:-0}
+proxy=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY:-network}
+[[ "$mixed" = 0 || "$mixed" = 1 ]] && [[ "$proxy" = network || "$proxy" = host ]] || { printf 'recovery: invalid fixture mode\n' >&2; exit 1; }
+source_release=sha256:7b6b82215cd3d4e570d8176d4f2092fb1bc6b3d1051fbe85ee05f37898be425e
+release=$source_release
+release_commit=f6cfd83ef92163b9a46a868ee60d02161a56b784
+if [ "$mixed" = 1 ]; then
+  release=sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938
+  release_commit=1d7510ebb
+fi
+for input in "$release" "$source_release"; do
+  [ "$(docker image inspect --format '{{.Id}}' "$input" 2>/dev/null)" = "$input" ] || { printf 'recovery: pinned release image missing\n' >&2; exit 1; }
+  [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$input")" = linux/amd64 ] || { printf 'recovery: unexpected release image platform\n' >&2; exit 1; }
+done
+git -C "$root" cat-file -e "$release_commit^{commit}" && git -C "$root" cat-file -e 'f6cfd83ef92163b9a46a868ee60d02161a56b784^{commit}' || { printf 'recovery: release Compose assets unavailable\n' >&2; exit 1; }
 umask 077
 workspace=$(mktemp -d "$scratch/ordinary-recovery.XXXXXXXX")
 workspace_identity=$(stat -c '%d:%i:%u' "$workspace")
@@ -58,6 +72,9 @@ cleanup() {
     IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
     if [ "$id" = "$container_id" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
       if [ -d "$workspace" ] && [ ! -L "$workspace" ] && [ "$(realpath "$workspace")" = "$workspace" ] && [ "$(stat -c '%d:%i:%u' "$workspace")" = "$workspace_identity" ]; then
+        if [ "$status" -eq 0 ]; then
+          timeout 20s docker exec "$container_id" sh -ec 'find /fixture-restores -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' || { preserve=1; status=1; }
+        fi
         timeout 20s docker cp "$container_id:/root/fixture-evidence/." "$workspace/" >/dev/null 2>&1 || { preserve=1; status=1; }
       else
         preserve=1; status=1
@@ -92,21 +109,31 @@ docker build --pull=false --network=host --label "com.houfeng.records.runner=$ru
 image=$(docker image inspect --format '{{.Id}}' "$tag")
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1 || { printf 'recovery: test compilation failed; see private evidence\n' >&2; exit 1; }
-docker save -o "$workspace/images.tar" "$tag" "$release" postgres:16.12 clamav/clamav:1.4.3
+images=("$tag" "$release" postgres:16.12 clamav/clamav:1.4.3)
+if [ "$mixed" = 1 ]; then images+=("$source_release"); fi
+docker save -o "$workspace/images.tar" "${images[@]}"
 volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
 [ "$volume_created" = "$volume" ] || exit 1
-container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" docker:29-dind --feature=containerd-snapshotter=false)
+mkdir -m 0755 "$workspace/restore-targets"
+container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" --mount "type=bind,source=$workspace/restore-targets,destination=/fixture-restores" docker:29-dind --feature=containerd-snapshotter=false)
 [[ "$container_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
 docker start "$container_id" >/dev/null
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /srv; mkdir -p /root/fixture-input/clamdb /root/fixture-evidence /root/fixture-tmp'
+docker exec "$container_id" sh -ec 'chown 0:0 /fixture-restores; stat -f -c "restore-target-filesystem-magic=%t" /fixture-restores' | tee "$workspace/restore-target-filesystem.log"
 docker cp "$workspace/images.tar" "$container_id:/root/fixture-input/images.tar"
 docker cp "$workspace/deploy.test" "$container_id:/root/fixture-input/deploy.test"
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /usr/local/libexec/houfeng-fixture; install -o 0 -g 10001 -m 0550 /root/fixture-input/deploy.test /usr/local/libexec/houfeng-fixture/deploy.test; rm /root/fixture-input/deploy.test'
 for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do docker cp "$root/$asset" "$container_id:/root/fixture-input/$asset"; done
 for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
-  git show "1d7510ebb:$asset" >"$workspace/released-$asset"
+  git show "$release_commit:$asset" >"$workspace/released-$asset"
   docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/released-$asset"
 done
+if [ "$mixed" = 1 ]; then
+  for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
+    git show "f6cfd83ef92163b9a46a868ee60d02161a56b784:$asset" >"$workspace/v132-$asset"
+    docker cp "$workspace/v132-$asset" "$container_id:/root/fixture-input/v132-$asset"
+  done
+fi
 for signature in main.cvd daily.cvd bytecode.cvd; do docker cp "$clamdb/$signature" "$container_id:/root/fixture-input/clamdb/$signature"; done
 ready=0
 for _ in {1..120}; do if docker exec "$container_id" docker info >/dev/null 2>&1; then ready=1; break; fi; sleep 1; done
@@ -122,12 +149,15 @@ fi
 docker exec "$container_id" sh -ec 'docker load -i /root/fixture-input/images.tar >/root/fixture-evidence/load.log 2>&1; rm /root/fixture-input/images.tar'
 [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$tag")" = "$image" ] || { printf 'recovery: candidate image ID changed\n' >&2; exit 1; }
 [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$release")" = "$release" ] || { printf 'recovery: loaded release image ID changed\n' >&2; exit 1; }
+if [ "$mixed" = 1 ]; then
+  [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$source_release")" = "$source_release" ] || { printf 'recovery: loaded v1.32.1 image ID changed\n' >&2; exit 1; }
+fi
 for input in postgres:16.12 clamav/clamav:1.4.3; do
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$(docker image inspect --format '{{.Id}}' "$input")" ] || { printf 'recovery: loaded input image ID changed\n' >&2; exit 1; }
 done
 rm -- "$workspace/images.tar"
 printf '%s\n' "$image" >"$workspace/image-id"
-printf 'RUN clean and managed ordinary Compose recovery e2e\n'
-docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=160m -test.run '^Test(Managed)?OrdinaryComposeRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: fixture failed; see private evidence\n' >&2; exit 1; }
+printf 'RUN clean and managed ordinary Compose recovery e2e (mixed=%s proxy=%s)\n' "$mixed" "$proxy"
+docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=$mixed" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY=$proxy" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=160m -test.run '^Test(Managed)?OrdinaryComposeRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: fixture failed; see private evidence\n' >&2; exit 1; }
 grep -q '^--- PASS: TestOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && grep -q '^--- PASS: TestManagedOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: fixture did not complete\n' >&2; exit 1; }
 printf 'PASS clean and managed ordinary Compose recovery e2e (Agent replay coverage is reported in test.log)\n'

@@ -37,7 +37,7 @@ import (
 )
 
 // This runs only inside the private nested Docker daemon created by the runner.
-// The source and destination use the candidate's actual executables and assets.
+// Mixed runs use a release-produced archive and the candidate restore executable.
 func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E") != "1" {
 		t.Skip("requires the isolated ordinary Compose recovery fixture")
@@ -49,18 +49,23 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if !strings.HasPrefix(candidate, "sha256:") || len(candidate) != 71 {
 		t.Fatal("fixture requires an immutable candidate image")
 	}
+	mixed, mode := recoveryFixtureMode(t)
+	sourceImage := candidate
+	if mixed {
+		sourceImage = recoverySourceImage
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Minute)
 	defer cancel()
 	id := coldRandom(t, 8)
-	parent := "/srv/houfeng-recovery-" + id
+	parent := "/fixture-restores/houfeng-recovery-" + id
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-network.yaml"}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: "compose.proxy-network.yaml"}
+	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml"}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay}
 	t.Cleanup(func() { source.cleanup(t); target.cleanup(t) })
 	for _, dir := range []string{source.work, source.work + "/data", source.work + "/data/clamav"} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -88,15 +93,21 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"compose.yaml", "compose.proxy-network.yaml", "compose.proxy-host.yaml"} {
-		coldCopy(t, "/root/fixture-input/"+name, filepath.Join(source.work, name), 0644)
+		prefix := ""
+		if mixed {
+			prefix = "v132-"
+		}
+		coldCopy(t, "/root/fixture-input/"+prefix+name, filepath.Join(source.work, name), 0644)
 	}
 	for _, name := range []string{"main.cvd", "daily.cvd", "bytecode.cvd"} {
 		coldCopy(t, "/root/fixture-input/clamdb/"+name, source.work+"/data/clamav/"+name, 0644)
 	}
-	source.proxyNetwork = source.project + "-proxy"
-	target.proxyNetwork = target.project + "-proxy"
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+source.project, source.proxyNetwork)
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+	if mode == "network" {
+		source.proxyNetwork = source.project + "-proxy"
+		target.proxyNetwork = target.project + "-proxy"
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+source.project, source.proxyNetwork)
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +116,18 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if mode == "host" {
+		probe, err := net.Listen("tcp4", "127.0.0.1:16001")
+		if err != nil {
+			t.Fatalf("fixture host proxy port unavailable: %v", err)
+		}
+		probe.Close()
+		port = 16001
+	}
 	proxyName := source.project + "-proxy-client"
-	coldCommand(t, ctx, "/usr/bin/docker", "run", "--detach", "--name", proxyName, "--label", "com.houfeng.fixture="+source.project, "--network", source.proxyNetwork, "--publish", fmt.Sprintf("127.0.0.1:%d:18080", port), "--mount", "type=bind,source=/usr/local/libexec/houfeng-fixture/deploy.test,destination=/fixture.test,readonly", "--env", "HOUFENG_ORDINARY_PROXY_HELPER=1", "--entrypoint", "/fixture.test", "postgres:16.12", "-test.run=^TestOrdinaryColdProxyHelper$", "-test.timeout=90m")
+	if mode == "network" {
+		coldCommand(t, ctx, "/usr/bin/docker", "run", "--detach", "--name", proxyName, "--label", "com.houfeng.fixture="+source.project, "--network", source.proxyNetwork, "--publish", fmt.Sprintf("127.0.0.1:%d:18080", port), "--mount", "type=bind,source=/usr/local/libexec/houfeng-fixture/deploy.test,destination=/fixture.test,readonly", "--env", "HOUFENG_ORDINARY_PROXY_HELPER=1", "--entrypoint", "/fixture.test", "postgres:16.12", "-test.run=^TestOrdinaryColdProxyHelper$", "-test.timeout=90m")
+	}
 	upstream, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	source.proxy = httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(upstream))
 	source.proxy.StartTLS()
@@ -119,9 +140,20 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.client = &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
-	env := fmt.Sprintf("COMPOSE_PROJECT_NAME=%s\nHOUFENG_IMAGE=%s\nHOUFENG_PUBLIC_BASE_URL=%s\nHOUFENG_INITIAL_USERNAME=coldfixture\nCOMPOSE_FILE=compose.yaml:compose.proxy-network.yaml\nHOUFENG_PROXY_NETWORK=%s\n", source.project, candidate, source.origin, source.proxyNetwork)
+	env := fmt.Sprintf("COMPOSE_PROJECT_NAME=%s\nHOUFENG_IMAGE=%s\nHOUFENG_PUBLIC_BASE_URL=%s\nHOUFENG_INITIAL_USERNAME=coldfixture\nCOMPOSE_FILE=compose.yaml:%s\n", source.project, sourceImage, source.origin, source.overlay)
+	if mode == "network" {
+		if mixed {
+			env += "HOUFENG_PROXY_NETWORK=${COMPOSE_PROJECT_NAME}-proxy\n"
+		} else {
+			env += "HOUFENG_PROXY_NETWORK=" + source.proxyNetwork + "\n"
+		}
+	}
 	for _, key := range []string{"POSTGRES_BOOTSTRAP_PASSWORD", "HOUFENG_RUNTIME_PASSWORD", "HOUFENG_PLATFORM_ADMIN_PASSWORD", "HOUFENG_RECORD_DELETION_WORKER_PASSWORD", "HOUFENG_MIGRATOR_PASSWORD", "HOUFENG_SESSION_HMAC_KEY"} {
-		env += key + "=" + coldRandom(t, 32) + "\n"
+		value := coldRandom(t, 32)
+		if mixed && key == "HOUFENG_SESSION_HMAC_KEY" {
+			value = `"` + value + `$$\"\\tail"`
+		}
+		env += key + "=" + value + "\n"
 	}
 	env += "HOUFENG_INITIAL_PASSWORD=" + source.password + "\n"
 	coldWrite(t, source.work+"/.env", []byte(env), 0600)
@@ -134,7 +166,24 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	recordID, attachmentID, content := recoveryCreateRecord(t, source, subjectID, body, "before", true)
 	discardDraft, discardAttachment, discardContent := recoveryCreateRecord(t, source, subjectID, "# Restored draft to discard", "discard", false)
 	agentDir, agentSession, agentToken, agentQueue := recoveryPrepareAgent(t, source, parent, subjectID)
+	var pending recoveryPendingTask
+	var beforeSnapshot func(*os.File)
+	if mixed && mode == "network" {
+		draft, _, payload := recoveryCreateRecord(t, source, subjectID, "# Pending cleanup at backup", "pending", false)
+		source.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+draft, nil, nil)
+		blobKey := fmt.Sprintf("sha256/%x", sha256.Sum256(payload))
+		beforeSnapshot = func(effect *os.File) { pending = recoveryPreparePendingTask(t, ctx, source, blobKey, effect) }
+	}
 	sourceDB := recoveryDatabase(t, source)
+	if mixed {
+		recoveryAssertSchema(t, ctx, sourceDB, false)
+	}
+	var sourceAuthority map[string][32]byte
+	var forwardProof recoveryForwardProof
+	if mixed {
+		sourceAuthority = recoveryAuthorityFiles(t, source.work)
+		forwardProof = recoveryCaptureForwardProof(t, ctx, source)
+	}
 	discardKey := fmt.Sprintf("sha256/%x", sha256.Sum256(discardContent))
 	// Set the age of only this synthetic, still-referenced object so the real
 	// worker's orphan grace elapses before the target releases its final ref.
@@ -164,13 +213,16 @@ commit;`)))
 	keyPath, wrongPath, archive := parent+"/identity", parent+"/wrong-identity", parent+"/recovery.age"
 	coldWrite(t, keyPath, []byte(identity.String()+"\n"), 0600)
 	coldWrite(t, wrongPath, []byte(wrong.String()+"\n"), 0600)
-	backup := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-backup")
+	backup := recoveryExtractCLI(t, ctx, sourceImage, parent, "houfeng-backup")
 	restore := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-restore")
 	backupArgs := []string{"--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", agentDir}
 	recoveryCLI(t, ctx, "backup-plan", true, backup, append([]string{"plan"}, backupArgs...)...)
 	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())
-	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "backup-create", createArgs)
+	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "backup-create", createArgs, beforeSnapshot)
 	recoveryCLI(t, ctx, "backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
+	if mixed {
+		recoveryAssertSourceReport(t, sourceImage, "backup-create", "backup-verify")
+	}
 	recoveryCLIFailure(t, ctx, "wrong-key", "invalid or inaccessible compose bundle", backup, "verify", "--archive", archive, "--identity-file", wrongPath)
 	truncated, err := os.ReadFile(archive)
 	coldWrite(t, parent+"/truncated-identity", []byte(identity.String()[:20]+"\n"), 0600)
@@ -181,17 +233,18 @@ commit;`)))
 	coldWrite(t, parent+"/truncated.age", truncated[:len(truncated)/2], 0600)
 	recoveryCLIFailure(t, ctx, "truncated", "invalid or inaccessible compose bundle", backup, "verify", "--archive", parent+"/truncated.age", "--identity-file", keyPath)
 	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", keyPath}
+	selectedArgs := recoverySelectedArgs(args, mixed, candidate)
 	nonempty := parent + "/nonempty"
 	if err := os.Mkdir(nonempty, 0700); err != nil {
 		t.Fatal(err)
 	}
 	coldWrite(t, nonempty+"/sentinel", []byte("untouched"), 0600)
-	recoveryCLIFailure(t, ctx, "nonempty", "restore target is not a new empty directory", restore, "apply", "--project-directory", nonempty, "--project-name", "hfnonempty"+id, "--archive", archive, "--identity-file", keyPath)
+	recoveryCLIFailure(t, ctx, "nonempty", "restore target is not a new empty directory", restore, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", nonempty, "--project-name", "hfnonempty" + id, "--archive", archive, "--identity-file", keyPath}, mixed, candidate)...)...)
 	if b, err := os.ReadFile(nonempty + "/sentinel"); err != nil || string(b) != "untouched" {
 		t.Fatal("nonempty target changed")
 	}
 	interrupted := parent + "/interrupted"
-	interruptedArgs := []string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", parent + "/truncated.age", "--identity-file", keyPath}
+	interruptedArgs := recoverySelectedArgs([]string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", parent + "/truncated.age", "--identity-file", keyPath}, mixed, candidate)
 	recoveryCLIFailure(t, ctx, "interrupted-apply", "invalid or inaccessible compose bundle", restore, append([]string{"apply"}, interruptedArgs...)...)
 	operationBytes, err := os.ReadFile(interrupted + ".houfeng-restore/operation.json")
 	var interruptedOperation struct {
@@ -205,10 +258,23 @@ commit;`)))
 	if _, err := os.Lstat(interrupted); !os.IsNotExist(err) {
 		t.Fatal("failed restore published a target")
 	}
-	recoveryCLIFailure(t, ctx, "interrupted-refusal", "restore operation already exists or cannot be created; use a new empty target", restore, "apply", "--project-directory", interrupted, "--project-name", "hfinterrupted"+id, "--archive", archive, "--identity-file", keyPath)
-	recoveryCLI(t, ctx, "restore-plan", true, restore, append([]string{"plan"}, args...)...)
-	recoveryCLI(t, ctx, "restore-apply", true, restore, append([]string{"apply"}, args...)...)
+	recoveryCLIFailure(t, ctx, "interrupted-refusal", "restore operation already exists or cannot be created; use a new empty target", restore, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", archive, "--identity-file", keyPath}, mixed, candidate)...)...)
+	if mixed {
+		recoveryMixedInvalidTargets(t, ctx, restore, parent, archive, keyPath, id, candidate)
+	}
+	recoveryCLI(t, ctx, "restore-plan", true, restore, append([]string{"plan"}, selectedArgs...)...)
+	recoveryCLI(t, ctx, "restore-apply", true, restore, append([]string{"apply"}, selectedArgs...)...)
 	recoveryCLI(t, ctx, "restore-verify", true, restore, append([]string{"verify"}, args...)...)
+	if mixed {
+		recoveryAssertReports(t, sourceImage, candidate, "restore-plan", "restore-apply", "restore-verify")
+		recoveryAssertReplay(t, ctx, restore, args, selectedArgs, sourceImage)
+		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
+		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
+		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs)
+		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
+	} else {
+		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify")
+	}
 	handoff := target.work + ".houfeng-restore/bundle/agents/" + agentSession
 	handoffToken, err := os.ReadFile(handoff + "/sync-token")
 	if err != nil {
@@ -236,17 +302,8 @@ commit;`)))
 	if err != nil || bytes.Equal(sourceMarker, targetMarker) {
 		t.Fatal("restored local namespace was not rebound")
 	}
-	// The public URL and session key remain unchanged. Only fixture network and
-	// project selection change so source and destination never share a proxy network.
-	targetEnv, err := os.ReadFile(target.work + "/.env")
-	if err != nil {
-		t.Fatal(err)
-	}
-	targetEnv = bytes.ReplaceAll(targetEnv, []byte("COMPOSE_PROJECT_NAME="+source.project+"\n"), []byte("COMPOSE_PROJECT_NAME="+target.project+"\n"))
-	targetEnv = bytes.ReplaceAll(targetEnv, []byte("HOUFENG_PROXY_NETWORK="+source.proxyNetwork+"\n"), []byte("HOUFENG_PROXY_NETWORK="+target.proxyNetwork+"\n"))
-	if err := os.WriteFile(target.work+"/.env", targetEnv, 0600); err != nil {
-		t.Fatal(err)
-	}
+	// Switch only the test proxy after checking the sealed Compose settings.
+	recoverySwitchProxy(t, target)
 	// The scanner database is an external fixture input, not part of the bundle.
 	if err := os.MkdirAll(target.work+"/data/clamav", 0755); err != nil {
 		t.Fatal(err)
@@ -255,9 +312,15 @@ commit;`)))
 		coldCopy(t, "/root/fixture-input/clamdb/"+name, target.work+"/data/clamav/"+name, 0644)
 	}
 	source.compose(t, "stop")
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	if mode == "network" {
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	}
 	target.origin, target.client, target.password = source.origin, source.client, source.password
+	if beforeSnapshot != nil {
+		target.compose(t, "up", "--wait", "db")
+		pending.assertRestoredPending(t, ctx, target)
+	}
 	target.compose(t, "up", "-d")
 	target.waitHTTP(t)
 	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
@@ -272,17 +335,21 @@ commit;`)))
 	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+discardAttachment+"/content", nil, nil), discardContent) {
 		t.Fatal("restored draft attachment differs from source")
 	}
-	target.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+discardDraft, nil, nil)
 	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
 		closed := coldJSON(t, target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil))
 		if coldString(t, closed, "code") != "deletion_safety_unavailable" {
 			t.Fatal("permanent deletion is not closed")
 		}
 	}
-	target.login(t)
-	recoveryCreateRecord(t, target, subjectID, "# New restored attachment\n"+coldRandom(t, 8), "after", true)
 	targetDB := recoveryDatabase(t, target)
-	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
+	if mixed {
+		recoveryAssertSchema(t, ctx, targetDB, true)
+		forwardProof.assertRestored(t, ctx, target)
+		if beforeSnapshot != nil {
+			pending.assertSettled(t, ctx, target)
+		}
+	}
+	target.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+discardDraft, nil, nil)
 	if strings.Trim(discardAttachment, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
 		t.Fatal("invalid attachment identity")
 	}
@@ -314,6 +381,12 @@ where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physica
 		t.Fatal("ordinary cleanup changed the retained attachment")
 	}
 	t.Log("ordinary processor reclaimed the last-reference release after rebind and settled quota with the historical obligation")
+	if beforeSnapshot != nil {
+		pending.assertSubsequentSettled(t, ctx, target, discardKey, discardContent)
+	}
+	target.login(t)
+	recoveryCreateRecord(t, target, subjectID, "# New restored attachment\n"+coldRandom(t, 8), "after", true)
+	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("source and destination database identities are not distinct")
 	}
@@ -321,25 +394,51 @@ where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physica
 	if len(authority) != 1 {
 		t.Fatal("restored authority is not running")
 	}
-	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath)
+	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath, mixed, candidate)
+	if mixed {
+		fresh := parent + "/after-killed"
+		freshProject := "hfafterkilled" + id
+		freshArgs := []string{"--project-directory", fresh, "--project-name", freshProject, "--archive", archive, "--identity-file", keyPath}
+		recoveryCLI(t, ctx, "restore-after-interruption", true, restore, append([]string{"apply"}, recoverySelectedArgs(freshArgs, true, candidate)...)...)
+		recoveryCLI(t, ctx, "restore-after-interruption-verify", true, restore, append([]string{"verify"}, freshArgs...)...)
+		if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+freshProject))); len(ids) != 0 {
+			t.Fatal("restore after interruption published a running deployment")
+		}
+		if mode == "network" {
+			recoveryForwardFailureCuts(t, ctx, restore, parent, archive, keyPath, candidate)
+		}
+	}
 }
 
-// The predecessor is a locally loaded, immutable v1.31.0 release. Its CLEAN
-// installation is enrolled by the candidate's real cold controller before the
-// independently extracted backup and restore executables are exercised.
+// The managed source is enrolled by the actual controller for its catalog edge.
 func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E") != "1" {
 		t.Skip("requires the isolated ordinary Compose recovery fixture")
 	}
-	const release = "sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938"
+	mixed, mode := recoveryFixtureMode(t)
+	release := recoverySourceImage
+	if mixed {
+		release = recoveryManagedPredecessorImage
+	}
 	candidate := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE")
 	if os.Geteuid() != 0 || !strings.HasPrefix(candidate, "sha256:") || len(candidate) != 71 || candidate == release {
 		t.Fatal("requires root and distinct immutable release and candidate images")
 	}
+	sourceImage := candidate
+	if mixed {
+		sourceImage = recoverySourceImage
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Minute)
 	defer cancel()
 	t.Setenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE", release)
-	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, "network")
+	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
+	if mixed {
+		for _, asset := range []string{"compose.yaml", "compose.proxy-network.yaml", "compose.proxy-host.yaml"} {
+			coldCopy(t, "/root/fixture-input/v132-"+asset, filepath.Join(source.work, asset), 0644)
+		}
+		source.admin = filepath.Join(source.work, "recovery-c83-admin")
+		source.extractImageBinary(t, sourceImage, "houfeng-record-platform-admin", source.admin)
+	}
 	defer source.proxy.Close()
 	// The generic cold fixture only needs empty bind mount points; recovery
 	// also verifies the ordinary optional-secret directory ownership.
@@ -356,7 +455,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	// Set the target image before sealing the request's environment commitment.
 	envPath := filepath.Join(source.work, ".env")
 	env := coldSuccessorRead(t, envPath)
-	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+release+"\n"), []byte("HOUFENG_IMAGE="+candidate+"\n"), 1)
+	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+release+"\n"), []byte("HOUFENG_IMAGE="+sourceImage+"\n"), 1)
 	if bytes.Equal(env, updated) {
 		t.Fatal("could not select candidate image in fixture environment")
 	}
@@ -366,6 +465,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.ManagedLocalBoot = true
+	request.TargetImageID = sourceImage
 	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
@@ -375,18 +475,25 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	source.waitHTTP(t)
 	source.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 	intent := source.coldIntent(t)
-	if intent.ManagedBoot == nil || intent.Request.TargetImageID != candidate || coldDisposition(filepath.Join(source.work, "maintenance", "ordinary", "disposition.json")) != "COMMITTED_READY_FOR_RESTART" {
+	if intent.ManagedBoot == nil || intent.Request.TargetImageID != sourceImage || coldDisposition(filepath.Join(source.work, "maintenance", "ordinary", "disposition.json")) != "COMMITTED_READY_FOR_RESTART" {
 		t.Fatal("cold enrollment did not leave the candidate managed and READY")
 	}
 	id := coldRandom(t, 8)
-	parent := "/srv/houfeng-managed-recovery-" + id
+	parent := "/fixture-restores/houfeng-managed-recovery-" + id
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: "compose.proxy-network.yaml"}
-	target.proxyNetwork = target.project + "-proxy"
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay}
 	t.Cleanup(func() { target.cleanup(t) })
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+	if mode == "network" {
+		target.proxyNetwork = target.project + "-proxy"
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+	}
+	sourceMarker := coldSuccessorRead(t, filepath.Join(source.work, "data", "attachments", ".houfeng-local-namespace"))
+	var sourceAuthority map[string][32]byte
+	if mixed {
+		sourceAuthority = recoveryAuthorityFiles(t, source.work)
+	}
 	subject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery source", "lifecycle_status": "active"}, nil)), "vps_id")
 	recordBody := "# Managed recovery\n" + coldRandom(t, 16)
 	recordID, attachmentID, content := recoveryCreateRecord(t, source, subject, recordBody, "managed", true)
@@ -406,7 +513,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	}
 	key, archive := filepath.Join(parent, "identity"), filepath.Join(parent, "managed.age")
 	coldWrite(t, key, []byte(identity.String()+"\n"), 0600)
-	backup := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-backup")
+	backup := recoveryExtractCLI(t, ctx, sourceImage, parent, "houfeng-backup")
 	restore := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-restore")
 	bootDir := filepath.Join(source.work, "maintenance", "ordinary-boot")
 	opDir := filepath.Join(source.work, "maintenance", "ordinary-operations", source.operation)
@@ -462,28 +569,37 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	slices.Sort(allOmitted)
 	// Exercise the installed shared-network overlay against the live source.
 	// Restore the same environment file even if a refusal assertion fails.
-	func() {
-		environment := coldSuccessorRead(t, envPath)
-		original := []byte("HOUFENG_PROXY_NETWORK=" + source.proxyNetwork + "\n")
-		if bytes.Count(environment, original) != 1 {
-			t.Fatal("fixture environment does not select the source proxy network exactly once")
-		}
-		defer coldWrite(t, envPath, environment, 0600)
-		planArgs := append([]string{"plan"}, backupArgs...)
-		coldWrite(t, envPath, bytes.Replace(environment, original, []byte("HOUFENG_PROXY_NETWORK="+source.proxyNetwork+"-different\n"), 1), 0600)
-		recoveryCLIFailure(t, ctx, "managed-backup-drifted-network", "live Center ingress differs from effective Compose configuration", backup, planArgs...)
-		coldWrite(t, envPath, bytes.Replace(environment, original, []byte("HOUFENG_PROXY_NETWORK=\n"), 1), 0600)
-		recoveryCLIFailure(t, ctx, "managed-backup-empty-network", "cannot resolve ordinary Compose configuration", backup, planArgs...)
-	}()
+	if mode == "network" {
+		func() {
+			environment := coldSuccessorRead(t, envPath)
+			original := []byte("HOUFENG_PROXY_NETWORK=" + source.proxyNetwork + "\n")
+			if bytes.Count(environment, original) != 1 {
+				t.Fatal("fixture environment does not select the source proxy network exactly once")
+			}
+			defer coldWrite(t, envPath, environment, 0600)
+			planArgs := append([]string{"plan"}, backupArgs...)
+			coldWrite(t, envPath, bytes.Replace(environment, original, []byte("HOUFENG_PROXY_NETWORK="+source.proxyNetwork+"-different\n"), 1), 0600)
+			recoveryCLIFailure(t, ctx, "managed-backup-drifted-network", "live Center ingress differs from effective Compose configuration", backup, planArgs...)
+			coldWrite(t, envPath, bytes.Replace(environment, original, []byte("HOUFENG_PROXY_NETWORK=\n"), 1), 0600)
+			recoveryCLIFailure(t, ctx, "managed-backup-empty-network", "cannot resolve ordinary Compose configuration", backup, planArgs...)
+		}()
+	}
 	recoveryCLI(t, ctx, "managed-backup-empty-plan", true, backup, "plan", "--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", emptyDir, "--allow-missing-agent-state")
 	recoveryAssertAgentCoverage(t, "managed-backup-empty-plan", []string{}, allOmitted)
+	var forwardProof recoveryForwardProof
+	if mixed {
+		forwardProof = recoveryCaptureForwardProof(t, ctx, source)
+	}
 	recoveryCLI(t, ctx, "managed-backup-plan", true, backup, append([]string{"plan"}, backupArgs...)...)
 	recoveryAssertAgentCoverage(t, "managed-backup-plan", []string{session}, []string{omittedSession})
 	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())
-	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "managed-backup-create", createArgs)
+	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "managed-backup-create", createArgs, nil)
 	recoveryAssertAgentCoverage(t, "managed-backup-create", []string{session}, []string{omittedSession})
 	recoveryCLI(t, ctx, "managed-backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", key)
 	recoveryAssertAgentCoverage(t, "managed-backup-verify", []string{session}, []string{omittedSession})
+	if mixed {
+		recoveryAssertSourceReport(t, sourceImage, "managed-backup-create", "managed-backup-verify")
+	}
 	assertProtected()
 	for path, before := range protectedInfo {
 		after, err := os.Lstat(path)
@@ -530,12 +646,25 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	refuse("managed-handoff-old-boot-ready")
 	assertProtected()
 	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", key}
-	recoveryCLI(t, ctx, "managed-restore-plan", true, restore, append([]string{"plan"}, args...)...)
+	selectedArgs := recoverySelectedArgs(args, mixed, candidate)
+	recoveryCLI(t, ctx, "managed-restore-plan", true, restore, append([]string{"plan"}, selectedArgs...)...)
 	recoveryAssertAgentCoverage(t, "managed-restore-plan", []string{session}, []string{omittedSession})
-	recoveryCLI(t, ctx, "managed-restore-apply", true, restore, append([]string{"apply"}, args...)...)
+	recoveryCLI(t, ctx, "managed-restore-apply", true, restore, append([]string{"apply"}, selectedArgs...)...)
 	recoveryAssertAgentCoverage(t, "managed-restore-apply", []string{session}, []string{omittedSession})
 	recoveryCLI(t, ctx, "managed-restore-verify", true, restore, append([]string{"verify"}, args...)...)
 	recoveryAssertAgentCoverage(t, "managed-restore-verify", []string{session}, []string{omittedSession})
+	if bytes.Equal(sourceMarker, coldSuccessorRead(t, filepath.Join(target.work, "data", "attachments", ".houfeng-local-namespace"))) {
+		t.Fatal("managed restored local namespace was not rebound")
+	}
+	if mixed {
+		recoveryAssertReports(t, sourceImage, candidate, "managed-restore-plan", "managed-restore-apply", "managed-restore-verify")
+		recoveryAssertReplay(t, ctx, restore, args, selectedArgs, sourceImage)
+		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
+		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
+		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
+	} else {
+		recoveryAssertSameBuildReports(t, candidate, "managed-restore-plan", "managed-restore-apply", "managed-restore-verify")
+	}
 	omittedHandoff := filepath.Join(target.work+".houfeng-restore", "bundle", "agents", omittedSession)
 	for _, path := range []string{omittedHandoff, filepath.Join(omittedHandoff, "sync-token"), filepath.Join(omittedHandoff, "sync-queue.json")} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -560,10 +689,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+target.project))); len(ids) != 0 {
 		t.Fatal("managed restore published a running deployment")
 	}
-	targetEnv := coldSuccessorRead(t, filepath.Join(target.work, ".env"))
-	targetEnv = bytes.ReplaceAll(targetEnv, []byte("COMPOSE_PROJECT_NAME="+source.project+"\n"), []byte("COMPOSE_PROJECT_NAME="+target.project+"\n"))
-	targetEnv = bytes.ReplaceAll(targetEnv, []byte("HOUFENG_PROXY_NETWORK="+source.proxyNetwork+"\n"), []byte("HOUFENG_PROXY_NETWORK="+target.proxyNetwork+"\n"))
-	coldWrite(t, filepath.Join(target.work, ".env"), targetEnv, 0600)
+	recoverySwitchProxy(t, target)
 	if err := os.MkdirAll(filepath.Join(target.work, "data", "clamav"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -572,17 +698,21 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	}
 	sourceDB := recoveryDatabase(t, source)
 	sourceSystem := recoverySystemID(t, ctx, sourceDB)
+	if mixed {
+		recoveryAssertSchema(t, ctx, sourceDB, false)
+	}
 	source.compose(t, "stop")
 	proxyName := source.project + "-proxy-client"
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
-	// This source-owned proxy joins the target network, so remove it before
-	// the target's cleanup runs, including when a later assertion fails.
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cleanupCancel()
-		coldCommand(t, cleanupCtx, "/usr/bin/docker", "rm", "--force", proxyName)
-	}()
-	coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	if mode == "network" {
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
+		// Remove the source-owned proxy before target cleanup, even on failure.
+		defer func() {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cleanupCancel()
+			coldCommand(t, cleanupCtx, "/usr/bin/docker", "rm", "--force", proxyName)
+		}()
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	}
 	target.origin, target.client, target.password = source.origin, source.client, source.password
 	target.compose(t, "up", "-d")
 	target.waitHTTP(t)
@@ -593,6 +723,10 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal("managed restore changed the record or attachment")
 	}
 	targetDB := recoveryDatabase(t, target)
+	if mixed {
+		recoveryAssertSchema(t, ctx, targetDB, true)
+		forwardProof.assertRestored(t, ctx, target)
+	}
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("managed restore did not create an independent database")
 	}
@@ -601,6 +735,233 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal("restored database did not retain both active Agent registrations")
 	}
 	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
+	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
+		closed := coldJSON(t, target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil))
+		if coldString(t, closed, "code") != "deletion_safety_unavailable" {
+			t.Fatal("permanent deletion is not closed")
+		}
+	}
+	target.login(t)
+	recoveryCreateRecord(t, target, subject, "# New managed restored attachment\n"+coldRandom(t, 8), "managed-after", true)
+}
+
+func recoveryAuthorityFiles(t *testing.T, project string) map[string][32]byte {
+	t.Helper()
+	root := filepath.Join(project, "data", "records-authority")
+	files := make(map[string][32]byte)
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unexpected authority file type")
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[rel] = sha256.Sum256(data)
+		return nil
+	})
+	if err != nil || len(files) == 0 {
+		t.Fatalf("cannot capture signed authority files: %v", err)
+	}
+	return files
+}
+
+func recoveryAssertAuthorityFiles(t *testing.T, source map[string][32]byte, target string) {
+	t.Helper()
+	restored := recoveryAuthorityFiles(t, target)
+	if len(source) != len(restored) {
+		t.Fatal("restored signed authority file set changed")
+	}
+	for name, digest := range source {
+		if got, ok := restored[name]; !ok || got != digest {
+			t.Fatalf("restored signed authority file changed: %s", name)
+		}
+	}
+}
+
+func recoveryAssertStoppedDrift(t *testing.T, ctx context.Context, binary, target string, args []string) {
+	t.Helper()
+	path := filepath.Join(target, ".env")
+	original := coldSuccessorRead(t, path)
+	coldWrite(t, path, append(original, "# synthetic stopped drift\n"...), 0600)
+	recoveryCLIFailure(t, ctx, filepath.Base(filepath.Dir(target))+"-stopped-drift", "", binary, append([]string{"verify"}, args...)...)
+}
+
+func recoverySwitchProxy(t *testing.T, target *ordinaryColdFixture) {
+	t.Helper()
+	if target.proxyNetwork != "" {
+		path := filepath.Join(target.work, ".env")
+		body := append(coldSuccessorRead(t, path), "\nHOUFENG_PROXY_NETWORK="+target.proxyNetwork+"\n"...)
+		coldWrite(t, path, body, 0600)
+	}
+}
+
+func recoveryAssertStoppedRecipe(t *testing.T, ctx context.Context, source, target *ordinaryColdFixture, imageID string) {
+	t.Helper()
+	for _, asset := range []string{"compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
+		if !bytes.Equal(coldSuccessorRead(t, filepath.Join(target.work, asset)), coldSuccessorRead(t, "/root/fixture-input/"+asset)) {
+			t.Fatalf("restored target release asset differs: %s", asset)
+		}
+	}
+	config := strings.Split(string(coldCommand(t, ctx, "/usr/bin/docker", "compose", "--project-directory", target.work, "--env-file", filepath.Join(target.work, ".env"), "-f", filepath.Join(target.work, "compose.yaml"), "-f", filepath.Join(target.work, source.overlay), "config", "--environment")), "\n")
+	for _, expected := range []string{
+		"COMPOSE_PROJECT_NAME=" + target.project,
+		"HOUFENG_IMAGE=" + imageID,
+		"HOUFENG_PUBLIC_BASE_URL=" + source.origin,
+		"COMPOSE_FILE=compose.yaml:" + source.overlay,
+	} {
+		if !slices.Contains(config, expected) {
+			key, _, _ := strings.Cut(expected, "=")
+			t.Fatalf("restored target has different effective %s", key)
+		}
+	}
+	if source.proxyNetwork != "" && !slices.Contains(config, "HOUFENG_PROXY_NETWORK="+source.proxyNetwork) {
+		t.Fatal("restored target has a different effective proxy network")
+	}
+}
+
+const recoverySourceImage = "sha256:7b6b82215cd3d4e570d8176d4f2092fb1bc6b3d1051fbe85ee05f37898be425e"
+const recoveryManagedPredecessorImage = "sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938"
+
+func recoveryAssertSourceReport(t *testing.T, source string, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		var report struct {
+			Identity struct {
+				Build string `json:"build"`
+			} `json:"identity"`
+		}
+		if err := json.Unmarshal(coldSuccessorRead(t, filepath.Join("/root/fixture-evidence", label+".log")), &report); err != nil || report.Identity.Build != source {
+			t.Fatalf("%s did not report the release source identity", label)
+		}
+	}
+}
+
+func recoveryFixtureMode(t *testing.T) (bool, string) {
+	t.Helper()
+	mixed := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED") == "1"
+	mode := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY")
+	if mode == "" {
+		mode = "network"
+	}
+	if mode != "network" && mode != "host" {
+		t.Fatal("fixture proxy must be network or host")
+	}
+	if mixed && os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE") == recoverySourceImage {
+		t.Fatal("mixed fixture requires distinct source and target images")
+	}
+	return mixed, mode
+}
+
+func recoverySelectedArgs(args []string, mixed bool, image string) []string {
+	result := append([]string(nil), args...)
+	if mixed {
+		result = append(result, "--target-image-id", image)
+	}
+	return result
+}
+
+func recoveryAssertReports(t *testing.T, source, target string, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		var report struct {
+			Identity struct {
+				Build string `json:"build"`
+			} `json:"identity"`
+			Target string `json:"target_image_id"`
+		}
+		if err := json.Unmarshal(coldSuccessorRead(t, filepath.Join("/root/fixture-evidence", label+".log")), &report); err != nil || report.Identity.Build != source || report.Target != target {
+			t.Fatalf("%s did not report the independent source and target image identities", label)
+		}
+	}
+}
+
+func recoveryAssertSameBuildReports(t *testing.T, source string, labels ...string) {
+	t.Helper()
+	recoveryAssertSourceReport(t, source, labels...)
+	for _, label := range labels {
+		var report map[string]json.RawMessage
+		if err := json.Unmarshal(coldSuccessorRead(t, filepath.Join("/root/fixture-evidence", label+".log")), &report); err != nil {
+			t.Fatalf("%s did not produce a JSON report", label)
+		}
+		if _, present := report["target_image_id"]; present {
+			t.Fatalf("%s changed the same-build report shape", label)
+		}
+	}
+}
+
+func recoveryAssertSchema(t *testing.T, ctx context.Context, db string, successor bool) {
+	t.Helper()
+	query := `select exists(select 1 from public.schema_migrations where name='0083_compose_local_restore.sql')::text || '|' || exists(select 1 from public.schema_migrations where name='0084_compose_source_membership.sql')::text || '|' || coalesce((select (l.manifest_digest=h.manifest_digest)::text from record_platform_internal.record_birth_launch_state l join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where l.singleton),'false')`
+	want := "true|false|true"
+	if successor {
+		want = "true|true|true"
+	}
+	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != want {
+		t.Fatalf("unexpected schema and launch manifest state: %s", got)
+	}
+}
+
+func recoveryMixedInvalidTargets(t *testing.T, ctx context.Context, binary, parent, archive, key, id, candidate string) {
+	t.Helper()
+	// The copied restore CLI still matches this image. Its C83 admin makes the
+	// target fail contract eligibility after executable matching succeeds.
+	admin := recoveryExtractCLI(t, ctx, recoverySourceImage, parent, "houfeng-record-platform-admin")
+	if err := os.Chmod(admin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	container := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "create", "--network", "none", "--entrypoint", "/bin/false", candidate)))
+	if !fenceID.MatchString(container) {
+		t.Fatal("invalid eligibility fixture container identity")
+	}
+	coldCommand(t, ctx, "/usr/bin/docker", "cp", admin, container+":/usr/local/bin/houfeng-record-platform-admin")
+	unsupported := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "commit", container)))
+	coldCommand(t, ctx, "/usr/bin/docker", "rm", container)
+	if !strings.HasPrefix(unsupported, "sha256:") || !fenceID.MatchString(strings.TrimPrefix(unsupported, "sha256:")) || unsupported == candidate {
+		t.Fatal("invalid eligibility fixture image identity")
+	}
+	defer coldCommand(t, ctx, "/usr/bin/docker", "image", "rm", unsupported)
+	for _, tc := range []struct{ name, image, want string }{
+		{"malformed", "not-an-image", "restore bundle does not contain immutable image identities"},
+		{"unavailable", "sha256:" + strings.Repeat("0", 64), "restore requires the exact locally available images"},
+		{"wrong-controller", recoverySourceImage, "restore controller does not match the candidate image"},
+		{"unsupported", unsupported, "unsupported forward restore contracts"},
+	} {
+		target := filepath.Join(parent, "invalid-"+tc.name)
+		args := []string{"--project-directory", target, "--project-name", "hfinvalid" + strings.ReplaceAll(tc.name, "-", "") + id, "--archive", archive, "--identity-file", key, "--target-image-id", tc.image}
+		recoveryCLIFailure(t, ctx, "invalid-plan-"+tc.name, tc.want, binary, append([]string{"plan"}, args...)...)
+		if _, err := os.Lstat(target + ".houfeng-restore"); !os.IsNotExist(err) {
+			t.Fatalf("%s plan created restore state", tc.name)
+		}
+		recoveryCLIFailure(t, ctx, "invalid-apply-"+tc.name, tc.want, binary, append([]string{"apply"}, args...)...)
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatalf("%s target was published", tc.name)
+		}
+		var receipt struct {
+			Stage string `json:"stage"`
+		}
+		if err := json.Unmarshal(coldSuccessorRead(t, target+".houfeng-restore/operation.json"), &receipt); err != nil || receipt.Stage != "created" {
+			t.Fatalf("%s apply reached the database stage: %q", tc.name, receipt.Stage)
+		}
+	}
+}
+
+func recoveryAssertReplay(t *testing.T, ctx context.Context, binary string, args, selected []string, source string) {
+	t.Helper()
+	recoveryCLI(t, ctx, "restore-exact-replay", true, binary, append([]string{"apply"}, selected...)...)
+	recoveryCLIFailure(t, ctx, "restore-replay-omitted", "", binary, append([]string{"apply"}, args...)...)
+	recoveryCLIFailure(t, ctx, "restore-replay-substituted", "", binary, append([]string{"apply"}, recoverySelectedArgs(args, true, source)...)...)
+	recoveryCLI(t, ctx, "restore-verify-after-refusals", true, binary, append([]string{"verify"}, args...)...)
 }
 
 func recoveryFixtureSQL(t *testing.T, ctx context.Context, db, query string) []byte {
@@ -623,7 +984,7 @@ func recoveryExtractCLI(t *testing.T, ctx context.Context, image, parent, name s
 	return path
 }
 
-func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ordinaryColdFixture, attachment string, content []byte, binary, label string, args []string) {
+func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ordinaryColdFixture, attachment string, content []byte, binary, label string, args []string, beforeSnapshot func(*os.File)) {
 	t.Helper()
 	dir := filepath.Join(source.work, "maintenance", "backup")
 	effect, err := os.Open(filepath.Join(dir, "effects"))
@@ -683,6 +1044,9 @@ func recoveryCaptureWithLiveReads(t *testing.T, ctx context.Context, source *ord
 		t.Fatal("attachment could not be read during the write cut")
 	}
 	source.requestHTTP(t, 503, "POST", "/api/vps", map[string]any{"display_name": "must wait for backup", "lifecycle_status": "active"}, nil)
+	if beforeSnapshot != nil {
+		beforeSnapshot(effect)
+	}
 	if err := unix.Flock(int(effect.Fd()), unix.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
@@ -867,14 +1231,14 @@ func recoveryReplayAgent(t *testing.T, f *ordinaryColdFixture, database, token s
 	}
 }
 
-func recoveryKillRestore(t *testing.T, ctx context.Context, binary, target, project, archive, identity string) {
+func recoveryKillRestore(t *testing.T, ctx context.Context, binary, target, project, archive, identity string, mixed bool, image string) {
 	t.Helper()
 	log, err := os.OpenFile("/root/fixture-evidence/restore-sigkill.log", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	cmd := exec.CommandContext(ctx, binary, "apply", "--project-directory", target, "--project-name", project, "--archive", archive, "--identity-file", identity)
+	cmd := exec.CommandContext(ctx, binary, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", target, "--project-name", project, "--archive", archive, "--identity-file", identity}, mixed, image)...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent"}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
@@ -994,5 +1358,5 @@ func recoveryKillRestore(t *testing.T, ctx context.Context, binary, target, proj
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	recoveryCLIFailure(t, ctx, "sigkill-refusal", "restore operation already exists or cannot be created; use a new empty target", binary, "apply", "--project-directory", target, "--project-name", project, "--archive", archive, "--identity-file", identity)
+	recoveryCLIFailure(t, ctx, "sigkill-refusal", "restore operation already exists or cannot be created; use a new empty target", binary, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", target, "--project-name", project, "--archive", archive, "--identity-file", identity}, mixed, image)...)...)
 }
