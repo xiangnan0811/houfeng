@@ -297,8 +297,13 @@ describe('RecordComparisonPage', () => {
     expect(screen.queryByRole('button', { name: '另存为记录' })).not.toBeInTheDocument()
   })
 
-  it('retains a sent save and offers exact retry after an invalid-intent response', async () => {
-    api.compare.mockResolvedValue(response)
+  it('closes the comparison after a refused save and replays it only after reevaluating the same query', async () => {
+    sessionStorage.clear()
+    api.compare.mockReset()
+      .mockResolvedValueOnce(response)
+      // The first reevaluation is cancelled before it answers.
+      .mockReturnValueOnce(new Promise<ComparisonEvaluateResponse>(() => {}))
+      .mockResolvedValue({ ...response, digest: 'bb'.repeat(32), comparison_intent: { ...response.comparison_intent!, token: 'cmp1.fresh.payload.mac' } })
     api.createRecordAllocation.mockImplementation(async (input: { request_digest: string }, key: string) =>
       recordAllocationFixture('comparepage', { purpose: 'comparison_save', request_digest: input.request_digest, idempotency_key: key }))
     api.createRecordDraft.mockResolvedValue({
@@ -320,25 +325,147 @@ describe('RecordComparisonPage', () => {
       ...WINDOW,
     })
     expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '趋势' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '可比性审查' })).toBeInTheDocument()
-    expect(screen.getByText('1 项需注意')).toBeInTheDocument()
-    expect(document.querySelectorAll('polyline[data-segment]')).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: '另存为记录' }))
 
-    const saveSection = screen.getByRole('region', { name: '结论与另存' })
-    expect(await within(saveSection).findByRole('alert')).toHaveTextContent('尚未确认')
-    expect(screen.queryByRole('heading', { name: '比较不可用' })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '比较结果' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '重试确认另存' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '放弃确认' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '比较不可用' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '比较结果' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '趋势' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '可比性审查' })).not.toBeInTheDocument()
+    expect(screen.queryByText('技术细节')).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '结论与另存' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试确认另存' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回记录列表' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '移出第 1 项' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '移出第 2 项' })).toBeInTheDocument()
     expect(screen.getByText('2 项')).toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(1)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: '重试确认另存' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
+    fireEvent.click(await screen.findByRole('button', { name: '取消比较' }))
+    expect(screen.getByRole('heading', { name: '已取消比较' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '结论与另存' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '比较结果' })).not.toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(2)
+    expect(api.compare.mock.calls[1]?.[1]?.aborted).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
+    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '比较不可用' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '已取消比较' })).not.toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(3)
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
+    const saveSection = screen.getByRole('region', { name: '结论与另存' })
+    fireEvent.click(within(saveSection).getByRole('button', { name: '重试确认另存' }))
     expect(await within(saveSection).findByText('比较记录已保存')).toBeInTheDocument()
-    expect(within(saveSection).queryByRole('alert')).not.toBeInTheDocument()
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(2)
+    expect(api.saveComparisonRecord.mock.calls[1]?.slice(0, 2)).toEqual(api.saveComparisonRecord.mock.calls[0]?.slice(0, 2))
+  })
+
+  it('keeps the same-query restart after reload when the deferred evaluation is cancelled', async () => {
+    sessionStorage.clear()
+    api.compare.mockReset()
+      .mockResolvedValueOnce(response)
+      // After reload, the evaluation that must precede replay is cancelled before it answers.
+      .mockReturnValueOnce(new Promise<ComparisonEvaluateResponse>(() => {}))
+      .mockResolvedValue({ ...response, digest: 'bb'.repeat(32), comparison_intent: { ...response.comparison_intent!, token: 'cmp1.fresh.payload.mac' } })
+    api.createRecordAllocation.mockImplementation(async (input: { request_digest: string }, key: string) =>
+      recordAllocationFixture('comparereload', { purpose: 'comparison_save', request_digest: input.request_digest, idempotency_key: key }))
+    api.createRecordDraft.mockResolvedValue({ draft_id: 'rdf_compare', etag: 'rdt1_compare' })
+    api.saveComparisonRecord.mockReset()
+      .mockRejectedValueOnce(new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }))
+      .mockImplementationOnce(async (input: { record_id: string }) => ({ record_id: input.record_id }))
+    const state: ComparisonURLState = {
+      version: COMPARISON_URL_VERSION,
+      mode: 'fixed',
+      items: [{ snapshot_id: 'evs_a' }, { snapshot_id: 'evs_b' }],
+      baseline: 0,
+      alignment: 'actual_coverage',
+      kind: 'monitoring.probe/v2',
+      metric: 'latency_ms',
+      tolerance_seconds: 60,
+      ...WINDOW,
+    }
+    const first = renderCompare(state)
+    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '另存为记录' }))
+    expect(await screen.findByRole('heading', { name: '比较不可用' })).toBeInTheDocument()
+    first.unmount()
+
+    renderCompare(state)
+    fireEvent.click(await screen.findByRole('button', { name: '取消比较' }))
+    expect(screen.getByRole('heading', { name: '已取消比较' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '结论与另存' })).not.toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(2)
+    expect(api.compare.mock.calls[1]?.[1]?.aborted).toBe(true)
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
+    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(3)
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
+    const saveSection = screen.getByRole('region', { name: '结论与另存' })
+    fireEvent.click(within(saveSection).getByRole('button', { name: '重试确认另存' }))
+    expect(await within(saveSection).findByText('比较记录已保存')).toBeInTheDocument()
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(2)
+    expect(api.saveComparisonRecord.mock.calls[1]?.slice(0, 2)).toEqual(api.saveComparisonRecord.mock.calls[0]?.slice(0, 2))
+  })
+
+  it('offers the same-basket reevaluation once when the evaluation after a refusal still cannot be saved', async () => {
+    sessionStorage.clear()
+    const unreadable: ComparisonEvaluateResponse = {
+      ...response,
+      digest: 'bb'.repeat(32),
+      save_eligibility: { eligible: false, blockers: ['snapshot_unreadable'] },
+    }
+    api.compare.mockReset()
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(unreadable)
+      .mockResolvedValue({ ...response, digest: 'cc'.repeat(32), comparison_intent: { ...response.comparison_intent!, token: 'cmp1.fresh.payload.mac' } })
+    api.createRecordAllocation.mockImplementation(async (input: { request_digest: string }, key: string) =>
+      recordAllocationFixture('compareblocked', { purpose: 'comparison_save', request_digest: input.request_digest, idempotency_key: key }))
+    api.createRecordDraft.mockResolvedValue({ draft_id: 'rdf_compare', etag: 'rdt1_compare' })
+    api.saveComparisonRecord.mockReset()
+      .mockRejectedValueOnce(new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }))
+      .mockImplementationOnce(async (input: { record_id: string }) => ({ record_id: input.record_id }))
+    renderCompare({
+      version: COMPARISON_URL_VERSION,
+      mode: 'fixed',
+      items: [{ snapshot_id: 'evs_a' }, { snapshot_id: 'evs_b' }],
+      baseline: 0,
+      alignment: 'actual_coverage',
+      kind: 'monitoring.probe/v2',
+      metric: 'latency_ms',
+      tolerance_seconds: 60,
+      ...WINDOW,
+    })
+    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '另存为记录' }))
+    expect(await screen.findByRole('heading', { name: '比较不可用' })).toBeInTheDocument()
+
+    // The evaluation succeeds but is not saveable: results show, save stays blocked, one restart action remains.
+    fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
+    expect(await screen.findByRole('heading', { name: '暂不能重试确认' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '比较不可用' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '已取消比较' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: '重新比较' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '重试确认另存' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '另存为记录' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移出第 1 项' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移出第 2 项' })).toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(2)
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
+    const retry = await screen.findByRole('button', { name: '重试确认另存' })
+    expect(screen.queryByRole('heading', { name: '暂不能重试确认' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重新比较' })).not.toBeInTheDocument()
+    expect(api.compare).toHaveBeenCalledTimes(3)
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
+    fireEvent.click(retry)
+    expect(await screen.findByText('比较记录已保存')).toBeInTheDocument()
+    expect(api.saveComparisonRecord).toHaveBeenCalledTimes(2)
+    expect(api.saveComparisonRecord.mock.calls[1]?.slice(0, 2)).toEqual(api.saveComparisonRecord.mock.calls[0]?.slice(0, 2))
   })
 })

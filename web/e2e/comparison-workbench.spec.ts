@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
+import { apiRouteKey } from './fixtures/contracts'
 import {
   comparisonWorkbenchHref,
   comparisonWorkbenchProfile,
@@ -340,3 +341,92 @@ for (const viewport of VIEWPORTS) {
     await expectNoDocumentOverflow(page)
   })
 }
+
+test('横向比较工作台 refused save closes the evaluation, keeps the basket, and replays the original request only after reevaluating', async ({
+  api,
+  diagnostics,
+  page,
+}) => {
+  const profile = comparisonWorkbenchProfile({ mode: 'host-trend', includeSave: true })
+  api.useProfile(profile)
+  let allocations = 0
+  await page.route('**/api/records/allocations', async (route) => {
+    allocations += 1
+    const body = route.request().postDataJSON() as { purpose: string; request_digest: string }
+    await route.fulfill({ status: 201, json: {
+      allocation_id: `rqa_${'1'.repeat(32)}`, reservation_id: `rba_${'2'.repeat(32)}`,
+      record_id: 'rec2_00000000000000000000000000000001', purpose: body.purpose,
+      request_digest: body.request_digest, generation: 0, idempotency_key: route.request().headers()['idempotency-key'],
+    } })
+  })
+  // The first publication is refused as stale; any later one falls through to the profile's success.
+  const publications: Array<{ idempotencyKey: string | undefined; body: string | null }> = []
+  diagnostics.allowHttpError('POST', '/api/records', 422)
+  await page.route('**/api/records', async (route) => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      publications.push({ idempotencyKey: request.headers()['idempotency-key'], body: request.postData() })
+    }
+    if (request.method() !== 'POST' || publications.length > 1) {
+      await route.fallback()
+      return
+    }
+    await route.fulfill({ status: 422, json: { error: 'comparison intent is stale', code: 'comparison_intent_stale' } })
+  })
+  await page.goto(TREND_HREF)
+
+  const chart = page.getByRole('img', { name: /cpu_usage_pct 趋势/ })
+  const saveSection = page.getByRole('region', { name: '结论与另存' })
+  const removeFirst = page.getByRole('button', { name: '移出第 1 项' })
+  const removeSecond = page.getByRole('button', { name: '移出第 2 项' })
+  await expect(chart).toBeVisible()
+  const evaluatedHref = page.url()
+  await page.getByLabel('记录标题').fill('被拒绝后重试的比较')
+  await saveSection.getByRole('button', { name: '另存为记录' }).click()
+
+  await expect(page.getByRole('heading', { name: '比较不可用' })).toBeVisible()
+  await expect(page.getByText(/另存未被服务端接受，比较结果已收起/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: '趋势' })).toHaveCount(0)
+  await expect(chart).toHaveCount(0)
+  await expect(saveSection).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重试确认另存' })).toHaveCount(0)
+  await expect(removeFirst).toBeVisible()
+  await expect(removeSecond).toBeVisible()
+  expect(page.url()).toBe(evaluatedHref)
+  expect(publications).toHaveLength(1)
+  expect(publications[0]?.idempotencyKey).toBeTruthy()
+  expect(publications[0]?.body).toBeTruthy()
+  expect(api.requestCount('POST', '/api/evidence/comparisons')).toBe(1)
+
+  // The reevaluation signs a different digest and intent; the retry must still send the original bytes.
+  const evaluateKey = apiRouteKey('POST', '/api/evidence/comparisons')
+  const evaluation = profile[evaluateKey]
+  if (!evaluation) throw new Error('comparison profile has no evaluation route')
+  api.useProfile({ ...profile, [evaluateKey]: { ...evaluation, body: {
+    ...(evaluation.body as object),
+    digest: 'ee'.repeat(32),
+    comparison_intent: { token: 'cmp1.e2e.fresh.mac', key_id: 'cmp_e2e', issued_at: '2026-08-20T10:20:00Z', expires_at: '2026-08-20T10:35:00Z' },
+  } } })
+  await page.getByRole('button', { name: '重新比较' }).click()
+  await expect(chart).toBeVisible()
+  const retry = saveSection.getByRole('button', { name: '重试确认另存' })
+  await expect(retry).toBeVisible()
+  await expect(saveSection.getByText(/上次另存的结果尚未确认/)).toBeVisible()
+  await expect(page.getByLabel('记录标题')).toHaveValue('被拒绝后重试的比较')
+  await expect(page.getByLabel('记录标题')).toBeDisabled()
+  await expect(removeFirst).toBeVisible()
+  await expect(removeSecond).toBeVisible()
+  expect(api.requestCount('POST', '/api/evidence/comparisons')).toBe(2)
+  // An authorized reevaluation reopens the retry but never replays the refused request by itself.
+  expect(publications).toHaveLength(1)
+
+  await retry.click()
+  await expect(saveSection.getByRole('status').filter({ hasText: '比较记录已保存' })).toBeVisible()
+  await expect(saveSection.getByRole('link', { name: '查看比较记录' })).toHaveAttribute('href', '/records/rec2_00000000000000000000000000000001')
+  expect(publications).toHaveLength(2)
+  expect(publications[1]).toEqual(publications[0])
+  expect(JSON.parse(publications[1]?.body ?? '{}')).toMatchObject({ comparison_intent: 'cmp1.e2e.payload.mac' })
+  expect(api.requestCount('POST', '/api/records')).toBe(1)
+  expect(api.requestCount('POST', '/api/record-drafts')).toBe(1)
+  expect(allocations).toBe(1)
+})

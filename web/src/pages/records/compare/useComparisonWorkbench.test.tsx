@@ -31,7 +31,7 @@ vi.mock('../draftBuffer', async (importOriginal) => {
 })
 
 const withResolvers = <T,>() => (Promise as PromiseConstructor & {
-  withResolvers: () => { promise: Promise<T>; resolve: (value: T) => void }
+  withResolvers: () => { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void }
 }).withResolvers()
 
 const CANDIDATE: ComparisonURLState = {
@@ -140,6 +140,22 @@ const savedRecord: RecordMutationResult = {
   replayed: false,
   committed_at: '2026-08-20T10:00:00Z',
 }
+
+const freshIntent = {
+  token: 'cmp1.fresh.payload.mac',
+  key_id: 'cmp_key',
+  issued_at: '2026-08-20T10:20:00Z',
+  expires_at: '2026-08-20T10:35:00Z',
+}
+
+// The same authorized sources, freshly evaluated under a new digest and intent.
+const refreshedResponse: ComparisonEvaluateResponse = {
+  ...comparisonResponse,
+  digest: 'ee'.repeat(32),
+  comparison_intent: freshIntent,
+}
+
+const ATTEMPT_KEY = `houfeng.comparison-save/usr_1/${comparisonResponse.digest}`
 
 function wrapper(initialURL: string) {
   return function Wrapper({ children }: { children: ReactNode }) {
@@ -800,12 +816,8 @@ describe('useComparisonWorkbench', () => {
 
   it.each([
     ['401', new ApiError(401, 'unauthenticated'), null],
-    ['403', new ApiError(403, 'forbidden', { code: 'permission_denied' }), 'permission_denied'],
-    ['404', new ApiError(404, 'hidden', { code: 'resource_not_found' }), 'resource_not_found'],
     ['409', new ApiError(409, 'conflict', { code: 'idempotency_conflict' }), 'idempotency_conflict'],
     ['503', new ApiError(503, 'pending', { code: 'publication_pending' }), 'publication_pending'],
-    ['422 comparison_intent_invalid', new ApiError(422, 'comparison intent is invalid', { code: 'comparison_intent_invalid' }), 'comparison_intent_invalid'],
-    ['422 comparison_intent_stale', new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }), 'comparison_intent_stale'],
     ['422 comparison_intent_expired', new ApiError(422, 'comparison intent expired', { code: 'comparison_intent_expired' }), 'comparison_intent_expired'],
   ] as const)('keeps the sent request available for exact retry after %s', async (_label, failure, code) => {
     sessionStorage.clear()
@@ -836,13 +848,454 @@ describe('useComparisonWorkbench', () => {
     expect(result.current.state.comparison).not.toBeNull()
     expect(result.current.state.candidates).toBeNull()
     expect(result.current.state.saveBlocked).toBe(false)
+    expect(result.current.state.reevaluationRequired).toBe(false)
     expect(result.current.state.saving).toBe(false)
     expect(fixedItems(result.current.state.query)).toEqual(FIXED.items)
     expect(save).toHaveBeenCalledTimes(2)
-    // A refusal after the request was sent does not prove it did not commit.
-    const stored = sessionStorage.getItem(`houfeng.comparison-save/usr_1/${comparisonResponse.digest}`)
+    // An error reply after the request was sent does not prove it did not commit.
+    const stored = sessionStorage.getItem(ATTEMPT_KEY)
     expect(stored).not.toBeNull()
     expect(JSON.parse(stored!)).toMatchObject({ idempotencyKey: 'comparison-denied', request: save.mock.calls[0]?.[0] })
+    expect(JSON.parse(stored!)).not.toHaveProperty('reevaluate')
+  })
+
+  it.each([
+    ['403', new ApiError(403, 'forbidden', { code: 'permission_denied' }), 'permission_denied'],
+    ['404', new ApiError(404, 'hidden', { code: 'resource_not_found' }), 'resource_not_found'],
+    ['422 comparison_intent_invalid', new ApiError(422, 'comparison intent is invalid', { code: 'comparison_intent_invalid' }), 'comparison_intent_invalid'],
+    ['422 comparison_intent_stale', new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }), 'comparison_intent_stale'],
+  ] as const)('closes the view after a %s refusal and replays the original request only after a fresh evaluation', async (_label, refusal, code) => {
+    sessionStorage.clear()
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+    const createDraft = vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord').mockRejectedValueOnce(refusal).mockResolvedValueOnce(savedRecord)
+    const { result } = renderHook(
+      () => useComparisonWorkbench({ userId: 'usr_1', newIdempotencyKey: () => 'comparison-refused' }),
+      { wrapper: wrapper(compareURL(FIXED)) },
+    )
+    await waitFor(() => expect(result.current.state.saveBlocked).toBe(false))
+    act(() => result.current.commands.setTitle('refused conclusion'))
+    await act(async () => { await result.current.commands.save() })
+
+    expectRefusedView(result.current.state, code)
+    expect(result.current.state.saveUnresolved).toBe(true)
+    const evaluations = evaluate.mock.calls.length
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(1)
+    // The sent request is retained, marked so a reload also waits for evaluation.
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).toMatchObject({
+      idempotencyKey: 'comparison-refused', request: save.mock.calls[0]?.[0], reevaluate: true,
+    })
+
+    evaluate.mockResolvedValue(refreshedResponse)
+    act(() => result.current.commands.reevaluate())
+    await waitFor(() => expect(result.current.state.comparison?.digest).toBe(refreshedResponse.digest))
+    expect(evaluate).toHaveBeenCalledTimes(evaluations + 1)
+    expect(result.current.state.reevaluationRequired).toBe(false)
+    expect(result.current.state.saveBlocked).toBe(false)
+    expect(result.current.state.saveUnresolved).toBe(true)
+    expect(result.current.state.title).toBe('refused conclusion')
+    await act(async () => { await result.current.commands.save() })
+
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(save.mock.calls[1]?.[0].comparison_intent).toBe('cmp1.valid.payload.mac')
+    expect(createDraft).toHaveBeenCalledTimes(1)
+    expect(recordsApi.createRecordAllocation).toHaveBeenCalledTimes(1)
+    expect(result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).not.toHaveProperty('reevaluate')
+  })
+
+  it('keeps a refused request closed through a failed evaluation and reload, then replays it after a changed digest', async () => {
+    sessionStorage.clear()
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+    const createDraft = vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+      .mockRejectedValueOnce(new ApiError(422, 'comparison intent is invalid', { code: 'comparison_intent_invalid' }))
+      .mockResolvedValueOnce(savedRecord)
+    const options = { userId: 'usr_1', newIdempotencyKey: () => 'comparison-reload' }
+    const first = renderHook(() => useComparisonWorkbench(options), { wrapper: wrapper(compareURL(FIXED)) })
+    await waitFor(() => expect(first.result.current.state.saveBlocked).toBe(false))
+    act(() => first.result.current.commands.setTitle('原结论'))
+    await act(async () => { await first.result.current.commands.save() })
+    expectRefusedView(first.result.current.state, 'comparison_intent_invalid')
+
+    evaluate.mockRejectedValueOnce(new ApiError(503, 'unavailable', { code: 'evaluation_unavailable' }))
+    act(() => first.result.current.commands.reevaluate())
+    await waitFor(() => expect(first.result.current.state.errorCode).toBe('evaluation_unavailable'))
+    expect(first.result.current.state.reevaluationRequired).toBe(true)
+    expect(first.result.current.state.comparison).toBeNull()
+    expect(first.result.current.state.saveBlocked).toBe(true)
+    await act(async () => { await first.result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    // Reload: the refused request is not replayed before evaluation.
+    const held = withResolvers<ComparisonEvaluateResponse>()
+    evaluate.mockResolvedValue(refreshedResponse).mockReturnValueOnce(held.promise)
+    const evaluations = evaluate.mock.calls.length
+    const second = renderHook(() => useComparisonWorkbench(options), { wrapper: wrapper(compareURL(FIXED)) })
+    await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(evaluations + 1))
+    expect(second.result.current.state.loading).toBe(true)
+    await act(async () => { await second.result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(1)
+    await act(async () => { held.resolve(refreshedResponse) })
+    await waitFor(() => {
+      expect(second.result.current.state.comparison?.digest).toBe(refreshedResponse.digest)
+      expect(second.result.current.state.saveBlocked).toBe(false)
+    })
+    expect(second.result.current.state.title).toBe('原结论')
+    expect(second.result.current.state.saveUnresolved).toBe(true)
+    expect(save).toHaveBeenCalledTimes(1)
+    await act(async () => { await second.result.current.commands.save() })
+
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(createDraft).toHaveBeenCalledTimes(1)
+    expect(recordsApi.createRecordAllocation).toHaveBeenCalledTimes(1)
+    expect(second.result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+  })
+
+  it('closes the view when automatic recovery is refused and waits for a fresh evaluation', async () => {
+    sessionStorage.clear()
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+    vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+      .mockRejectedValueOnce(new TypeError('reply lost'))
+      .mockRejectedValueOnce(new ApiError(404, 'hidden', { code: 'resource_not_found' }))
+      .mockResolvedValueOnce(savedRecord)
+    const options = { userId: 'usr_1', newIdempotencyKey: () => 'comparison-auto' }
+    const first = renderHook(() => useComparisonWorkbench(options), { wrapper: wrapper(compareURL(FIXED)) })
+    await waitFor(() => expect(first.result.current.state.saveBlocked).toBe(false))
+    await act(async () => { await first.result.current.commands.save() })
+    expect(first.result.current.state.saveUnresolved).toBe(true)
+    first.unmount()
+
+    const evaluations = evaluate.mock.calls.length
+    const second = renderHook(() => useComparisonWorkbench(options), { wrapper: wrapper(compareURL(FIXED)) })
+    await waitFor(() => expect(second.result.current.state.errorCode).toBe('resource_not_found'))
+    expectRefusedView(second.result.current.state, 'resource_not_found')
+    expect(evaluate).toHaveBeenCalledTimes(evaluations)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).toMatchObject({ reevaluate: true })
+
+    act(() => second.result.current.commands.reevaluate())
+    await waitFor(() => {
+      expect(second.result.current.state.comparison).not.toBeNull()
+      expect(second.result.current.state.saveBlocked).toBe(false)
+    })
+    expect(save).toHaveBeenCalledTimes(2)
+    await act(async () => { await second.result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(3)
+    expect(save.mock.calls[2]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(second.result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+  })
+
+  it('does not reopen the view with an evaluation that finishes after a refusal', async () => {
+    sessionStorage.clear()
+    const late = withResolvers<ComparisonEvaluateResponse>()
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison')
+      .mockResolvedValueOnce({ ...comparisonResponse, available_kinds: [] })
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue(refreshedResponse)
+    vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const refusal = withResolvers<RecordMutationResult>()
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+      .mockReturnValueOnce(refusal.promise)
+      .mockResolvedValueOnce(savedRecord)
+    const { Wrapper, controls } = historyWrapper([compareURL(FIXED)])
+    const { result } = renderHook(
+      () => useComparisonWorkbench({ userId: 'usr_1', newIdempotencyKey: () => 'comparison-late' }),
+      { wrapper: Wrapper },
+    )
+    await waitFor(() => expect(result.current.state.saveBlocked).toBe(false))
+    let saving = Promise.resolve()
+    act(() => { saving = result.current.commands.save() })
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    // A presentation-only URL fill keeps the save and starts another evaluation.
+    act(() => controls.replace(compareURL({ ...FIXED, kind: 'monitoring.host/v1', metric: 'cpu_usage_pct' })))
+    await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      refusal.reject(new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }))
+      await saving
+    })
+    expect(evaluate.mock.calls[1]?.[1]?.aborted).toBe(true)
+    expectRefusedView(result.current.state, 'comparison_intent_stale')
+
+    await act(async () => { late.resolve(comparisonResponse) })
+    expect(result.current.state.comparison).toBeNull()
+    expect(result.current.state.reevaluationRequired).toBe(true)
+
+    act(() => result.current.commands.reevaluate())
+    await waitFor(() => expect(result.current.state.comparison?.digest).toBe(refreshedResponse.digest))
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+  })
+
+  it('keeps a refused request blocked when the fresh evaluation authorizes other sources', async () => {
+    sessionStorage.clear()
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+    const createDraft = vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord').mockRejectedValue(new ApiError(403, 'forbidden', { code: 'permission_denied' }))
+    const { result } = renderHook(() => useComparisonWorkbench({ userId: 'usr_1' }), { wrapper: wrapper(compareURL(FIXED)) })
+    await waitFor(() => expect(result.current.state.saveBlocked).toBe(false))
+    await act(async () => { await result.current.commands.save() })
+    expectRefusedView(result.current.state, 'permission_denied')
+
+    evaluate.mockResolvedValue({
+      ...refreshedResponse,
+      items: comparisonResponse.items.map((item, index) => index === 1 ? { ...item, source_record_id: 'rec_c' } : item),
+    })
+    act(() => result.current.commands.reevaluate())
+    await waitFor(() => expect(result.current.state.comparison?.digest).toBe(refreshedResponse.digest))
+    expect(result.current.state.reevaluationRequired).toBe(true)
+    expect(result.current.state.saveBlocked).toBe(true)
+    expect(result.current.state.saveFeedback).toContain('来源')
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(createDraft).toHaveBeenCalledTimes(1)
+    expect(recordsApi.createRecordAllocation).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['snapshot_unreadable', 'unsigned'] as const)('keeps a refused request blocked through a successful %s evaluation until a manual reevaluation can save', async (variant) => {
+    sessionStorage.clear()
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+    vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+      .mockRejectedValueOnce(new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }))
+      .mockResolvedValueOnce(savedRecord)
+    const { result } = renderHook(
+      () => useComparisonWorkbench({ userId: 'usr_1', newIdempotencyKey: () => 'comparison-blocked' }),
+      { wrapper: wrapper(compareURL(FIXED)) },
+    )
+    await waitFor(() => expect(result.current.state.saveBlocked).toBe(false))
+    await act(async () => { await result.current.commands.save() })
+    expectRefusedView(result.current.state, 'comparison_intent_stale')
+
+    const blocked: ComparisonEvaluateResponse = { ...refreshedResponse }
+    if (variant === 'snapshot_unreadable') blocked.save_eligibility = { eligible: false, blockers: ['snapshot_unreadable'] }
+    else delete blocked.comparison_intent
+    evaluate.mockResolvedValueOnce(blocked)
+    act(() => result.current.commands.reevaluate())
+    await waitFor(() => expect(result.current.state.comparison?.digest).toBe(refreshedResponse.digest))
+    // A successful but unsaveable evaluation shows results without error or cancellation, and keeps replay closed.
+    expect(result.current.state.error).toBeNull()
+    expect(result.current.state.cancelled).toBe(false)
+    expect(result.current.state.loading).toBe(false)
+    expect(result.current.state.reevaluationRequired).toBe(true)
+    expect(result.current.state.saveBlocked).toBe(true)
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).toMatchObject({ reevaluate: true })
+
+    act(() => result.current.commands.reevaluate())
+    await waitFor(() => expect(result.current.state.reevaluationRequired).toBe(false))
+    expect(result.current.state.saveBlocked).toBe(false)
+    expect(result.current.state.saveUnresolved).toBe(true)
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+  })
+
+  it('holds a manual replay in flight across a kind and metric switch without sending it again', async () => {
+    const { result, save, evaluate, held, retrying } = await refusedReplayInFlight('comparison-kind-switch')
+    const evaluations = evaluate.mock.calls.length
+
+    act(() => result.current.commands.selectKind('monitoring.probe/v2', 'latency_ms'))
+    expect(save.mock.calls[1]?.[2]?.aborted).toBe(false)
+    expect(result.current.state.saving).toBe(true)
+    await waitFor(() => {
+      expect(evaluate).toHaveBeenCalledTimes(evaluations + 1)
+      expect(result.current.state.comparison).not.toBeNull()
+    })
+    expect(result.current.state.query.ok && result.current.state.query.state.kind).toBe('monitoring.probe/v2')
+    expect(result.current.state.saving).toBe(true)
+    expect(result.current.state.saveUnresolved).toBe(true)
+    // The evaluation of the switched kind neither aborts nor replays the request already sent.
+    expect(save).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      held.resolve(savedRecord)
+      await retrying
+    })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+    expect(result.current.state.saving).toBe(false)
+    expect(result.current.state.saveUnresolved).toBe(false)
+    expect(result.current.state.error).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).toMatchObject({ savedRecordId: SAVED_RECORD_ID })
+  })
+
+  it('cancels only the kind-switch evaluation while a manual replay stays in flight', async () => {
+    const { result, save, evaluate, held, retrying } = await refusedReplayInFlight('comparison-kind-cancel')
+    const evaluating = withResolvers<ComparisonEvaluateResponse>()
+    evaluate.mockReturnValueOnce(evaluating.promise)
+    const evaluations = evaluate.mock.calls.length
+
+    act(() => result.current.commands.selectKind('monitoring.probe/v2', 'latency_ms'))
+    await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(evaluations + 1))
+    expect(result.current.state.loading).toBe(true)
+    act(() => result.current.commands.cancel())
+    expect(result.current.state.cancelled).toBe(true)
+    expect(evaluate.mock.calls[evaluations]?.[1]?.aborted).toBe(true)
+    expect(save.mock.calls[1]?.[2]?.aborted).toBe(false)
+    expect(result.current.state.saving).toBe(true)
+    await act(async () => { evaluating.resolve(refreshedResponse) })
+    expect(result.current.state.comparison).toBeNull()
+
+    await act(async () => {
+      held.resolve(savedRecord)
+      await retrying
+    })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    expect(result.current.state.savedRecordId).toBe(SAVED_RECORD_ID)
+    expect(result.current.state.saving).toBe(false)
+    expect(result.current.state.saveUnresolved).toBe(false)
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).toMatchObject({ savedRecordId: SAVED_RECORD_ID })
+
+    // A real basket change afterwards still retires the saved view and sends nothing more.
+    act(() => result.current.commands.addFixedItem({ snapshot_id: 'evs_c' }))
+    expect(result.current.state.savedRecordId).toBeNull()
+    await waitFor(() => expect(result.current.state.comparison).not.toBeNull())
+    expect(result.current.state.savedRecordId).toBeNull()
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops a manual replay in flight when the basket changes, without late saved state or another send', async () => {
+    const { result, save, evaluate, held, retrying } = await refusedReplayInFlight('comparison-basket-switch')
+    const evaluations = evaluate.mock.calls.length
+    evaluate.mockResolvedValueOnce({ ...comparisonResponse, digest: 'cc'.repeat(32) })
+
+    act(() => result.current.commands.addFixedItem({ snapshot_id: 'evs_c' }))
+    expect(save.mock.calls[1]?.[2]?.aborted).toBe(true)
+    expect(result.current.state.saving).toBe(false)
+    await waitFor(() => {
+      expect(evaluate).toHaveBeenCalledTimes(evaluations + 1)
+      expect(result.current.state.comparison).not.toBeNull()
+    })
+    await act(async () => {
+      held.resolve(savedRecord)
+      await retrying
+    })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(result.current.state.savedRecordId).toBeNull()
+    expect(result.current.state.saving).toBe(false)
+    expect(result.current.state.saveFeedback).toBeNull()
+    expect(result.current.state.saveUnresolved).toBe(false)
+    expect(fixedItems(result.current.state.query)).toEqual([...FIXED.items!, { snapshot_id: 'evs_c' }])
+    // The sent request stays stored for its own basket; the late reply is not recorded or shown here.
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).toMatchObject({ idempotencyKey: 'comparison-basket-switch' })
+    expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).not.toHaveProperty('savedRecordId')
+  })
+
+  it('closes a refused legacy result lookup and asks again only with a fresh matching intent', async () => {
+    sessionStorage.clear()
+    const legacyRaw = JSON.stringify({
+      version: 1, userId: 'usr_1', digest: comparisonResponse.digest, recordId: 'rec_legacyresult',
+      idempotencyKey: 'legacy-save-key', generation: '0', sourceRecordIds: ['rec_a', 'rec_b'],
+    })
+    sessionStorage.setItem(ATTEMPT_KEY, legacyRaw)
+    const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+    const recover = vi.spyOn(recordsApi, 'recoverLegacyComparisonRecord')
+      .mockRejectedValueOnce(new ApiError(403, 'forbidden', { code: 'permission_denied' }))
+      .mockResolvedValueOnce({ ...savedRecord, record_id: 'rec_legacyresult', replayed: true })
+    const { result } = renderHook(() => useComparisonWorkbench({ userId: 'usr_1' }), { wrapper: wrapper(compareURL(FIXED)) })
+    await waitFor(() => {
+      expect(result.current.state.comparison).not.toBeNull()
+      expect(result.current.state.query.ok && result.current.state.query.state.kind).toBe('monitoring.host/v1')
+    })
+    await act(async () => { await result.current.commands.save() })
+    expectRefusedView(result.current.state, 'permission_denied')
+    expect(result.current.state.saveUnresolved).toBe(true)
+    expect(sessionStorage.getItem(ATTEMPT_KEY)).toBe(legacyRaw)
+
+    evaluate.mockResolvedValue({ ...comparisonResponse, comparison_intent: freshIntent })
+    act(() => result.current.commands.reevaluate())
+    await waitFor(() => expect(result.current.state.saveBlocked).toBe(false))
+    await act(async () => { await result.current.commands.save() })
+
+    expect(recover).toHaveBeenCalledTimes(2)
+    expect(recover.mock.calls[1]?.slice(0, 2)).toEqual([{ record_id: 'rec_legacyresult', comparison_intent: 'cmp1.fresh.payload.mac' }, 'legacy-save-key'])
+    expect(result.current.state.savedRecordId).toBe('rec_legacyresult')
+    expect(save).not.toHaveBeenCalled()
+    expect(recordsApi.createRecordAllocation).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(ATTEMPT_KEY)).toBe(legacyRaw)
+  })
+
+  it.each([
+    ['its first scope check', 1],
+    ['the scope check after its request digest', 2],
+  ] as const)('drops a refused-request retry when the basket changes during %s and never replays it automatically', async (_label, holdAt) => {
+    sessionStorage.clear()
+    installBasketSubjectEvaluation()
+    vi.mocked(recordsApi.createRecordAllocation).mockImplementation(async (input, key) => recordAllocationFixture(key, {
+      purpose: input.purpose, request_digest: input.request_digest, idempotency_key: key,
+    }))
+    vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+    const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+      .mockRejectedValueOnce(new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }))
+      .mockImplementation(async (input) => ({ ...savedRecord, record_id: input.record_id }))
+    const base = memoryDraftBufferStore()
+    const reached = withResolvers<void>()
+    const gate = withResolvers<void>()
+    // Counts scope checks once the retry is armed; holds the chosen one.
+    let armed = 0
+    const store = { ...base, validateScopes: async (...args: Parameters<typeof base.validateScopes>) => {
+      if (armed > 0 && ++armed - 1 === holdAt) {
+        armed = 0
+        reached.resolve()
+        await gate.promise
+      }
+      return base.validateScopes(...args)
+    } }
+    const options = { ...comparisonSaveOptions('route-change'), store }
+    const { result } = renderHook(() => useComparisonWorkbench(options), { wrapper: wrapper(compareURL(FIXED)) })
+    await settleEvaluatedSubjects(result, [BASKET_SUBJECTS.evs_a, BASKET_SUBJECTS.evs_b])
+    await act(async () => { await result.current.commands.save() })
+    expect(result.current.state.reevaluationRequired).toBe(true)
+    act(() => result.current.commands.reevaluate())
+    await settleEvaluatedSubjects(result, [BASKET_SUBJECTS.evs_a, BASKET_SUBJECTS.evs_b])
+    const refusedKey = `houfeng.comparison-save/usr_1/${digestForSnapshots(['evs_a', 'evs_b'])}`
+    const refused = sessionStorage.getItem(refusedKey)
+    expect(JSON.parse(refused!)).toMatchObject({ reevaluate: true, request: save.mock.calls[0]?.[0] })
+
+    armed = 1
+    let retry = Promise.resolve()
+    act(() => { retry = result.current.commands.save() })
+    await act(async () => { await reached.promise })
+    act(() => result.current.commands.addFixedItem({ snapshot_id: 'evs_c' }))
+    await act(async () => { gate.resolve(); await retry })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(sessionStorage.getItem(refusedKey)).toBe(refused)
+
+    await settleEvaluatedSubjects(result, [BASKET_SUBJECTS.evs_a, BASKET_SUBJECTS.evs_b, BASKET_SUBJECTS.evs_c])
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]?.[0].comparison_intent).toBe('cmp1.evs_a.evs_b.evs_c')
+    expect(save.mock.calls[1]?.[0].record_id).not.toBe(save.mock.calls[0]?.[0].record_id)
+    expect(save.mock.calls[1]?.[1]).not.toBe(save.mock.calls[0]?.[1])
+    expect(sessionStorage.getItem(refusedKey)).toBe(refused)
+
+    // Reopening the refused basket evaluates first and still waits for an explicit retry.
+    act(() => result.current.commands.replaceFixedItems([{ snapshot_id: 'evs_a' }, { snapshot_id: 'evs_b' }]))
+    await settleEvaluatedSubjects(result, [BASKET_SUBJECTS.evs_a, BASKET_SUBJECTS.evs_b])
+    expect(result.current.state.saveUnresolved).toBe(true)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(sessionStorage.getItem(refusedKey)).toBe(refused)
+
+    await act(async () => { await result.current.commands.save() })
+    expect(save).toHaveBeenCalledTimes(3)
+    expect(save.mock.calls[2]?.slice(0, 2)).toEqual(save.mock.calls[0]?.slice(0, 2))
+    const finished = JSON.parse(sessionStorage.getItem(refusedKey)!)
+    expect(finished).not.toHaveProperty('reevaluate')
+    expect(finished.savedRecordId).toBe(save.mock.calls[0]?.[0].record_id)
   })
 
   it('keeps the signed intent and retries a transport failure with the same body and idempotency key', async () => {
@@ -1761,6 +2214,54 @@ describe('useComparisonWorkbench', () => {
 
 function fixedItems(query: ReturnType<typeof useComparisonWorkbench>['state']['query']) {
   return query.ok && query.state.mode === 'fixed' ? query.state.items ?? [] : []
+}
+
+// A refused publication hides every evaluated output and intent but keeps the basket.
+function expectRefusedView(state: ComparisonWorkbenchState, code: string | null) {
+  expect(state.comparison).toBeNull()
+  expect(state.candidates).toBeNull()
+  expect(state.error).toContain('另存未被服务端接受')
+  expect(state.errorCode).toBe(code)
+  expect(state.reevaluationRequired).toBe(true)
+  expect(state.saveBlocked).toBe(true)
+  expect(state.saving).toBe(false)
+  expect(fixedItems(state.query)).toEqual(FIXED.items)
+}
+
+/** A refused save, reopened by a fresh evaluation, whose manual replay is sent and held unanswered. */
+async function refusedReplayInFlight(idempotencyKey: string) {
+  sessionStorage.clear()
+  const evaluate = vi.spyOn(recordsApi, 'evaluateFixedComparison').mockResolvedValue(comparisonResponse)
+  vi.spyOn(recordsApi, 'createRecordDraft').mockResolvedValue(saveDraft)
+  const held = withResolvers<RecordMutationResult>()
+  const save = vi.spyOn(recordsApi, 'saveComparisonRecord')
+    .mockRejectedValueOnce(new ApiError(422, 'comparison intent is stale', { code: 'comparison_intent_stale' }))
+    .mockReturnValueOnce(held.promise)
+    .mockResolvedValue(savedRecord)
+  const { result } = renderHook(
+    () => useComparisonWorkbench({ userId: 'usr_1', newIdempotencyKey: () => idempotencyKey }),
+    { wrapper: wrapper(compareURL(FIXED)) },
+  )
+  await waitFor(() => expect(result.current.state.saveBlocked).toBe(false))
+  act(() => result.current.commands.setTitle('replayed conclusion'))
+  await act(async () => { await result.current.commands.save() })
+  expectRefusedView(result.current.state, 'comparison_intent_stale')
+
+  evaluate.mockResolvedValue(refreshedResponse)
+  act(() => result.current.commands.reevaluate())
+  await waitFor(() => {
+    expect(result.current.state.comparison?.digest).toBe(refreshedResponse.digest)
+    expect(result.current.state.saveBlocked).toBe(false)
+  })
+  let retrying = Promise.resolve()
+  act(() => { retrying = result.current.commands.save() })
+  await waitFor(() => {
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(result.current.state.saving).toBe(true)
+  })
+  expect(save.mock.calls[1]?.[1]).toBe(idempotencyKey)
+  expect(JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)!)).not.toHaveProperty('reevaluate')
+  return { result, save, evaluate, held, retrying }
 }
 
 const BASKET_SUBJECTS = {
