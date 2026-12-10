@@ -148,8 +148,12 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 			env += "HOUFENG_PROXY_NETWORK=" + source.proxyNetwork + "\n"
 		}
 	}
+	var workerPassword string
 	for _, key := range []string{"POSTGRES_BOOTSTRAP_PASSWORD", "HOUFENG_RUNTIME_PASSWORD", "HOUFENG_PLATFORM_ADMIN_PASSWORD", "HOUFENG_RECORD_DELETION_WORKER_PASSWORD", "HOUFENG_MIGRATOR_PASSWORD", "HOUFENG_SESSION_HMAC_KEY"} {
 		value := coldRandom(t, 32)
+		if key == "HOUFENG_RECORD_DELETION_WORKER_PASSWORD" {
+			workerPassword = value
+		}
 		if mixed && key == "HOUFENG_SESSION_HMAC_KEY" {
 			value = `"` + value + `$$\"\\tail"`
 		}
@@ -159,6 +163,9 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	coldWrite(t, source.work+"/.env", []byte(env), 0600)
 	source.compose(t, "up", "-d")
 	source.waitHTTP(t)
+	if !mixed {
+		recoveryAssertC85Source(t, ctx, source, sourceImage)
+	}
 	source.login(t)
 	subject := coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "recovery source", "lifecycle_status": "active"}, nil))
 	subjectID := coldString(t, subject, "vps_id")
@@ -175,6 +182,10 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		beforeSnapshot = func(effect *os.File) { pending = recoveryPreparePendingTask(t, ctx, source, blobKey, effect) }
 	}
 	sourceDB := recoveryDatabase(t, source)
+	var retained recoveryRetainedProof
+	if !mixed {
+		retained = recoveryPrepareRetainedProof(t, ctx, source, sourceDB, subjectID, workerPassword)
+	}
 	if mixed {
 		recoveryAssertSchema(t, ctx, sourceDB, false)
 	}
@@ -274,6 +285,7 @@ commit;`)))
 		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
 	} else {
 		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify")
+		retained.assertRedacted(t, []string{workerPassword, source.password, identity.String()}, "backup-plan", "backup-create", "backup-verify", "restore-plan", "restore-apply", "restore-verify")
 	}
 	handoff := target.work + ".houfeng-restore/bundle/agents/" + agentSession
 	handoffToken, err := os.ReadFile(handoff + "/sync-token")
@@ -336,9 +348,9 @@ commit;`)))
 		t.Fatal("restored draft attachment differs from source")
 	}
 	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		closed := coldJSON(t, target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil))
-		if coldString(t, closed, "code") != "deletion_safety_unavailable" {
-			t.Fatal("permanent deletion is not closed")
+		response := target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil)
+		if coldString(t, coldJSON(t, response), "code") != "deletion_safety_unavailable" || bytes.Contains(response, []byte("drt1_")) {
+			t.Fatal("permanent deletion is not closed and redacted")
 		}
 	}
 	targetDB := recoveryDatabase(t, target)
@@ -348,6 +360,9 @@ commit;`)))
 		if beforeSnapshot != nil {
 			pending.assertSettled(t, ctx, target)
 		}
+	} else {
+		retained.assertRestored(t, ctx, target, targetDB)
+		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
 	}
 	target.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+discardDraft, nil, nil)
 	if strings.Trim(discardAttachment, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
@@ -416,7 +431,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Skip("requires the isolated ordinary Compose recovery fixture")
 	}
 	mixed, mode := recoveryFixtureMode(t)
-	release := recoverySourceImage
+	release := recoveryC84PredecessorImage
 	if mixed {
 		release = recoveryManagedPredecessorImage
 	}
@@ -432,6 +447,12 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	defer cancel()
 	t.Setenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE", release)
 	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
+	if !mixed {
+		var predecessor ordinaryTargetContract
+		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC85 {
+			t.Fatal("managed same-build fixture requires the C84 predecessor and C85 target contracts")
+		}
+	}
 	if mixed {
 		for _, asset := range []string{"compose.yaml", "compose.proxy-network.yaml", "compose.proxy-host.yaml"} {
 			coldCopy(t, "/root/fixture-input/v132-"+asset, filepath.Join(source.work, asset), 0644)
@@ -477,6 +498,9 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	intent := source.coldIntent(t)
 	if intent.ManagedBoot == nil || intent.Request.TargetImageID != sourceImage || coldDisposition(filepath.Join(source.work, "maintenance", "ordinary", "disposition.json")) != "COMMITTED_READY_FOR_RESTART" {
 		t.Fatal("cold enrollment did not leave the candidate managed and READY")
+	}
+	if !mixed {
+		recoveryAssertC85Source(t, ctx, source, sourceImage)
 	}
 	id := coldRandom(t, 8)
 	parent := "/fixture-restores/houfeng-managed-recovery-" + id
@@ -832,6 +856,20 @@ func recoveryAssertStoppedRecipe(t *testing.T, ctx context.Context, source, targ
 
 const recoverySourceImage = "sha256:7b6b82215cd3d4e570d8176d4f2092fb1bc6b3d1051fbe85ee05f37898be425e"
 const recoveryManagedPredecessorImage = "sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938"
+const recoveryC84PredecessorImage = "sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a"
+
+func recoveryAssertC85Source(t *testing.T, ctx context.Context, source *ordinaryColdFixture, image string) {
+	t.Helper()
+	ids := strings.Fields(string(source.compose(t, "ps", "--all", "--quiet", "houfeng")))
+	if len(ids) != 1 || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", ids[0]))) != image {
+		t.Fatal("recovery source is not running the candidate image")
+	}
+	db := recoveryDatabase(t, source)
+	query := `select count(*) from public.schema_migrations where name='0085_ordinary_compose_retained_attachment_gc.sql'`
+	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != "1" {
+		t.Fatalf("recovery source database is not C85: migration count %s", got)
+	}
+}
 
 func recoveryAssertSourceReport(t *testing.T, source string, labels ...string) {
 	t.Helper()
@@ -850,15 +888,15 @@ func recoveryAssertSourceReport(t *testing.T, source string, labels ...string) {
 func recoveryFixtureMode(t *testing.T) (bool, string) {
 	t.Helper()
 	mixed := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED") == "1"
+	if mixed {
+		t.Fatal("C83-to-C84 recovery requires the matching C84 verification checkout")
+	}
 	mode := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY")
 	if mode == "" {
 		mode = "network"
 	}
 	if mode != "network" && mode != "host" {
 		t.Fatal("fixture proxy must be network or host")
-	}
-	if mixed && os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE") == recoverySourceImage {
-		t.Fatal("mixed fixture requires distinct source and target images")
 	}
 	return mixed, mode
 }
@@ -1114,9 +1152,13 @@ func recoverySystemID(t *testing.T, ctx context.Context, db string) string {
 }
 
 func recoveryCreateRecord(t *testing.T, f *ordinaryColdFixture, subject, body, label string, publish bool) (string, string, []byte) {
+	return recoveryCreateRecordWithContentLabel(t, f, subject, body, label, label, publish)
+}
+
+func recoveryCreateRecordWithContentLabel(t *testing.T, f *ordinaryColdFixture, subject, body, label, contentLabel string, publish bool) (string, string, []byte) {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	marker := sha256.Sum256([]byte(label))
+	marker := sha256.Sum256([]byte(contentLabel))
 	img.Set(0, 0, color.RGBA{R: marker[0], G: marker[1], B: marker[2], A: 255})
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, img); err != nil {

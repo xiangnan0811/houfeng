@@ -37,6 +37,7 @@ type ordinaryTargetContract struct {
 	CanonicalMigrationSet []byte `json:"canonical_migration_set"`
 	CanonicalPrivilegeSet []byte `json:"canonical_privilege_set"`
 	SourceIdentitySHA256  string `json:"source_identity_sha256"`
+	RecordDeletionWorker  bool   `json:"record_deletion_worker,omitempty"`
 }
 
 type ordinaryImageTarget struct {
@@ -47,6 +48,7 @@ type ordinaryImageTarget struct {
 	AdminSHA256     [32]byte               `json:"admin_sha256"`
 	CenterSHA256    [32]byte               `json:"center_sha256"`
 	ProcessorSHA256 [32]byte               `json:"processor_sha256"`
+	WorkerSHA256    *[32]byte              `json:"worker_sha256,omitempty"`
 	Contract        ordinaryTargetContract `json:"contract"`
 }
 
@@ -85,7 +87,7 @@ func ordinaryDecodeTargetContract(body []byte) (ordinaryTargetContract, error) {
 }
 
 func ordinaryCurrentTargetContract() (ordinaryTargetContract, error) {
-	identity, err := migrate.CompileAppACLCurrentSourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
+	identity, err := migrate.CompileOrdinaryComposeC85SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
 		CenterRuntime:  composeRuntimeRole,
 		PlatformAdmin:  composeAdminRole,
 		DeletionWorker: composeDeletionWorkerRole,
@@ -99,6 +101,7 @@ func ordinaryCurrentTargetContract() (ordinaryTargetContract, error) {
 		CanonicalMigrationSet: identity.CanonicalMigrationSet,
 		CanonicalPrivilegeSet: identity.CanonicalPrivilegeSet,
 	}
+	contract.RecordDeletionWorker = identity.SchemaVersion == 85
 	contract.SourceIdentitySHA256 = ordinaryContractDigest(contract.CanonicalMigrationSet, contract.CanonicalPrivilegeSet)
 	return contract, nil
 }
@@ -771,12 +774,22 @@ func ordinaryPrepareImage(ctx context.Context, request ordinaryUpgradeRequest) (
 		if ordinaryReadCanonicalRecord(completeBody, &target) != nil || target.Version != 1 || target.ImageID != intent.ImageID || target.Platform != platform || target.Directory != directory || target.Contract.Version != contract.Version || target.Contract.NativeProtocolVersion != contract.NativeProtocolVersion || target.Contract.SchemaVersion != contract.SchemaVersion || target.Contract.SourceIdentitySHA256 != contract.SourceIdentitySHA256 || !bytes.Equal(target.Contract.CanonicalMigrationSet, contract.CanonicalMigrationSet) || !bytes.Equal(target.Contract.CanonicalPrivilegeSet, contract.CanonicalPrivilegeSet) {
 			return zero, errOrdinaryUpgrade
 		}
-		for _, file := range []struct {
+		files := []struct {
 			name   string
 			digest [32]byte
 		}{
 			{"houfeng-record-platform-admin", target.AdminSHA256}, {"houfeng-center", target.CenterSHA256}, {"houfeng-content-processor", target.ProcessorSHA256},
-		} {
+		}
+		if target.Contract.RecordDeletionWorker != (target.WorkerSHA256 != nil) {
+			return zero, errOrdinaryUpgrade
+		}
+		if target.WorkerSHA256 != nil {
+			files = append(files, struct {
+				name   string
+				digest [32]byte
+			}{"houfeng-record-deletion-worker", *target.WorkerSHA256})
+		}
+		for _, file := range files {
 			digest, present, err := ordinaryImageReadExecutable(parent, file.name)
 			record, recorded, recordErr := ordinaryReadImageRecord(parent, file.name+".json")
 			var item ordinaryImageFileRecord
@@ -792,7 +805,8 @@ func ordinaryPrepareImage(ctx context.Context, request ordinaryUpgradeRequest) (
 		if ordinaryCleanupImageContainer(ctx, intent, provenance.ID) != nil || !composeLaunchDirectoriesUnchanged(dirs) {
 			return zero, errOrdinaryUpgrade
 		}
-		if _, err := ordinaryProbeAndValidateContract(ctx, directory, target.AdminSHA256, contract); err != nil {
+		probed, err := ordinaryProbeAndValidateContract(ctx, directory, target.AdminSHA256, contract)
+		if err != nil || probed.RecordDeletionWorker != target.Contract.RecordDeletionWorker {
 			if errors.Is(err, errOrdinaryControllerExecutable) {
 				return zero, err
 			}
@@ -842,7 +856,7 @@ func ordinaryPrepareImage(ctx context.Context, request ordinaryUpgradeRequest) (
 			return zero, errOrdinaryUpgrade
 		}
 	} else {
-		for _, name := range []string{"houfeng-record-platform-admin", "houfeng-center", "houfeng-content-processor"} {
+		for _, name := range []string{"houfeng-record-platform-admin", "houfeng-center", "houfeng-content-processor", "houfeng-record-deletion-worker"} {
 			_, present, err := ordinaryImageReadExecutable(parent, name)
 			if err != nil || present {
 				return zero, errOrdinaryUpgrade
@@ -871,6 +885,13 @@ func ordinaryPrepareImage(ctx context.Context, request ordinaryUpgradeRequest) (
 			return zero, err
 		}
 		return zero, errOrdinaryUpgrade
+	}
+	if target.Contract.RecordDeletionWorker {
+		worker, workerErr := ordinaryInstallImageBinary(ctx, intent, container.ID, directory, "houfeng-record-deletion-worker", parent)
+		if workerErr != nil {
+			return zero, errOrdinaryUpgrade
+		}
+		target.WorkerSHA256 = &worker
 	}
 	if !ordinaryImageRefreshDirectory(dirs) {
 		return zero, errOrdinaryUpgrade
@@ -935,11 +956,13 @@ func ordinaryImageKnownEntries(parent int, complete bool) error {
 		case "intent.json", "create.json", "container.json", "complete.json",
 			"houfeng-record-platform-admin", "houfeng-record-platform-admin.json", "houfeng-record-platform-admin.copy.json",
 			"houfeng-center", "houfeng-center.json", "houfeng-center.copy.json",
-			"houfeng-content-processor", "houfeng-content-processor.json", "houfeng-content-processor.copy.json":
+			"houfeng-content-processor", "houfeng-content-processor.json", "houfeng-content-processor.copy.json",
+			"houfeng-record-deletion-worker", "houfeng-record-deletion-worker.json", "houfeng-record-deletion-worker.copy.json":
 		case ".record-intent.json", ".record-create.json", ".record-container.json", ".record-complete.json",
 			".record-houfeng-record-platform-admin.json", ".record-houfeng-record-platform-admin.copy.json",
 			".record-houfeng-center.json", ".record-houfeng-center.copy.json",
-			".record-houfeng-content-processor.json", ".record-houfeng-content-processor.copy.json":
+			".record-houfeng-content-processor.json", ".record-houfeng-content-processor.copy.json",
+			".record-houfeng-record-deletion-worker.json", ".record-houfeng-record-deletion-worker.copy.json":
 			if complete {
 				return errOrdinaryUpgrade
 			}
@@ -1013,7 +1036,7 @@ func ordinaryImageJournalledTemp(parent int, temp string) bool {
 		return false
 	}
 	matches := 0
-	for _, name := range []string{"houfeng-record-platform-admin", "houfeng-center", "houfeng-content-processor"} {
+	for _, name := range []string{"houfeng-record-platform-admin", "houfeng-center", "houfeng-content-processor", "houfeng-record-deletion-worker"} {
 		body, found, err := ordinaryReadImageRecord(parent, name+".copy.json")
 		if err != nil {
 			return false

@@ -59,6 +59,42 @@ func (repository *PostgresEvidenceRepository) RecordComparisonHealth(ctx context
 	return health, nil
 }
 
+// RecordComparisonContinuationHealth admits a fully removed comparison index
+// only when the same read snapshot proves its owning V2 purge receipt.
+func (repository *PostgresEvidenceRepository) RecordComparisonContinuationHealth(ctx context.Context) (recorddeletion.AdapterHealthSnapshot, error) {
+	if ctx == nil || repository == nil || repository.platform == nil {
+		return recorddeletion.AdapterHealthSnapshot{}, recorddeletion.ErrInvalidComparisonAdapter
+	}
+	var health recorddeletion.AdapterHealthSnapshot
+	err := repository.platform.runRecordPlatformTransaction(ctx, pgx.TxOptions{
+		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+	}, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+		if err := requireClientPurgeFunctionContracts(ctx, transaction.tx, []string{
+			"public.record_comparison_purge(bytea)", "public.record_comparison_purge_verify(bytea)",
+			"public.record_comparison_purge_v1(bytea)", "public.record_comparison_purge_verify_v1(bytea)",
+		}); err != nil {
+			return err
+		}
+		paused, err := readComparisonContinuationReceipts(ctx, transaction.tx)
+		if err != nil {
+			return err
+		}
+		decision, err := observeComparisonDeletionWithContinuation(ctx, transaction.tx, "", paused)
+		if err != nil {
+			return err
+		}
+		if !decision.Health.Healthy() {
+			return recorddeletion.ErrDeletionSafetyUnavailable
+		}
+		health = decision.Health
+		return nil
+	})
+	if err != nil {
+		return recorddeletion.AdapterHealthSnapshot{}, err
+	}
+	return health, nil
+}
+
 func (repository *PostgresEvidenceRepository) PurgeRecordComparison(
 	ctx context.Context,
 	command recorddeletion.ComparisonPurgeCommand,

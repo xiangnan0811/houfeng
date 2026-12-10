@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -176,6 +177,7 @@ const comparisonDeletionDecisionSQL = `
 	  coalesce(payload.payload_encoding, ''), coalesce(payload.canonical_size_bytes, 0),
 	  coalesce(payload.compressed_size_bytes, 0), payload.compressed_payload,
 	  payload.payload_digest is not null,
+	  completion.result_snapshot_id is not null,
 	  coalesce(completion.payload_digest = snapshot.payload_digest
 	    and snapshot.canonical_hash = completion.payload_digest
 	    and snapshot.kind = $7 and snapshot.schema_version = $8, false),
@@ -228,6 +230,12 @@ func readComparisonDeletionDecision(ctx context.Context, tx pgx.Tx, target *reco
 }
 
 func observeComparisonDeletionInTransaction(ctx context.Context, tx pgx.Tx, recordID string) (comparisonObservedState, error) {
+	return observeComparisonDeletionWithContinuation(ctx, tx, recordID, nil)
+}
+
+// Only the worker continuation passes receipt-backed owners. Strict health and
+// previews always use the original complete-index requirement.
+func observeComparisonDeletionWithContinuation(ctx context.Context, tx pgx.Tx, recordID string, paused map[string]bool) (comparisonObservedState, error) {
 	if ctx == nil || tx == nil {
 		return comparisonObservedState{}, recorddeletion.ErrInvalidDeletionPreview
 	}
@@ -256,7 +264,7 @@ func observeComparisonDeletionInTransaction(ctx context.Context, tx pgx.Tx, reco
 	var row persistedEvidenceSnapshotRow
 	destinations := []any{&rowKind, &targetMatches, &surfacesPresent, &functionsPresent, &material, &surviving, &identity}
 	snapshotDestinations := persistedEvidenceSnapshotScanDestinations(&row, true)
-	destinations = append(destinations, make([]any, len(snapshotDestinations)+5)...)
+	destinations = append(destinations, make([]any, len(snapshotDestinations)+6)...)
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return comparisonDeletionDecision{}, fmt.Errorf("read comparison decision header: %w", err)
@@ -279,12 +287,12 @@ func observeComparisonDeletionInTransaction(ctx context.Context, tx pgx.Tx, reco
 		}
 	}
 
-	var payloadPresent, completionBound bool
+	var payloadPresent, completionPresent, completionBound bool
 	var recordIDs, revisionIDs, snapshotIDs []string
 	destinations = destinations[:0]
 	destinations = append(destinations, &rowKind, nil, nil, nil, nil, nil, nil)
 	destinations = append(destinations, snapshotDestinations...)
-	destinations = append(destinations, &payloadPresent, &completionBound, &recordIDs, &revisionIDs, &snapshotIDs)
+	destinations = append(destinations, &payloadPresent, &completionPresent, &completionBound, &recordIDs, &revisionIDs, &snapshotIDs)
 	hasher := sha256.New()
 	writeRecordPurgeDigestField(hasher, []byte("houfeng.comparison.dependency-index.v1"))
 	for rows.Next() {
@@ -292,7 +300,7 @@ func observeComparisonDeletionInTransaction(ctx context.Context, tx pgx.Tx, reco
 		if err := rows.Scan(destinations...); err != nil {
 			return comparisonDeletionDecision{}, fmt.Errorf("scan comparison decision result: %w", err)
 		}
-		if rowKind != 1 || !payloadPresent || !completionBound || len(recordIDs) != len(revisionIDs) || len(recordIDs) != len(snapshotIDs) || len(recordIDs) > 7 {
+		if rowKind != 1 || !payloadPresent || len(recordIDs) != len(revisionIDs) || len(recordIDs) != len(snapshotIDs) || len(recordIDs) > 7 {
 			return comparisonDeletionDecision{}, evidence.ErrComparisonDependencyIndexIncomplete
 		}
 		snapshot, owner, valid, err := restorePersistedComparisonSnapshot(row)
@@ -313,13 +321,17 @@ func observeComparisonDeletionInTransaction(ctx context.Context, tx pgx.Tx, reco
 				SourceRecordID: recordIDs[index], SourceRevisionID: revisionIDs[index], SourceSnapshotID: snapshotIDs[index],
 			}
 		}
-		if !validCertifiedComparisonDependencies(completionBound, items, dependencies) {
+		isPaused := !completionPresent && len(dependencies) == 0 && paused[owner]
+		if !isPaused && !validCertifiedComparisonDependencies(completionBound, items, dependencies) {
 			return comparisonDeletionDecision{}, evidence.ErrComparisonDependencyIndexIncomplete
 		}
 		payloadDigest := snapshot.Hash()
 		writeRecordPurgeDigestField(hasher, []byte(row.snapshotID))
 		writeRecordPurgeDigestField(hasher, []byte(owner))
 		writeRecordPurgeDigestField(hasher, payloadDigest[:])
+		if isPaused {
+			writeRecordPurgeDigestField(hasher, []byte("receipt-backed-absent-index"))
+		}
 		writeRecordPurgeDigestField(hasher, recordPurgeUint64(uint64(len(dependencies))))
 		for _, dependency := range dependencies {
 			writeRecordPurgeDigestField(hasher, []byte(dependency.SourceRecordID))
@@ -340,6 +352,69 @@ func observeComparisonDeletionInTransaction(ctx context.Context, tx pgx.Tx, reco
 	}
 	decision.material, decision.surviving, decision.identity = material, surviving, observedIdentity
 	return decision, nil
+}
+
+// The receipt is bound to the exact V2 reservation and immutable gate. A
+// worker never supplies a record identity to select an exception.
+func readComparisonContinuationReceipts(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `
+		select r.object_id, o.operation_id, receipt.removed_surface_digest,
+		       receipt.receipt_digest, receipt.removed_row_count
+		from public.record_purge_operations o
+		join public.deletion_reservations r on r.reservation_id = o.reservation_id
+		join public.record_deletion_gates g on g.operation_id = o.operation_id
+		join public.record_deletion_previews p on p.operation_id = o.operation_id
+		join public.record_comparison_purge_receipts receipt on receipt.operation_id = o.operation_id
+		where o.deletion_contract_version = 2 and o.operation_state = 'online_purging'
+		  and r.deletion_contract_version = 2 and r.state = 'fenced' and r.object_kind = 'record'
+		  and r.project_id = o.project_id and g.project_id = r.project_id
+		  and g.record_id = r.object_id and g.fence_epoch = r.fence_epoch and r.fence_epoch > 0
+		  and g.expected_revision_id = r.preview_current_revision_id
+		  and g.expected_lock_version = r.preview_lock_version
+		  and g.expected_authorization_epoch = r.preview_authorization_epoch
+		  and g.actor_id = o.actor_id and g.actor_scope_digest = r.actor_scope_digest
+		  and g.request_fingerprint = r.request_fingerprint and g.binding_digest = r.preview_binding_digest
+		  and p.reservation_id = r.reservation_id and p.project_id = r.project_id and p.record_id = r.object_id
+		  and p.deletion_token_commitment = r.deletion_token_commitment and p.deployment_id = o.deployment_id
+		  and p.expected_lifecycle = g.expected_lifecycle and p.expected_revision_id = g.expected_revision_id
+		  and p.expected_lock_version = g.expected_lock_version and p.expected_authorization_epoch = g.expected_authorization_epoch
+		  and p.content_delivery_epoch = r.preview_content_delivery_epoch and p.content_delivery_epoch = r.fence_epoch - 1
+		  and p.actor_id = g.actor_id and p.actor_scope_digest = g.actor_scope_digest
+		  and p.request_fingerprint = g.request_fingerprint and p.binding_digest = g.binding_digest
+		  and p.authorization_evidence = g.authorization_evidence
+		  and receipt.adapter_name = 'record_comparison' and receipt.verified_absent_at is not null
+		  and not exists (select 1 from public.evidence_snapshots s
+		    join public.comparison_result_dependencies d on d.result_snapshot_id = s.snapshot_id
+		    where s.record_id = r.object_id)
+		  and not exists (select 1 from public.evidence_snapshots s
+		    join public.comparison_result_dependency_index_completions c on c.result_snapshot_id = s.snapshot_id
+		    where s.record_id = r.object_id)`)
+	if err != nil {
+		return nil, fmt.Errorf("read comparison continuation receipts: %w", err)
+	}
+	defer rows.Close()
+	owners := make(map[string]bool)
+	surface := recorddeletion.RecordComparisonSurfaceDigest()
+	for rows.Next() {
+		var recordID, operationID string
+		var storedSurface, storedDigest []byte
+		var count int64
+		if err := rows.Scan(&recordID, &operationID, &storedSurface, &storedDigest, &count); err != nil {
+			return nil, fmt.Errorf("scan comparison continuation receipt: %w", err)
+		}
+		if count < 0 || !bytes.Equal(storedSurface, surface[:]) {
+			continue
+		}
+		expected := digestRecordPurgeBytes("houfeng.record-deletion.client-purge.v1", []byte(operationID),
+			[]byte(recordID), []byte(recorddeletion.AdapterNameRecordComparison), surface[:], recordPurgeUint64(uint64(count)))
+		if bytes.Equal(storedDigest, expected[:]) {
+			owners[recordID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read comparison continuation receipts: %w", err)
+	}
+	return owners, nil
 }
 
 func deriveComparisonPreviewFromObserved(observed comparisonObservedState, target recorddeletion.PreviewTarget) (recorddeletion.AdapterPreviewSnapshot, error) {

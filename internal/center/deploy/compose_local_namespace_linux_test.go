@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sys/unix"
@@ -36,6 +37,14 @@ func (r composeNamespaceAmbiguousRepository) AdmitLocalNamespace(ctx context.Con
 	return attachments.LocalNamespace{}, errors.New("lost admission response")
 }
 
+type composeNamespaceInterruptedRepository struct {
+	composeLocalNamespaceRepository
+}
+
+func (r composeNamespaceInterruptedRepository) AdmitLocalNamespace(context.Context, attachments.LocalNamespaceAdmission) (attachments.LocalNamespace, error) {
+	return attachments.LocalNamespace{}, errors.New("interrupted before admission")
+}
+
 type composeNamespaceRecoveryRepository struct {
 	composeLocalNamespaceRepository
 }
@@ -45,6 +54,19 @@ func (r composeNamespaceRecoveryRepository) LoadLocalNamespace(ctx context.Conte
 	if err == nil {
 		recovery := "recovery-path"
 		n.SourceRecoveryID = &recovery
+	}
+	return n, err
+}
+
+type composeNamespaceLookupRepository struct {
+	composeLocalNamespaceRepository
+	change func(*attachments.LocalNamespace) error
+}
+
+func (r composeNamespaceLookupRepository) LoadLocalNamespace(ctx context.Context, root string) (attachments.LocalNamespace, error) {
+	n, err := r.composeLocalNamespaceRepository.LoadLocalNamespace(ctx, root)
+	if err == nil {
+		err = r.change(&n)
 	}
 	return n, err
 }
@@ -206,6 +228,13 @@ func TestPostgresIntegrationComposeLocalNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := initializeComposeLocalNamespace(ctx, metadata, root, uid, gid, composeNamespaceInterruptedRepository{repo}, hasBinding); err == nil {
+			t.Fatal("interrupted admission unexpectedly succeeded")
+		}
+		closed, err := repo.LoadLocalNamespace(ctx, root)
+		if err != nil || closed.AdmissionState != "closed" || closed.NamespaceID != id.NamespaceID || closed.IncarnationID != id.IncarnationID || closed.RequestID != id.RequestID {
+			t.Fatal("interrupted admission did not retain the exact closed binding")
+		}
 		if err := initializeComposeLocalNamespace(ctx, metadata, root, uid, gid, composeNamespaceAmbiguousRepository{repo}, hasBinding); err != nil {
 			t.Fatal(err)
 		}
@@ -219,6 +248,47 @@ func TestPostgresIntegrationComposeLocalNamespace(t *testing.T) {
 		binding, err := repo.LoadLocalNamespace(ctx, root)
 		if err != nil || binding.NamespaceID != id.NamespaceID || binding.IncarnationID != id.IncarnationID || binding.RequestID != id.RequestID || binding.AdmissionState != "active" {
 			t.Fatal("retry did not retain the complete active identity")
+		}
+		runtime, err := attachments.NewLocalBlobStore(ctx, root, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer runtime.Close()
+		markerPath := filepath.Join(root, ".houfeng-local-namespace")
+		markerBefore, err := os.ReadFile(markerPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replay := func(t *testing.T, repository composeLocalNamespaceRepository, wantSuccess bool) {
+			t.Helper()
+			replayCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			err := initializeComposeLocalNamespace(replayCtx, metadata, root, uid, gid, repository, hasBinding)
+			if replayCtx.Err() != nil {
+				t.Fatal("initializer blocked behind the live runtime namespace lock")
+			}
+			if (err == nil) != wantSuccess {
+				t.Fatalf("initializer success = %v, want %v: %v", err == nil, wantSuccess, err)
+			}
+		}
+		replay(t, repo, true)
+		for name, change := range map[string]func(*attachments.LocalNamespace) error{
+			"lookup error":      func(*attachments.LocalNamespace) error { return errors.New("lookup failed") },
+			"identity mismatch": func(n *attachments.LocalNamespace) error { n.RequestID = "different"; return nil },
+			"unexpected state":  func(n *attachments.LocalNamespace) error { n.AdmissionState = "unexpected"; return nil },
+			"source binding": func(n *attachments.LocalNamespace) error {
+				source := "source"
+				n.SourceRecoveryID = &source
+				return nil
+			},
+		} {
+			t.Run(name, func(t *testing.T) { replay(t, composeNamespaceLookupRepository{repo, change}, false) })
+		}
+		afterBinding, err := repo.LoadLocalNamespace(ctx, root)
+		markerAfter, markerErr := os.ReadFile(markerPath)
+		journalAfter, journalErr := os.ReadFile(filepath.Join(metadata, "identity.json"))
+		if err != nil || afterBinding != binding || markerErr != nil || !bytes.Equal(markerBefore, markerAfter) || journalErr != nil || !bytes.Equal(before, journalAfter) {
+			t.Fatal("active replay changed binding, marker, or journal")
 		}
 		identityPath := filepath.Join(metadata, "identity.json")
 		if err := os.Rename(identityPath, identityPath+".saved"); err != nil {
@@ -236,9 +306,7 @@ func TestPostgresIntegrationComposeLocalNamespace(t *testing.T) {
 		if err := os.Remove(filepath.Join(root, ".houfeng-local-namespace")); err != nil {
 			t.Fatal(err)
 		}
-		if err := initializeComposeLocalNamespace(ctx, metadata, root, uid, gid, repo, hasBinding); err == nil {
-			t.Fatal("physical marker drift accepted")
-		}
+		replay(t, repo, false)
 	})
 	t.Run("source enrollment rejects before mutation", func(t *testing.T) {
 		metadata, root := newPaths(t)

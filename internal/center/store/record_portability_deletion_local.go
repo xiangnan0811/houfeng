@@ -30,7 +30,10 @@ func (repository *PostgresRecordDeletionRepository) localPortabilityPurgeCommand
 		if err := transaction.tx.QueryRow(ctx, statement, body).Scan(&encoded); err != nil {
 			return err
 		}
-		return json.Unmarshal(encoded, result)
+		if err := json.Unmarshal(encoded, result); err != nil {
+			return err
+		}
+		return repository.platform.admit(ctx, transaction.tx)
 	})
 }
 

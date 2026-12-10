@@ -1,4 +1,4 @@
-// Package backupfence coordinates a local, temporary cut of the two Compose writers.
+// Package backupfence coordinates a local, temporary cut of Compose writers.
 package backupfence
 
 import (
@@ -104,6 +104,91 @@ func Prepare(dir string) error {
 	return parent.Sync()
 }
 
+// PrepareDeletionWorker adds the worker identity without replacing any established
+// anchor. The existing freeze locks serialize publication with joins and cuts.
+func PrepareDeletionWorker(dir string) error {
+	if err := validateDirectory(dir); err != nil {
+		return err
+	}
+	directory, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	intent, err := openAnchor(dir, "intent")
+	if err != nil {
+		return err
+	}
+	defer intent.Close()
+	if err := acquire(context.Background(), intent, syscall.LOCK_EX); err != nil {
+		return err
+	}
+	effects, err := openAnchor(dir, "effects")
+	if err != nil {
+		return err
+	}
+	defer effects.Close()
+	if err := acquire(context.Background(), effects, syscall.LOCK_EX); err != nil {
+		return err
+	}
+	current, err := os.Lstat(dir)
+	if err != nil || !os.SameFile(directory, current) {
+		return errors.New("backup fence directory replaced")
+	}
+	for _, held := range []struct {
+		name string
+		file *os.File
+	}{{"intent", intent}, {"effects", effects}} {
+		currentAnchor, err := openAnchor(dir, held.name)
+		if err != nil {
+			return err
+		}
+		currentInfo, currentErr := currentAnchor.Stat()
+		currentAnchor.Close()
+		heldInfo, heldErr := held.file.Stat()
+		if currentErr != nil || heldErr != nil || !os.SameFile(currentInfo, heldInfo) {
+			return errors.New("backup fence anchor replaced")
+		}
+	}
+	if existing, err := openAnchor(dir, "deletion-worker"); err == nil {
+		return existing.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".deletion-worker-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	dirStat := directory.Sys().(*syscall.Stat_t)
+	stat := info.Sys().(*syscall.Stat_t)
+	if _, err := fmt.Fprintf(f, "%d %d %d %d\n", dirStat.Dev, dirStat.Ino, stat.Dev, stat.Ino); err != nil {
+		return err
+	}
+	if err := f.Chmod(0444); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := unix.Renameat2(unix.AT_FDCWD, f.Name(), unix.AT_FDCWD, filepath.Join(dir, "deletion-worker"), unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
 func validateDirectory(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0755 {
@@ -184,7 +269,7 @@ type Participant struct {
 // Join blocks a new process while a cut is in progress. The caller holds the
 // returned startup lease across all bootstrap effects, then releases it.
 func Join(ctx context.Context, dir, name string) (*Participant, func(), error) {
-	if name != "center" && name != "processor" {
+	if name != "center" && name != "processor" && name != "deletion-worker" {
 		return nil, nil, errors.New("invalid backup participant")
 	}
 	directory, err := os.Lstat(dir)
@@ -192,7 +277,11 @@ func Join(ctx context.Context, dir, name string) (*Participant, func(), error) {
 		return nil, nil, errors.New("invalid backup fence directory")
 	}
 	p := &Participant{dir: dir, directory: directory, anchors: make(map[string]os.FileInfo)}
-	for _, anchor := range anchors {
+	participantAnchors := anchors
+	if name == "deletion-worker" {
+		participantAnchors = append(append([]string(nil), anchors...), name)
+	}
+	for _, anchor := range participantAnchors {
 		f, err := openAnchor(dir, anchor)
 		if err != nil {
 			return nil, nil, err
@@ -368,6 +457,15 @@ func (p *Participant) Run(ctx context.Context, fn func(context.Context) error) e
 // Database backend settlement and management/external writers are coordinated
 // separately by the host controller.
 func WithFreeze(ctx context.Context, dir string, fn func(context.Context) error) error {
+	return withFreeze(ctx, dir, []string{"center", "processor"}, fn)
+}
+
+// WithDeletionWorkerFreeze additionally requires the live deletion worker.
+func WithDeletionWorkerFreeze(ctx context.Context, dir string, fn func(context.Context) error) error {
+	return withFreeze(ctx, dir, []string{"center", "processor", "deletion-worker"}, fn)
+}
+
+func withFreeze(ctx context.Context, dir string, participants []string, fn func(context.Context) error) error {
 	if ctx == nil || fn == nil {
 		return errors.New("invalid backup freeze")
 	}
@@ -387,7 +485,7 @@ func WithFreeze(ctx context.Context, dir string, fn func(context.Context) error)
 	if err = acquire(ctx, effects, syscall.LOCK_EX); err != nil {
 		return err
 	}
-	for _, name := range []string{"center", "processor"} {
+	for _, name := range participants {
 		f, err := openAnchor(dir, name)
 		if err != nil {
 			return err

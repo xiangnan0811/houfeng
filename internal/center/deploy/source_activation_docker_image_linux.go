@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,23 +13,25 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // sourceActivationImageRecipe checks the actual files shipped in the selected
 // image, using a never-started, isolated copy container. No container output is
 // interpreted as a recipe; only the three fixed archive members are accepted.
-func sourceActivationImageRecipe(ctx context.Context, e SourceActivationEvidence) (base, host, network string, err error) {
+func sourceActivationImageRecipe(ctx context.Context, e SourceActivationEvidence) (base, host, network string, worker bool, err error) {
 	intent := ordinaryImageIntent{Project: "source", OperationID: "launch", ImageID: e.ImageID, Name: "houfeng-source-launch-" + e.TargetSHA256, Token: e.TargetSHA256}
 	if !fenceID.MatchString(e.TargetSHA256) {
-		return "", "", "", errComposeOfflineFence
+		return "", "", "", false, errComposeOfflineFence
 	}
 	platform, err := ordinaryInspectDockerImage(ctx, e.ImageID)
 	if err != nil {
-		return "", "", "", errComposeOfflineFence
+		return "", "", "", false, errComposeOfflineFence
 	}
 	previous, found, err := ordinaryFindImageContainer(ctx, intent)
 	if err != nil || (found && ordinaryCleanupImageContainer(ctx, intent, previous.ID) != nil) {
-		return "", "", "", errComposeOfflineFence
+		return "", "", "", false, errComposeOfflineFence
 	}
 	var id string
 	defer func() {
@@ -43,31 +46,31 @@ func sourceActivationImageRecipe(ctx context.Context, e SourceActivationEvidence
 	id = strings.TrimSpace(string(created))
 	if createErr != nil || !fenceID.MatchString(id) {
 		id = ""
-		return "", "", "", errComposeOfflineFence
+		return "", "", "", false, errComposeOfflineFence
 	}
 	before, err := sourceLaunchVerifyImageContainer(ctx, id, intent)
 	if err != nil {
-		return "", "", "", errComposeOfflineFence
+		return "", "", "", false, errComposeOfflineFence
 	}
 	digests := make([]string, 3)
 	for i, name := range []string{"compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
-		digests[i], err = sourceActivationCopyRecipeDigest(ctx, id, name)
+		digests[i], err = sourceActivationCopyRecipeDigest(ctx, id, name, &worker)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", false, err
 		}
 		after, verifyErr := sourceLaunchVerifyImageContainer(ctx, id, intent)
 		if verifyErr != nil || !reflect.DeepEqual(before, after) {
-			return "", "", "", errComposeOfflineFence
+			return "", "", "", false, errComposeOfflineFence
 		}
 	}
 	finalPlatform, err := ordinaryInspectDockerImage(ctx, e.ImageID)
 	if err != nil || finalPlatform != platform {
-		return "", "", "", errComposeOfflineFence
+		return "", "", "", false, errComposeOfflineFence
 	}
-	return digests[0], digests[1], digests[2], nil
+	return digests[0], digests[1], digests[2], worker, nil
 }
 
-func sourceActivationCopyRecipeDigest(ctx context.Context, id, name string) (string, error) {
+func sourceActivationCopyRecipeDigest(ctx context.Context, id, name string, worker *bool) (string, error) {
 	if !fenceID.MatchString(id) || (name != "compose.yaml" && name != "compose.proxy-host.yaml" && name != "compose.proxy-network.yaml") {
 		return "", errComposeOfflineFence
 	}
@@ -83,12 +86,17 @@ func sourceActivationCopyRecipeDigest(ctx context.Context, id, name string) (str
 	archive := tar.NewReader(limited)
 	h, readErr := archive.Next()
 	digest := sha256.New()
+	var base bytes.Buffer
+	var contents io.Writer = digest
+	if name == "compose.yaml" {
+		contents = io.MultiWriter(digest, &base)
+	}
 	if readErr == nil && (h.Name != name || h.Typeflag != tar.TypeReg || h.Linkname != "" || h.Size <= 0 || h.Size > 2<<20 || len(h.PAXRecords) != 0) {
 		readErr = errComposeOfflineFence
 	}
 	if readErr == nil {
 		var n int64
-		n, readErr = io.CopyN(digest, archive, h.Size)
+		n, readErr = io.CopyN(contents, archive, h.Size)
 		if n != h.Size {
 			readErr = errComposeOfflineFence
 		}
@@ -122,5 +130,23 @@ func sourceActivationCopyRecipeDigest(ctx context.Context, id, name string) (str
 	if readErr != nil || waitErr != nil || stderr.overflow || limited.N == 0 {
 		return "", errComposeOfflineFence
 	}
+	if name == "compose.yaml" && worker != nil {
+		var err error
+		*worker, err = sourceActivationRecipeHasWorker(base.Bytes())
+		if err != nil {
+			return "", errComposeOfflineFence
+		}
+	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func sourceActivationRecipeHasWorker(body []byte) (bool, error) {
+	var recipe struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if yaml.Unmarshal(body, &recipe) != nil || len(recipe.Services) == 0 {
+		return false, errComposeOfflineFence
+	}
+	_, found := recipe.Services["houfeng-record-deletion-worker"]
+	return found, nil
 }

@@ -12,6 +12,11 @@ import (
 )
 
 type ordinaryNamespaceRecipe struct {
+	Image       string                 `json:"image"`
+	Entrypoint  []string               `json:"entrypoint"`
+	Command     []string               `json:"command"`
+	StopSignal  string                 `json:"stop_signal"`
+	StopGrace   string                 `json:"stop_grace_period"`
 	Environment map[string]*string     `json:"environment"`
 	Restart     string                 `json:"restart"`
 	Volumes     []ordinaryRecipeVolume `json:"volumes"`
@@ -30,13 +35,15 @@ type ordinaryUpgradeServiceRecipes struct {
 	Center    ordinaryNamespaceRecipe      `json:"houfeng"`
 	Authority ordinaryNamespaceRecipe      `json:"houfeng-record-authority"`
 	Processor ordinaryNamespaceRecipe      `json:"houfeng-content-processor"`
+	Worker    ordinaryNamespaceRecipe      `json:"houfeng-record-deletion-worker"`
 }
 
 // The DB service is unaffected by the target-image/secret override. Read the
 // pinned recipe directly before intent publication; never retain config output.
-func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgradeRequest, expected ordinaryComposeRecipe, commitment string, continuity bool) (fenceRestart, ordinaryUpgradeServiceRecipes, error) {
+func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgradeRequest, expected ordinaryComposeRecipe, commitment string, continuity bool, workerDigest string, contractWire []byte) (fenceRestart, ordinaryUpgradeServiceRecipes, error) {
+	selected := ordinaryUpgradeIntent{Request: request, Recipe: expected, Target: ordinaryTargetIntent{WorkerSHA256: workerDigest, ContractWire: contractWire}}
 	before, err := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
-	if err != nil || before.Compose != expected.Compose || before.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, before.Environment.SHA256) || before.ProxyName != expected.ProxyName || before.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(ordinaryUpgradeIntent{Request: request, Recipe: expected}, continuity) {
+	if err != nil || before.Compose != expected.Compose || before.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, before.Environment.SHA256) || before.ProxyName != expected.ProxyName || before.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(selected, continuity) {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	override := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID, "compose-override.yaml")
@@ -56,8 +63,15 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 	if json.Unmarshal(output.Bytes(), &config) != nil {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
+	if workerDigest != "" && !ordinaryWorkerRecipeMatches(config.Services.Worker, config.Services.Center, request, continuity) {
+		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
+	}
 	if request.ManagedLocalBoot {
-		for _, service := range []ordinaryNamespaceRecipe{config.Services.Namespace, config.Services.Center, config.Services.Processor, config.Services.Authority} {
+		services := []ordinaryNamespaceRecipe{config.Services.Namespace, config.Services.Center, config.Services.Processor, config.Services.Authority}
+		if workerDigest != "" {
+			services = append(services, config.Services.Worker)
+		}
+		for _, service := range services {
 			if !ordinaryManagedRecipeMatches(ordinaryRuntimeRecipeService{Environment: service.Environment, Volumes: service.Volumes, Restart: service.Restart}, request.WorkingDirectory, request.OperationID) {
 				return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 			}
@@ -65,10 +79,26 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 	}
 	policy, valid := ordinaryRecipeRestart(config.Services.Database.Restart)
 	after, err := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
-	if err != nil || after.Compose != expected.Compose || after.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, after.Environment.SHA256) || after.ProxyName != expected.ProxyName || after.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(ordinaryUpgradeIntent{Request: request, Recipe: expected}, continuity) || !valid || policy.Name == "no" {
+	if err != nil || after.Compose != expected.Compose || after.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, after.Environment.SHA256) || after.ProxyName != expected.ProxyName || after.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(selected, continuity) || !valid || policy.Name == "no" {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	return policy, config.Services, nil
+}
+
+// The target override can synthesize a service absent from the retained recipe.
+// Require the runnable worker contract before publishing the durable intent.
+func ordinaryWorkerRecipeMatches(worker, center ordinaryNamespaceRecipe, request ordinaryUpgradeRequest, continuity bool) bool {
+	policy, valid := ordinaryRecipeRestart(worker.Restart)
+	grace, err := time.ParseDuration(worker.StopGrace)
+	backend := worker.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"]
+	centerBackend := center.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"]
+	wired := worker.Environment["HOUFENG_RECORD_DELETION_WORKER_WIRED"]
+	fence := worker.Environment["HOUFENG_BACKUP_FENCE_REQUIRED"]
+	return worker.Image == request.TargetImageID && len(worker.Entrypoint) == 1 && worker.Entrypoint[0] == "/usr/local/bin/houfeng-record-deletion-worker" && len(worker.Command) == 0 &&
+		(worker.StopSignal == "" || worker.StopSignal == "SIGTERM") && err == nil && grace >= 2*time.Minute && valid && policy.Name != "no" &&
+		(!request.ManagedLocalBoot || policy == (fenceRestart{Name: "unless-stopped"})) &&
+		wired != nil && *wired == "true" && fence != nil && *fence == "true" && backend != nil && centerBackend != nil && *backend == *centerBackend &&
+		ordinaryWorkerRecipeMountsMatch(request.WorkingDirectory, request.OperationID, request.ManagedLocalBoot, continuity, worker.Volumes)
 }
 
 func ordinaryIntentDatabase(intent ordinaryUpgradeIntent) (fenceContainer, bool) {

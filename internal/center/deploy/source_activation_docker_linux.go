@@ -26,6 +26,7 @@ type sourceActivationDockerPlan struct {
 	Journal           fenceJournal               `json:"journal"`
 	Recipe            ordinaryComposeRecipe      `json:"recipe"`
 	EnvironmentSHA256 string                     `json:"environment_sha256"`
+	WorkerRecipe      bool                       `json:"worker_recipe,omitempty"`
 	StageName         string                     `json:"stage_name"`
 }
 
@@ -89,7 +90,7 @@ func captureSourceActivationDocker(ctx context.Context, e SourceActivationEviden
 	if err != nil || hex.EncodeToString(imageCenter[:]) != e.CenterSHA256 || hex.EncodeToString(imageProcessor[:]) != e.ProcessorSHA256 || hex.EncodeToString(imageAdmin[:]) != e.AdminSHA256 {
 		return p, sourceActivationPhase("capture-image", errComposeOfflineFence)
 	}
-	base, host, network, err := sourceActivationImageRecipe(ctx, e)
+	base, host, network, workerRecipe, err := sourceActivationImageRecipe(ctx, e)
 	if err != nil {
 		return p, sourceActivationPhase("capture-image-recipe", errComposeOfflineFence)
 	}
@@ -125,7 +126,7 @@ func captureSourceActivationDocker(ctx context.Context, e SourceActivationEviden
 	if (recipe.ProxyName == "compose.proxy-host.yaml" && (len(center.Networks) != 1 || proxyID != "")) || (recipe.ProxyName == "compose.proxy-network.yaml" && (len(center.Networks) != 2 || proxyID == "")) {
 		return p, errComposeOfflineFence
 	}
-	p = sourceActivationDockerPlan{Version: 1, Request: e.Request, TargetSHA256: e.TargetSHA256, ImageID: e.ImageID, MaintenanceID: e.MaintenanceNetworkID, ProxyNetworkID: proxyID, Journal: journal, Recipe: recipe, EnvironmentSHA256: recipe.Environment.SHA256, StageName: "houfeng-source-activation-" + e.TargetSHA256}
+	p = sourceActivationDockerPlan{Version: 1, Request: e.Request, TargetSHA256: e.TargetSHA256, ImageID: e.ImageID, MaintenanceID: e.MaintenanceNetworkID, ProxyNetworkID: proxyID, Journal: journal, Recipe: recipe, EnvironmentSHA256: recipe.Environment.SHA256, WorkerRecipe: workerRecipe, StageName: "houfeng-source-activation-" + e.TargetSHA256}
 	// The captured environment digest is persisted only in the explicit field.
 	p.Recipe.Environment.SHA256 = ""
 	oldCenter, err := fenceInspect(ctx, center.ID)

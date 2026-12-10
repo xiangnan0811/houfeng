@@ -30,6 +30,15 @@ func (repository *PostgresAttachmentRepository) ConfigureAttachmentDeletionLocal
 	return nil
 }
 
+// ConfigureDeletionWorkerAdmission scopes membership checks to the direct worker.
+func (repository *PostgresAttachmentRepository) ConfigureDeletionWorkerAdmission(gate *DeploymentMembershipAdmissionGate) error {
+	if repository == nil || gate == nil || gate.identity.InstanceKind != deploymentMembershipInstanceKindWorker {
+		return ErrRecordPlatformAdmissionUnavailable
+	}
+	repository.deletionWorkerAdmission = gate
+	return nil
+}
+
 type localAdapterPurgeCommand struct {
 	attachments.LocalCleanupOperation
 	NamespaceID   string `json:"namespace_id"`
@@ -78,12 +87,26 @@ func (repository *PostgresAttachmentRepository) localAttachmentPurgeCommand(ctx 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if repository.deletionWorkerAdmission != nil {
+		pgTx, ok := tx.(pgx.Tx)
+		if !ok {
+			return ErrRecordPlatformAdmissionUnavailable
+		}
+		if err := repository.deletionWorkerAdmission.Admit(ctx, pgTx); err != nil {
+			return err
+		}
+	}
 	var encoded []byte
 	if err := tx.QueryRow(ctx, statement, body).Scan(&encoded); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(encoded, result); err != nil {
 		return err
+	}
+	if repository.deletionWorkerAdmission != nil {
+		if err := repository.deletionWorkerAdmission.Admit(ctx, tx.(pgx.Tx)); err != nil {
+			return err
+		}
 	}
 	// A lost commit response returns an error. Retrying the immutable operation
 	// resolves the original manifest; it cannot create a second cleanup target.

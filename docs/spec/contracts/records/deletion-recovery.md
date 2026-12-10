@@ -644,6 +644,14 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
   移交 obligation/原始身份并清理 owner refs，此时尚未取得物理 claim。关闭重开后仍可
   找到责任；共享字节只产生 retained receipt，不能冒充 absence。core-last/九 adapter
   及永久删除 HTTP 的总体准入继续独立验收，不能由这些局部结果关闭。
+- 受保护 Center 启动的普通 deletion worker 使用既有部署 membership gate：local
+  attachment 与 portability prepare、operation-bound cleanup prepare/claim/bind 在
+  READ COMMITTED 事务入口及 SQL 后提交前重验；实际 temp/final unlink 在 key guard
+  和 backup effect lease 下完成字节及 inode 校验后逐次新查准入，并以 PostgreSQL
+  时间与心跳到期计算保守的本地单调截止，再检查取消与截止。心跳失效不产生新物理
+  effect；已完成的物理工作仍同步目录，并以原 exact dispatch resolve/complete，
+  后续 effect 与 V2 总完成须重新准入。operation owner 的既有锁内提交及 late-dispatch
+  语义不变；未完成的 claim/binding 留给获准接管者恢复。
 - S3 普通 publication reconciler 仍只调用 current-only Delete，不借用维护 GC 能力。
   prepared/unbound 的目标若已被相同内容的 metadata 或 upload part 保留，不领取
   destructive claim，也不补造 object version/consumed receipt；既有 metadata 的
@@ -689,12 +697,15 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 - issuer 在 APP 事务前完成外部 birth continuity/certification 与 backup 观察，在 READ COMMITTED 事务内按固定锁序执行：admission → graph shared + comparison writer →（Execute 时）preview_lock → Rank 10 actor/group/membership/source → reservation/epoch/deletion_fence/object_content_lease/gate → Rank 55 `record_birth_continuity_assert` → root 与 `record_birth_certification`（certifiable `rec2_`）及当前授权校验 → quota → Rank 73 `blob_objects` 与 `attachment_upload_parts` 的 `SHARE ROW EXCLUSIVE` → Rank 74 `record_deletion_inventory_lock` → 同事务无二次 SQL 的九 adapter health/preview 与三份有序 inventory（`HOUFENG-DELETION-GRAPH-V2`、`HOUFENG-DELETION-PROCESSOR-V2`、`HOUFENG-DELETION-OBLIGATION-V2`）。
 - live serving lease 阻止 `Execute` 并映射 `ErrObjectContentLeaseLive`（保留 PostgreSQL cause 且不改 epoch/gate）；排空后若库存未漂移可直接确认原 preview，漂移返回 `ErrDeletionPreviewStale`。签发后旧 serving token 的 Renew/Assert 返回 `ErrLostOwnerLease`，新 Acquire 在 live fence 阶段返回 `ErrDeletionFenceLeaseLive`，core 删除 epoch 后返回 `ErrContentDeliveryEpochMissing`。已绑定 operation 的 exact replay 在 root 删除后仍可验证当前 enabled admin、token commitment 与持久绑定并幂等读回原 operation。
 
-#### V2 worker 与 compound owner 候选
+#### V2 worker 与 compound owner
 
 - `NewV2DeletionWorker` 只使用 claim/complete repository 和现有 `RegistryPurger`；V1 constructor、27 列 scanner、ledger/witness 与 retry-required 状态机独立。V2 claim 使用专用 20 列 scanner，核 reservation/operation/fence 的 owner ID、generation、exact expiry 全等及 DB observed-at 早于 expiry。claim 只接管真实过期项，显式 renew 只接受 live 原 tuple；worker 不后台 renew，同一次九 adapter attempt 不更换 tuple。
 - activity/search/evidence 与其余 adapter 共用原 registry，按真实 contract version 选择 V1 ledger 或 V2 八字段受限命令。V2 wrapper 每次独立鉴权，复用现有删除/metadata/receipt 算法，不令旧 legacy lock 接受 V2；purger 保留真实 adapter 错误 cause。实际 purge reverse/core-last，aggregate 按既有 root-first 九 adapter framing 从实际不可变收据重算。
 - terminal 候选重查完整 direct/target/draft/upload/processor/export/import route 与 durable operation/handoff 责任。workspace 删除前保留完整排序 target 集合的 count/commitment、实际锁定 tuple 和 purge receipt；该 manifest 证明受信事务的关联与集合完整性，不宣称原 workspace receipt 的 hash 绑定其未编码的 path/job/attempt。旧 per-obligation cleanup receipt 未保存 completion command 时仍是 opaque legacy fact，不补造 bytes 或独立 rehash 证明；V2 GC command、inventory、namespace/key/outcome 与 adapter receipt 则须实际重建。
 - comparison 的 canonical health/preview 通过真实 runtime repository 读取，purge/verify 通过独立 deletion-worker repository 调用受限命令；`NewPostgresComparisonDeletionStore` 显式组合两条通道，不扩大 worker 的 evidence/payload SELECT 权限，不跳过 canonical 校验。所有 V2 purge/verify、prepare/finish、operation-bound cleanup/GC 与 outbox 命令都在锁等待结束、最后效果和结果读取之后，以输入的原 compound owner tuple 完整复核 reservation/operation/fence、永久 gate 和 fresh DB clock。最终复核失败须向外抛出并回滚该命令效果与 receipt；不得在最终复核之后再读取内容、写收据或执行新效果。
+- 普通单机 local Compose 装配独立 `houfeng-record-deletion-worker`，以对应构建的 exact APP 合同、既有 deletion-worker direct LOGIN 和受保护 Center launch binding 准入，只消费已签发 V2。成员签名仍绑定原来的 Center 和 processor。它持有 backup effect lease 完成 claim、adapter、物理 I/O 和 finish。冻结或 SIGTERM 时取消并等待当前 attempt 后才释放。S3 在读取 worker 凭据或 claim 前保持 dormant。V1、source 与 installed-birth 沿用各自的授权路径。
+- Comparison continuation 使用独立只读检查，仍校验所有 canonical payload 和 live index；只对真实 fenced V2 reservation、匹配 operation/gate、经验证 immutable Comparison purge receipt 且预期 index 行确已缺失的所属结果接受 dependency/completion 缺失。worker 不能选择例外结果。issuer 和一般 readiness 保持严格 canonical health。缺失或损坏 receipt、损坏 payload 或其他结果的不完整 index 仍阻止继续。Center 以私有受限 socket 提供健康结果，worker 直读 Comparison health/preview 仍拒绝，runtime 不能执行 purge。
+- 附件和 portability 的 V2 物理清理只使用已准入 local namespace 和 operation-bound coordinator；保留 workspace 排空、精确对象身份、持久 dispatch、物理确认及 quota 一次结算。既有 V1/普通 S3 exact-version 路径不属于此 worker。中断的本地 operation-bound cleanup 若无可恢复 exact 物理 authority，普通备份沿既有分类拒绝发布；结算后再备份。
 - V2 使用**命令内最终 live 授权与事务持锁排他**：source/namespace 准入后，依次持有 graph shared、comparison exclusive transaction advisory lock，再按 reservation→存在的 epoch→必须存在的 fence→gate→operation→存在的 root→原 affected 资源顺序取锁。所有命令入口保留 direct-login 和 READ COMMITTED 要求；comparison 不先 shared 再升级。成功命令的保护持续到 COMMIT/ROLLBACK，允许提交时刻晚于原 expiry；后续命令仍独立检查原 tuple，过期即拒绝，不自动续租。接管者等待原事务释放后，用实际持久状态重验：非终态过期项递增 generation，已提交终态无工作。root/epoch/fence 的缺失由 surviving reservation/gate、共同锁前缀及受限 creator 协议保护，不宣称锁住不存在的行。
 - finish 在 receipt/完整责任锁等待后再核原 owner，终态效果后核 operation/reservation/gate/receipt、两 owner 为 `''/0/NULL`、exact fence 已删除，然后以捕获的原 expiry 和独立语句中的 fresh `clock_timestamp()` 完成最后授权。exact terminal replay 只在当前 worker/source 准入和全部终态身份不变量成立时只读返回，允许原 expiry 已过；不同 identity/digest 拒绝。同事务后续命令不能恢复 owner/fence 或重新开启终态。V2 不使用 deferred owner/terminal deadline checks；V1 queue 与 deferred 检查继续独立保留，queue 对 V2 operation 明确拒绝。
 - savepoint 的锁与效果遵循 PostgreSQL 事务语义：回滚到命令前的 savepoint 撤销二者；RELEASE 并入父事务；命令后创建的 savepoint 不能撤销此前保护。PREPARE TRANSACTION 保留锁与效果直至 COMMIT/ROLLBACK PREPARED，包括隔离 APP 重启恢复；不以 backend 退出或提交时钟代替锁证明，不新增生产 2PC 禁令。未知 prepared 事务继续阻止原 offline drain，不自动处理。
@@ -703,7 +714,8 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 #### V2 Markdown / Comparison adapter 与受限命令
 
 - `NewMarkdownClientAdapter` 与 `NewComparisonAdapter` 提供实际库存的 health/preview
-  和 V2 purge/verify，尚未纳入生产九 adapter 装配。单个 adapter health 成功不证明
+  和 V2 purge/verify，已纳入普通单机 local Compose 独立 worker 的九 adapter
+  接续装配，只消费已签发工作；永久删除 HTTP 仍关闭。单个 adapter health 成功不证明
   完整 dependency graph、source handoff、writer fence 或删除签发已就绪。
 - 两者的 purge/verify 共用严格八字段 JSON 命令：`operation_id`、`record_id`、
   `reservation_id`、`fence_epoch`、`owner_id`、`owner_generation`、`owner_expires_at`、
@@ -771,7 +783,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 
 - Good：delete commit 已 witness，worker 先永久 fence，再逐 adapter purge/verify；core receipt 不含 record/revision ID 或任何业务内容，最终 operation 为 `online_purged`。
 - Good：ledger 明确证明 delete 未提交，worker 追加并见证 `attempt_not_committed` 后释放 provisional fence；record 内容完全保留，同 token replay 仍返回同一 `not_committed` operation。
-- Base：生产装配已注册 core、attachment、evidence、search、activity、collaboration、portability 七个 adapter；`record_markdown_client` 与 `record_comparison` 未在该装配中注册，且永久删除仍为关闭模式。九个 adapter、ledger/witness 与全部 readiness 条件未闭合时，preview 不签发 token；不能把已有七个 adapter 解释为永久删除已上线。
+- Base：普通本地 Compose 在 APP 精确准入及健康探针通过时登记 `record_markdown_client` 与 `record_comparison`。接线缺失为 `missing`，已接线但探针失败为 `unhealthy`。永久删除仍为关闭模式，两条 HTTP 路由均返回 `503 deletion_safety_unavailable`，G2/J 仍 `NOT_READY`。空闲 worker 的健康检查只报告当前接线和运行状态。
 - Base：应用投影丢失后 recovery 从连续 ledger cursor 重建 terminal projection；重复 replay 不重复 receipt/audit，也不跳过未知 entry。
 - Good：operation A 已终态后 operation B 建立新 fence；A 的幂等或延迟 replay 不更新 B 的 fence，B 继续让 Records read 返回 reserved。
 - Bad：以“后续表当前为空”省略 adapter，收到 ledger timeout 就释放 fence，或仅凭 `record_purge_operations` 无 row 返回 404；这些都会把未知状态误当作安全结论。

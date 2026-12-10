@@ -265,6 +265,13 @@ func restoreForwardPreflight(ctx context.Context, pool *pgxpool.Pool, selection 
 	if err := ordinaryVerifyAppliedProjection(ctx, tx, proof, contract, false, false); err != nil {
 		return empty, head, fmt.Errorf("forward restore source projection: %w", err)
 	}
+	namespace, err := composeRestoreLoadNamespace(ctx, tx, composeNamespaceRoot)
+	if err != nil {
+		return empty, head, err
+	}
+	if err := composeRestoreClassify(ctx, tx, namespace); err != nil {
+		return empty, head, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return empty, head, err
 	}

@@ -188,8 +188,8 @@ func composeRestoreVerifyCurrent(ctx context.Context, pool *pgxpool.Pool, state 
 	if err := composeBackupImportSnapshot(ctx, tx, snapshotID); err != nil {
 		return err
 	}
-	snapshot, err := migrate.ReadAppACLMaintenanceSnapshotInTransaction(ctx, tx, nil)
-	if err != nil || snapshot.LegacyC80 {
+	snapshot, err := migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC84 {
 		return errors.New("restore APP catalog differs from current build")
 	}
 	var proof ordinaryUpgradeIntent
@@ -421,18 +421,23 @@ func composeRestoreObjects(ctx context.Context, tx pgx.Tx, n attachments.LocalNa
 
 func composeRestoreClassify(ctx context.Context, tx pgx.Tx, n attachments.LocalNamespace) error {
 	var writes, publications, deletions int64
+	var unfinishedPurge bool
 	err := tx.QueryRow(ctx, `select
 	 (select count(*) from public.record_write_obligations o where o.namespace_id=$1 and o.cleanup_completed_at is null and
 	  (o.cleanup_owner_id is not null or o.operation_id is not null or o.dispatched_at is null or o.returned_at is null or o.object_version is null or
 	   (not (o.published_at is not null and (exists(select 1 from public.attachment_upload_parts p where p.namespace_id=o.namespace_id and 'sha256/'||encode(p.sha256_digest,'hex')=o.canonical_key and p.object_version=o.object_version) or exists(select 1 from public.blob_objects b where b.namespace_id=o.namespace_id and b.blob_key=o.canonical_key and b.object_version=o.object_version) or exists(select 1 from public.record_import_artifacts a where a.namespace_id=o.namespace_id and a.obligation_id=o.obligation_id and a.blob_key=o.canonical_key and a.object_version_id=o.object_version) or exists(select 1 from public.record_export_artifacts a where a.namespace_id=o.namespace_id and a.obligation_id=o.obligation_id and a.blob_key=o.canonical_key and a.object_version_id=o.object_version)))
 	    and not exists(select 1 from public.local_blob_gc_obligations l join public.blob_gc_deletions g on g.deletion_id=l.deletion_id where l.obligation_id=o.obligation_id and l.seal_obligation and g.namespace_id=o.namespace_id and g.blob_key=o.canonical_key and g.local_contract_version=2 and g.purge_mode='ordinary' and g.deletion_state='pending' and g.owner_id is null and g.cleanup_dispatch_id is null and not g.final_identity_bound and g.operation_id is null and coalesce(record_platform_internal.local_blob_origin_closed(o.obligation_id),false))))) ,
 	 (select count(*) from public.blob_publication_intents where namespace_id=$1 and publication_state<>'completed'),
-	 (select count(*) from public.blob_gc_deletions g where g.namespace_id=$1 and g.deletion_state<>'completed' and not (g.incarnation_id=$2 and g.local_contract_version=2 and g.purge_mode='ordinary' and g.deletion_state='pending' and g.owner_id is null and g.owner_generation is null and g.lease_expires_at is null and g.cleanup_dispatch_id is null and g.inventory_digest is null and not g.final_identity_bound and g.operation_id is null and exists(select 1 from public.local_blob_gc_obligations l join public.record_write_obligations o on o.obligation_id=l.obligation_id where l.deletion_id=g.deletion_id and l.seal_obligation and o.namespace_id=g.namespace_id and o.canonical_key=g.blob_key and o.cleanup_completed_at is null and o.operation_id is null and o.cleanup_owner_id is null and o.dispatched_at is not null and o.returned_at is not null and o.object_version is not null and coalesce(record_platform_internal.local_blob_origin_closed(o.obligation_id),false)) and not exists(select 1 from public.local_blob_gc_obligations l join public.record_write_obligations o on o.obligation_id=l.obligation_id where l.deletion_id=g.deletion_id and (not l.seal_obligation or o.namespace_id<>g.namespace_id or o.canonical_key<>g.blob_key or o.cleanup_completed_at is not null or o.operation_id is not null or o.cleanup_owner_id is not null or o.dispatched_at is null or o.returned_at is null or o.object_version is null or not coalesce(record_platform_internal.local_blob_origin_closed(o.obligation_id),false)))))`, n.NamespaceID, n.IncarnationID).Scan(&writes, &publications, &deletions)
+	 (select exists(select 1 from public.record_purge_operations where deletion_contract_version=2 and operation_state='online_purging')),
+	 (select count(*) from public.blob_gc_deletions g where g.namespace_id=$1 and g.deletion_state<>'completed' and not (g.incarnation_id=$2 and g.local_contract_version=2 and g.purge_mode='ordinary' and g.deletion_state='pending' and g.owner_id is null and g.owner_generation is null and g.lease_expires_at is null and g.cleanup_dispatch_id is null and g.inventory_digest is null and not g.final_identity_bound and g.operation_id is null and exists(select 1 from public.local_blob_gc_obligations l join public.record_write_obligations o on o.obligation_id=l.obligation_id where l.deletion_id=g.deletion_id and l.seal_obligation and o.namespace_id=g.namespace_id and o.canonical_key=g.blob_key and o.cleanup_completed_at is null and o.operation_id is null and o.cleanup_owner_id is null and o.dispatched_at is not null and o.returned_at is not null and o.object_version is not null and coalesce(record_platform_internal.local_blob_origin_closed(o.obligation_id),false)) and not exists(select 1 from public.local_blob_gc_obligations l join public.record_write_obligations o on o.obligation_id=l.obligation_id where l.deletion_id=g.deletion_id and (not l.seal_obligation or o.namespace_id<>g.namespace_id or o.canonical_key<>g.blob_key or o.cleanup_completed_at is not null or o.operation_id is not null or o.cleanup_owner_id is not null or o.dispatched_at is null or o.returned_at is null or o.object_version is null or not coalesce(record_platform_internal.local_blob_origin_closed(o.obligation_id),false)))))`, n.NamespaceID, n.IncarnationID).Scan(&writes, &publications, &unfinishedPurge, &deletions)
 	if err != nil {
 		return err
 	}
 	if writes+publications+deletions != 0 {
 		return fmt.Errorf("restore has unsupported responsibilities: writes=%d publications=%d deletions=%d", writes, publications, deletions)
+	}
+	if unfinishedPurge {
+		return errors.New("restore has unfinished V2 purge operations")
 	}
 	return nil
 }
@@ -443,7 +448,7 @@ func composeRestoreValidateObject(ctx context.Context, tx pgx.Tx, n attachments.
 	}
 	owner := strings.TrimPrefix(o.VersionID, "local-v2-")
 	var valid bool
-	err := tx.QueryRow(ctx, `select exists(select 1 from public.record_write_obligations w where w.obligation_id=$1 and w.namespace_id=$2 and w.canonical_key=$3 and w.object_version=$4 and w.sha256_digest=$5 and w.size_bytes=$6 and w.dispatched_at is not null and w.returned_at is not null and w.operation_id is null and (w.incarnation_id=$7 or exists(select 1 from public.local_blob_restore_provenance p where p.namespace_id=w.namespace_id and p.incarnation_id=$7 and p.obligation_id=w.obligation_id and p.source_incarnation_id=w.incarnation_id and p.canonical_key=w.canonical_key and p.object_version=w.object_version)))`, owner, n.NamespaceID, o.Key, o.VersionID, o.SHA256[:], o.SizeBytes, n.IncarnationID).Scan(&valid)
+	err := tx.QueryRow(ctx, `select exists(select 1 from public.record_write_obligations w where w.obligation_id=$1 and w.namespace_id=$2 and w.canonical_key=$3 and w.object_version=$4 and w.sha256_digest=$5 and w.size_bytes=$6 and w.dispatched_at is not null and w.returned_at is not null and (w.operation_id is null or (w.cleanup_outcome='retained_referenced' and record_platform_internal.record_deletion_completed_obligation_v2(w.obligation_id))) and (w.incarnation_id=$7 or exists(select 1 from public.local_blob_restore_provenance p where p.namespace_id=w.namespace_id and p.incarnation_id=$7 and p.obligation_id=w.obligation_id and p.source_incarnation_id=w.incarnation_id and p.canonical_key=w.canonical_key and p.object_version=w.object_version)))`, owner, n.NamespaceID, o.Key, o.VersionID, o.SHA256[:], o.SizeBytes, n.IncarnationID).Scan(&valid)
 	if err != nil {
 		return err
 	}
@@ -535,7 +540,7 @@ func restoreComposeLocalNamespace(ctx context.Context, pool *pgxpool.Pool, root,
 		return err
 	}
 	if !verify {
-		if _, err = tx.Exec(ctx, `lock table public.local_blob_namespaces,public.local_blob_namespace_incarnations,public.local_blob_key_anchors,public.record_write_obligations,public.local_blob_restore_provenance,public.local_blob_gc_obligations,public.blob_gc_deletions,public.blob_objects,public.attachment_upload_parts,public.blob_publication_intents,public.record_import_artifacts,public.record_export_artifacts,public.source_authority_admission,record_platform_internal.record_birth_lineage in share row exclusive mode nowait`); err != nil {
+		if _, err = tx.Exec(ctx, `lock table public.local_blob_namespaces,public.local_blob_namespace_incarnations,public.local_blob_key_anchors,public.record_write_obligations,public.local_blob_restore_provenance,public.local_blob_gc_obligations,public.blob_gc_deletions,public.blob_objects,public.attachment_upload_parts,public.blob_publication_intents,public.record_import_artifacts,public.record_export_artifacts,public.record_purge_operations,public.source_authority_admission,record_platform_internal.record_birth_lineage in share row exclusive mode nowait`); err != nil {
 			return fmt.Errorf("restore fence: %w", err)
 		}
 		if err = composeRestoreQualify(ctx, tx, intent); err != nil {
@@ -623,7 +628,7 @@ func restoreComposeLocalNamespace(ctx context.Context, pool *pgxpool.Pool, root,
 	for _, o := range objects {
 		_, err = tx.Exec(ctx, `insert into public.local_blob_restore_provenance(namespace_id,incarnation_id,obligation_id,source_incarnation_id,canonical_key,object_version,deployment_id,operation_id,manifest_sha256)
 		 select w.namespace_id,$2,w.obligation_id,w.incarnation_id,w.canonical_key,w.object_version,$7,$8,decode($9,'hex') from public.record_write_obligations w
-		 where w.namespace_id=$1 and w.canonical_key=$3 and w.object_version=$4 and w.sha256_digest=$5 and w.size_bytes=$6 and w.dispatched_at is not null and w.returned_at is not null and w.operation_id is null
+		 where w.namespace_id=$1 and w.canonical_key=$3 and w.object_version=$4 and w.sha256_digest=$5 and w.size_bytes=$6 and w.dispatched_at is not null and w.returned_at is not null and (w.operation_id is null or (w.cleanup_outcome='retained_referenced' and record_platform_internal.record_deletion_completed_obligation_v2(w.obligation_id)))
 		 and (w.incarnation_id=$10 or exists(select 1 from public.local_blob_restore_provenance p where p.namespace_id=w.namespace_id and p.incarnation_id=$10 and p.obligation_id=w.obligation_id and p.source_incarnation_id=w.incarnation_id and p.canonical_key=w.canonical_key and p.object_version=w.object_version))`, n.NamespaceID, newID, o.Key, o.VersionID, o.SHA256[:], o.SizeBytes, intent.DeploymentID, intent.OperationID, intent.ManifestSHA256, n.IncarnationID)
 		if err != nil {
 			return err

@@ -48,6 +48,7 @@ type ordinaryTargetIntent struct {
 	AdminSHA256       string `json:"admin_sha256"`
 	CenterSHA256      string `json:"center_sha256"`
 	ProcessorSHA256   string `json:"processor_sha256"`
+	WorkerSHA256      string `json:"worker_sha256,omitempty"`
 	ContractSHA256    string `json:"contract_sha256"`
 	ContractWire      []byte `json:"contract_wire"`
 	C81Identity       string `json:"c81_identity"`
@@ -95,6 +96,11 @@ func ordinaryDigestHex(body []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
+func ordinaryIntentC85(intent ordinaryUpgradeIntent) bool {
+	contract, err := ordinaryDecodeTargetContract(intent.Target.ContractWire)
+	return err == nil && contract.SchemaVersion == 85
+}
+
 // Validate immutable local bindings. Authenticity of the signed predecessor,
 // physical database, target image provenance and observed Docker inventory is
 // established by their respective real readers before constructing the intent.
@@ -115,7 +121,7 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	case 4:
 		link := intent.Previous
 		if link == nil || !fenceRID.MatchString(link.OperationID) || link.OperationID == intent.Request.OperationID || !fenceID.MatchString(link.IntentSHA256) ||
-			(intent.Predecessor.CatalogClass != ordinaryPredecessorC81 && intent.Predecessor.CatalogClass != ordinaryPredecessorC81Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC82Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC83Exact) || !intent.Predecessor.RegistryOpened || intent.Predecessor.RegistryRevision <= 0 {
+			(intent.Predecessor.CatalogClass != ordinaryPredecessorC81 && intent.Predecessor.CatalogClass != ordinaryPredecessorC81Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC82Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC83Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC84Exact) || !intent.Predecessor.RegistryOpened || intent.Predecessor.RegistryRevision <= 0 {
 			return errOrdinaryUpgrade
 		}
 	default:
@@ -154,18 +160,18 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if !ordinaryNamespaceBaselineMatches(intent.Namespace) {
 		return errOrdinaryUpgrade
 	}
-	override, err := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), intent.LocalBootContinuity.Valid())
+	override, err := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent))
 	if err != nil || ordinaryDigestHex(override) != intent.Recipe.OverrideSHA256 {
 		return errOrdinaryUpgrade
 	}
 	p, target := intent.Predecessor, intent.Target
-	if p.CatalogClass != ordinaryPredecessorC80 && p.CatalogClass != ordinaryPredecessorC81 && p.CatalogClass != ordinaryPredecessorC81Exact && p.CatalogClass != ordinaryPredecessorC82Exact && p.CatalogClass != ordinaryPredecessorC83Exact {
+	if p.CatalogClass != ordinaryPredecessorC80 && p.CatalogClass != ordinaryPredecessorC81 && p.CatalogClass != ordinaryPredecessorC81Exact && p.CatalogClass != ordinaryPredecessorC82Exact && p.CatalogClass != ordinaryPredecessorC83Exact && p.CatalogClass != ordinaryPredecessorC84Exact {
 		return errOrdinaryUpgrade
 	}
 	if p.CatalogClass == ordinaryPredecessorC80 && p.RegistryRevision != 0 {
 		return errOrdinaryUpgrade
 	}
-	if ((p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact) && (!fenceID.MatchString(p.CatalogManifestSHA256) || (p.RegistryRevision > 0 && p.RegistryManifestSHA256 != p.CatalogManifestSHA256))) || (p.CatalogClass != ordinaryPredecessorC81Exact && p.CatalogClass != ordinaryPredecessorC82Exact && p.CatalogClass != ordinaryPredecessorC83Exact && p.CatalogManifestSHA256 != "") {
+	if ((p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact || p.CatalogClass == ordinaryPredecessorC84Exact) && (!fenceID.MatchString(p.CatalogManifestSHA256) || (p.RegistryRevision > 0 && p.RegistryManifestSHA256 != p.CatalogManifestSHA256))) || (p.CatalogClass != ordinaryPredecessorC81Exact && p.CatalogClass != ordinaryPredecessorC82Exact && p.CatalogClass != ordinaryPredecessorC83Exact && p.CatalogClass != ordinaryPredecessorC84Exact && p.CatalogManifestSHA256 != "") {
 		return errOrdinaryUpgrade
 	}
 	for _, digest := range []string{p.GenesisLedgerSHA256, p.AuthorityPublicKeySHA256, p.ActivationReceiptSHA256, target.AdminSHA256, target.CenterSHA256, target.ProcessorSHA256, target.ContractSHA256, target.C81Identity} {
@@ -180,7 +186,10 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if err != nil || contract.SourceIdentitySHA256 != target.C81Identity {
 		return errOrdinaryUpgrade
 	}
-	if (p.CatalogClass == ordinaryPredecessorC81Exact && contract.SchemaVersion != 82) || (p.CatalogClass == ordinaryPredecessorC82Exact && contract.SchemaVersion != 83) || (p.CatalogClass == ordinaryPredecessorC83Exact && contract.SchemaVersion != 84) {
+	if contract.RecordDeletionWorker != (target.WorkerSHA256 != "") || (contract.RecordDeletionWorker && contract.SchemaVersion != 84 && contract.SchemaVersion != 85) || (target.WorkerSHA256 != "" && !fenceID.MatchString(target.WorkerSHA256)) {
+		return errOrdinaryUpgrade
+	}
+	if (p.CatalogClass == ordinaryPredecessorC81Exact && contract.SchemaVersion != 82) || (p.CatalogClass == ordinaryPredecessorC82Exact && contract.SchemaVersion != 83) || (p.CatalogClass == ordinaryPredecessorC83Exact && contract.SchemaVersion != 84) || (p.CatalogClass == ordinaryPredecessorC84Exact && (contract.SchemaVersion != 85 || !p.RegistryOpened || p.RegistryRevision <= 0)) {
 		return errOrdinaryUpgrade
 	}
 	systemID, err := strconv.ParseUint(intent.Physical.SystemIdentifier, 10, 64)

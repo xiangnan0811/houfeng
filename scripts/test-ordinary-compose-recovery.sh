@@ -2,9 +2,12 @@
 set -euo pipefail
 
 # Explicit, isolated fixture only: the nested daemon has no host networking.
-# Same-build: HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
-# Mixed matrix (one isolated daemon per mode):
+# C85 same-build: HOUFENG_WORKER_COMPOSE_E2E=0 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
+# C83-to-C84 mixed matrix, from ../w07-local-compose-c84-verification:
 # for mode in network host; do HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=1 HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY="$mode" scripts/test-ordinary-compose-recovery.sh || exit 1; done
+# Worker acceptance only: HOUFENG_WORKER_COMPOSE_E2E=1 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
+# Managed v1.35.0-to-worker transition: set HOUFENG_WORKER_COMPOSE_E2E=managed.
+# Signed v1.36.0 C84 to C85 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
 if [ "$#" -eq 0 ]; then
   exec timeout --signal=TERM --kill-after=120s 180m bash "$0" --deadline-child
 fi
@@ -40,18 +43,18 @@ done
 mixed=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED:-0}
 proxy=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY:-network}
 [[ "$mixed" = 0 || "$mixed" = 1 ]] && [[ "$proxy" = network || "$proxy" = host ]] || { printf 'recovery: invalid fixture mode\n' >&2; exit 1; }
-source_release=sha256:7b6b82215cd3d4e570d8176d4f2092fb1bc6b3d1051fbe85ee05f37898be425e
-release=$source_release
-release_commit=f6cfd83ef92163b9a46a868ee60d02161a56b784
-if [ "$mixed" = 1 ]; then
-  release=sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938
-  release_commit=1d7510ebb
+worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
+[[ "$worker_e2e" = 0 || "$worker_e2e" = 1 || "$worker_e2e" = managed || "$worker_e2e" = managed-c85 ]] || { printf 'recovery: invalid worker fixture mode\n' >&2; exit 1; }
+[ "$mixed" = 0 ] || { printf 'recovery: C83-to-C84 mixed recovery requires the matching C84 verification checkout; do not use the C85 candidate\n' >&2; exit 1; }
+release=sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a
+release_commit=3dda1abce4003b17d5525c362fede9601191f2d1
+if [ "$worker_e2e" = managed ]; then
+  release=sha256:3127eb024bd6ae37c90e55dbbb8794dad6af37cbbb8c4550195fe439e5e8756d
+  release_commit=0d399686b687a44684969fe9724e0116f658aa0c
 fi
-for input in "$release" "$source_release"; do
-  [ "$(docker image inspect --format '{{.Id}}' "$input" 2>/dev/null)" = "$input" ] || { printf 'recovery: pinned release image missing\n' >&2; exit 1; }
-  [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$input")" = linux/amd64 ] || { printf 'recovery: unexpected release image platform\n' >&2; exit 1; }
-done
-git -C "$root" cat-file -e "$release_commit^{commit}" && git -C "$root" cat-file -e 'f6cfd83ef92163b9a46a868ee60d02161a56b784^{commit}' || { printf 'recovery: release Compose assets unavailable\n' >&2; exit 1; }
+[ "$(docker image inspect --format '{{.Id}}' "$release" 2>/dev/null)" = "$release" ] || { printf 'recovery: pinned release image missing\n' >&2; exit 1; }
+[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$release")" = linux/amd64 ] || { printf 'recovery: unexpected release image platform\n' >&2; exit 1; }
+git -C "$root" cat-file -e "$release_commit^{commit}" || { printf 'recovery: release Compose assets unavailable\n' >&2; exit 1; }
 umask 077
 workspace=$(mktemp -d "$scratch/ordinary-recovery.XXXXXXXX")
 workspace_identity=$(stat -c '%d:%i:%u' "$workspace")
@@ -61,10 +64,11 @@ owner=$(id -u)
 name="houfeng-$run"
 volume="$name-docker"
 tag="houfeng-ordinary-recovery:$run"
+successor_tag=
 container_id=
 volume_created=
 cleanup() {
-  local status=$? inspection id found_runner found_run found_owner preserve=0
+  local status=$? inspection id found_runner found_run found_owner image_tag preserve=0
   trap - EXIT INT TERM
   set +e
   if [ -n "$container_id" ]; then
@@ -92,11 +96,14 @@ cleanup() {
       if [ "$preserve" -eq 0 ]; then timeout 10s docker volume rm "$volume" >/dev/null || status=1; fi
     else status=1; printf 'recovery: refusing unverified volume cleanup\n' >&2; fi
   fi
-  inspection=$(timeout 8s docker image inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$tag" 2>/dev/null)
-  if [ -n "$inspection" ]; then
-    IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
-    if [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then timeout 10s docker image rm "$tag" >/dev/null || status=1; else status=1; fi
-  fi
+  for image_tag in "$successor_tag" "$tag"; do
+    [ -n "$image_tag" ] || continue
+    inspection=$(timeout 8s docker image inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$image_tag" 2>/dev/null)
+    if [ -n "$inspection" ]; then
+      IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
+      if [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then timeout 10s docker image rm "$image_tag" >/dev/null || status=1; else status=1; fi
+    fi
+  done
   printf 'recovery: private evidence retained at %s\n' "$workspace"
   exit "$status"
 }
@@ -110,12 +117,25 @@ image=$(docker image inspect --format '{{.Id}}' "$tag")
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1 || { printf 'recovery: test compilation failed; see private evidence\n' >&2; exit 1; }
 images=("$tag" "$release" postgres:16.12 clamav/clamav:1.4.3)
-if [ "$mixed" = 1 ]; then images+=("$source_release"); fi
+if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ]; then
+  # A distinct same-build image keeps the executable and recipe bytes exact.
+  successor_tag="houfeng-ordinary-recovery:$run-successor"
+  mkdir "$workspace/successor-context"
+  printf 'FROM %s\nLABEL com.houfeng.records.fixture.successor="true"\n' "$tag" | \
+    docker build --pull=false --network=none -f - -t "$successor_tag" "$workspace/successor-context" >"$workspace/successor-build.log" 2>&1
+  successor=$(docker image inspect --format '{{.Id}}' "$successor_tag")
+  [ "$successor" != "$image" ] || { printf 'recovery: successor image identity did not change\n' >&2; exit 1; }
+  images+=("$successor_tag")
+fi
 docker save -o "$workspace/images.tar" "${images[@]}"
 volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
 [ "$volume_created" = "$volume" ] || exit 1
 mkdir -m 0755 "$workspace/restore-targets"
-container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" --mount "type=bind,source=$workspace/restore-targets,destination=/fixture-restores" docker:29-dind --feature=containerd-snapshotter=false)
+dind_log_args=()
+if [ "$worker_e2e" = 1 ]; then
+  dind_log_args=(--log-driver=syslog --log-opt syslog-address=udp://127.0.0.1:15146 --log-opt 'tag=hf-{{.ID}}')
+fi
+container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" --mount "type=bind,source=$workspace/restore-targets,destination=/fixture-restores" docker:29-dind --feature=containerd-snapshotter=false "${dind_log_args[@]}")
 [[ "$container_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
 docker start "$container_id" >/dev/null
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /srv; mkdir -p /root/fixture-input/clamdb /root/fixture-evidence /root/fixture-tmp'
@@ -128,10 +148,10 @@ for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
   git show "$release_commit:$asset" >"$workspace/released-$asset"
   docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/released-$asset"
 done
-if [ "$mixed" = 1 ]; then
+if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ]; then
+  docker exec "$container_id" mkdir -p /root/fixture-input/v135
   for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
-    git show "f6cfd83ef92163b9a46a868ee60d02161a56b784:$asset" >"$workspace/v132-$asset"
-    docker cp "$workspace/v132-$asset" "$container_id:/root/fixture-input/v132-$asset"
+    docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/v135/$asset"
   done
 fi
 for signature in main.cvd daily.cvd bytecode.cvd; do docker cp "$clamdb/$signature" "$container_id:/root/fixture-input/clamdb/$signature"; done
@@ -149,15 +169,28 @@ fi
 docker exec "$container_id" sh -ec 'docker load -i /root/fixture-input/images.tar >/root/fixture-evidence/load.log 2>&1; rm /root/fixture-input/images.tar'
 [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$tag")" = "$image" ] || { printf 'recovery: candidate image ID changed\n' >&2; exit 1; }
 [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$release")" = "$release" ] || { printf 'recovery: loaded release image ID changed\n' >&2; exit 1; }
-if [ "$mixed" = 1 ]; then
-  [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$source_release")" = "$source_release" ] || { printf 'recovery: loaded v1.32.1 image ID changed\n' >&2; exit 1; }
-fi
 for input in postgres:16.12 clamav/clamav:1.4.3; do
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$(docker image inspect --format '{{.Id}}' "$input")" ] || { printf 'recovery: loaded input image ID changed\n' >&2; exit 1; }
 done
 rm -- "$workspace/images.tar"
 printf '%s\n' "$image" >"$workspace/image-id"
-printf 'RUN clean and managed ordinary Compose recovery e2e (mixed=%s proxy=%s)\n' "$mixed" "$proxy"
-docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=$mixed" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY=$proxy" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=160m -test.run '^Test(Managed)?OrdinaryComposeRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: fixture failed; see private evidence\n' >&2; exit 1; }
-grep -q '^--- PASS: TestOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && grep -q '^--- PASS: TestManagedOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: fixture did not complete\n' >&2; exit 1; }
-printf 'PASS clean and managed ordinary Compose recovery e2e (Agent replay coverage is reported in test.log)\n'
+if [ "$worker_e2e" = 1 ]; then
+  printf 'RUN isolated stock Compose deletion worker e2e\n'
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_WORKER_COMPOSE_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestWorkerComposeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: worker fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -q '^--- PASS: TestWorkerComposeE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: worker fixture did not complete\n' >&2; exit 1; }
+  printf 'PASS isolated stock Compose deletion worker e2e\n'
+elif [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ]; then
+  [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$successor_tag")" = "$successor" ] || { printf 'recovery: loaded successor image ID changed\n' >&2; exit 1; }
+  printf 'RUN signed predecessor Compose to managed deletion worker e2e (%s)\n' "$worker_e2e"
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COLD_E2E=1 -e HOUFENG_ORDINARY_COLD_BASE_RECIPE=/root/fixture-input/v135/compose.yaml -e "HOUFENG_MANAGED_C85_FIXTURE=$worker_e2e" \
+    -e "HOUFENG_MANAGED_LOCAL_BOOT_VM_PREDECESSOR_IMAGE=$release" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$image" \
+    -e "HOUFENG_MANAGED_LOCAL_BOOT_SAME_BOOT_SUCCESSOR_IMAGE=$successor" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test \
+    -test.v -test.count=1 -test.timeout=45m -test.run '^TestManagedLocalBootSameBoot$' >"$workspace/test.log" 2>&1 || { printf 'recovery: managed worker fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -q '^--- PASS: TestManagedLocalBootSameBoot ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: managed worker fixture did not complete\n' >&2; exit 1; }
+  printf 'PASS signed predecessor Compose to managed deletion worker e2e (%s)\n' "$worker_e2e"
+else
+  printf 'RUN clean and managed ordinary Compose recovery e2e (mixed=%s proxy=%s)\n' "$mixed" "$proxy"
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=$mixed" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY=$proxy" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=160m -test.run '^Test(Managed)?OrdinaryComposeRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -q '^--- PASS: TestOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && grep -q '^--- PASS: TestManagedOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: fixture did not complete\n' >&2; exit 1; }
+  printf 'PASS clean and managed ordinary Compose recovery e2e (Agent replay coverage is reported in test.log)\n'
+fi

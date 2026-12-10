@@ -42,14 +42,36 @@ func (p sourceActivationDockerPlan) withCompose(ctx context.Context, fn func(str
 		return errComposeOfflineFence
 	}
 	name := f.Name()
+	defer f.Close()
 	defer os.Remove(name)
+	if p.WorkerRecipe {
+		body, err := os.ReadFile(filepath.Join(p.Request.WorkingDirectory, "compose.yaml"))
+		if err != nil || len(body) > 2<<20 || ordinaryDigestHex(body) != p.Recipe.Compose.SHA256 {
+			return errComposeOfflineFence
+		}
+		derived, err := sourceActivationWorkerBase(body)
+		if err != nil || p.verifyRecipe() != nil {
+			return errComposeOfflineFence
+		}
+		base, err := os.OpenFile(name+".base", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return errComposeOfflineFence
+		}
+		defer os.Remove(base.Name())
+		n, writeErr := base.Write(derived)
+		closeErr := base.Close()
+		if writeErr != nil || n != len(derived) || closeErr != nil {
+			return errComposeOfflineFence
+		}
+	}
 	body := p.composeOverride()
 	n, writeErr := f.Write(body)
 	closeErr := f.Close()
 	if writeErr != nil || n != len(body) || closeErr != nil {
 		return errComposeOfflineFence
 	}
-	if err := fn(name); err != nil || p.verifyRecipe() != nil {
+	runErr := fn(name)
+	if verifyErr := p.verifyRecipe(); runErr != nil || verifyErr != nil {
 		return errComposeOfflineFence
 	}
 	return nil
@@ -59,13 +81,18 @@ func (p sourceActivationDockerPlan) compose(ctx context.Context, override string
 	if p.verifyRecipe() != nil {
 		return nil, errComposeOfflineFence
 	}
-	argv := []string{"--host", "unix:///var/run/docker.sock", "compose", "--project-name", p.Request.Project, "--project-directory", p.Request.WorkingDirectory, "--file", filepath.Join(p.Request.WorkingDirectory, "compose.yaml"), "--file", filepath.Join(p.Request.WorkingDirectory, p.Recipe.ProxyName), "--file", override}
+	base := filepath.Join(p.Request.WorkingDirectory, "compose.yaml")
+	if p.WorkerRecipe {
+		base = override + ".base"
+	}
+	argv := []string{"--host", "unix:///var/run/docker.sock", "compose", "--project-name", p.Request.Project, "--project-directory", p.Request.WorkingDirectory, "--file", base, "--file", filepath.Join(p.Request.WorkingDirectory, p.Recipe.ProxyName), "--file", override}
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", append(argv, args...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent", "HOUFENG_IMAGE=" + p.ImageID}
 	cmd.WaitDelay = 3 * time.Second
 	var out, stderr fenceLimitedBuffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if cmd.Run() != nil || out.overflow || stderr.overflow || p.verifyRecipe() != nil {
+	runErr := cmd.Run()
+	if verifyErr := p.verifyRecipe(); runErr != nil || out.overflow || stderr.overflow || verifyErr != nil {
 		return nil, errComposeOfflineFence
 	}
 	return out.Bytes(), nil

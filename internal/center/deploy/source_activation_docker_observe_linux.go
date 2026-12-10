@@ -17,6 +17,7 @@ type sourceActivationTargetInspect struct {
 	Config struct {
 		Image      string            `json:"Image"`
 		User       string            `json:"User"`
+		Env        []string          `json:"Env"`
 		Entrypoint []string          `json:"Entrypoint"`
 		Cmd        []string          `json:"Cmd"`
 		Labels     map[string]string `json:"Labels"`
@@ -87,6 +88,13 @@ func (p sourceActivationDockerPlan) verifyTargetIdentity(ctx context.Context, id
 	}
 	if service != "houfeng" && (!reflect.DeepEqual(x.HostConfig.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(x.HostConfig.SecurityOpt, []string{"no-new-privileges:true"})) {
 		return errComposeOfflineFence
+	}
+	if p.WorkerRecipe && (service == "houfeng" || service == "houfeng-secrets-init") {
+		for _, entry := range x.Config.Env {
+			if entry == "HOUFENG_RECORD_DELETION_WORKER_WIRED" || strings.HasPrefix(entry, "HOUFENG_RECORD_DELETION_WORKER_WIRED=") {
+				return errComposeOfflineFence
+			}
+		}
 	}
 	if (service == "houfeng-record-authority" || service == "houfeng-content-processor" || service == "houfeng-local-namespace-init") && !x.HostConfig.ReadonlyRootfs {
 		return errComposeOfflineFence

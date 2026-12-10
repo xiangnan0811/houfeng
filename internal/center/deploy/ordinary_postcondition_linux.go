@@ -15,6 +15,7 @@ import (
 	"houfeng/internal/center/recordauthority"
 	"houfeng/internal/center/recordbirth"
 	"houfeng/internal/center/recordplatform"
+	"houfeng/internal/center/store/migrate"
 )
 
 // The root observer independently checks the committed projection, full
@@ -37,6 +38,12 @@ func ordinaryVerifyTargetPostconditions(ctx context.Context, observer *pgx.Conn,
 		return ordinaryUpgradePhase("postcondition-transaction", errOrdinaryUpgrade)
 	}
 	defer tx.Rollback(context.Background())
+	if contract.SchemaVersion == 85 {
+		snapshot, err := migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
+		if err != nil || snapshot.LegacyC84 || snapshot.Manifest.Head == nil {
+			return ordinaryUpgradePhase("postcondition-catalog", errOrdinaryUpgrade)
+		}
+	}
 	if err := ordinaryVerifyAppliedProjection(ctx, tx, intent, contract, requireLiveLease, false); err != nil {
 		return err
 	}

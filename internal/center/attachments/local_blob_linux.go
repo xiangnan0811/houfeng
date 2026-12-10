@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -561,7 +562,7 @@ func (store *LocalBlobStore) putGuarded(ctx context.Context, guard *LocalKeyGuar
 	return result, err
 }
 
-func (store *LocalBlobStore) removeKnownTemporary(ctx context.Context, guard *LocalKeyGuard, obligation WriteObligation) error {
+func (store *LocalBlobStore) removeKnownTemporary(ctx context.Context, guard *LocalKeyGuard, obligation WriteObligation, admit func(context.Context) (time.Time, error)) error {
 	return guard.run(obligation.Key, func() error {
 		if err := store.validateIdentity(ctx); err != nil {
 			return err
@@ -602,6 +603,9 @@ func (store *LocalBlobStore) removeKnownTemporary(ctx context.Context, guard *Lo
 		var named unix.Stat_t
 		if err := unix.Fstatat(store.files.digest, name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil || named.Ino != stat.Ino || named.Dev != stat.Dev {
 			return ErrLocalIdentityChanged
+		}
+		if err := admitLocalCleanupUnlink(ctx, admit); err != nil {
+			return err
 		}
 		if err := unix.Unlinkat(store.files.digest, name, 0); err != nil {
 			return err

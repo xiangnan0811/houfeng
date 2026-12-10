@@ -213,3 +213,88 @@ func TestPrepareInitializesEmptyDockerBind(t *testing.T) {
 	}
 	release()
 }
+
+func TestDeletionWorkerFencePreservesLegacyAnchorsAndDrains(t *testing.T) {
+	dir, _, _ := testParticipants(t)
+	before := make(map[string]os.FileInfo)
+	for _, name := range append([]string{"."}, anchors...) {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = info
+	}
+	if err := PrepareDeletionWorker(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareDeletionWorker(dir); err != nil {
+		t.Fatal(err)
+	}
+	for name, old := range before {
+		current, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || !os.SameFile(old, current) || old.Mode() != current.Mode() {
+			t.Fatalf("legacy anchor %s changed: %v", name, err)
+		}
+	}
+	called := false
+	if err := WithDeletionWorkerFreeze(t.Context(), dir, func(context.Context) error { called = true; return nil }); err == nil || called {
+		t.Fatal("freeze admitted missing deletion worker")
+	}
+	if err := WithFreeze(t.Context(), dir, func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("legacy freeze rejected two participants: %v", err)
+	}
+	worker, release, err := Join(t.Context(), dir, "deletion-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	release()
+	lease, err := worker.TryEffect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := WithDeletionWorkerFreeze(ctx, dir, func(context.Context) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("worker effect did not block freeze: %v", err)
+	}
+	lease()
+	if err := WithDeletionWorkerFreeze(t.Context(), dir, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrepareDeletionWorkerRejectsDamagedAnchor(t *testing.T) {
+	dir, _, _ := testParticipants(t)
+	if err := os.WriteFile(filepath.Join(dir, "deletion-worker"), nil, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareDeletionWorker(dir); err == nil {
+		t.Fatal("damaged worker identity accepted")
+	}
+}
+
+func TestPrepareDeletionWorkerWaitsForEffects(t *testing.T) {
+	dir, center, _ := testParticipants(t)
+	lease, err := center.TryEffect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- PrepareDeletionWorker(dir) }()
+	select {
+	case err := <-result:
+		lease()
+		t.Fatalf("worker identity published during an effect: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	lease()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker identity preparation did not finish after effect drained")
+	}
+}

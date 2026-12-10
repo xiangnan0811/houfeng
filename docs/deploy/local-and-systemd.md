@@ -13,7 +13,7 @@
 
 规范正文见 [APP ACL 与迁移](../spec/contracts/platform/app-acl-current.md)、[Compose authority](../spec/contracts/platform/compose-authority.md)及[生产 Compose 合同](../spec/contracts/platform/production-compose.md)。本页给出操作顺序与恢复步骤；更改权限、迁移或拓扑时同步所属合同。
 
-This guide describes the current deployment paths for `候风 / Houfeng Fleet Control Plane`: one Go center process serving API + web UI, one isolated attachment content-processor process, one required ClamAV scanner, one PostgreSQL database, and one or more Go agents managed by systemd on the monitored hosts. The center, processor, scanner, and database can run directly on the host or in the provided Docker Compose stack; agents are not containerized.
+This guide describes the current deployment paths for `候风 / Houfeng Fleet Control Plane`: one Go center process serving API + web UI, one isolated attachment content-processor process, one required ClamAV scanner, one PostgreSQL database, and one or more Go agents managed by systemd on the monitored hosts. Ordinary single-host local Compose also runs a separate V2 deletion worker for already-issued work. Agents are not containerized.
 
 This repository does not currently document package-manager repositories, Kubernetes deployment, automatic upgrades, or non-systemd agent installation.
 
@@ -535,7 +535,14 @@ The stack contains these services:
   capabilities, `no-new-privileges`, core dumps disabled, and a bounded private
   tmpfs. It reads its launch and deployment ID through the read-only public
   `center-config` mount. Worker claim, renewal and completion require its own
-  live membership at effect time; heartbeat renewal alone does not prove liveness.
+  live membership at effect time; heartbeat renewal alone does not prove liveness;
+- `houfeng-record-deletion-worker` runs as UID/GID 10001 on the admitted ordinary
+  local C85 path, with a read-only root and dropped capabilities. Historical C84
+  deployments and archives use their matching image. The worker consumes
+  already-issued V2 work using its existing restricted credential. Its private
+  health channels do not expose deletion APIs. On direct S3 Compose the fixed
+  topology retains this container, but its process stays dormant before database
+  or credential reads or claims; its read-only credential directory is empty.
 
 Storage, secret-staging, database and namespace initialization are one-shot
 gates. Center and processor wait for the namespace initializer, and Center also
@@ -564,16 +571,22 @@ to UID10001. Management checks the durable disposition while holding the guard;
 ACTIVE survives controller death and prevents ordinary protected work. Do not
 delete, replace, or reset the guard, marker, or operation journal to recover.
 
-C81 requires an independent `HOUFENG_RECORD_DELETION_WORKER_PASSWORD`, staged as
-`houfeng_record_deletion_worker_password` for db-init only. Generate it separately
-with `openssl rand -hex 32`; do not reuse any other database password. Initialization
-binds the constrained `houfeng_record_deletion_worker` login into the current
-manifest. This does not start a deletion worker or enable permanent-deletion HTTP.
+C81 requires an independent `HOUFENG_RECORD_DELETION_WORKER_PASSWORD`. Generate
+it separately with `openssl rand -hex 32`; do not reuse another database password.
+Initialization binds the constrained `houfeng_record_deletion_worker` login and
+automatically stages its existing secret for db-init. For local Compose it also
+stages a derived copy in the worker's read-only directory. For S3 the stager
+removes any previous derived copy and leaves that directory empty. No additional
+secret or manual staging step is required.
+Both permanent-deletion HTTP routes remain `503 deletion_safety_unavailable`;
+G2/J remains NOT_READY.
 
 All local durable state is visible in the deployment directory:
 
 The authority's private bundle is under `data/records-authority`, Center receives
 only `data/center-config`, and staged service files remain under `data/secrets`.
+The derived worker secret directory is excluded from portable archives; existing
+initialization regenerates its local Compose copy on restore.
 
 ```text
 data/
@@ -598,6 +611,7 @@ data/
 └── secrets/
     ├── db-init/
     ├── local-namespace-init/
+    ├── deletion-worker/
     └── processor/
 ```
 
@@ -1332,21 +1346,22 @@ service configuration hash. A plain `docker compose up -d` therefore does not
 guarantee that a completed initializer or running application container will be
 recreated after a password-only edit. For an unmanaged ordinary installation
 without a local boot continuation proof, use this controlled sequence for a
-runtime, migrator, or platform-admin password rotation:
+runtime, deletion-worker, migrator, or platform-admin password rotation:
 
 ```bash
-docker compose stop houfeng houfeng-content-processor
+docker compose stop houfeng houfeng-content-processor houfeng-record-deletion-worker
 ${EDITOR:-vi} .env
 docker compose run --rm houfeng-secrets-init
 docker compose run --rm houfeng-db-init
-docker compose up -d --force-recreate houfeng houfeng-content-processor
+docker compose up -d --force-recreate houfeng houfeng-content-processor houfeng-record-deletion-worker
 docker compose ps
 ```
 
 The explicit secret-staging run is required: Compose does not include an
 environment-backed secret's value in the completed one-shot service hash, and
-db-init/processor intentionally read their staged read-only files. Do not restart
-the application services if either staging or initialization fails. PostgreSQL's
+db-init, processor and deletion worker intentionally read their staged read-only
+files. Do not restart the application services if either staging or initialization
+fails. PostgreSQL's
 bootstrap password must be rotated inside PostgreSQL and in `.env` as one
 controlled operation before running the same initializer/recreation sequence;
 changing only `.env` locks the initializer out. Change the Center admin password

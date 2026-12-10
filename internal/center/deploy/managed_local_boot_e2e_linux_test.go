@@ -70,10 +70,36 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	// The ordinary base-image pair deliberately shares processor bytes; this
 	// fixture needs the distinct-processor predecessor even if that pair is set.
 	t.Setenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE", "")
+	// Start the predecessor with a nine-service recipe, then stage the stock
+	// target recipe just as the release-asset upgrade path does.
+	stock := coldSuccessorRead(t, "/root/fixture-input/compose.yaml")
+	workerStart := bytes.Index(stock, []byte("\n  houfeng-record-deletion-worker:\n"))
+	secretsStart := bytes.Index(stock, []byte("\nsecrets:\n"))
+	var legacy []byte
+	if workerStart >= 0 && secretsStart > workerStart {
+		legacy = append(append([]byte(nil), stock[:workerStart]...), stock[secretsStart:]...)
+		baseDir := t.TempDir()
+		baseRecipe := filepath.Join(baseDir, "compose.yaml")
+		coldWrite(t, baseRecipe, legacy, 0o644)
+		for _, overlay := range []string{"compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
+			coldCopy(t, filepath.Join("/root/fixture-input", overlay), filepath.Join(baseDir, overlay), 0o644)
+		}
+		if os.Getenv("HOUFENG_MANAGED_C85_FIXTURE") != "managed-c85" {
+			t.Setenv("HOUFENG_ORDINARY_COLD_BASE_RECIPE", baseRecipe)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 32*time.Minute)
 	defer cancel()
 	f := newOrdinaryColdFixtureMode(t, ctx, old, target, "host")
 	defer f.proxy.Close()
+	var originalRotation []byte
+	if os.Getenv("HOUFENG_MANAGED_C85_FIXTURE") == "managed-c85" {
+		var predecessor ordinaryTargetContract
+		if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !f.targetC85 {
+			t.Fatal("fixture requires the exact C84 release and C85 target contracts")
+		}
+		originalRotation = coldSuccessorRead(t, filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json"))
+	}
 	f.login(t)
 	policies := make(map[string]string)
 	for _, service := range []string{"houfeng-record-authority", "houfeng", "houfeng-content-processor"} {
@@ -88,12 +114,53 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	request = append(request[:len(request)-1], []byte(",\"managed_local_boot\":true}\n")...)
 	coldWrite(t, f.request, request, 0o600)
 	f.admin = filepath.Join(f.work, "target-admin")
-	f.coldRunUpgrade(t, ctx, "managed-enrollment")
+	if f.targetWorker {
+		if len(legacy) == 0 {
+			t.Fatal("worker-capable target fixture lacks its worker recipe")
+		}
+		composePath := filepath.Join(f.work, "compose.yaml")
+		targetRecipe := coldSuccessorRead(t, composePath)
+		coldWrite(t, composePath, legacy, 0o644)
+		before := f.coldStackSnapshot(t)
+		originalOperation := f.operation
+		for _, managed := range []bool{false, true} {
+			f.operation = "missingworker" + coldRandom(t, 8)
+			var negative ordinaryUpgradeRequest
+			if err := json.Unmarshal(request, &negative); err != nil {
+				t.Fatal(err)
+			}
+			negative.OperationID, negative.ManagedLocalBoot = f.operation, managed
+			body, err := json.Marshal(negative)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = append(body, '\n')
+			coldWrite(t, f.request, body, 0o600)
+			f.coldAssertPreflightRefusal(t, "database-restart-recipe", before)
+			if !bytes.Equal(legacy, coldSuccessorRead(t, composePath)) || !bytes.Equal(body, coldSuccessorRead(t, f.request)) || coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "admission.json")) || coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json")) {
+				t.Fatal("worker recipe refusal changed source evidence or published managed boot state")
+			}
+		}
+		f.operation = originalOperation
+		coldWrite(t, composePath, targetRecipe, 0o644)
+		coldWrite(t, f.request, request, 0o600)
+	}
+	if os.Getenv("HOUFENG_MANAGED_C85_FIXTURE") == "managed-c85" {
+		f.coldCut(t, "staged")
+	} else {
+		f.coldRunUpgrade(t, ctx, "managed-enrollment")
+	}
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 
 	admissionPath := filepath.Join(f.work, "maintenance", "ordinary-boot", "admission.json")
 	admission := coldSuccessorRead(t, admissionPath)
+	if originalRotation != nil {
+		intent := f.coldIntent(t)
+		if intent.Predecessor.CatalogClass != ordinaryPredecessorC84Exact || !intent.Predecessor.RegistryOpened || intent.Predecessor.CatalogManifestSHA256 == "" || !bytes.Equal(originalRotation, coldSuccessorRead(t, filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json"))) {
+			t.Fatal("C84 transition did not preserve its signed predecessor and receipt")
+		}
+	}
 	info, err := os.Lstat(admissionPath)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o444 {
 		t.Fatal("managed admission must be a regular mode-0444 file")
@@ -114,21 +181,22 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	inventoryPath := filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation, ordinaryManagedInventoryName)
 	inventory := coldSuccessorRead(t, inventoryPath)
 	var inventoryRecord ordinaryManagedInventoryRecord
-	if json.Unmarshal(inventory, &inventoryRecord) != nil || inventoryRecord.OperationID != f.operation || len(inventoryRecord.Inventory.Containers) != 6 {
+	intent := f.coldIntent(t)
+	wantCount := len(ordinarySelectedManagedServices(intent))
+	if json.Unmarshal(inventory, &inventoryRecord) != nil || inventoryRecord.OperationID != f.operation || len(inventoryRecord.Inventory.Containers) != wantCount {
 		t.Fatal("initial managed inventory is invalid")
 	}
 	initialIDs := ordinaryManagedInventoryIDs(&inventoryRecord.Inventory)
-	if len(initialIDs) != 6 || initialIDs["db"] == "" {
-		t.Fatal("initial managed inventory lacks the six container identities")
+	if len(initialIDs) != wantCount || initialIDs["db"] == "" || (intent.Target.WorkerSHA256 != "" && initialIDs["houfeng-record-deletion-worker"] == "") {
+		t.Fatal("initial managed inventory lacks selected container identities")
 	}
-	intent := f.coldIntent(t)
 	assertIDs := func() {
 		live, err := ordinaryCaptureManagedInventory(ctx, intent)
 		if err != nil {
 			t.Fatalf("could not observe the managed containers: %v", err)
 		}
 		ids := ordinaryManagedInventoryIDs(live)
-		if len(ids) != 6 {
+		if len(ids) != wantCount {
 			t.Fatal("managed replay changed the selected container set")
 		}
 		for service, id := range initialIDs {
@@ -450,15 +518,20 @@ func managedBootVMInventory(t *testing.T, f *ordinaryColdFixture, expected []byt
 	body := coldSuccessorRead(t, path)
 	var record ordinaryManagedInventoryRecord
 	intent := coldSuccessorRead(t, filepath.Join(op, "intent.json"))
-	if json.Unmarshal(body, &record) != nil || record.Version != 1 || record.OperationID != f.operation || record.IntentSHA256 != ordinaryDigestHex(intent) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != 6 || (expected != nil && !bytes.Equal(body, expected)) {
+	var selected ordinaryUpgradeIntent
+	if json.Unmarshal(intent, &selected) != nil {
+		t.Fatal("invalid managed intent")
+	}
+	services := ordinarySelectedManagedServices(selected)
+	if json.Unmarshal(body, &record) != nil || record.Version != 1 || record.OperationID != f.operation || record.IntentSHA256 != ordinaryDigestHex(intent) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != len(services) || (expected != nil && !bytes.Equal(body, expected)) {
 		t.Fatal("sealed managed inventory bytes or operation binding changed")
 	}
 	ids := ordinaryManagedInventoryIDs(&record.Inventory)
-	if len(ids) != 6 {
-		t.Fatal("managed inventory does not contain six distinct services")
+	if len(ids) != len(services) {
+		t.Fatal("managed inventory does not contain the selected services")
 	}
-	seen := make(map[string]bool, 6)
-	for _, service := range []string{"db", "clamav", "houfeng-local-namespace-init", "houfeng-record-authority", "houfeng", "houfeng-content-processor"} {
+	seen := make(map[string]bool, len(services))
+	for _, service := range services {
 		id := ids[service]
 		if !fenceID.MatchString(id) || seen[id] || (expectedIDs != nil && expectedIDs[service] != id) {
 			t.Fatalf("managed inventory identity changed for %s", service)
@@ -634,7 +707,7 @@ func TestManagedLocalBootVMVerify(t *testing.T) {
 	}
 	jar.SetCookies(origin, state.Cookies)
 	f := &ordinaryColdFixture{ctx: ctx, work: state.Work, project: state.Project, operation: state.Operation, origin: state.Origin, client: &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}}
-	if state.Operation == "" || len(state.Inventory) == 0 || len(state.InventoryIDs) != 6 || state.CutAttachment == "" || state.CutAttachmentSHA256 == "" {
+	if state.Operation == "" || len(state.Inventory) == 0 || len(state.InventoryIDs) != len(ordinarySelectedManagedServices(f.coldIntent(t))) || state.CutAttachment == "" || state.CutAttachmentSHA256 == "" {
 		t.Fatal("VM state lacks the interrupted managed runtime witness")
 	}
 	managedBootVMInventory(t, f, state.Inventory, state.InventoryIDs)
@@ -699,8 +772,13 @@ func TestManagedLocalBootVMVerify(t *testing.T) {
 			}
 		}
 	}
-	processes, err := ordinaryVerifySelectedProcesses(ctx, f.coldIntent(t))
-	if err != nil || len(processes) != 3 {
+	intent := f.coldIntent(t)
+	processes, err := ordinaryVerifySelectedProcesses(ctx, intent)
+	processCount := 3
+	if intent.Target.WorkerSHA256 != "" {
+		processCount++
+	}
+	if err != nil || len(processes) != processCount {
 		t.Fatal("selected target processes are not observable after boot")
 	}
 	for _, process := range processes {

@@ -120,8 +120,68 @@ func ordinaryRequireHistoricalRuntimeReceipt(prior ordinaryReadyPredecessor, liv
 	return nil
 }
 
+// Retain only the worker identity authenticated by a completed runtime receipt.
+func ordinaryRecordedWorkerID(prior ordinaryReadyPredecessor) (string, error) {
+	if prior.intent.Target.WorkerSHA256 == "" {
+		return "", nil
+	}
+	dirs, err := ordinaryOpenOperationDirectories(prior.intent.Request.WorkingDirectory, prior.link.OperationID, false)
+	if err != nil {
+		return "", errOrdinaryUpgrade
+	}
+	defer dirs.Close()
+	dir := dirs.dirs[len(dirs.dirs)-1].fd
+	if prior.intent.ManagedBoot != nil {
+		ids, err := ordinaryManagedRecordedInventoryIDs(dir, prior.intent, prior.link.IntentSHA256)
+		if err != nil || !fenceID.MatchString(ids["houfeng-record-deletion-worker"]) || !composeLaunchDirectoriesUnchanged(dirs.dirs) {
+			return "", errOrdinaryUpgrade
+		}
+		return ids["houfeng-record-deletion-worker"], nil
+	}
+	fd, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", errOrdinaryUpgrade
+	}
+	file := os.NewFile(uintptr(fd), "ordinary operation records")
+	names, readErr := file.Readdirnames(-1)
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return "", errOrdinaryUpgrade
+	}
+	workerID := ""
+	for _, name := range names {
+		if !strings.HasPrefix(name, "runtime-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		hash := strings.TrimSuffix(strings.TrimPrefix(name, "runtime-"), ".json")
+		body, exists, err := ordinaryReadOperationFile(dir, name)
+		var record ordinaryRuntimeProofRecord
+		if !fenceID.MatchString(hash) || err != nil || !exists || ordinaryDigestHex(body) != hash || fenceDecode(body, &record) != nil {
+			return "", errOrdinaryUpgrade
+		}
+		if record.Version != 1 || record.OperationID != prior.link.OperationID || record.IntentSHA256 != prior.link.IntentSHA256 || !ordinarySamePhysical(record.Physical, prior.intent.Physical) || !ordinaryHistoricalProcessesMatch(prior.intent.Target, record.Processes, record.Processes) {
+			continue
+		}
+		for _, process := range record.Processes {
+			if process.Service == "houfeng-record-deletion-worker" {
+				if workerID != "" && workerID != process.ContainerID {
+					return "", errOrdinaryUpgrade
+				}
+				workerID = process.ContainerID
+			}
+		}
+	}
+	if !fenceID.MatchString(workerID) || !composeLaunchDirectoriesUnchanged(dirs.dirs) {
+		return "", errOrdinaryUpgrade
+	}
+	return workerID, nil
+}
+
 func ordinaryHistoricalProcessesMatch(target ordinaryTargetIntent, recorded, live []ordinaryRuntimeProcess) bool {
 	wanted := map[string]string{"houfeng": target.CenterSHA256, "houfeng-content-processor": target.ProcessorSHA256, "houfeng-record-authority": target.AdminSHA256}
+	if target.WorkerSHA256 != "" {
+		wanted["houfeng-record-deletion-worker"] = target.WorkerSHA256
+	}
 	if len(recorded) != len(wanted) || len(live) != len(wanted) {
 		return false
 	}

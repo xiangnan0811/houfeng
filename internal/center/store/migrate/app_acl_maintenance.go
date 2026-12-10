@@ -35,6 +35,7 @@ type OrdinaryComposeAppACLSnapshot struct {
 	LegacyC81 bool
 	LegacyC82 bool
 	LegacyC83 bool
+	LegacyC84 bool
 }
 
 // ReadAppACLMaintenanceSnapshot admits only exact C80 or the compiled current
@@ -163,6 +164,15 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 			selected = p83.predecessor
 		}
 	}
+	if len(source.sources.names) > 0 && source.sources.names[len(source.sources.names)-1] == ordinaryComposeC85Migration {
+		c84, _, err := ordinaryComposeC85Predecessor(source)
+		if err != nil {
+			return result, err
+		}
+		if bytes.Equal(latest.CanonicalMigrationSet, c84.sources.canonicalSet) {
+			selected = c84
+		}
+	}
 	contract, err := compileAppACLCurrentCatalogContract(selected, manifest.DatabaseName, privileges.RoleBindings, latest.MigratorCatalogRole)
 	if err != nil {
 		return result, err
@@ -197,6 +207,11 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 				return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
 			}
 			result.LegacyC83 = true
+		case appACLCurrentProfileP84:
+			if !allowP81 {
+				return result, fmt.Errorf("APP maintenance requires current APP")
+			}
+			result.LegacyC84 = true
 		default:
 			return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
 		}

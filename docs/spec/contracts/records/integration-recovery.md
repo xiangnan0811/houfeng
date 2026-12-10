@@ -68,16 +68,19 @@ CLI：
 - 恰好 20 个 `CapabilityKind`：9 deletion + 7 recovery + membership/witness + backup/restore。`RequiredCapabilityKinds()` 是闭合清单。
 - 构造允许不完整（空或只有 deletion）。authority 必须成对；backup 与 restore 必须成对。nil / typed-nil / 未知 / 重复 / 版本不兼容 → `ErrInvalidCapabilityRegistry`。
 - `Evaluate`：缺行、不健康、authority 关闭 → `permanent_delete=disabled`。Encode 只允许 `kind` / `family` / `healthy` / `reason` / `version` / `permanent_delete`。禁止 `note`、Health 原文、凭据、URL、内容。
-- 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。recovery 的 attachments 取决于适配器构造成功，activity 取决于 projection repository 和适配器构造成功；search 仅在已构造的 rebuild worker 和非 nil admission gate 同时存在时登记，表示运行时装配而非归档重放或索引覆盖证明。core replay 仅由管理协调器持有 maintenance fence 并独立校验 ledger，不在 center runtime 登记；evidence、collaboration、portability recovery 也未登记。authority 仍按 gate 决定成对接线；markdown / comparison deletion 和 backup/restore 编排对保持 `missing`。
+- 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。普通单机 local Compose 的 C85 及其匹配镜像，以及保留的 C84 与其匹配镜像，才可由已准入 worker 接线登记 markdown / comparison deletion：实时探针健康才为 present，接线缺失为 missing，已接线但探针失败为 unhealthy；空闲 worker 健康不证明删除发生。recovery 的 attachments 取决于适配器构造成功，activity 取决于 projection repository 和适配器构造成功；search 仅在已构造的 rebuild worker 和非 nil admission gate 同时存在时登记，表示运行时装配而非归档重放或索引覆盖证明。core replay 仅由管理协调器持有 maintenance fence 并独立校验 ledger，不在 center runtime 登记；evidence、collaboration、portability recovery 也未登记。authority 仍按 gate 决定成对接线；backup/restore 编排对保持 `missing`，`permanent_delete` 仍 disabled，两个永久删除 HTTP 路由均返回 `503 deletion_safety_unavailable`，G2/J 仍 NOT_READY。
 - Manifest format `houfeng-record-backup/v1`。Create 先 stage database 再 objects，最后发布 manifest。未知 `min_reader_version` → `ErrUnknownManifestVersion`；篡改 completion / database digest → `ErrTamperedManifest`。失败 cutpoint 出 cleanup receipt，失败 Create 不发布 manifest。
 - Artifact kind 闭合：`postgres_dump` / `record_attachments` / `record_evidence` / `record_portability` / `manifest`。
 - Restore 顺序：空目标 → 校验 manifest/build/migration/ACL → stage → DB → objects → replay deletions → search rebuild → activity rebuild → APP ACL → verify → readiness。非空目标 → `ErrTargetNotEmpty`。不兼容 digest → `ErrIncompatibleRestore`。缺 artifact → `ErrMissingArtifact`。`PurgedKinds` 非空且目标在 replay 后仍有该 kind（或没有 `ArtifactPresence`）→ `ErrResurrectionBlocked`。重试必须换全新空目标。
 - 普通 local Compose 走独立封装与主机编排。源端预拷贝附件并短暂停止业务效果，在运行时与管理围栏内排空并导出 PostgreSQL 快照，将同点附件差量、实际部署资产、签名 authority、命名空间日志、凭据和所需 Agent 状态封存。认证读取仍可使用租约和会话续期；采集期间 Agent 应保留可重试批次。
 - 普通 Compose 的 `create` 允许 `CLEAN` 和与运行来源一致的 `COMMITTED_READY_FOR_RESTART`。已提交操作须绑定同一工作目录、Compose 项目、Houfeng 镜像和保留的数据库容器。托管部署还须持有当前开机的准入及对应操作的就绪凭证，且该操作尚未交接给后继操作。`ACTIVE` 和未完成的托管启动或升级继续拒绝备份。
+- 新拓扑将 deletion worker 纳入原效果围栏，live recipe 精确选择旧双参与者或新三参与者；验证新 worker 的镜像、进程、网络、mount、fence 和 staged secret，并保留已有数据库排空。快照中只要存在尚处于 `online_purging` 的 V2 永久删除 operation，restore classifier 即拒绝，包括附件清理准备前和清理结算后、operation 完成前；create 不发布归档，待 operation 完成后重新备份。既有未完成写入、发布和删除计数诊断保持优先。C83→C84 前向恢复在验证普通来源与授权后、发布目标 launch 前同样执行该检查。已结算 V2 终态 receipt 和 quota 须随普通同构建恢复保留。
+- 归档沿用既有三组 secret，排除可派生的 worker staged secret 目录；fresh 或恢复 Compose 的既有初始化自动重新暂存，不增加密钥、权限或人工步骤。旧九服务签名配方与 receipt 原字节不变；同构建旧/新恢复和已有 C83→C84 前向恢复保持各自范围，不推导 C84→不同 C84 构建的前向恢复。
 - 普通恢复点使用 age X25519 单一收件人加密。归档清单绑定确切 Houfeng 镜像、PostgreSQL 镜像、平台、deployment ID 和每个成员的尺寸、摘要及所需文件元数据。`create` 只发布完整密文，`verify` 从磁盘重新打开并验证完整流。恢复私钥由操作者独立保管。
 - 默认要求每个未结束 Agent 会话的凭据和 v2 队列。`plan` 和 `create` 可显式允许缺少整个会话目录。已提供的凭据与队列必须成对并通过身份、重放水位和回执校验。加密清单记录缺少文件的未结束会话，相关命令输出已包含和缺失的会话 ID。恢复在发布前对照实际归档文件及恢复后的数据库核验覆盖范围。数据库保留所有登记和已提交数据，恢复交接目录只包含已验证的文件对。
 - 空目标恢复先验证完整归档及源镜像内的 Compose 资产，在隔离网络内恢复 PostgreSQL、附件与 authority，并校验源构建的 manifest、实际 ACL、签名与未决工作。登记一个新物理 incarnation，并读回附着关系、marker 和旧世代来源后才发布。发布前不连接外部代理、通知或真实 Agent。持久恢复记录绑定归档清单，部分恢复使用新空目标。旧 `maintenance/`、旧容器身份和同机启动证明不从归档回写。
 - 默认按归档镜像同构建恢复。普通 V2 可显式在 `plan` 和 `apply` 传同一个本地不可变 `--target-image-id`，支持 v1.32.1 的精确 C83 合同直接恢复到支持本流程的 C84 构建。备份源、目标和 PostgreSQL 镜像必须与归档平台一致，CLI 取自目标镜像。`plan` 验证归档与镜像合同，`apply` 另在私有数据库内核验真实前驱，重绑后追加 C84 迁移与原签名投影的后继授权，核验并开放与目标二进制对应的 launch，保留原 authority、记录、附件和 Agent 证明。恢复保留原代理配置、公开地址及会话密钥，发布资产与目标镜像一致。
+- 普通 local Compose 新安装使用 C85；已有精确 C84 只通过现有签名 cold upgrade 进入 C85，普通初始化不自动升级。C85 同构建归档按其精确 APP 合同验证与恢复；C84 归档默认使用归档中的匹配镜像恢复。C83→C84 前向恢复仍限原有精确 C84 目标，不扩展至 C85。source、installed-birth 与其他部署保持各自 C84 合同。
 - 混版本结果的 `identity.build` 为归档源镜像，`target_image_id` 为独立选定的恢复镜像。`verify` 从持久记录取得目标镜像，并核对密封的停止态目标和原归档。精确重跑 `apply` 使用原目标选择，已发布目标只做读回。未知版本边、降级、source 或 birth、非空目标和身份漂移均拒绝发布。
 - 对 source-enrolled 部署，上述 restore 顺序不是重新准入的充分证明：独立 W2 与外部 maintenance guard 不属于 APP/attachments/signed authority 恢复单元，必须证明 source reconciliation、APP/W2 当前 generation 与 completed handoff 及 activated enrollment；W2 active 或恢复快照中的 active 均不足以单独放行。条件式 Compose 边界见 [Compose authority](../platform/compose-authority.md)。当前未提供完整 source recovery coordinator/CLI；通用 restore 缺这些真实依赖时继续 fail closed，不得用空 adapter 声称 readiness。
 - 已安装 birth lineage 时，即使恢复后 APP 保留相同 generation/key/binding，仍必须在完整离线 fence 后推进独立 W2 generation 并撤销旧 producer/proof，再做 request/checkpoint/coverage reconciliation。APP request 或 enable 行丢失不能重建 never-installed，也不能令同 key 降域。protected sticky expectation 与当前 launch/ACL manifest 必须匹配；所有新效果在连续性未知时保持关闭。该约束不承诺识别恶意 live rollback、并行 clone 或 APP/W2/control 一起回滚，完整 ceremony 与实际恢复验收仍未闭合。
@@ -132,7 +135,7 @@ CLI：
 
 | 条件 | 结果 |
 |---|---|
-| 缺 markdown / comparison deletion，或 backup/restore 未成对接线 | `permanent_delete=disabled`，矩阵点名 `missing` |
+| 缺 markdown / comparison deletion、已接线探针不健康，或 backup/restore 未成对接线 | `permanent_delete=disabled`；缺接线标 `missing`，已接线探针失败标 unhealthy |
 | 生产 `RecordDeletions(nil)` | HTTP 永久删除保持关闭 |
 | 非空 restore 目标 | `ErrTargetNotEmpty`，不 serving / 不 workers |
 | `PurgedKinds` 仍可见 | `ErrResurrectionBlocked` |
@@ -155,7 +158,7 @@ CLI：
 - Good：S3 runner 在 create 前登记 owner-derived volume candidate，create 后核验三 labels，cleanup 按 immutable container ID 删除；real gate 返回后本次 label/TMPDIR 均为空。
 - Base：生产 readiness 有部分 deletion/recovery 和成对 authority，没有 backup/restore 编排对。
 - Base：local profile 没有 MinIO volume，但仍复用相同 body/evidence/signal/cleanup 状态机。
-- Bad：为让 PD 变绿而发明 markdown/comparison adapter，或单边接线 backup。
+- Bad：把健康空闲 worker 当成删除执行证据，或为让 PD 变绿而跳过真实 markdown/comparison health 或单边接线 backup。
 - Bad：把失败集成标成 skip，或把 `AdmissionGateFunc` / allow-all 带进生产。
 - Bad：仅凭预生成 name 执行 `docker rm`，匿名 create 成功后才登记 volume，吞掉 `tee`/grep/cleanup 状态，或用 prefix/prune 清理。
 

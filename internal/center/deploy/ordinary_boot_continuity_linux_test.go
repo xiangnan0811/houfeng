@@ -59,6 +59,27 @@ func TestOrdinaryContinuityOverrideIsScoped(t *testing.T) {
 	}
 }
 
+func TestOrdinaryWorkerOverrideRetainsLegacyAndMountsContinuity(t *testing.T) {
+	request := ordinaryUpgradeRequest{OperationID: "op", WorkingDirectory: "/srv/houfeng", TargetImageID: "sha256:" + strings.Repeat("a", 64)}
+	legacy, err := ordinaryComposeOverride(request, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitLegacy, err := ordinaryComposeOverride(request, true, false)
+	if err != nil || !bytes.Equal(legacy, explicitLegacy) {
+		t.Fatal("historical override bytes changed")
+	}
+	worker, err := ordinaryComposeOverride(request, true, true)
+	if err != nil || strings.Count(string(worker), attachments.ComposeLocalBootContinuityPath) != 4 || !strings.Contains(string(worker), "  houfeng-record-deletion-worker:\n    image:") {
+		t.Fatal("selected worker lacks its continuity mount or image")
+	}
+	request.ManagedLocalBoot = true
+	managed, err := ordinaryComposeOverride(request, true, true)
+	if err != nil || strings.Count(string(managed), attachments.ManagedLocalBootMountPath) != 5 || !strings.Contains(string(managed), "  houfeng-record-deletion-worker:\n    image:") {
+		t.Fatal("selected worker lacks its managed boot mount")
+	}
+}
+
 func TestOrdinaryBootContinuityFileRejectsDrift(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root ownership")
@@ -265,6 +286,18 @@ func TestOrdinaryLegacyRequestKeepsCanonicalPosition(t *testing.T) {
 	}
 }
 
+func TestOrdinaryHistoricalTargetWireOmitsWorker(t *testing.T) {
+	legacy := []byte(`{"admin_sha256":"a","center_sha256":"b","processor_sha256":"c","contract_sha256":"d","contract_wire":null,"c81_identity":"e","activation_command":null,"rotation_command":null,"center_launch":null,"processor_launch":null}`)
+	var target ordinaryTargetIntent
+	if json.Unmarshal(legacy, &target) != nil {
+		t.Fatal("historical target did not decode")
+	}
+	body, err := json.Marshal(target)
+	if err != nil || !bytes.Equal(body, legacy) {
+		t.Fatal("historical target bytes changed")
+	}
+}
+
 func TestOrdinaryHistoricalProcessesMatchLiveContainers(t *testing.T) {
 	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
 	target := ordinaryTargetIntent{CenterSHA256: a, ProcessorSHA256: b, AdminSHA256: c}
@@ -294,5 +327,29 @@ func TestOrdinaryHistoricalProcessesMatchLiveContainers(t *testing.T) {
 	changed[0] = changed[1]
 	if ordinaryHistoricalProcessesMatch(target, changed, live) {
 		t.Fatal("duplicate service accepted")
+	}
+}
+
+func TestOrdinaryHistoricalWorkerProcessMustRetainIdentity(t *testing.T) {
+	a, b, c, d := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
+	target := ordinaryTargetIntent{CenterSHA256: a, ProcessorSHA256: b, AdminSHA256: c, WorkerSHA256: d}
+	recorded := []ordinaryRuntimeProcess{
+		{Service: "houfeng", ContainerID: a, HostPID: 1, StartTime: 1, ExecutableSHA256: a},
+		{Service: "houfeng-content-processor", ContainerID: b, HostPID: 2, StartTime: 2, ExecutableSHA256: b},
+		{Service: "houfeng-record-authority", ContainerID: c, HostPID: 3, StartTime: 3, ExecutableSHA256: c},
+		{Service: "houfeng-record-deletion-worker", ContainerID: d, HostPID: 4, StartTime: 4, ExecutableSHA256: d},
+	}
+	if !ordinaryHistoricalProcessesMatch(target, recorded, recorded) {
+		t.Fatal("matching worker receipt rejected")
+	}
+	changed := append([]ordinaryRuntimeProcess(nil), recorded...)
+	changed[3].ContainerID = a
+	if ordinaryHistoricalProcessesMatch(target, recorded, changed) {
+		t.Fatal("replacement worker accepted")
+	}
+	changed = append([]ordinaryRuntimeProcess(nil), recorded...)
+	changed[3].ExecutableSHA256 = a
+	if ordinaryHistoricalProcessesMatch(target, changed, recorded) {
+		t.Fatal("different worker executable accepted")
 	}
 }

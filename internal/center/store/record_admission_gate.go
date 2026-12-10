@@ -55,6 +55,16 @@ func (gate *DeploymentMembershipAdmissionGate) Admit(ctx context.Context, tx pgx
 }
 
 func (gate *DeploymentMembershipAdmissionGate) admitMembership(ctx context.Context, tx pgx.Tx) error {
+	return gate.admitMembershipObserved(ctx, tx, nil)
+}
+
+// admissionObservation binds the expiry to PostgreSQL's clock in the same read.
+type admissionObservation struct {
+	expires time.Time
+	now     time.Time
+}
+
+func (gate *DeploymentMembershipAdmissionGate) admitMembershipObserved(ctx context.Context, tx pgx.Tx, observation *admissionObservation) error {
 
 	var (
 		instanceID           string
@@ -68,6 +78,7 @@ func (gate *DeploymentMembershipAdmissionGate) admitMembership(ctx context.Conte
 		queueAdmitted        bool
 		heartbeatLive        bool
 		heartbeatExpiresAt   time.Time
+		databaseNow          time.Time
 	)
 	err := tx.QueryRow(ctx, `
 		select instance_id,
@@ -80,7 +91,7 @@ func (gate *DeploymentMembershipAdmissionGate) admitMembership(ctx context.Conte
 		       load_balancer_admitted,
 		       queue_admitted,
 		       heartbeat_expires_at > clock_timestamp(),
-		       heartbeat_expires_at
+		       heartbeat_expires_at, clock_timestamp()
 		from public.deployment_membership
 		where instance_id = $1
 		  and heartbeat_expires_at > clock_timestamp()
@@ -96,6 +107,7 @@ func (gate *DeploymentMembershipAdmissionGate) admitMembership(ctx context.Conte
 		&queueAdmitted,
 		&heartbeatLive,
 		&heartbeatExpiresAt,
+		&databaseNow,
 	)
 	if err != nil {
 		return fmt.Errorf("%w: deployment membership", ErrRecordPlatformAdmissionUnavailable)
@@ -141,6 +153,9 @@ func (gate *DeploymentMembershipAdmissionGate) admitMembership(ctx context.Conte
 		minimumFenceVersion <= 0 ||
 		fenceContractVersion < minimumFenceVersion {
 		return ErrRecordPlatformAdmissionUnavailable
+	}
+	if observation != nil {
+		observation.expires, observation.now = heartbeatExpiresAt, databaseNow
 	}
 	return nil
 }

@@ -27,6 +27,7 @@ import (
 	"houfeng/internal/center/auth"
 	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/config"
+	"houfeng/internal/center/deletionworker"
 	"houfeng/internal/center/enrollment"
 	centerevidence "houfeng/internal/center/evidence"
 	centerhttp "houfeng/internal/center/http"
@@ -69,6 +70,7 @@ type bootstrapDeps struct {
 	openPostgres                func(context.Context, string) (postgresDB, error)
 	applyMigrations             func(context.Context, postgresDB) error
 	admitRuntime                func(context.Context, postgresDB) error
+	admitOrdinaryC85            func(context.Context, postgresDB) error
 	loadRuntimeLaunch           func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch         func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
 	newRecordAdmissionGate      func(config.CenterConfig) (store.AdmissionGate, error)
@@ -120,6 +122,7 @@ type recordCollaborationRuntime struct {
 	activityDeletionAdapter    recorddeletion.Adapter
 	portabilityDeletionAdapter recorddeletion.Adapter
 	readiness                  *recordreadiness.Registry
+	comparisonHealthWorker     centerapp.Worker
 	closeBlob                  func()
 }
 
@@ -131,10 +134,10 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 
 	databaseURL := cfg.DatabaseURL
 	var launch recordbirth.LaunchBinding
+	var launchDigest [32]byte
 	if cfg.RecordPlatformMode == config.RecordPlatformModeRuntimeAdmission {
-		var digest [32]byte
 		var err error
-		launch, digest, err = deps.loadRuntimeLaunch(cfg.BirthLaunchFile, "center")
+		launch, launchDigest, err = deps.loadRuntimeLaunch(cfg.BirthLaunchFile, "center")
 		if err != nil {
 			return nil, nil, fmt.Errorf("load record birth launch: %w", err)
 		}
@@ -146,7 +149,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 				return nil, nil, fmt.Errorf("managed local boot receipt: %w", err)
 			}
 		}
-		databaseURL, err = recordbirth.WithRuntimeLaunch(databaseURL, digest)
+		databaseURL, err = recordbirth.WithRuntimeLaunch(databaseURL, launchDigest)
 		if err != nil {
 			return nil, nil, fmt.Errorf("bind record birth launch to APP connection: %w", err)
 		}
@@ -211,7 +214,11 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 			return nil, nil, fmt.Errorf("apply migrations: %w", err)
 		}
 	case config.RecordPlatformModeRuntimeAdmission:
-		if err := deps.admitRuntime(ctx, db); err != nil {
+		admit := deps.admitRuntime
+		if deletionWorkerWired(os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED"), cfg.Attachment.BlobBackend, launch) {
+			admit = deps.admitOrdinaryC85
+		}
+		if err := admit(ctx, db); err != nil {
 			return nil, nil, fmt.Errorf("admit app runtime: %w", err)
 		}
 	default:
@@ -391,6 +398,10 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	var attachmentsHandler http.Handler
 	var evidenceMaintenance *centerevidence.MaintenanceWorker
 	if recordsEnabled {
+		var workerBinding *deletionworker.Binding
+		if deletionWorkerWired(os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED"), cfg.Attachment.BlobBackend, launch) {
+			workerBinding = &deletionworker.Binding{DeploymentID: launch.DeploymentID, LaunchSHA256: launchDigest}
+		}
 		reservedKeyPaths := comparisonReservedKeyPaths(&cfg)
 		recordsHandler, recordSearchHandler, recordActionsHandler, recordCommentsHandler, recordDraftsHandler, recordDeletionsHandler, evidenceHandler,
 			attachmentUploadsHandler, attachmentsHandler, collaborationRuntime, evidenceMaintenance, err = newRecordsHTTPHandlers(
@@ -416,6 +427,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 				IntentKeyID:      cfg.ComparisonIntentKeyID,
 				ReservedKeyPaths: reservedKeyPaths,
 			},
+			workerBinding,
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("create records handlers: %w", err)
@@ -603,8 +615,13 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		}
 		workers = append(workers, activityWorker)
 	}
+	fencedWorkers := centerapp.FenceWorkers(deps.backupFence, workers)
+	if collaborationRuntime.comparisonHealthWorker != nil {
+		// Health is read-only and must remain available while effects are frozen.
+		fencedWorkers = append(fencedWorkers, collaborationRuntime.comparisonHealthWorker)
+	}
 	transferred = true
-	return deps.newApp(cfg.HTTPAddr, router, centerapp.FenceWorkers(deps.backupFence, workers)...), cleanup, nil
+	return deps.newApp(cfg.HTTPAddr, router, fencedWorkers...), cleanup, nil
 }
 
 func newActivityExportReader(pool *pgxpool.Pool) (*activity.ExportReader, error) {
@@ -898,6 +915,7 @@ func newRecordsHTTPHandlers(
 	birthReader recordbirth.ContinuityReader,
 	birthAuthority recordbirth.Authority,
 	comparison comparisonRuntimeConfig,
+	workerBinding *deletionworker.Binding,
 ) (http.Handler, http.Handler, http.Handler, http.Handler, http.Handler, http.Handler, http.Handler, http.Handler, http.Handler, recordCollaborationRuntime, *centerevidence.MaintenanceWorker, error) {
 	effectiveGate := gate
 	if nilBootstrapAdmissionGate(effectiveGate) {
@@ -1202,11 +1220,18 @@ func newRecordsHTTPHandlers(
 		effectiveGate,
 		witness,
 		pool,
+		workerBinding,
 	)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create record readiness registry: %w", err)
 	}
 	collaborationRuntime.readiness = readiness
+	if workerBinding != nil && evidenceComposition != nil {
+		collaborationRuntime.comparisonHealthWorker = comparisonHealthServer{
+			binding: *workerBinding,
+			probe:   evidenceComposition.repository.RecordComparisonContinuationHealth,
+		}
+	}
 
 	if cfg.PortabilityEnabled {
 		backendKind := "local"
@@ -1305,6 +1330,7 @@ func newProductionRecordReadinessRegistry(
 	gate store.AdmissionGate,
 	witness store.WitnessedRecordSubjectTombstoneSource,
 	pool *pgxpool.Pool,
+	workerBinding *deletionworker.Binding,
 ) (*recordreadiness.Registry, error) {
 	deletions := make([]recorddeletion.Adapter, 0, 7)
 	core, err := recorddeletion.NewCoreAdapter(deletionRepository)
@@ -1331,6 +1357,17 @@ func newProductionRecordReadinessRegistry(
 		return nil, fmt.Errorf("collaboration deletion adapter: %w", err)
 	}
 	deletions = append(deletions, collaborationDeletion)
+	if workerBinding != nil && evidenceComposition != nil {
+		markdown, err := newWorkerReadinessAdapter(*workerBinding, recorddeletion.AdapterNameRecordMarkdownClient, nil)
+		if err != nil {
+			return nil, err
+		}
+		comparison, err := newWorkerReadinessAdapter(*workerBinding, recorddeletion.AdapterNameRecordComparison, evidenceComposition.repository.RecordComparisonHealth)
+		if err != nil {
+			return nil, err
+		}
+		deletions = append(deletions, markdown, comparison)
+	}
 
 	recoveries := make([]recordreadiness.RecoveryAdapter, 0, 4)
 	// Core replay is available only through the management coordinator's held
@@ -1465,6 +1502,11 @@ func (d bootstrapDeps) withDefaults() bootstrapDeps {
 	if d.admitRuntime == nil {
 		d.admitRuntime = func(ctx context.Context, db postgresDB) error {
 			return migrate.AdmitAppACLCurrentRuntime(ctx, db.Pool())
+		}
+	}
+	if d.admitOrdinaryC85 == nil {
+		d.admitOrdinaryC85 = func(ctx context.Context, db postgresDB) error {
+			return migrate.AdmitOrdinaryComposeC85Runtime(ctx, db.Pool())
 		}
 	}
 	if d.ensureSearchGeneration == nil {

@@ -17,9 +17,10 @@ import (
 // pool. SQL EXECUTE privileges and constrained commands retain each purpose's
 // authority; this repository never changes role or keeps admin credentials.
 type PostgresLocalBlobRepository struct {
-	pool       *pgxpool.Pool
-	witness    *WitnessedRecordSubjectTombstoneReader
-	continuity recordbirth.ContinuitySource
+	pool                    *pgxpool.Pool
+	witness                 *WitnessedRecordSubjectTombstoneReader
+	continuity              recordbirth.ContinuitySource
+	deletionWorkerAdmission *DeploymentMembershipAdmissionGate
 }
 
 func NewPostgresLocalBlobRepository(pool *pgxpool.Pool, witness *WitnessedRecordSubjectTombstoneReader, continuity recordbirth.ContinuitySource) *PostgresLocalBlobRepository {

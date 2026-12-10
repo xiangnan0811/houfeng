@@ -111,3 +111,105 @@ func TestOrdinaryContinuityMountMatchesDockerInspect(t *testing.T) {
 		})
 	}
 }
+
+func TestOrdinaryWorkerMountProofRejectsDrift(t *testing.T) {
+	intent := ordinaryUpgradeIntent{Request: ordinaryUpgradeRequest{WorkingDirectory: "/srv/houfeng"}}
+	items := []struct {
+		source, target string
+		readOnly       bool
+	}{
+		{"/srv/houfeng/data/attachments", "/var/lib/houfeng/attachments", false},
+		{"/srv/houfeng/maintenance/backup", "/run/houfeng-backup", true},
+		{"/srv/houfeng/data/center-config", "/run/houfeng/records-authority", true},
+		{"/srv/houfeng/data/secrets/deletion-worker", "/run/secrets", true},
+		{"/srv/houfeng/maintenance/record-deletion/center", "/run/houfeng-deletion/center", true},
+		{"/srv/houfeng/maintenance/record-deletion/worker", "/run/houfeng-deletion/worker", false},
+	}
+	var recipe []ordinaryRecipeVolume
+	var actual []fenceRuntimeMount
+	for _, item := range items {
+		rw := !item.readOnly
+		recipe = append(recipe, ordinaryRecipeVolume{Type: "bind", Source: item.source, Target: item.target, ReadOnly: item.readOnly})
+		actual = append(actual, fenceRuntimeMount{fenceMount: fenceMount{Type: "bind", Source: item.source}, Destination: item.target, RW: &rw})
+	}
+	if !ordinaryWorkerMountsMatch(intent, actual, recipe) {
+		t.Fatal("matching worker mounts rejected")
+	}
+	rw := true
+	actual[3].RW = &rw
+	if ordinaryWorkerMountsMatch(intent, actual, recipe) {
+		t.Fatal("writable worker secret accepted")
+	}
+	rw = false
+	actual[3].Source = "/srv/houfeng/data/secrets/db-init"
+	if ordinaryWorkerMountsMatch(intent, actual, recipe) {
+		t.Fatal("foreign worker secret accepted")
+	}
+}
+
+func TestOrdinaryWorkerRecipePreflight(t *testing.T) {
+	value := func(s string) *string { return &s }
+	request := ordinaryUpgradeRequest{WorkingDirectory: "/srv/houfeng", OperationID: "op", TargetImageID: "sha256:target"}
+	center := ordinaryNamespaceRecipe{Environment: map[string]*string{"HOUFENG_ATTACHMENT_BLOB_BACKEND": value("local")}}
+	worker := ordinaryNamespaceRecipe{
+		Image: request.TargetImageID, Entrypoint: []string{"/usr/local/bin/houfeng-record-deletion-worker"},
+		Restart: "unless-stopped", StopGrace: "2m0s",
+		Environment: map[string]*string{"HOUFENG_ATTACHMENT_BLOB_BACKEND": value("local"), "HOUFENG_RECORD_DELETION_WORKER_WIRED": value("true"), "HOUFENG_BACKUP_FENCE_REQUIRED": value("true")},
+		Volumes: []ordinaryRecipeVolume{
+			{Type: "bind", Source: "/srv/houfeng/data/attachments", Target: "/var/lib/houfeng/attachments"},
+			{Type: "bind", Source: "/srv/houfeng/maintenance/backup", Target: "/run/houfeng-backup", ReadOnly: true},
+			{Type: "bind", Source: "/srv/houfeng/data/center-config", Target: "/run/houfeng/records-authority", ReadOnly: true},
+			{Type: "bind", Source: "/srv/houfeng/data/secrets/deletion-worker", Target: "/run/secrets", ReadOnly: true},
+			{Type: "bind", Source: "/srv/houfeng/maintenance/record-deletion/center", Target: "/run/houfeng-deletion/center", ReadOnly: true},
+			{Type: "bind", Source: "/srv/houfeng/maintenance/record-deletion/worker", Target: "/run/houfeng-deletion/worker"},
+		},
+	}
+	if !ordinaryWorkerRecipeMatches(worker, center, request, false) {
+		t.Fatal("valid unmanaged worker recipe rejected")
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ordinaryNamespaceRecipe)
+	}{
+		{"synthetic worker", func(w *ordinaryNamespaceRecipe) { *w = ordinaryNamespaceRecipe{Image: request.TargetImageID} }},
+		{"wrong image", func(w *ordinaryNamespaceRecipe) { w.Image = "other" }},
+		{"missing entrypoint", func(w *ordinaryNamespaceRecipe) { w.Entrypoint = nil }},
+		{"extra command", func(w *ordinaryNamespaceRecipe) { w.Command = []string{"unexpected"} }},
+		{"wrong signal", func(w *ordinaryNamespaceRecipe) { w.StopSignal = "SIGKILL" }},
+		{"short grace", func(w *ordinaryNamespaceRecipe) { w.StopGrace = "10s" }},
+		{"no restart", func(w *ordinaryNamespaceRecipe) { w.Restart = "no" }},
+		{"missing fence", func(w *ordinaryNamespaceRecipe) { w.Environment["HOUFENG_BACKUP_FENCE_REQUIRED"] = nil }},
+		{"wrong backend", func(w *ordinaryNamespaceRecipe) { w.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"] = value("s3") }},
+		{"writable credential", func(w *ordinaryNamespaceRecipe) { w.Volumes[3].ReadOnly = false }},
+		{"wrong fence mount", func(w *ordinaryNamespaceRecipe) { w.Volumes[1].Source = "/tmp/backup" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := worker
+			changed.Volumes = append([]ordinaryRecipeVolume(nil), worker.Volumes...)
+			changed.Environment = make(map[string]*string, len(worker.Environment))
+			for k, v := range worker.Environment {
+				changed.Environment[k] = v
+			}
+			tc.mutate(&changed)
+			if ordinaryWorkerRecipeMatches(changed, center, request, false) {
+				t.Fatal("invalid worker recipe accepted")
+			}
+		})
+	}
+	managed := worker
+	managed.Volumes = append(append([]ordinaryRecipeVolume(nil), worker.Volumes...), ordinaryRecipeVolume{Type: "bind", Source: "/srv/houfeng/maintenance/ordinary-boot", Target: "/run/houfeng-managed-local-boot", ReadOnly: true})
+	request.ManagedLocalBoot = true
+	if !ordinaryWorkerRecipeMatches(managed, center, request, false) {
+		t.Fatal("valid managed worker recipe rejected")
+	}
+	managed.Restart = "always"
+	if ordinaryWorkerRecipeMatches(managed, center, request, false) {
+		t.Fatal("managed worker accepted incompatible restart policy")
+	}
+	request.ManagedLocalBoot = false
+	continued := worker
+	continued.Volumes = append(append([]ordinaryRecipeVolume(nil), worker.Volumes...), ordinaryRecipeVolume{Type: "bind", Source: "/srv/houfeng/maintenance/ordinary-operations/op/local-boot-continuity.json", Target: "/run/houfeng-local-boot-continuity.json", ReadOnly: true})
+	if !ordinaryWorkerRecipeMatches(continued, center, request, true) {
+		t.Fatal("valid continuity worker recipe rejected")
+	}
+}

@@ -41,6 +41,13 @@ func ordinaryVerifySelectedProcesses(ctx context.Context, intent ordinaryUpgrade
 		"houfeng-content-processor": {intent.Target.ProcessorSHA256, false, 10001, 10001},
 		"houfeng-record-authority":  {intent.Target.AdminSHA256, true, 10002, 10002},
 	}
+	if intent.Target.WorkerSHA256 != "" {
+		wanted["houfeng-record-deletion-worker"] = struct {
+			digest   string
+			healthy  bool
+			uid, gid int
+		}{intent.Target.WorkerSHA256, false, 10001, 10001}
+	}
 	found := make(map[string]ordinaryRuntimeProcess, len(wanted))
 	for _, id := range ids {
 		observed, err := fenceInspect(ctx, id)
@@ -78,7 +85,11 @@ func ordinaryVerifySelectedProcesses(ctx context.Context, intent ordinaryUpgrade
 		found[observed.anchor.Service] = ordinaryRuntimeProcess{Service: observed.anchor.Service, ContainerID: id, HostPID: pid, StartTime: start, ExecutableSHA256: selected.digest}
 	}
 	result := make([]ordinaryRuntimeProcess, 0, len(wanted))
-	for _, service := range []string{"houfeng", "houfeng-content-processor", "houfeng-record-authority"} {
+	services := []string{"houfeng", "houfeng-content-processor", "houfeng-record-authority"}
+	if intent.Target.WorkerSHA256 != "" {
+		services = append(services, "houfeng-record-deletion-worker")
+	}
+	for _, service := range services {
 		process, ok := found[service]
 		if !ok {
 			return nil, errOrdinaryUpgrade

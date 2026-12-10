@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"golang.org/x/sys/unix"
+	"time"
 )
 
 func (store *LocalBlobStore) inspectCleanupFinal(ctx context.Context, guard *LocalKeyGuard, snapshot LocalCleanupSnapshot) (*string, uint64, uint64, error) {
@@ -73,7 +74,7 @@ func (store *LocalBlobStore) inspectCleanupFinal(ctx context.Context, guard *Loc
 	return version, device, inode, err
 }
 
-func (store *LocalBlobStore) cleanupFinal(ctx context.Context, guard *LocalKeyGuard, snapshot LocalCleanupSnapshot) (string, error) {
+func (store *LocalBlobStore) cleanupFinal(ctx context.Context, guard *LocalKeyGuard, snapshot LocalCleanupSnapshot, admit func(context.Context) (time.Time, error)) (string, error) {
 	var outcome string
 	err := guard.run(snapshot.Task.Key, func() error {
 		task := snapshot.Task
@@ -130,6 +131,9 @@ func (store *LocalBlobStore) cleanupFinal(ctx context.Context, guard *LocalKeyGu
 			outcome = "retained_referenced"
 			return unix.Fsync(store.files.digest)
 		}
+		if err := admitLocalCleanupUnlink(ctx, admit); err != nil {
+			return err
+		}
 		if err := unix.Unlinkat(store.files.digest, task.Key[7:], 0); err != nil {
 			return err
 		}
@@ -143,4 +147,21 @@ func (store *LocalBlobStore) cleanupFinal(ctx context.Context, guard *LocalKeyGu
 		return nil
 	})
 	return outcome, err
+}
+
+func admitLocalCleanupUnlink(ctx context.Context, admit func(context.Context) (time.Time, error)) error {
+	if admit == nil {
+		return nil
+	}
+	deadline, err := admit(ctx)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(deadline) {
+		return ErrLocalGuardExpired
+	}
+	return nil
 }

@@ -285,7 +285,28 @@ func initializeComposeLocalNamespaceWithAdmission(ctx context.Context, identityD
 		}
 		return nil
 	}
-	_, err = attachments.ProvisionLocalNamespace(ctx, attachments.LocalProvisionRequest{Root: root, NamespaceID: identity.NamespaceID, IncarnationID: identity.IncarnationID, RequestID: identity.RequestID, OwnerUID: uid, OwnerGID: gid}, repository)
+	request := attachments.LocalProvisionRequest{Root: root, NamespaceID: identity.NamespaceID, IncarnationID: identity.IncarnationID, RequestID: identity.RequestID, OwnerUID: uid, OwnerGID: gid}
+	binding, err := repository.LoadLocalNamespace(ctx, root)
+	if err != nil && !errors.Is(err, attachments.ErrBlobNotFound) {
+		return ErrComposeLocalNamespace
+	}
+	if err == nil {
+		if binding.RootPath != root || binding.NamespaceID != identity.NamespaceID || binding.IncarnationID != identity.IncarnationID || binding.RequestID != identity.RequestID || binding.SourceRecoveryID != nil {
+			return ErrComposeLocalNamespace
+		}
+		switch binding.AdmissionState {
+		case "active":
+			if attachments.PreflightLocalNamespace(ctx, request, &binding) != nil {
+				return ErrComposeLocalNamespace
+			}
+			return nil
+		case "closed":
+			// The provisioner serializes and completes an interrupted admission.
+		default:
+			return ErrComposeLocalNamespace
+		}
+	}
+	_, err = attachments.ProvisionLocalNamespace(ctx, request, repository)
 	if err != nil {
 		return ErrComposeLocalNamespace
 	}

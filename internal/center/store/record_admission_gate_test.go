@@ -266,6 +266,7 @@ func newAdmissionGateFakeTx(membership *admissionMembershipRow, contract *admiss
 				*(dest[8].(*bool)) = row.QueueAdmitted
 				*(dest[9].(*bool)) = row.HeartbeatLive
 				*(dest[10].(*time.Time)) = row.HeartbeatExpiresAt
+				*(dest[11].(*time.Time)) = row.HeartbeatExpiresAt.Add(-time.Second)
 				return nil
 			}}
 		case strings.Contains(query, "from public.deployment_contract_state"):

@@ -30,6 +30,9 @@ func classifyAppACLCurrentManifestShape(
 	databaseName string,
 	roleBindings []AppACLRoleBinding,
 ) (appACLCurrentManifestShape, error) {
+	if len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == ordinaryComposeC85Migration {
+		return classifyOrdinaryComposeC85ManifestShape(current, transitions, applied, manifests, head, compiledPrivileges, migratorRole, databaseName, roleBindings)
+	}
 	if head == nil {
 		return appACLCurrentManifestShape{}, appACLDevelopmentDatabaseRebuildError("APP manifest head is null")
 	}

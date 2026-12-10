@@ -24,7 +24,12 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 		return errOrdinaryUpgrade
 	}
 	defer tx.Rollback(context.Background())
-	snapshot, err := migrate.ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
+	var snapshot migrate.OrdinaryComposeAppACLSnapshot
+	if p.CatalogClass == ordinaryPredecessorC84Exact {
+		snapshot, err = migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
+	} else {
+		snapshot, err = migrate.ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
+	}
 	if err != nil || snapshot.Manifest.Head == nil || len(snapshot.Manifest.Manifests) == 0 {
 		return errOrdinaryUpgrade
 	}
@@ -32,7 +37,7 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	if err != nil || len(pinned) != 32 {
 		return errOrdinaryUpgrade
 	}
-	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact
+	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact || snapshot.LegacyC84 && p.CatalogClass == ordinaryPredecessorC84Exact
 	if !legacy {
 		latest := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1]
 		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
@@ -82,6 +87,9 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 		if snapshot.LegacyC83 {
 			version = 83
 		}
+		if snapshot.LegacyC84 {
+			version = 84
+		}
 		contract := ordinaryTargetContract{SchemaVersion: version, CanonicalMigrationSet: latest.CanonicalMigrationSet, CanonicalPrivilegeSet: latest.CanonicalPrivilegeSet}
 		var proof ordinaryUpgradeIntent
 		proof.Predecessor.RegistryRevision = p.RegistryRevision
@@ -105,6 +113,9 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 			return err
 		}
 	default:
+		return errOrdinaryUpgrade
+	}
+	if p.CatalogClass == ordinaryPredecessorC84Exact && epoch != 2 {
 		return errOrdinaryUpgrade
 	}
 	if err := tx.Commit(ctx); err != nil {

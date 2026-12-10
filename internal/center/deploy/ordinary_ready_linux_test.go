@@ -109,6 +109,7 @@ func TestOrdinaryReadyAdmitsOnlySelectedExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	contract.RecordDeletionWorker = false
 	contractWire, err := json.Marshal(contract)
 	if err != nil {
 		t.Fatal(err)

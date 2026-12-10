@@ -316,6 +316,9 @@ func appACLCurrentTransitionContainsMigration(transition appACLCurrentTransition
 }
 
 func appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition appACLCurrentTransition) (bool, error) {
+	if transition.profile == appACLCurrentProfileP84 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration}) {
+		return false, nil
+	}
 	// Classify only an exact suffix for a registered endpoint. C83 is a
 	// frozen historical endpoint; its registry has the same profiles and
 	// suffixes as C84 through 0083, but does not include P83 or 0084.

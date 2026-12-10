@@ -21,15 +21,19 @@ type AppACLCurrentSourceIdentity struct {
 // CompileAppACLCurrentSourceIdentity derives the current source identity
 // without connecting to PostgreSQL or accepting persisted privileges as input.
 func CompileAppACLCurrentSourceIdentity(databaseName string, roles platformmigrate.AppRoleSetV2) (AppACLCurrentSourceIdentity, error) {
-	if err := roles.Validate(); err != nil {
-		return AppACLCurrentSourceIdentity{}, fmt.Errorf("validate current APP source roles: %w", err)
-	}
 	source, err := compileAppACLCurrentSourceContract(migrations.FS, appACLCurrentMigrationFragments)
 	if err != nil {
 		return AppACLCurrentSourceIdentity{}, fmt.Errorf("compile current APP source: %w", err)
 	}
 	if _, err := compileAppACLCurrentTransitions(source, appACLCurrentTransitionDefinitions); err != nil {
 		return AppACLCurrentSourceIdentity{}, fmt.Errorf("compile current APP source profiles: %w", err)
+	}
+	return compileAppACLSourceIdentity(databaseName, roles, source)
+}
+
+func compileAppACLSourceIdentity(databaseName string, roles platformmigrate.AppRoleSetV2, source appACLCurrentSourceContract) (AppACLCurrentSourceIdentity, error) {
+	if err := roles.Validate(); err != nil {
+		return AppACLCurrentSourceIdentity{}, fmt.Errorf("validate current APP source roles: %w", err)
 	}
 	var schemaVersion uint64
 	for _, name := range source.sources.names {

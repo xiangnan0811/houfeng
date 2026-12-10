@@ -198,7 +198,7 @@ func (writer *ManagedBlobWriter) write(ctx context.Context, request WriteRequest
 			return writeErr
 		}
 		if guard != nil {
-			if err := writer.local.removeKnownTemporary(finalCtx, guard, persisted); err != nil {
+			if err := writer.local.removeKnownTemporary(finalCtx, guard, persisted, nil); err != nil {
 				return err
 			}
 		}
