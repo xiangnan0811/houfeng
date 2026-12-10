@@ -7,6 +7,7 @@ import {
   readComparisonSaveAttempt,
   readyComparisonSaveAttempt,
   findPendingComparisonSaveAttempt,
+  markComparisonSaveReevaluation,
   writeComparisonSaveAttempt,
   type ComparisonSaveAttemptV2,
   type LegacyComparisonSaveAttempt,
@@ -146,6 +147,28 @@ describe('owned comparison retry metadata', () => {
     expect(findPendingComparisonSaveAttempt('usr_a', 'current-route')).toEqual(current)
     expect(findPendingComparisonSaveAttempt('usr_a', 'other-route')).toEqual(previous)
     expect(readComparisonSaveAttempt(otherUser)).toEqual(otherUser)
+  })
+
+  it('marks and clears a refused request without changing its replay identity, and never recreates a removed entry', () => {
+    const own = sent({ queryKey: 'current-route' })
+    writeComparisonSaveAttempt(own)
+    expect(markComparisonSaveReevaluation(own, true, 'other-route')).toEqual({ ...own, reevaluate: true })
+    expect(readComparisonSaveAttempt(own)).toEqual({ ...own, reevaluate: true })
+    expect(markComparisonSaveReevaluation(own, false, 'current-route')).toEqual(own)
+    expect(readComparisonSaveAttempt(own)).toEqual(own)
+    expect(markComparisonSaveReevaluation({ ...own, idempotencyKey: 'request-b' }, true, 'current-route')).toBeNull()
+    expect(readComparisonSaveAttempt(own)).toEqual(own)
+    sessionStorage.clear()
+    expect(markComparisonSaveReevaluation(own, true, 'current-route')).toBeNull()
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('binds a route to an older refused request so reload finds it under a changed digest', () => {
+    const older = sent()
+    writeComparisonSaveAttempt(older)
+    expect(findPendingComparisonSaveAttempt('usr_a', 'current-route')).toBeNull()
+    markComparisonSaveReevaluation(older, true, 'current-route')
+    expect(findPendingComparisonSaveAttempt('usr_a', 'current-route')).toEqual({ ...older, queryKey: 'current-route', reevaluate: true })
   })
 
   it('does not claim a durable request identity when browser storage rejects the write', () => {

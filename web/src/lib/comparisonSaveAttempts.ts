@@ -37,6 +37,8 @@ export type ComparisonSaveAttemptV2 = ComparisonSaveScope & {
   draftPending?: boolean
   /** Canonical comparison route, so a sent request can be found before evaluation. */
   queryKey?: string
+  /** The publication was refused: replay waits for a fresh authorized evaluation, even after reload. */
+  reevaluate?: true
   allocationKey: string
   requestDigest: string
   idempotencyKey: string
@@ -81,6 +83,7 @@ function decodeAttempt(raw: string): ComparisonSaveAttempt {
     || (item.payload !== undefined && (!item.payload || typeof item.payload !== 'object' || Array.isArray(item.payload)))
     || (item.draftPending !== undefined && item.draftPending !== true)
     || (item.publicationDigest !== undefined && (typeof item.publicationDigest !== 'string' || !DIGEST.test(item.publicationDigest)))
+    || (item.reevaluate !== undefined && (item.reevaluate !== true || !item.request))
     || typeof item.allocationKey !== 'string' || !validIdempotencyKey(item.allocationKey)
     || typeof item.requestDigest !== 'string' || !DIGEST.test(item.requestDigest)
     || !validIdempotencyKey(item.idempotencyKey)
@@ -218,6 +221,26 @@ export async function readyComparisonSaveAttempt(attempt: ComparisonSaveAttemptV
 
 export function retireComparisonSaveAttempt(userId: string, digest: string): void {
   sessionStorage.removeItem(storageKey(userId, digest))
+}
+
+/**
+ * Marks or clears the reevaluation requirement on the still-stored sent request,
+ * binding a missing route once. A removed or replaced entry is never recreated.
+ */
+export function markComparisonSaveReevaluation(attempt: ComparisonSaveAttemptV2, required: boolean, queryKey: string): ComparisonSaveAttemptV2 | null {
+  const key = storageKey(attempt.userId, attempt.digest)
+  const raw = sessionStorage.getItem(key)
+  if (raw === null) return null
+  const stored = decodeAttempt(raw)
+  if (stored.version !== 2 || stored.savedRecordId || !stored.request || stored.userId !== attempt.userId
+    || stored.idempotencyKey !== attempt.idempotencyKey || JSON.stringify(stored.request) !== JSON.stringify(attempt.request)) return null
+  const next: ComparisonSaveAttemptV2 = { ...stored, queryKey: stored.queryKey ?? queryKey }
+  if (required) next.reevaluate = true
+  else delete next.reevaluate
+  const nextRaw = JSON.stringify(next)
+  decodeAttempt(nextRaw)
+  if (nextRaw !== raw) sessionStorage.setItem(key, nextRaw)
+  return next
 }
 
 

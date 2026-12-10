@@ -170,14 +170,26 @@ export function RecordComparisonPage() {
                 )}
               />
             ) : null}
-            {state.cancelled ? <p className="record-compare__notice" role="status">已取消比较。条件已更新，旧结果不会继续展示。</p> : null}
+            {state.cancelled && state.reevaluationRequired ? (
+              <PageState
+                kind="empty"
+                title="已取消比较"
+                description="上次另存未被接受，需要重新比较成功后才能重试确认。"
+                action={<Button size="lg" onClick={commands.reevaluate}>重新比较</Button>}
+              />
+            ) : state.cancelled ? <p className="record-compare__notice" role="status">已取消比较。条件已更新，旧结果不会继续展示。</p> : null}
             {state.error ? (
               <PageState
                 kind="error"
                 title="比较不可用"
                 description={state.error}
                 {...(state.errorCode ? { technicalSummary: state.errorCode } : {})}
-                action={<Button variant="secondary" size="lg" onClick={() => navigate('/records')}>返回记录列表</Button>}
+                action={state.reevaluationRequired ? (
+                  <>
+                    <Button size="lg" onClick={commands.reevaluate}>重新比较</Button>
+                    <Button variant="secondary" size="lg" onClick={() => navigate('/records')}>返回记录列表</Button>
+                  </>
+                ) : <Button variant="secondary" size="lg" onClick={() => navigate('/records')}>返回记录列表</Button>}
               />
             ) : null}
 
@@ -233,7 +245,16 @@ export function RecordComparisonPage() {
               </section>
             ) : null}
 
-            {!state.error || comparison ? (
+            {comparison && state.reevaluationRequired ? (
+              <PageState
+                kind="empty"
+                compact
+                title="暂不能重试确认"
+                description="上次另存未被接受，原请求仍保留。本次比较结果还不能另存；重新比较到可另存后，才能重试确认。"
+                action={<Button size="lg" onClick={commands.reevaluate}>重新比较</Button>}
+              />
+            ) : null}
+            {comparison || !(state.error || state.reevaluationRequired) ? (
               <ComparisonSaveRecord
                 blocked={state.saveBlocked}
                 {...(state.saveBlocked ? {

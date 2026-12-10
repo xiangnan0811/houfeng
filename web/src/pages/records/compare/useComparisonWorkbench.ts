@@ -6,6 +6,7 @@ import {
   clearComparisonSaveAttempts,
   findLegacyComparisonSaveGap,
   findPendingComparisonSaveAttempt,
+  markComparisonSaveReevaluation,
   readComparisonSaveAttempt,
   readyComparisonSaveAttempt,
   retireComparisonSaveAttempt,
@@ -72,6 +73,8 @@ export type ComparisonWorkbenchState = Readonly<{
   /** A save request was sent and its result is not confirmed: retry replays it, edits wait. */
   saveUnresolved: boolean
   saveBlocked: boolean
+  /** A publication was refused: results stay hidden and replay waits for a fresh authorized evaluation. */
+  reevaluationRequired: boolean
   cancelled: boolean
   selectionError: string | null
 }>
@@ -94,6 +97,8 @@ export type ComparisonWorkbenchCommands = Readonly<{
   save: () => Promise<void>
   /** 用户明确放弃确认未决的另存：只清本地重试状态，不代表原请求未生效。 */
   discardUnresolvedSave: () => void
+  /** Evaluates the same query again, e.g. after a refused publication closed the view. */
+  reevaluate: () => void
   cancel: () => void
 }>
 
@@ -144,15 +149,20 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
   const [saveFeedback, setSaveFeedback] = useState<{ key: string; message: string; code: string | null } | null>(null)
   const [selectionError, setSelectionError] = useState<string | null>(null)
   const [cancelKey, setCancelKey] = useState<string | null>(null)
+  const [reevaluationKey, setReevaluationKey] = useState<string | null>(null)
+  const [evaluationRun, setEvaluationRun] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
   const saveAbortRef = useRef<AbortController | null>(null)
   const saveGenerationRef = useRef(0)
+  // Counts saves started from this view, so an overlapping evaluation can tell it was overtaken.
+  const saveRunRef = useRef(0)
   const cancelKeyRef = useRef<string | null>(null)
   const queryRef = useRef(query)
   const saveAttemptRef = useRef<ComparisonSaveAttempt | null>(null)
   const guardsRef = useRef<ComparisonGuards | null>(null)
   const requestKey = `${options.userId}\0${query.ok ? JSON.stringify(query.state) : query.reason}`
-  const feedbackKey = `${options.userId}\0${query.ok ? comparisonStateWithoutPresentation(query.state) : query.reason}`
+  const routeKey = query.ok ? comparisonStateWithoutPresentation(query.state) : query.reason
+  const feedbackKey = `${options.userId}\0${routeKey}`
   const requestKeyRef = useRef(requestKey)
   const previousQueryRef = useRef(query)
   const previousUserRef = useRef(options.userId)
@@ -182,6 +192,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
   }
   const tooFewItems = query.ok && query.state.mode === 'fixed' && (query.state.items?.length ?? 0) < 2
   const cancelled = cancelKey === requestKey
+  const reevaluationRequired = reevaluationKey === feedbackKey
   const settledCurrent = settled?.requestKey === requestKey && !cancelled
   const loading = query.ok && !cancelled && !tooFewItems && !settledCurrent
   const candidates = settledCurrent ? settled.candidates : null
@@ -240,6 +251,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
         setClientScope(null)
         setSaving(false)
         setSaveUnresolved(false)
+        setReevaluationKey(null)
         setSaveFeedback(null)
         setSavedRecordId(null)
         setTitle('')
@@ -296,6 +308,31 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
     return true
   }, [feedbackKey, options.userId])
 
+  // 403/404 or an invalid/stale intent from the publication endpoint: close the
+  // evaluated view, keep the basket, and hold the sent request (never retired:
+  // a refusal does not prove it did not commit) until a fresh evaluation.
+  const closeRefusedPublication = useCallback((refusal: ApiError, attempt: ComparisonSaveAttempt | null) => {
+    // Fence an evaluation already in flight: only a later one may reopen the view.
+    abortRef.current?.abort()
+    let retained = attempt
+    let message = '另存未被服务端接受，比较结果已收起。请重新比较，成功后可重试确认上次另存'
+    if (attempt?.version === 2) {
+      try {
+        retained = markComparisonSaveReevaluation(attempt, true, routeKey)
+      } catch {
+        message = '另存未被接受，且本地重试状态更新失败，请恢复浏览器存储后重新打开'
+        metadataFailureRef.current = new Error(message)
+      }
+    }
+    if (!retained) message = '另存未被服务端接受，比较结果已收起，请重新比较'
+    saveAttemptRef.current = retained
+    setSaveUnresolved(retained !== null)
+    setClientScope(null)
+    setReevaluationKey(feedbackKey)
+    setSaveFeedback((current) => current?.key === feedbackKey ? null : current)
+    setSettled({ requestKey: requestKeyRef.current, candidates: null, comparison: null, error: message, errorCode: refusal.code ?? null })
+  }, [feedbackKey, routeKey, setClientScope, setReevaluationKey, setSaveFeedback, setSaveUnresolved, setSettled])
+
   useEffect(() => {
     const controller = new AbortController()
     abortRef.current = controller
@@ -307,11 +344,23 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
       return () => controller.abort()
     }
     let pendingRecovery: ComparisonSaveAttemptV2 | null = null
+    let deferred: ComparisonSaveAttemptV2 | null = null
+    // A save started from this view owns its attempt, target and save state until it settles,
+    // including across a presentation-only change; an overlapping evaluation leaves them alone.
+    const saveRun = saveAbortRef.current && !saveAbortRef.current.signal.aborted ? -1 : saveRunRef.current
+    const saveIdle = () => saveRun === saveRunRef.current
     const run = (async () => {
       if (metadataFailureRef.current) throw metadataFailureRef.current
       if (current.state.mode === 'fixed') {
-        let pending = saveAbortRef.current && !saveAbortRef.current.signal.aborted
+        let pending = saveRun < 0
           ? null : findPendingComparisonSaveAttempt(options.userId, comparisonStateWithoutPresentation(current.state))
+        // A refused request is not replayed before this evaluation authorizes its sources
+        // again; the requirement stays visible even if this evaluation is cancelled.
+        if (pending?.reevaluate) {
+          deferred = pending
+          pending = null
+          setReevaluationKey(feedbackKey)
+        }
         pendingRecovery = pending
         if (pending) {
           saveAttemptRef.current = pending
@@ -354,7 +403,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
               const ready = await readyComparisonSaveAttempt(pending)
               await store.validateScopes([userScope, ...sourceScopes, targetScope])
               if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-              const result = await saveComparisonRecord(ready.request!, ready.idempotencyKey, controller.signal)
+              const result = await saveComparisonRecord(ready.request!, ready.idempotencyKey, controller.signal).catch(rejectPublication)
               await store.validateScopes([userScope, ...sourceScopes, targetScope])
               if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
               if (result.record_id !== pending.request.record_id) throw new Error('另存结果与预留记录不一致')
@@ -370,7 +419,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
               setSaveUnresolved(false)
               setSavedRecordId(result.record_id)
             } catch (cause) {
-              if (controller.signal.aborted || cause instanceof DraftWriteInvalidatedError) throw cause
+              if (controller.signal.aborted || cause instanceof DraftWriteInvalidatedError || cause instanceof ComparisonPublicationRefusal) throw cause
               setSaveFeedback({ key: feedbackKey, message: unresolvedPublicationMessage(cause, '另存'), code: cause instanceof ApiError ? cause.code ?? null : null })
             } finally {
               if (!controller.signal.aborted) setSaving(false)
@@ -394,7 +443,8 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
             : [item.source_record_id]))].sort()
         if (sourceRecordIds.some((id) => !isRecordId(id))) throw new Error('比较来源归属不可用，请重新评估')
         if (controller.signal.aborted || requestKeyRef.current !== requestKey) return
-        const guardedSources = pendingRecovery ? [...new Set([...sourceRecordIds, ...pendingRecovery.sourceRecordIds])] : sourceRecordIds
+        const retained = pendingRecovery ?? deferred
+        const guardedSources = retained ? [...new Set([...sourceRecordIds, ...retained.sourceRecordIds])] : sourceRecordIds
         if (!bindSources(guardedSources)) return
         const sourceScopes = await Promise.all(sourceRecordIds.map((id) => store.captureScope(options.userId, id)))
         await store.validateScopes([capturedUserScope, ...sourceScopes])
@@ -403,24 +453,36 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
           let stored: ComparisonSaveAttempt | null = null
           let metadataMismatch = false
           const identity = { userId: options.userId, digest: result.comparison.digest, generation: capturedUserScope.generation, sourceRecordIds }
-          try {
-            stored = readComparisonSaveAttempt(identity)
-          } catch {
-            metadataMismatch = true
+          const idle = saveIdle()
+          if (idle) {
+            try {
+              stored = readComparisonSaveAttempt(identity)
+            } catch {
+              metadataMismatch = true
+            }
           }
-          const legacyGap = !stored && !metadataMismatch ? findLegacyComparisonSaveGap(identity) : null
-          const selected = pendingRecovery ?? stored ?? legacyGap
+          const legacyGap = idle && !stored && !metadataMismatch ? findLegacyComparisonSaveGap(identity) : null
+          const selected = retained ?? stored ?? legacyGap
           const targetId = selected?.version === 1 ? selected.recordId : selected?.allocation?.record_id
           if (targetId) {
             if (!bindTarget(targetId)) return
             const targetScope = await store.captureScope(options.userId, targetId)
             await store.validateScopes([capturedUserScope, ...sourceScopes, targetScope])
             if (controller.signal.aborted || requestKeyRef.current !== requestKey) return
-            const latest = pendingRecovery
-              ? readComparisonSaveAttempt({ userId: pendingRecovery.userId, digest: pendingRecovery.digest, generation: capturedUserScope.generation, sourceRecordIds: pendingRecovery.sourceRecordIds })
+            const latest = retained
+              ? readComparisonSaveAttempt({ userId: retained.userId, digest: retained.digest, generation: capturedUserScope.generation, sourceRecordIds: retained.sourceRecordIds })
               : stored ? readComparisonSaveAttempt(identity) : findLegacyComparisonSaveGap(identity)
-            if (!latest || latest.idempotencyKey !== selected?.idempotencyKey) throw new DraftWriteInvalidatedError()
+            if (saveIdle() && (!latest || latest.idempotencyKey !== selected?.idempotencyKey)) throw new DraftWriteInvalidatedError()
           }
+          // Replay of a refused request reopens only after an eligible evaluation of
+          // its own authorized sources; a changed digest still replays the original.
+          const evaluated = result.comparison
+          const sourcesChanged = deferred !== null && deferred.sourceRecordIds.join() !== sourceRecordIds.join()
+          const reopen = !sourcesChanged && evaluated.save_eligibility.eligible && Boolean(evaluated.comparison_intent)
+            && !evaluated.save_eligibility.blockers.includes('snapshot_unreadable')
+          const marked = deferred !== null || (stored?.version === 2 && stored.reevaluate === true)
+          setReevaluationKey((key) => (marked || key === feedbackKey) && !reopen ? feedbackKey : null)
+          if (sourcesChanged) setSaveFeedback({ key: feedbackKey, message: '当前比较的来源与被拒绝的另存不一致，原状态已保留', code: null })
           if (legacyGap || metadataMismatch) setSaveFeedback({ key: feedbackKey, message: '当前比较与待确认的旧版另存不一致，原状态已保留', code: null })
           if (pendingRecovery) {
             saveAttemptRef.current = pendingRecovery
@@ -430,16 +492,18 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
             }
             setSaveUnresolved(true)
           } else {
-            const previous = saveAttemptRef.current
-            const selected = stored ?? legacyGap
-            const restoring = selected && (!previous || previous.digest !== selected.digest || previous.userId !== selected.userId)
-            if (selected) saveAttemptRef.current = selected
-            if (restoring && stored?.version === 2 && stored.payload) {
-              setTitle(stored.payload.title)
-              setConclusion(stored.payload.body_markdown)
-              if (stored.savedRecordId && initialViewRef.current) setSavedRecordId(stored.savedRecordId)
+            if (saveIdle()) {
+              const previous = saveAttemptRef.current
+              const selected = deferred ?? stored ?? legacyGap
+              const restoring = selected && (!previous || previous.digest !== selected.digest || previous.userId !== selected.userId)
+              if (selected) saveAttemptRef.current = selected
+              if (restoring && selected?.version === 2 && selected.payload) {
+                setTitle(selected.payload.title)
+                setConclusion(selected.payload.body_markdown)
+                if (selected.savedRecordId && initialViewRef.current) setSavedRecordId(selected.savedRecordId)
+              }
+              setSaveUnresolved(metadataMismatch || selected !== null && (selected.version === 1 || !selected.savedRecordId))
             }
-            setSaveUnresolved(metadataMismatch || selected !== null && (selected.version === 1 || !selected.savedRecordId))
             setClientScope({ requestKey, userScope: capturedUserScope, sourceScopes, sourceRecordIds })
           }
         } else {
@@ -469,6 +533,11 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted || requestKeyRef.current !== requestKey || isAbortError(cause)) return
+        if (cause instanceof ComparisonPublicationRefusal) {
+          closeRefusedPublication(cause.refusal, pendingRecovery)
+          return
+        }
+        if (deferred) setReevaluationKey(feedbackKey)
         if (cause instanceof DraftWriteInvalidatedError) {
           const guards = guardsRef.current
           if (guards && !guards.closed) guards.close(guards.target?.lease.recordId ?? 'new', 'cleanup')
@@ -493,7 +562,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
         })
       })
     return () => controller.abort()
-  }, [bindSources, bindTarget, feedbackKey, options.userId, requestKey, setSearchParams, store])
+  }, [bindSources, bindTarget, closeRefusedPublication, evaluationRun, feedbackKey, options.userId, requestKey, setSearchParams, store])
 
   useEffect(() => () => {
     saveAbortRef.current?.abort()
@@ -501,7 +570,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
   }, [])
 
 
-  const saveBlocked = !saveUnresolved && !savedRecordId && (!comparison?.save_eligibility.eligible
+  const saveBlocked = reevaluationRequired || !saveUnresolved && !savedRecordId && (!comparison?.save_eligibility.eligible
     || !comparison.comparison_intent
     || comparison.save_eligibility.blockers.includes('snapshot_unreadable')
     || clientScope?.requestKey !== requestKey)
@@ -516,10 +585,13 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
       return false
     }
     abortRef.current?.abort()
-    saveAbortRef.current?.abort()
-    saveGenerationRef.current += 1
-    setSavedRecordId(null)
-    setSaving(false)
+    // Switching kind or metric re-evaluates the same basket: an in-flight or completed save stays.
+    if (state == null || !isPresentationOnlyQueryChange(query, { ok: true, state })) {
+      saveAbortRef.current?.abort()
+      saveGenerationRef.current += 1
+      setSavedRecordId(null)
+      setSaving(false)
+    }
     if (state == null) {
       const params = new URLSearchParams(searchParams)
       params.delete(COMPARISON_QUERY_PARAM)
@@ -555,27 +627,37 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
   }
 
   async function save() {
-    if (!clientScope || saving || !guardsRef.current || guardsRef.current.closed) return
+    if (!clientScope || saving || reevaluationRequired || !guardsRef.current || guardsRef.current.closed) return
     const restored = saveAttemptRef.current
     if (restored?.version === 2 && restored.request && !restored.savedRecordId) {
       const generation = saveGenerationRef.current
       const controller = new AbortController()
       saveAbortRef.current = controller
+      saveRunRef.current += 1
       setSaving(true)
       try {
         if (!bindTarget(restored.request.record_id)) return
         const targetScope = await store.captureScope(options.userId, restored.request.record_id)
         await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
+        // A route change during the scope checks retires this retry before it touches the retained request.
+        if (controller.signal.aborted || generation !== saveGenerationRef.current) return
+        // The stored refusal marker stays set through every asynchronous check, so an
+        // interrupted retry cannot turn into an automatic replay on reopen.
         const ready = await readyComparisonSaveAttempt(restored)
         await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
         if (controller.signal.aborted || generation !== saveGenerationRef.current) return
-        const created = await saveComparisonRecord(ready.request!, ready.idempotencyKey, controller.signal)
+        // Sent again only now, after a fresh evaluation authorized its sources: the marker
+        // is cleared synchronously at dispatch, with no await before the request starts.
+        const replay = ready.reevaluate ? markComparisonSaveReevaluation(ready, false, routeKey) : ready
+        if (!replay) throw new DraftWriteInvalidatedError()
+        saveAttemptRef.current = replay
+        const created = await saveComparisonRecord(replay.request!, replay.idempotencyKey, controller.signal).catch(rejectPublication)
         await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
         if (controller.signal.aborted || generation !== saveGenerationRef.current) return
         if (created.record_id !== restored.request.record_id) throw new Error('另存结果与预留记录不一致')
         const existing = readComparisonSaveAttempt({ userId: restored.userId, digest: restored.digest, generation: clientScope.userScope.generation, sourceRecordIds: restored.sourceRecordIds })
         if (existing?.version !== 2 || JSON.stringify(existing.request) !== JSON.stringify(restored.request) || existing.idempotencyKey !== restored.idempotencyKey) return
-        const finished = { ...ready, savedRecordId: created.record_id }
+        const finished = { ...replay, savedRecordId: created.record_id }
         writeComparisonSaveAttempt(finished)
         registerRecordClientTarget(options.userId, created.record_id)
         if (controller.signal.aborted || generation !== saveGenerationRef.current) return
@@ -587,6 +669,10 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
         if (controller.signal.aborted || generation !== saveGenerationRef.current) return
         if (cause instanceof DraftWriteInvalidatedError) {
           guardsRef.current?.close(restored.request.record_id, 'cleanup')
+          return
+        }
+        if (cause instanceof ComparisonPublicationRefusal) {
+          closeRefusedPublication(cause.refusal, restored)
           return
         }
         setSaveFeedback({ key: feedbackKey, message: unresolvedPublicationMessage(cause, '另存'), code: cause instanceof ApiError ? cause.code ?? null : null })
@@ -610,6 +696,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
     const digest = comparison.digest
     const controller = new AbortController()
     saveAbortRef.current = controller
+    saveRunRef.current += 1
     const stale = () => generation !== saveGenerationRef.current || controller.signal.aborted
       || !guardsRef.current || guardsRef.current.closed || guardsRef.current.key !== feedbackKey
     const newKey = () => options.newIdempotencyKey?.() ?? crypto.randomUUID()
@@ -638,7 +725,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
         if (!bindTarget(current.recordId)) return
         const targetScope = await store.captureScope(options.userId, current.recordId)
         await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
-        const recovered = await recoverLegacyComparisonRecord({ record_id: current.recordId, comparison_intent: intentToken }, current.idempotencyKey, controller.signal)
+        const recovered = await recoverLegacyComparisonRecord({ record_id: current.recordId, comparison_intent: intentToken }, current.idempotencyKey, controller.signal).catch(rejectPublication)
         await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
         if (recovered.record_id !== current.recordId) throw new Error('另存结果与原记录不一致')
         if (stale() || !readComparisonSaveAttempt(identity)) return
@@ -727,7 +814,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
       const targetScope = await store.captureScope(options.userId, request.record_id)
       await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
       if (stale()) return
-      const created = await saveComparisonRecord(request, attempt.idempotencyKey, controller.signal)
+      const created = await saveComparisonRecord(request, attempt.idempotencyKey, controller.signal).catch(rejectPublication)
       await store.validateScopes([clientScope.userScope, ...clientScope.sourceScopes, targetScope])
       if (created.record_id !== request.record_id) throw new Error('另存结果与预留记录不一致')
       if (stale()) return
@@ -748,33 +835,20 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
         if (guards && !guards.closed) guards.close(guards.target?.lease.recordId ?? 'new', 'cleanup')
         return
       }
-      let message = cause instanceof Error ? cause.message : '另存失败'
-      const errorCode = cause instanceof ApiError ? cause.code ?? null : null
+      if (cause instanceof ComparisonPublicationRefusal) {
+        closeRefusedPublication(cause.refusal, saveAttemptRef.current)
+        return
+      }
+      // A sent request keeps its envelope: no error reply proves it did not commit.
       const attempt = saveAttemptRef.current
-      const sent = attempt !== null
-      if (sent) {
-        message = attempt.version === 1
+      const message = !attempt
+        ? cause instanceof Error ? cause.message : '另存失败'
+        : attempt.version === 1
           ? `当前比较无法确认旧版另存的结果，本地重试状态已保留；${unresolvedPublicationMessage(cause, '另存')}`
           : attempt.draftPending && !attempt.request
             ? '上次另存的草稿创建结果尚未确认，请核对后选择放弃确认'
             : unresolvedPublicationMessage(cause, '另存')
-      }
-      const closes = cause instanceof DraftWriteInvalidatedError || (!sent && retiresComparisonSave(cause))
-      // A sent request keeps its envelope: no error reply proves it did not
-      // commit. Only an unsent attempt may be retired here.
-      if (closes && !sent) {
-        saveAttemptRef.current = null
-        try {
-          retireComparisonSaveAttempt(options.userId, digest)
-        } catch {
-          message = '比较已失效，但本地重试状态清理失败'
-          metadataFailureRef.current = new Error(message)
-        }
-      }
-      setSaveFeedback({ key: feedbackKey, message, code: errorCode })
-      if (closes) {
-        setSettled({ requestKey, candidates: null, comparison: null, error: message, errorCode })
-      }
+      setSaveFeedback({ key: feedbackKey, message, code: cause instanceof ApiError ? cause.code ?? null : null })
     } finally {
       if (saveAbortRef.current === controller) saveAbortRef.current = null
       if (generation === saveGenerationRef.current) setSaving(false)
@@ -815,6 +889,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
       savedRecordId,
       saveUnresolved,
       saveBlocked,
+      reevaluationRequired,
       cancelled,
       selectionError,
     },
@@ -892,12 +967,25 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
         setSaveUnresolved(false)
         setSaveFeedback({ key: feedbackKey, message: '已放弃确认上次另存；它可能已经创建了记录，请在记录列表核对', code: null })
       },
+      reevaluate() {
+        if (guardsRef.current?.closed !== false || saving) return
+        // An explicit retry also restarts a cancelled evaluation of this same query.
+        cancelKeyRef.current = null
+        setCancelKey(null)
+        setSettled(null)
+        setEvaluationRun((run) => run + 1)
+      },
       cancel() {
         abortRef.current?.abort()
-        saveAbortRef.current?.abort()
-        saveGenerationRef.current += 1
-        bindTarget(null)
-        setSaving(false)
+        // Cancelling an evaluation started by a kind or metric switch leaves a save the user
+        // already sent running: it keeps its controller, generation, target and outcome.
+        // Automatic recovery runs on the evaluation controller and stops with it above.
+        if (!loading || !saveAbortRef.current || saveAbortRef.current.signal.aborted) {
+          saveAbortRef.current?.abort()
+          saveGenerationRef.current += 1
+          bindTarget(null)
+          setSaving(false)
+        }
         cancelKeyRef.current = requestKey
         setCancelKey(requestKey)
       },
@@ -954,23 +1042,30 @@ function isAbortError(cause: unknown): boolean {
   return cause instanceof Error && cause.name === 'AbortError'
 }
 
-function retiresComparisonSave(cause: unknown): boolean {
-  if (!(cause instanceof ApiError)) return false
-  if (cause.status === 403 || cause.status === 404) return true
-  return cause.status === 422
-    && (cause.code === 'comparison_intent_invalid' || cause.code === 'comparison_intent_stale' || cause.code === 'comparison_intent_expired')
+/** Contract refusals from the publication endpoint, kept apart from allocation and draft failures. */
+class ComparisonPublicationRefusal extends Error {
+  readonly refusal: ApiError
+
+  constructor(refusal: ApiError) {
+    super(refusal.message)
+    this.name = 'ComparisonPublicationRefusal'
+    this.refusal = refusal
+  }
 }
 
+function rejectPublication(cause: unknown): never {
+  if (cause instanceof ApiError && (cause.status === 403 || cause.status === 404 || (cause.status === 422
+    && (cause.code === 'comparison_intent_invalid' || cause.code === 'comparison_intent_stale')))) {
+    throw new ComparisonPublicationRefusal(cause)
+  }
+  throw cause
+}
+
+/** Same user and basket conditions: only the evidence kind or metric on display changed. */
 function isPresentationOnlyQueryChange(previous: ComparisonQueryParse, next: ComparisonQueryParse): boolean {
   if (!previous.ok || !next.ok) return false
   if (previous.state.mode !== 'fixed' || next.state.mode !== 'fixed') return false
-  const previousKind = previous.state.kind ?? ''
-  const nextKind = next.state.kind ?? ''
-  const previousMetric = previous.state.metric ?? ''
-  const nextMetric = next.state.metric ?? ''
-  if (previousKind === nextKind && previousMetric === nextMetric) return false
-  if (previousKind && previousKind !== nextKind) return false
-  if (previousMetric && previousMetric !== nextMetric) return false
+  if ((previous.state.kind ?? '') === (next.state.kind ?? '') && (previous.state.metric ?? '') === (next.state.metric ?? '')) return false
   return comparisonStateWithoutPresentation(previous.state) === comparisonStateWithoutPresentation(next.state)
 }
 
