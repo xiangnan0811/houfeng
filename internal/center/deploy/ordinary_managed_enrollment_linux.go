@@ -81,7 +81,7 @@ func ordinaryVerifyManagedBootDirectory(intent ordinaryUpgradeIntent) error {
 }
 
 func ordinaryManagedService(service string) bool {
-	return service == "houfeng-local-namespace-init" || service == "houfeng-record-authority" || service == "houfeng" || service == "houfeng-content-processor"
+	return service == "houfeng-local-namespace-init" || service == "houfeng-record-authority" || service == "houfeng" || service == "houfeng-content-processor" || service == "houfeng-record-deletion-worker"
 }
 
 func ordinaryManagedRecipeMatches(service ordinaryRuntimeRecipeService, work, operation string) bool {

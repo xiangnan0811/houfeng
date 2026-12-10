@@ -102,8 +102,9 @@ type LocalCleanupRepository interface {
 }
 
 type LocalCleanupCoordinator struct {
-	store      *LocalBlobStore
-	repository LocalCleanupRepository
+	store           *LocalBlobStore
+	repository      LocalCleanupRepository
+	effectAdmission func(context.Context) (time.Time, error)
 }
 
 func NewLocalCleanupCoordinator(store *LocalBlobStore, repository LocalCleanupRepository) (*LocalCleanupCoordinator, error) {
@@ -113,13 +114,26 @@ func NewLocalCleanupCoordinator(store *LocalBlobStore, repository LocalCleanupRe
 	return &LocalCleanupCoordinator{store: store, repository: repository}, nil
 }
 
+// WithWorkerEffectAdmission restricts operation-bound physical unlink to a
+// fresh worker membership observation. Other cleanup consumers are unchanged.
+func (coordinator *LocalCleanupCoordinator) WithWorkerEffectAdmission(admit func(context.Context) (time.Time, error)) (*LocalCleanupCoordinator, error) {
+	if coordinator == nil || admit == nil {
+		return nil, ErrInvalidBlobStoreConfig
+	}
+	return &LocalCleanupCoordinator{store: coordinator.store, repository: coordinator.repository, effectAdmission: admit}, nil
+}
+
 // WithRepository reuses the configured local store with a different authority
 // repository while retaining the same namespace and incarnation.
 func (coordinator *LocalCleanupCoordinator) WithRepository(repository LocalCleanupRepository) (*LocalCleanupCoordinator, error) {
 	if coordinator == nil {
 		return nil, ErrInvalidBlobStoreConfig
 	}
-	return NewLocalCleanupCoordinator(coordinator.store, repository)
+	result, err := NewLocalCleanupCoordinator(coordinator.store, repository)
+	if err == nil {
+		result.effectAdmission = coordinator.effectAdmission
+	}
+	return result, err
 }
 
 func (coordinator *LocalCleanupCoordinator) NamespaceID() string {
@@ -220,14 +234,18 @@ func (coordinator *LocalCleanupCoordinator) Cleanup(ctx context.Context, request
 		if snapshot.Task.InventoryDigest == nil || *snapshot.Task.InventoryDigest != inventory {
 			return ErrLocalIdentityChanged
 		}
+		var admit func(context.Context) (time.Time, error)
+		if request.OperationID != nil {
+			admit = coordinator.effectAdmission
+		}
 		// Exact temporary names remain inventory even after their original write
 		// received a retained receipt. Never infer absence from a final-key stat.
 		for _, obligation := range snapshot.Obligations {
-			if err := coordinator.store.removeKnownTemporary(ctx, guard, obligation); err != nil {
+			if err := coordinator.store.removeKnownTemporary(ctx, guard, obligation, admit); err != nil {
 				return err
 			}
 		}
-		outcome, err := coordinator.store.cleanupFinal(ctx, guard, snapshot)
+		outcome, err := coordinator.store.cleanupFinal(ctx, guard, snapshot, admit)
 		if err != nil {
 			return err
 		}

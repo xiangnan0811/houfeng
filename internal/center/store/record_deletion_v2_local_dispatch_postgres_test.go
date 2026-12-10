@@ -157,6 +157,31 @@ func (b *v2DispatchRecoveryBarrier) PrepareLocalCleanup(ctx context.Context, req
 	}
 }
 
+// The database role remains the actual restricted worker; only the heartbeat
+// update is performed by the fixture's administrative connection.
+type v2MembershipExpiryBarrier struct {
+	*PostgresLocalBlobRepository
+	expire func(context.Context) error
+	when   string
+}
+
+func (b *v2MembershipExpiryBarrier) BindLocalCleanupFinal(ctx context.Context, request attachments.LocalCleanupFinalBinding) (attachments.LocalCleanupSnapshot, error) {
+	result, err := b.PostgresLocalBlobRepository.BindLocalCleanupFinal(ctx, request)
+	if err == nil && b.when == "before_unlink" {
+		err = b.expire(ctx)
+	}
+	return result, err
+}
+
+func (b *v2MembershipExpiryBarrier) CompleteLocalCleanup(ctx context.Context, request attachments.LocalCleanupCompletion) (attachments.LocalCleanupSnapshot, error) {
+	if b.when == "before_settlement" {
+		if err := b.expire(ctx); err != nil {
+			return attachments.LocalCleanupSnapshot{}, err
+		}
+	}
+	return b.PostgresLocalBlobRepository.CompleteLocalCleanup(ctx, request)
+}
+
 func TestPostgresIntegrationRecordDeletionV2LocalDispatch(t *testing.T) {
 	if os.Getenv("HOUFENG_POSTGRES_INTEGRATION") != "1" {
 		t.Skip("HOUFENG_POSTGRES_INTEGRATION=1 is required")
@@ -174,7 +199,7 @@ func TestPostgresIntegrationRecordDeletionV2LocalDispatch(t *testing.T) {
 		t.Fatalf("build process fixture: %v\n%s", err, output)
 	}
 
-	for _, name := range []string{"bound_claim_commit_after_expiry", "bind_commit_after_expiry", "unbound_claim_requires_fresh_bind"} {
+	for _, name := range []string{"bound_claim_commit_after_expiry", "bind_commit_after_expiry", "unbound_claim_requires_fresh_bind", "membership_waiting_prepare", "membership_waiting_portability", "membership_before_unlink", "membership_between_unlinks", "membership_before_settlement"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 			defer cancel()
@@ -264,12 +289,39 @@ func TestPostgresIntegrationRecordDeletionV2LocalDispatch(t *testing.T) {
 			if err != nil || claim == nil {
 				t.Fatalf("claim operation: %v %v", claim, err)
 			}
+			membershipCase := name == "membership_waiting_prepare" || name == "membership_waiting_portability" || name == "membership_before_unlink" || name == "membership_between_unlinks" || name == "membership_before_settlement"
+			var workerGate *DeploymentMembershipAdmissionGate
+			if membershipCase {
+				apiGate := fixture.admissionGate.(*DeploymentMembershipAdmissionGate)
+				identity := apiGate.identity
+				identity.InstanceID, identity.InstanceKind = "compose-processor", "worker"
+				workerGate, err = NewDeploymentMembershipAdmissionGate(identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := fixture.db.Exec(ctx, `insert into public.deployment_membership
+					(instance_id,deployment_id,project_id,instance_kind,capability,deployment_epoch,fence_contract_version,load_balancer_admitted,queue_admitted,heartbeat_expires_at)
+					select $1,deployment_id,project_id,'worker','records.runtime',active_domain_identity_epoch,minimum_fence_contract_version,false,true,clock_timestamp()+interval '1 hour'
+					from public.deployment_contract_state where project_id='default'`, identity.InstanceID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			local := NewPostgresLocalBlobRepository(worker, nil, nil)
+			if membershipCase {
+				if err := local.ConfigureDeletionWorkerAdmission(workerGate); err != nil {
+					t.Fatal(err)
+				}
+			}
 			coordinator, err := attachments.NewLocalCleanupCoordinator(blob, local)
 			if err != nil {
 				t.Fatal(err)
 			}
 			attachmentRepository := NewPostgresAttachmentRepository(worker)
+			if membershipCase {
+				if err := attachmentRepository.ConfigureDeletionWorkerAdmission(workerGate); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := attachmentRepository.ConfigureAttachmentDeletionLocalCleanup(coordinator); err != nil {
 				t.Fatal(err)
 			}
@@ -284,6 +336,69 @@ func TestPostgresIntegrationRecordDeletionV2LocalDispatch(t *testing.T) {
 					Key        string `json:"key"`
 				} `json:"targets"`
 			}
+			if name == "membership_waiting_prepare" || name == "membership_waiting_portability" {
+				lock, err := fixture.db.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Rollback(ctx)
+				if _, err := lock.Exec(ctx, `select 1 from public.attachment_quota_accounts where project_id='default' for update`); err != nil {
+					t.Fatal(err)
+				}
+				before := v2DispatchQuota(t, ctx, fixture)
+				result := make(chan error, 1)
+				if name == "membership_waiting_portability" {
+					_, _, portabilityBody, err := localAdapterPurgeBinding(coordinator, command.PurgeTarget, recorddeletion.RecordPortabilitySurfaceDigest())
+					if err != nil {
+						t.Fatal(err)
+					}
+					portabilityRepository := NewPostgresRecordDeletionRepository(worker, workerGate)
+					go func() {
+						result <- portabilityRepository.localPortabilityPurgeCommand(ctx, `select public.local_portability_purge_prepare($1)`, portabilityBody, &preparation)
+					}()
+				} else {
+					go func() {
+						result <- attachmentRepository.localAttachmentPurgeCommand(ctx, `select public.local_attachment_purge_prepare($1)`, body, &preparation)
+					}()
+				}
+				deadline := time.NewTimer(15 * time.Second)
+				defer deadline.Stop()
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+			waitLock:
+				for {
+					var blocked bool
+					if err := fixture.db.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where application_name='v2-dispatch-worker' and wait_event_type='Lock')`).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					if blocked {
+						break waitLock
+					}
+					select {
+					case err := <-result:
+						t.Fatalf("prepare did not wait: %v", err)
+					case <-deadline.C:
+						t.Fatal("prepare did not reach lock")
+					case <-ticker.C:
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				if _, err := fixture.db.Exec(ctx, `update public.deployment_membership set heartbeat_expires_at=created_at+interval '1 millisecond' where instance_id='compose-processor'`); err != nil {
+					t.Fatal(err)
+				}
+				if err := lock.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-result; !errors.Is(err, ErrRecordPlatformAdmissionUnavailable) {
+					t.Fatalf("expired prepare: %v", err)
+				}
+				var intact, ownerLive bool
+				if err := fixture.db.QueryRow(ctx, `select exists(select 1 from public.record_attachments where attachment_id='att_v2dispatchexclusive') and not exists(select 1 from public.attachment_purge_preparations where operation_id=$1) and not exists(select 1 from public.record_portability_cleanup_preparations where operation_id=$1),clock_timestamp()<$2`, claim.Operation.OperationID, claim.Owner.ExpiresAt).Scan(&intact, &ownerLive); err != nil || !intact || !ownerLive || v2DispatchQuota(t, ctx, fixture) != before {
+					t.Fatalf("prepare did not roll back with live owner: intact=%v owner=%v err=%v", intact, ownerLive, err)
+				}
+				return
+			}
 			if err := attachmentRepository.localAttachmentPurgeCommand(ctx, `select public.local_attachment_purge_prepare($1)`, body, &preparation); err != nil {
 				t.Fatal(err)
 			}
@@ -297,6 +412,104 @@ func TestPostgresIntegrationRecordDeletionV2LocalDispatch(t *testing.T) {
 				t.Fatalf("no exclusive target: %#v", preparation.Targets)
 			}
 			request := attachments.LocalCleanupPreparation{LocalCleanupOperation: operation.LocalCleanupOperation, DeletionID: deletionID, NamespaceID: operation.NamespaceID, IncarnationID: operation.IncarnationID, Key: exclusive.Key}
+			if membershipCase {
+				before := v2DispatchQuota(t, ctx, fixture)
+				expire := func(ctx context.Context) error {
+					_, err := fixture.db.Exec(ctx, `update public.deployment_membership set heartbeat_expires_at=created_at+interval '1 millisecond' where instance_id='compose-processor'`)
+					return err
+				}
+				when := "before_unlink"
+				if name == "membership_before_settlement" {
+					when = "before_settlement"
+				}
+				if name == "membership_between_unlinks" {
+					when = "between_unlinks"
+				}
+				barrier := &v2MembershipExpiryBarrier{PostgresLocalBlobRepository: local, expire: expire, when: when}
+				guarded, err := attachments.NewLocalCleanupCoordinator(blob, barrier)
+				if err != nil {
+					t.Fatal(err)
+				}
+				admitEffect := local.AdmitLocalCleanupEffect
+				if when == "between_unlinks" {
+					calls := 0
+					admitEffect = func(ctx context.Context) (time.Time, error) {
+						calls++
+						if calls == 2 {
+							if err := expire(ctx); err != nil {
+								return time.Time{}, err
+							}
+						}
+						return local.AdmitLocalCleanupEffect(ctx)
+					}
+				}
+				guarded, err = guarded.WithWorkerEffectAdmission(admitEffect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task, err := guarded.Cleanup(ctx, request, "v2_membership_cleanup")
+				var ownerLive bool
+				if queryErr := fixture.db.QueryRow(ctx, `select clock_timestamp()<$1`, claim.Owner.ExpiresAt).Scan(&ownerLive); queryErr != nil || !ownerLive {
+					t.Fatalf("owner expired: %v %v", ownerLive, queryErr)
+				}
+				if when == "before_unlink" || when == "between_unlinks" {
+					if !errors.Is(err, ErrRecordPlatformAdmissionUnavailable) {
+						t.Fatalf("unlink admitted after expiry: %v", err)
+					}
+					if _, err := blob.Stat(ctx, exclusive); err != nil {
+						t.Fatalf("final removed: %v", err)
+					}
+					_, tempErr := os.Stat(tempPath)
+					if when == "before_unlink" && tempErr != nil || when == "between_unlinks" && !errors.Is(tempErr, os.ErrNotExist) {
+						t.Fatalf("unexpected temporary state: %v", tempErr)
+					}
+					var pending bool
+					if err := fixture.db.QueryRow(ctx, `select deletion_state='claimed' and final_identity_bound and receipt_digest is null from public.blob_gc_deletions where deletion_id=$1`, deletionID).Scan(&pending); err != nil || !pending || v2DispatchQuota(t, ctx, fixture) != before {
+						t.Fatalf("claim not preserved: %v %v", pending, err)
+					}
+					if _, err := fixture.db.Exec(ctx, `update public.deployment_membership set heartbeat_expires_at=clock_timestamp()+interval '1 hour' where instance_id='compose-processor'`); err != nil {
+						t.Fatal(err)
+					}
+					recovery, err := coordinator.WithWorkerEffectAdmission(local.AdmitLocalCleanupEffect)
+					if err != nil {
+						t.Fatal(err)
+					}
+					recovered, err := recovery.Cleanup(ctx, request, "v2_membership_cleanup")
+					if err != nil || recovered.State != "completed" || recovered.ReceiptDigest == nil || recovered.Outcome == nil || *recovered.Outcome != "deleted" {
+						t.Fatalf("admitted recovery: %#v %v", recovered, err)
+					}
+					after := v2DispatchQuota(t, ctx, fixture)
+					if after.physical != before.physical-exclusive.SizeBytes {
+						t.Fatalf("recovery quota: before=%#v after=%#v", before, after)
+					}
+					replay, err := recovery.Cleanup(ctx, request, "v2_membership_cleanup")
+					if err != nil || replay.ReceiptDigest == nil || *replay.ReceiptDigest != *recovered.ReceiptDigest || v2DispatchQuota(t, ctx, fixture) != after {
+						t.Fatalf("recovery replay: %#v %v", replay, err)
+					}
+					return
+				}
+				if err != nil || task.State != "completed" || task.ReceiptDigest == nil {
+					t.Fatalf("settlement after expiry: %#v %v", task, err)
+				}
+				if _, err := blob.Stat(ctx, exclusive); !errors.Is(err, attachments.ErrBlobNotFound) {
+					t.Fatalf("final remains: %v", err)
+				}
+				if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("temporary remains: %v", err)
+				}
+				after := v2DispatchQuota(t, ctx, fixture)
+				if after.physical != before.physical-exclusive.SizeBytes {
+					t.Fatalf("quota settlement: before=%#v after=%#v", before, after)
+				}
+				if _, err := fixture.db.Exec(ctx, `update public.deployment_membership set heartbeat_expires_at=clock_timestamp()+interval '1 hour' where instance_id='compose-processor'`); err != nil {
+					t.Fatal(err)
+				}
+				replay, err := guarded.Cleanup(ctx, request, "v2_membership_cleanup")
+				if err != nil || replay.ReceiptDigest == nil || *replay.ReceiptDigest != *task.ReceiptDigest || v2DispatchQuota(t, ctx, fixture) != after {
+					t.Fatalf("settlement replay: %#v %v", replay, err)
+				}
+				return
+			}
 
 			if name == "bound_claim_commit_after_expiry" {
 				seed := &v2DispatchBoundSeed{PostgresLocalBlobRepository: local}

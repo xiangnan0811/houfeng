@@ -6,7 +6,7 @@
 
 ## Overview
 
-候风 / Houfeng Fleet Control Plane 当前后端代码组织围绕 **1 个 Go center + 1 个隔离 content processor + 1 个 required scanner + 1 个 Postgres + N 个 systemd Go agent** 这一拓扑。仓库严格区分：
+候风 / Houfeng Fleet Control Plane 当前后端代码组织围绕 **1 个 Go center + 1 个隔离 content processor + 普通单机 local Compose 的独立 V2 deletion worker + 1 个 required scanner + 1 个 Postgres + N 个 systemd Go agent** 这一拓扑。删除 worker 只消费已签发工作；支持边界和关闭的 HTTP 入口见 [生产 Compose 合同](../contracts/platform/production-compose.md)。仓库严格区分：
 
 - **入口（`cmd/`）**：单个二进制的 `main.go` + 装配代码，不放业务逻辑。
 - **center 业务实现（`internal/center/`）**：按领域拆子包；HTTP 路由、Postgres 仓库、incident 判定、Telegram 通知、retention 等都各占一个子包。
@@ -33,6 +33,7 @@
 │   │   ├── main.go
 │   │   ├── bootstrap.go
 │   │   └── bootstrap_test.go
+│   ├── houfeng-record-deletion-worker/ # 普通 local Compose V2 删除 worker 入口与显式装配
 │   └── houfeng-agent/         # agent 二进制入口
 │       └── main.go
 ├── agent/                     # agent 业务子包（外部可被 cmd/houfeng-agent 引用）
@@ -95,6 +96,8 @@
 `cmd/houfeng-import-vps-json` 是当前第一个运维型 CLI：它只负责 flag、文件读取、数据库连接 / migration、事务与报告输出；JSON 结构、dry-run 校验、导入编排和报告模型都放在 `internal/center/importing/`。后续新增 CLI 时沿用这个边界，不要在 `cmd/<binary>/main.go` 里直接堆业务规则。
 
 `cmd/houfeng-backup` / `cmd/houfeng-restore` 负责 flag、信号与正式 local Compose 物理备份 / 恢复入口，复用 `internal/center/recordbackup/` 的 Compose 包格式和 `internal/center/composerecovery/` 的主机编排。通用 `recordbackup.NewService` / `recordrestore.NewService`、typed manifest、local/S3 store 与恢复状态机保留独立合同，不代表正式 CLI 接线或 G2 readiness。`cmd/houfeng-record-platform-admin` 负责 APP ACL migrate / bootstrap / finalize、Compose 管理以及 source authority 管理，**禁止**改成备份 CLI。能力矩阵在 `internal/center/recordreadiness/`，由 `newProductionRecordReadinessRegistry` 接线。
+
+`cmd/houfeng-record-deletion-worker` 装配独立的受限 worker 连接、九 adapter 和本地清理生命周期；跨进程健康通道仅提供受限状态。领域协议仍属于 `recorddeletion`、各 adapter 和 store，不能把 issuer、witness 或 provisioning 权限搬入 worker。该路径不开放永久删除 HTTP。
 
 现有 source authority 命令为 `source-authority provision --scope witness`、`maintenance-provision --request-file …`、`enroll-offline --request-file …`、`retirement-preview --request-file …`、`retire --request-file …` 和 `deliver --retirement-id …`（均在 `source-authority` 下）。W2 provision 仅用于首次 enrollment 或精确重放，不是恢复后 bootstrap；retire prepare 并提交 APP barrier，deliver 单独发布 terminal/pin。offline enrollment 依赖操作者事先实际隔离旧 writer 与 endpoint，不是在线切换；可信 APP bootstrap 读取物理 PostgreSQL identity 并将它绑定到 W2 enrollment，且 APP 与 W2 必须为独立 PostgreSQL 系统。retirement 命令以 W2 已激活 enrollment 为预期 APP 绑定，连接校验身份而不授 APP admin `pg_control_system()` 权限；物理 APP 连续性与 endpoint 隔离由可信 bootstrap/recovery 协调者负责，不能据此声称 clone 检测。当前没有可运行的完整 recovery coordinator/CLI；通用 restore 缺真实依赖仍 fail closed。
 

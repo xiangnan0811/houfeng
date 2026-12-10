@@ -51,7 +51,7 @@ func TestProductionRecordReadinessSearchRequiresWorkerAndGate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, err := newProductionRecordReadinessRegistry(
 				deletion, &store.PostgresAttachmentRepository{}, nil, activityDeletion,
-				portabilityDeletion, tc.worker, tc.gate, &store.WitnessedRecordSubjectTombstoneReader{}, nil,
+				portabilityDeletion, tc.worker, tc.gate, &store.WitnessedRecordSubjectTombstoneReader{}, nil, nil,
 			)
 			if err != nil {
 				t.Fatalf("construct registry: %v", err)

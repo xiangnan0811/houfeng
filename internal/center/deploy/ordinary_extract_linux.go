@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ordinaryCopyImageBinary copies only one of the three fixed executable paths
+// ordinaryCopyImageBinary copies only a fixed executable path
 // from a controller-verified, stopped image container. The surrounding intent
 // must pin the image, container provenance, installed digest and directory.
 func ordinaryCopyImageBinary(ctx context.Context, containerID, name, directory string) ([32]byte, error) {
@@ -37,7 +37,7 @@ func ordinaryCopyImageBinaryWithTemp(ctx context.Context, containerID, name, dir
 		return zero, errOrdinaryUpgrade
 	}
 	switch name {
-	case "houfeng-record-platform-admin", "houfeng-center", "houfeng-content-processor":
+	case "houfeng-record-platform-admin", "houfeng-center", "houfeng-content-processor", "houfeng-record-deletion-worker":
 	default:
 		return zero, errOrdinaryUpgrade
 	}

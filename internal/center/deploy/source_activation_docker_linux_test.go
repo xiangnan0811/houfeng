@@ -90,3 +90,31 @@ func TestSourceActivationEndpointAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceActivationWorkerRecipeIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name, recipe  string
+		worker, valid bool
+	}{
+		{"historical", "services:\n  houfeng: {}\n", false, true},
+		{"worker", "services:\n  houfeng: {}\n  houfeng-record-deletion-worker: {}\n", true, true},
+		{"comment", "services:\n  houfeng: {}\n  # houfeng-record-deletion-worker: {}\n", false, true},
+		{"invalid", "services: [", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := sourceActivationRecipeHasWorker([]byte(tc.recipe))
+			if (err == nil) != tc.valid || (err == nil && got != tc.worker) {
+				t.Fatalf("worker = %v, error = %v", got, err)
+			}
+		})
+	}
+	p := sourceActivationDockerPlan{ImageID: "sha256:" + strings.Repeat("a", 64), TargetSHA256: strings.Repeat("b", 64), WorkerRecipe: true}
+	body := string(p.composeOverride())
+	if strings.Contains(body, "!reset") || strings.Contains(body, "!override") || strings.Contains(body, "houfeng-record-deletion-worker") || strings.Contains(body, "/run/houfeng-deletion/") || sourceActivationServiceAllowed("houfeng-record-deletion-worker") {
+		t.Fatal("worker-capable source override changes the historical override or enables the worker")
+	}
+	legacy, err := json.Marshal(sourceActivationDockerPlan{})
+	if err != nil || strings.Contains(string(legacy), "worker_recipe") {
+		t.Fatal("legacy intent encoding changed")
+	}
+}

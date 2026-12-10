@@ -18,6 +18,14 @@ import (
 var ordinaryLongRunningServices = [...]string{"clamav", "houfeng-record-authority", "houfeng", "houfeng-content-processor"}
 var ordinaryOneShotServices = [...]string{"houfeng-storage-init", "houfeng-secrets-init", "houfeng-db-init", "houfeng-local-namespace-init"}
 
+func ordinarySelectedLongRunningServices(intent ordinaryUpgradeIntent) []string {
+	services := append([]string(nil), ordinaryLongRunningServices[:]...)
+	if intent.Target.WorkerSHA256 != "" {
+		services = append(services, "houfeng-record-deletion-worker")
+	}
+	return services
+}
+
 type ordinaryRuntimeRecipeService struct {
 	Image       string                 `json:"image"`
 	Restart     string                 `json:"restart"`
@@ -88,7 +96,7 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 	if err != nil || databaseHealth != "healthy" {
 		return errOrdinaryUpgrade
 	}
-	services := append(append([]string(nil), ordinaryLongRunningServices[:]...), ordinaryOneShotServices[:]...)
+	services := append(ordinarySelectedLongRunningServices(intent), ordinaryOneShotServices[:]...)
 	hashBody, err := ordinaryComposeCommand(ctx, intent, override, "config", "--hash", strings.Join(services, ","))
 	if err != nil {
 		return errOrdinaryUpgrade
@@ -164,13 +172,16 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 				return errOrdinaryUpgrade
 			}
 		}
-		if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng-local-namespace-init" || item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") {
+		if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng-local-namespace-init" || item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor" || item.anchor.Service == "houfeng-record-deletion-worker") {
 			source := filepath.Join(intent.Request.WorkingDirectory, "maintenance", "ordinary-operations", intent.Request.OperationID, ordinaryBootContinuityName)
 			if item.anchor.Image != intent.Request.TargetImageID || !ordinaryContinuityMountMatches(item.mounts, source) {
 				return errOrdinaryUpgrade
 			}
 		}
 		if item.anchor.Service == "houfeng" && ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services["houfeng"], config.Networks) != nil {
+			return errOrdinaryUpgrade
+		}
+		if item.anchor.Service == "houfeng-record-deletion-worker" && (ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services[item.anchor.Service], config.Networks) != nil || !ordinaryWorkerMountsMatch(intent, item.mounts, config.Services[item.anchor.Service].Volumes)) {
 			return errOrdinaryUpgrade
 		}
 		if isOneShot[item.anchor.Service] {
@@ -186,7 +197,7 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 			if intent.ManagedBoot != nil && ordinaryManagedService(item.anchor.Service) && ordinaryVerifyManagedProcessMount(ctx, intent, id, pid, item.anchor) != nil {
 				return errOrdinaryUpgrade
 			}
-			if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor") && ordinaryVerifyContinuityProcessMount(ctx, intent, id, pid, item.anchor) != nil {
+			if intent.ManagedBoot == nil && intent.LocalBootContinuity.Valid() && (item.anchor.Service == "houfeng" || item.anchor.Service == "houfeng-content-processor" || item.anchor.Service == "houfeng-record-deletion-worker") && ordinaryVerifyContinuityProcessMount(ctx, intent, id, pid, item.anchor) != nil {
 				return errOrdinaryUpgrade
 			}
 		}
@@ -200,6 +211,71 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 		return errOrdinaryUpgrade
 	}
 	return nil
+}
+
+type ordinaryWorkerMount struct {
+	source   string
+	readOnly bool
+}
+
+// The worker receives only its declared private channels, local storage,
+// launch evidence and fence; compare both the recipe and Docker's live binds.
+func ordinaryWorkerMounts(work, operation string, managed, continuity bool) map[string]ordinaryWorkerMount {
+	want := map[string]ordinaryWorkerMount{
+		"/var/lib/houfeng/attachments":   {filepath.Join(work, "data", "attachments"), false},
+		"/run/houfeng-backup":            {filepath.Join(work, "maintenance", "backup"), true},
+		"/run/houfeng/records-authority": {filepath.Join(work, "data", "center-config"), true},
+		"/run/secrets":                   {filepath.Join(work, "data", "secrets", "deletion-worker"), true},
+		"/run/houfeng-deletion/center":   {filepath.Join(work, "maintenance", "record-deletion", "center"), true},
+		"/run/houfeng-deletion/worker":   {filepath.Join(work, "maintenance", "record-deletion", "worker"), false},
+	}
+	if managed {
+		want[attachments.ManagedLocalBootMountPath] = ordinaryWorkerMount{ordinaryManagedBootDirectory(work), true}
+	} else if continuity {
+		want[attachments.ComposeLocalBootContinuityPath] = ordinaryWorkerMount{filepath.Join(work, "maintenance", "ordinary-operations", operation, ordinaryBootContinuityName), true}
+	}
+	return want
+}
+
+func ordinaryWorkerRecipeMountsMatch(work, operation string, managed, continuity bool, recipe []ordinaryRecipeVolume) bool {
+	want := ordinaryWorkerMounts(work, operation, managed, continuity)
+	return ordinaryWorkerRecipeVolumesMatch(want, recipe)
+}
+
+func ordinaryWorkerRecipeVolumesMatch(want map[string]ordinaryWorkerMount, recipe []ordinaryRecipeVolume) bool {
+	if len(recipe) != len(want) {
+		return false
+	}
+	seen := make(map[string]bool, len(want))
+	for _, item := range recipe {
+		expected, ok := want[item.Target]
+		if !ok || seen[item.Target] || item.Type != "bind" || item.Source != expected.source || item.ReadOnly != expected.readOnly {
+			return false
+		}
+		seen[item.Target] = true
+	}
+	return true
+}
+
+func ordinaryWorkerMountsMatch(intent ordinaryUpgradeIntent, actual []fenceRuntimeMount, recipe []ordinaryRecipeVolume) bool {
+	work := intent.Request.WorkingDirectory
+	managed, continuity := intent.ManagedBoot != nil, intent.LocalBootContinuity.Valid()
+	want := ordinaryWorkerMounts(work, intent.Request.OperationID, managed, continuity)
+	if !ordinaryWorkerRecipeVolumesMatch(want, recipe) {
+		return false
+	}
+	if len(actual) != len(want) {
+		return false
+	}
+	seen := make(map[string]bool, len(want))
+	for _, item := range actual {
+		expected, ok := want[item.Destination]
+		if !ok || seen[item.Destination] || item.Type != "bind" || item.Source != expected.source || item.RW == nil || *item.RW == expected.readOnly {
+			return false
+		}
+		seen[item.Destination] = true
+	}
+	return true
 }
 
 func ordinaryContinuityMountMatches(mounts []fenceRuntimeMount, source string) bool {

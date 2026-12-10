@@ -15,6 +15,8 @@ func TestProductionImageIncludesDatabaseInitializer(t *testing.T) {
 	for _, required := range []string{
 		"-o /out/houfeng-record-platform-admin ./cmd/houfeng-record-platform-admin",
 		"/out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin",
+		"-o /out/houfeng-record-deletion-worker ./cmd/houfeng-record-deletion-worker",
+		"/out/houfeng-record-deletion-worker /usr/local/bin/houfeng-record-deletion-worker",
 		"-o /out/houfeng-backup ./cmd/houfeng-backup",
 		"-o /out/houfeng-restore ./cmd/houfeng-restore",
 		"/out/houfeng-backup /out/houfeng-restore /usr/local/bin/",
@@ -40,12 +42,13 @@ func TestProductionComposeUsesPublishedFullStack(t *testing.T) {
 		"clamav",
 		"houfeng",
 		"houfeng-content-processor",
+		"houfeng-record-deletion-worker",
 	}
 	for _, service := range expectedServices {
 		composeServiceBlock(t, compose, service)
 	}
 	if services := composeTopLevelServiceNames(compose); len(services) != len(expectedServices) {
-		t.Fatalf("production compose must define exactly the reviewed nine-service graph; got %v", services)
+		t.Fatalf("production compose must define exactly the reviewed ten-service graph; got %v", services)
 	}
 	for _, service := range []string{
 		"houfeng-storage-init",
@@ -54,6 +57,7 @@ func TestProductionComposeUsesPublishedFullStack(t *testing.T) {
 		"houfeng-record-authority",
 		"houfeng",
 		"houfeng-content-processor",
+		"houfeng-record-deletion-worker",
 	} {
 		block := composeServiceBlock(t, compose, service)
 		if !strings.Contains(block, requiredProjectImage) {
@@ -139,7 +143,7 @@ func TestProductionComposeInitializesLocalNamespaceBeforeWriters(t *testing.T) {
 	if strings.Join(mounts, "\n") != strings.Join(wantMounts, "\n") {
 		t.Fatalf("namespace mounts = %q", mounts)
 	}
-	for _, service := range []string{"houfeng", "houfeng-content-processor"} {
+	for _, service := range []string{"houfeng", "houfeng-content-processor", "houfeng-record-deletion-worker"} {
 		block := composeServiceBlock(t, compose, service)
 		for _, required := range []string{
 			`HOUFENG_BACKUP_FENCE_REQUIRED: "true"`,
@@ -298,6 +302,8 @@ func TestProductionComposeStagesEnvironmentSecretsForReadOnlyServices(t *testing
 		"group_add:\n      - \"10001\"",
 		`entrypoint: ["/usr/local/bin/houfeng-record-platform-admin"]`,
 		`command: ["deploy-stage-secrets", "--scope", "compose"]`,
+		`HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"`,
+		`HOUFENG_ATTACHMENT_BLOB_BACKEND: "${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}"`,
 		"db:\n        condition: service_healthy",
 		`./data/secrets:/state/secrets`,
 		`./maintenance:/var/lib/houfeng-maintenance`,
@@ -322,6 +328,7 @@ func TestProductionComposeStagesEnvironmentSecretsForReadOnlyServices(t *testing
 	}{
 		{service: "houfeng-db-init", mount: "./data/secrets/db-init:/run/secrets:ro"},
 		{service: "houfeng-content-processor", mount: "./data/secrets/processor:/run/secrets:ro"},
+		{service: "houfeng-record-deletion-worker", mount: "./data/secrets/deletion-worker:/run/secrets:ro"},
 	}
 	for _, tt := range tests {
 		block := composeServiceBlock(t, compose, tt.service)
@@ -333,6 +340,44 @@ func TestProductionComposeStagesEnvironmentSecretsForReadOnlyServices(t *testing
 		}
 		if !strings.Contains(block, "houfeng-secrets-init:\n        condition: service_completed_successfully") {
 			t.Fatalf("%s must wait for staged secrets:\n%s", tt.service, block)
+		}
+	}
+}
+
+func TestProductionComposeDeletionWorkerBoundaries(t *testing.T) {
+	t.Parallel()
+	compose := readText(t, filepath.Join(repoRoot(t), "compose.yaml"))
+	worker := composeServiceBlock(t, compose, "houfeng-record-deletion-worker")
+	for _, required := range []string{
+		`entrypoint: ["/usr/local/bin/houfeng-record-deletion-worker"]`,
+		`user: "10001:10001"`, `restart: unless-stopped`, "stop_grace_period: 2m",
+		"read_only: true", "cap_drop:\n      - ALL", "no-new-privileges:true", "logging: *bounded-logging",
+		`HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"`, `HOUFENG_BACKUP_FENCE_REQUIRED: "true"`,
+		`HOUFENG_ATTACHMENT_BLOB_BACKEND: "${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}"`,
+		"houfeng-db-init:\n        condition: service_completed_successfully",
+		"houfeng-local-namespace-init:\n        condition: service_completed_successfully",
+		"houfeng-record-authority:\n        condition: service_healthy", "db:\n        condition: service_healthy",
+		"./data/attachments:/var/lib/houfeng/attachments", "./maintenance/backup:/run/houfeng-backup:ro",
+		"./data/center-config:/run/houfeng/records-authority:ro", "./data/secrets/deletion-worker:/run/secrets:ro",
+		"./maintenance/record-deletion/center:/run/houfeng-deletion/center:ro",
+		"./maintenance/record-deletion/worker:/run/houfeng-deletion/worker",
+	} {
+		if !strings.Contains(worker, required) {
+			t.Fatalf("worker missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"houfeng-proxy", "HOUFENG_ATTACHMENT_S3_", "processor-workspace", "\n    ports:", "\n    secrets:"} {
+		if strings.Contains(worker, forbidden) {
+			t.Fatalf("worker unexpectedly has %q", forbidden)
+		}
+	}
+	center := composeServiceBlock(t, compose, "houfeng")
+	for _, mount := range []string{
+		"./maintenance/record-deletion/center:/run/houfeng-deletion/center",
+		"./maintenance/record-deletion/worker:/run/houfeng-deletion/worker:ro",
+	} {
+		if !strings.Contains(center, mount) {
+			t.Fatalf("Center missing %q", mount)
 		}
 	}
 }
@@ -499,6 +544,11 @@ func TestProductionComposeScopesSecretsByService(t *testing.T) {
 			service: "houfeng-content-processor",
 			want:    []string{"houfeng_runtime_password", "./data/secrets/processor:/run/secrets:ro"},
 			forbid:  []string{"\n    secrets:", "postgres_bootstrap_password", "houfeng_migrator_password", "houfeng_platform_admin_password", "houfeng_initial_password", "houfeng_session_hmac_key"},
+		},
+		{
+			service: "houfeng-record-deletion-worker",
+			want:    []string{"./data/secrets/deletion-worker:/run/secrets:ro"},
+			forbid:  []string{"\n    secrets:", "postgres_bootstrap_password", "houfeng_runtime_password", "houfeng_platform_admin_password", "houfeng_initial_password", "houfeng_session_hmac_key"},
 		},
 	}
 	for _, tt := range tests {

@@ -104,6 +104,44 @@ func runComposeStoragePreparation(args []string) error {
 	if err := backupfence.Prepare(filepath.Join(root, "backup")); err != nil {
 		return errComposeStoragePreparation
 	}
+	if os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED") == "true" {
+		if err := prepareComposeDeletionWorkerDirectories("/state", root); err != nil {
+			return errComposeStoragePreparation
+		}
+		if err := backupfence.PrepareDeletionWorker(filepath.Join(root, "backup")); err != nil {
+			return errComposeStoragePreparation
+		}
+	}
+	return nil
+}
+
+// prepareComposeDeletionWorkerDirectories is shared by stock startup and restore.
+// Its parents must already exist, as they do for the existing staging directories.
+func prepareComposeDeletionWorkerDirectories(dataRoot, maintenanceRoot string) error {
+	for _, dir := range []struct {
+		path     string
+		uid, gid int
+		mode     os.FileMode
+	}{
+		{filepath.Join(dataRoot, "secrets", "deletion-worker"), 10002, 10001, 0750},
+		{filepath.Join(maintenanceRoot, "record-deletion"), 0, 0, 0755},
+		{filepath.Join(maintenanceRoot, "record-deletion", "center"), 10001, 10001, 0700},
+		{filepath.Join(maintenanceRoot, "record-deletion", "worker"), 10001, 10001, 0700},
+	} {
+		if err := os.Mkdir(dir.path, dir.mode); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(dir.path)
+		if err != nil || !info.IsDir() {
+			return errComposeStoragePreparation
+		}
+		if err := os.Chown(dir.path, dir.uid, dir.gid); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir.path, dir.mode); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -40,6 +40,7 @@ type PostgresAttachmentRepository struct {
 	attachmentDeletionBlobMu       sync.RWMutex
 	attachmentDeletionBlobStores   map[attachments.BackendKind]attachments.BlobGCDeleter
 	attachmentDeletionLocalCleanup *attachments.LocalCleanupCoordinator
+	deletionWorkerAdmission        *DeploymentMembershipAdmissionGate
 }
 
 func NewPostgresAttachmentRepository(pool *pgxpool.Pool) *PostgresAttachmentRepository {

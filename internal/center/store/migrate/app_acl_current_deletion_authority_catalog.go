@@ -10,18 +10,27 @@ import (
 // The installed authority must remain immutable, and recovery must defer only
 // its receipt's operation FK while rebuilding a missing terminal projection.
 func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
-	requiresC82, requiresC83, requiresC84 := false, false, false
+	requiresC82, requiresC83, requiresC84, requiresC85 := false, false, false, false
 	for _, object := range input.Contract.ManagedObjects {
 		if object.ObjectClass == AppACLObjectClassTable && object.SchemaName == appACLManagedInternalSchemaR1 {
 			requiresC82 = requiresC82 || object.ObjectIdentity == "compose_membership_c82_binding"
 			requiresC83 = requiresC83 || object.ObjectIdentity == "compose_membership_c83_binding"
 			requiresC84 = requiresC84 || object.ObjectIdentity == "compose_source_membership_c84"
+			requiresC85 = requiresC85 || object.ObjectIdentity == "compose_membership_c85_binding"
 		}
 	}
 	matcherHash, heartbeatHash := "", ""
 	if requiresC84 {
 		var err error
 		matcherHash, heartbeatHash, err = composeSourceMembershipReplacementHashes()
+		if err != nil {
+			return err
+		}
+	}
+	var c85 ordinaryComposeC85CatalogHashes
+	if requiresC85 {
+		var err error
+		c85, err = ordinaryComposeC85ExpectedCatalogHashes()
 		if err != nil {
 			return err
 		}
@@ -81,6 +90,7 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		  and f.pronargs=1 and f.proargtypes='25'::oidvector and f.prokind='f'
 		  and f.prorettype='pg_catalog.bool'::regtype and not f.proretset and f.prosecdef
 		  and pg_get_userbyid(f.proowner)=$1 and f.proconfig=array['search_path=pg_catalog']::text[]
+		  and (not $7::boolean or encode(pg_catalog.sha256(pg_catalog.convert_to(f.prosrc,'UTF8')),'hex')=$9::text)
 		  and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
 		    where a.privilege_type='EXECUTE' and a.grantee<>f.proowner)
 	) and exists (
@@ -268,7 +278,7 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		  -- catalog function. pg_get_functiondef formatting varies by PG patch.
 		  select 1 from (values
 		    ('record_platform_internal','bind_compose_membership_c82','17 17 17'::oidvector,'pg_catalog.void'::regtype,'plpgsql','a7b1079fad1fd48a959b19b43c71fc15dbe2bf94504c558e3ba44b9dd689ae03'),
-		    ('record_platform_internal','compose_membership_matches_manifest','17 17 17 17'::oidvector,'pg_catalog.bool'::regtype,'sql',case when $4::boolean then $5::text when $3::boolean then '9fd77b5709b0ea997a48eb18a7160f043a592bcc528a64a7776969c7b086ef4a' else '129659956c52f27d541075393432285d95b9b4058ff0a0f58147bfb5e27681f4' end),
+		    ('record_platform_internal','compose_membership_matches_manifest','17 17 17 17'::oidvector,'pg_catalog.bool'::regtype,'sql',case when $7::boolean then $8::text when $4::boolean then $5::text when $3::boolean then '9fd77b5709b0ea997a48eb18a7160f043a592bcc528a64a7776969c7b086ef4a' else '129659956c52f27d541075393432285d95b9b4058ff0a0f58147bfb5e27681f4' end),
 		    ('public','record_platform_compose_inventory_upgrade','17 17'::oidvector,'pg_catalog.bytea'::regtype,'plpgsql','da8f894bf324978060e4143dba883726b3ae516e9ae74059b4d728901770dd06'),
 		    ('public','record_platform_compose_membership_heartbeat_v2','17'::oidvector,'pg_catalog.timestamptz'::regtype,'plpgsql',case when $4::boolean then $6::text else '8a2e180abc0db0953e43bec5640cec3802452b158a8c6266b16cef89d9ce1adf' end)
 		  ) expected(schema_name,function_name,argument_types,result_type,language_name,source_hash)
@@ -289,7 +299,7 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		        where a.privilege_type='EXECUTE' and a.grantee<>f.proowner)))
 		)
 	)
-	)`, input.MigratorRole, requiresC82, requiresC83, requiresC84, matcherHash, heartbeatHash).Scan(&valid)
+	)`, input.MigratorRole, requiresC82, requiresC83, requiresC84, matcherHash, heartbeatHash, requiresC85, c85.membershipMatcher, c85.completedObligation).Scan(&valid)
 	if err != nil {
 		return fmt.Errorf("read record deletion authority catalog: %w", err)
 	}
@@ -297,12 +307,21 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		return fmt.Errorf("record deletion authority, deferred primary-subject validator or recovery receipt constraint differs")
 	}
 	if requiresC83 {
-		if err := verifyComposeLocalRestoreCatalog(ctx, tx, input.MigratorRole); err != nil {
+		restoreHash := "2393b52310ec334a18d0e9351d587702e5b5745748275e68a9e7dde0d87c95f8"
+		if requiresC85 {
+			restoreHash = c85.restoreMatcher
+		}
+		if err := verifyComposeLocalRestoreCatalogWithMatcher(ctx, tx, input.MigratorRole, restoreHash); err != nil {
 			return err
 		}
 	}
 	if requiresC84 {
-		return verifyComposeSourceMembershipCatalog(ctx, tx, input.MigratorRole)
+		if err := verifyComposeSourceMembershipCatalog(ctx, tx, input.MigratorRole); err != nil {
+			return err
+		}
+	}
+	if requiresC85 {
+		return verifyOrdinaryComposeC85Catalog(ctx, tx, input.MigratorRole, c85)
 	}
 	return nil
 }

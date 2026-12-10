@@ -24,6 +24,8 @@ services:
         /usr/local/bin/houfeng-record-platform-admin deploy-prepare-storage --scope compose
     restart: "no"
     network_mode: none
+    environment:
+      HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"
     volumes:
       - ./data:/state
       - ./maintenance:/var/lib/houfeng-maintenance
@@ -41,6 +43,9 @@ services:
       - ALL
     security_opt:
       - "no-new-privileges:true"
+    environment:
+      HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"
+      HOUFENG_ATTACHMENT_BLOB_BACKEND: "${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}"
     depends_on:
       houfeng-storage-init:
         condition: service_completed_successfully
@@ -95,6 +100,8 @@ services:
       - ALL
     security_opt:
       - "no-new-privileges:true"
+    environment:
+      HOUFENG_ATTACHMENT_BLOB_BACKEND: "${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}"
     depends_on:
       houfeng-storage-init:
         condition: service_completed_successfully
@@ -204,6 +211,7 @@ services:
         condition: service_healthy
     environment:
       HOUFENG_BACKUP_FENCE_REQUIRED: "true"
+      HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"
       HOUFENG_DATABASE_USER: houfeng_runtime
       HOUFENG_DATABASE_NAME: houfeng
       HOUFENG_DATABASE_PASSWORD_FILE: /run/secrets/houfeng_runtime_password
@@ -258,6 +266,8 @@ services:
       - ./data/attachments:/var/lib/houfeng/attachments
       - ./maintenance/backup:/run/houfeng-backup:ro
       - ./data/center-config:/run/houfeng/records-authority:ro
+      - ./maintenance/record-deletion/center:/run/houfeng-deletion/center
+      - ./maintenance/record-deletion/worker:/run/houfeng-deletion/worker:ro
       - ./optional-secrets/comparison-keyring:/run/houfeng/optional-secrets/comparison-keyring:ro
       - ./optional-secrets/s3:/run/houfeng/optional-secrets/s3:ro
     secrets:
@@ -336,6 +346,47 @@ services:
       - ./data/center-config:/run/houfeng/records-authority:ro
       - ./optional-secrets/s3:/run/houfeng/optional-secrets/s3:ro
       - ./data/secrets/processor:/run/secrets:ro
+
+  houfeng-record-deletion-worker:
+    logging: *bounded-logging
+    image: "${HOUFENG_IMAGE:?set HOUFENG_IMAGE in .env}"
+    entrypoint: ["/usr/local/bin/houfeng-record-deletion-worker"]
+    user: "10001:10001"
+    restart: unless-stopped
+    stop_grace_period: 2m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
+    depends_on:
+      houfeng-storage-init:
+        condition: service_completed_successfully
+      houfeng-secrets-init:
+        condition: service_completed_successfully
+      houfeng-db-init:
+        condition: service_completed_successfully
+      houfeng-local-namespace-init:
+        condition: service_completed_successfully
+      houfeng-record-authority:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    environment:
+      HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"
+      HOUFENG_BACKUP_FENCE_REQUIRED: "true"
+      HOUFENG_ATTACHMENT_BLOB_BACKEND: "${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}"
+    volumes:
+      - ./data/attachments:/var/lib/houfeng/attachments
+      - ./maintenance/backup:/run/houfeng-backup:ro
+      - ./data/center-config:/run/houfeng/records-authority:ro
+      - ./data/secrets/deletion-worker:/run/secrets:ro
+      - ./maintenance/record-deletion/center:/run/houfeng-deletion/center:ro
+      - ./maintenance/record-deletion/worker:/run/houfeng-deletion/worker
 
 secrets:
   postgres_bootstrap_password:

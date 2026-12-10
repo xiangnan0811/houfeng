@@ -190,14 +190,6 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 			}
 			renderRequest := request
 			renderRequest.ManagedLocalBoot = managed
-			expectedOverride, err := ordinaryComposeOverride(renderRequest, continuitySelected)
-			if err != nil {
-				return ordinaryUpgradePhase("compose-recipe", err)
-			}
-			priorOverride, overrideExists, err := ordinaryReadOperationFile(operationDir, "compose-override.yaml")
-			if err != nil || (overrideExists && !bytes.Equal(priorOverride, expectedOverride)) {
-				return ordinaryUpgradePhase("compose-recipe", errOrdinaryUpgrade)
-			}
 			passwords, identities, err := ordinaryReadUpgradeCredentials(request)
 			if err != nil {
 				return ordinaryUpgradePhase("credentials", err)
@@ -221,6 +213,22 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 			cancelImage()
 			if err != nil {
 				return ordinaryUpgradePhase("image-prepare", err)
+			}
+			workerSelected := image.WorkerSHA256 != nil
+			if exists {
+				var pending ordinaryUpgradeIntent
+				if fenceDecode(body, &pending) != nil {
+					return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
+				}
+				workerSelected = pending.Target.WorkerSHA256 != ""
+			}
+			expectedOverride, err := ordinaryComposeOverride(renderRequest, continuitySelected, workerSelected, image.Contract.SchemaVersion == 85)
+			if err != nil {
+				return ordinaryUpgradePhase("compose-recipe", err)
+			}
+			priorOverride, overrideExists, err := ordinaryReadOperationFile(operationDir, "compose-override.yaml")
+			if err != nil || (overrideExists && !bytes.Equal(priorOverride, expectedOverride)) {
+				return ordinaryUpgradePhase("compose-recipe", errOrdinaryUpgrade)
 			}
 			if successor || managed {
 				// Bind the selected target to the controller that understands its admission.
@@ -398,7 +406,7 @@ func ordinaryResumeRevokedManagedPending(ctx context.Context, previous ordinaryR
 	if err != nil || !reflect.DeepEqual(observed, pending.Fence) {
 		return false, ordinaryUpgradePhase("pending-inventory", errOrdinaryUpgrade)
 	}
-	for _, service := range ordinaryManagedServices {
+	for _, service := range ordinarySelectedManagedServices(previous.intent) {
 		found := false
 		for _, container := range pending.Fence.Containers {
 			if container.Service == service && container.ID == ids[service] {
@@ -511,7 +519,7 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	if err := ordinaryObserverRequireIntentSourceAbsent(ctx, observer, intent); err != nil {
 		return ordinaryUpgradePhase("predecessor-catalog", err)
 	}
-	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC82Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC83Exact {
+	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC82Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC83Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC84Exact {
 		if err := ordinaryVerifyC81Predecessor(ctx, observer, intent.Request.WorkingDirectory, intent.Predecessor, intent.Target.ActivationCommand, intent.Target.RotationCommand, true); err != nil {
 			return ordinaryUpgradePhase("c81-predecessor-recheck", err)
 		}
@@ -569,12 +577,19 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 // The activated managed successor's immutable fence contains only the exact
 // predecessor identities authenticated before its handoff.
 func ordinaryManagedFenceRestarters(intent ordinaryUpgradeIntent) map[string]string {
-	if intent.ManagedBoot == nil || intent.Previous == nil {
+	if intent.Previous == nil {
 		return nil
 	}
-	managedPrevious, err := ordinaryLinkedManagedPredecessor(intent)
+	managedPrevious, err := ordinaryLinkedPredecessor(intent)
 	if err != nil || managedPrevious == nil {
 		return nil
+	}
+	if managedPrevious.ManagedBoot == nil {
+		workerID, err := ordinaryRecordedWorkerID(ordinaryReadyPredecessor{link: *intent.Previous, intent: *managedPrevious})
+		if err != nil || workerID == "" {
+			return nil
+		}
+		return map[string]string{"houfeng-record-deletion-worker": workerID}
 	}
 	dirs, err := ordinaryOpenOperationDirectories(intent.Request.WorkingDirectory, intent.Previous.OperationID, false)
 	if err != nil {
@@ -782,7 +797,7 @@ func ordinaryRecreateTarget(ctx context.Context, operationDir int, intent ordina
 			}
 			cancel()
 		}
-		for _, service := range ordinaryLongRunningServices {
+		for _, service := range ordinarySelectedLongRunningServices(intent) {
 			step, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			args := []string{"up", "--detach", "--wait", "--wait-timeout", "110", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", service}
 			if intent.ManagedBoot != nil && service != "clamav" {

@@ -63,7 +63,7 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	if err != nil || !ordinaryParticipantRegistryExpected(registry, manifest, head, intent) {
 		return errOrdinaryUpgrade
 	}
-	if (p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact) && registry != nil && registry.opened {
+	if (p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact || p.CatalogClass == ordinaryPredecessorC84Exact) && registry != nil && registry.opened {
 		phase = ordinaryNativeLaunchClose
 		if err := ordinaryCloseExactLaunch(ctx, migrator.pool, intent); err != nil {
 			return errOrdinaryUpgrade
@@ -93,7 +93,19 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 		return err
 	}
 	phase = ordinaryNativeConverge
-	if _, err := migrate.ConvergeAppACLCurrent(ctx, migrator.pool, composeRuntimeRole, composeAdminRole, composeDeletionWorkerRole); err != nil {
+	if ordinaryIntentC85(intent) {
+		var predecessor [32]byte
+		if p.CatalogClass == ordinaryPredecessorC84Exact {
+			decoded, decodeErr := hex.DecodeString(p.CatalogManifestSHA256)
+			if decodeErr != nil || len(decoded) != len(predecessor) {
+				return errOrdinaryUpgrade
+			}
+			copy(predecessor[:], decoded)
+		}
+		if _, err := migrate.ConvergeOrdinaryComposeC85(ctx, migrator.pool, composeRuntimeRole, composeAdminRole, composeDeletionWorkerRole, predecessor); err != nil {
+			return err
+		}
+	} else if _, err := migrate.ConvergeAppACLCurrent(ctx, migrator.pool, composeRuntimeRole, composeAdminRole, composeDeletionWorkerRole); err != nil {
 		return err
 	}
 	connection, err = migrator.pool.Acquire(ctx)
@@ -133,7 +145,21 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
 	phase = ordinaryNativeProject
 	var receipt []byte
-	if p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact {
+	if p.CatalogClass == ordinaryPredecessorC84Exact {
+		var predecessor [32]byte
+		decoded, decodeErr := hex.DecodeString(p.CatalogManifestSHA256)
+		if decodeErr != nil || len(decoded) != len(predecessor) {
+			return errOrdinaryUpgrade
+		}
+		copy(predecessor[:], decoded)
+		receipt, err = migrate.ProjectOrdinaryComposeC85MembershipV2(ctx, migrator.pool, roles, actualActivation, actualRotation, &predecessor)
+	} else if ordinaryIntentC85(intent) {
+		predecessor, predecessorErr := ordinaryC85CarriedPredecessor(ctx, migrator.pool)
+		if predecessorErr != nil {
+			return errOrdinaryUpgrade
+		}
+		receipt, err = migrate.ProjectOrdinaryComposeC85MembershipV2(ctx, migrator.pool, roles, actualActivation, actualRotation, predecessor)
+	} else if p.CatalogClass == ordinaryPredecessorC81Exact || p.CatalogClass == ordinaryPredecessorC82Exact || p.CatalogClass == ordinaryPredecessorC83Exact {
 		var predecessor [32]byte
 		decoded, decodeErr := hex.DecodeString(p.CatalogManifestSHA256)
 		if decodeErr != nil || len(decoded) != len(predecessor) {
@@ -273,4 +299,25 @@ func ordinaryParticipantRegistryExpected(registry *composeBirthLaunchRegistry, m
 	old := registry.revision == p.RegistryRevision && manifest == p.RegistryManifestSHA256 && bytes.Equal(registry.centerBytes, p.CenterLaunch) && bytes.Equal(registry.processorBytes, p.ProcessorLaunch)
 	target := manifest == head && (registry.revision == p.RegistryRevision || registry.revision == p.RegistryRevision+1) && bytes.Equal(registry.centerBytes, intent.Target.CenterLaunch) && bytes.Equal(registry.processorBytes, intent.Target.ProcessorLaunch)
 	return old || target
+}
+
+// A same-build successor preserves an existing C84 carry; genesis has none.
+func ordinaryC85CarriedPredecessor(ctx context.Context, pool *pgxpool.Pool) (*[32]byte, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, errOrdinaryUpgrade
+	}
+	defer tx.Rollback(context.Background())
+	snapshot, err := migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC84 || len(snapshot.Manifest.Manifests) == 0 {
+		return nil, errOrdinaryUpgrade
+	}
+	previous := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1].PreviousManifestDigest
+	if err := tx.Commit(ctx); err != nil {
+		return nil, errOrdinaryUpgrade
+	}
+	if previous == ([32]byte{}) {
+		return nil, nil
+	}
+	return &previous, nil
 }

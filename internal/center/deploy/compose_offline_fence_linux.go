@@ -431,7 +431,7 @@ func fenceInventoryMode(ctx context.Context, r ComposeOfflineFenceRequest, cfg *
 	}
 	dbs := 0
 	for _, o := range project {
-		selectedRestarter := len(allowedRestarting) == 1 && allowedRestarting[0][o.anchor.Service] == o.anchor.ID && (o.anchor.Service == "houfeng-record-authority" || o.anchor.Service == "houfeng" || o.anchor.Service == "houfeng-content-processor")
+		selectedRestarter := len(allowedRestarting) == 1 && allowedRestarting[0][o.anchor.Service] == o.anchor.ID && (o.anchor.Service == "houfeng-record-authority" || o.anchor.Service == "houfeng" || o.anchor.Service == "houfeng-content-processor" || (cfg == nil && o.anchor.Service == "houfeng-record-deletion-worker"))
 		if o.anchor.WorkingDirectory != r.WorkingDirectory || o.anchor.Service == "" || o.scheduler || o.state == "paused" || o.state == "dead" || o.state == "removing" || (o.state == "restarting" && !selectedRestarter) || o.networkMode == "host" || strings.HasPrefix(o.networkMode, "container:") || o.pidMode == "host" || strings.HasPrefix(o.pidMode, "container:") {
 			return nil, errComposeOfflineFence
 		}

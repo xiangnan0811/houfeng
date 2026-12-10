@@ -1,0 +1,337 @@
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"houfeng/internal/center/activity"
+	"houfeng/internal/center/attachments"
+	"houfeng/internal/center/backupfence"
+	"houfeng/internal/center/deletionworker"
+	"houfeng/internal/center/evidence"
+	"houfeng/internal/center/portability"
+	"houfeng/internal/center/recordbirth"
+	"houfeng/internal/center/recordcollaboration"
+	"houfeng/internal/center/recorddeletion"
+	"houfeng/internal/center/recordplatform"
+	"houfeng/internal/center/recordsearch"
+	"houfeng/internal/center/store"
+	storemigrate "houfeng/internal/center/store/migrate"
+)
+
+const (
+	workerRole         = "houfeng_record_deletion_worker"
+	workerPasswordFile = "/run/secrets/houfeng_record_deletion_worker_password"
+	launchFile         = "/run/houfeng/records-authority/birth-launch.json"
+	deploymentFile     = "/run/houfeng/records-authority/deployment-id"
+	blobRoot           = "/var/lib/houfeng/attachments"
+)
+
+var errUnavailable = errors.New("record deletion worker unavailable")
+
+func main() {
+	if len(os.Args) != 1 {
+		slog.Error("record deletion worker stopped", "class", "unavailable")
+		os.Exit(1)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		// Errors can contain connection details; do not log them.
+		slog.Error("record deletion worker stopped", "class", "unavailable")
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	switch os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND") {
+	case "s3":
+		slog.Info("record deletion worker disabled for s3")
+		<-ctx.Done()
+		return nil
+	case "local":
+	default:
+		return errUnavailable
+	}
+	if os.Getenv(backupfence.RequiredEnv) != "true" {
+		return errUnavailable
+	}
+	fence, releaseStartup, err := backupfence.Join(ctx, backupfence.RuntimeDir, "deletion-worker")
+	if err != nil {
+		return err
+	}
+	defer fence.Close()
+	defer func() {
+		if releaseStartup != nil {
+			releaseStartup()
+		}
+	}()
+
+	service, closeService, err := bootstrap(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeService()
+	releaseStartup()
+	releaseStartup = nil
+	return fence.Run(ctx, service.run)
+}
+
+type workerService struct {
+	pool       *pgxpool.Pool
+	gate       *store.DeploymentMembershipAdmissionGate
+	binding    deletionworker.Binding
+	markdown   *recorddeletion.MarkdownClientAdapter
+	comparison *workerComparison
+	worker     *recorddeletion.V2DeletionWorker
+}
+
+func bootstrap(ctx context.Context) (*workerService, func(), error) {
+	launch, digest, err := recordbirth.ReadPublishedLaunchBinding(launchFile, "center")
+	if err != nil || launch.SourceGeneration != 0 || launch.BirthInstalled {
+		return nil, nil, errUnavailable
+	}
+	centerDigest, err := recordbirth.DigestExecutable("/usr/local/bin/houfeng-center")
+	if err != nil || centerDigest != launch.BinaryDigest {
+		return nil, nil, errUnavailable
+	}
+	deployment, err := os.ReadFile(deploymentFile)
+	if err != nil || string(deployment) != launch.DeploymentID+"\n" || recordplatform.ValidateDeploymentID(recordplatform.DeploymentID(launch.DeploymentID)) != nil {
+		return nil, nil, errUnavailable
+	}
+	file, err := os.Open(workerPasswordFile)
+	if err != nil {
+		return nil, nil, errUnavailable
+	}
+	password, readErr := io.ReadAll(io.LimitReader(file, 65537))
+	closeErr := file.Close()
+	password = []byte(strings.TrimRight(string(password), "\n"))
+	if readErr != nil || closeErr != nil || len(password) == 0 || len(password) > 65536 || strings.ContainsRune(string(password), '\x00') {
+		return nil, nil, errUnavailable
+	}
+	dsn := (&url.URL{Scheme: "postgres", User: url.UserPassword(workerRole, string(password)), Host: "db:5432", Path: "/houfeng", RawQuery: "sslmode=disable"}).String()
+	dsn, err = recordbirth.WithRuntimeLaunch(dsn, digest)
+	if err != nil {
+		return nil, nil, errUnavailable
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, nil, errUnavailable
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			pool.Close()
+		}
+	}()
+	if err = storemigrate.AdmitOrdinaryComposeC85DeletionWorker(ctx, pool); err != nil {
+		return nil, nil, err
+	}
+	gate, err := store.NewDeploymentMembershipAdmissionGate(store.DeploymentMembershipIdentity{
+		InstanceID: "compose-processor", DeploymentID: recordplatform.DeploymentID(launch.DeploymentID),
+		ProjectID: recordplatform.ProjectIDDefault, InstanceKind: "worker", Capability: "records.runtime",
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	service := &workerService{pool: pool, gate: gate, binding: deletionworker.Binding{DeploymentID: launch.DeploymentID, LaunchSHA256: digest}}
+	if err = service.checkAdmissionWithLaunchProof(ctx, true); err != nil {
+		return nil, nil, err
+	}
+	localRepository := store.NewPostgresLocalBlobRepository(pool, nil, nil)
+	if err = localRepository.ConfigureDeletionWorkerAdmission(gate); err != nil {
+		return nil, nil, err
+	}
+	blob, err := attachments.NewComposeLocalBlobStore(ctx, blobRoot, localRepository, launch.DeploymentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if !ok {
+			_ = blob.Close()
+		}
+	}()
+	cleanup, err := attachments.NewLocalCleanupCoordinator(blob, localRepository)
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup, err = cleanup.WithWorkerEffectAdmission(localRepository.AdmitLocalCleanupEffect)
+	if err != nil {
+		return nil, nil, err
+	}
+	workerRepo := store.NewPostgresRecordDeletionRepository(pool, gate)
+	if err = workerRepo.ConfigurePortabilityDeletionLocalCleanup(cleanup); err != nil {
+		return nil, nil, err
+	}
+	attachmentRepo := store.NewPostgresAttachmentRepository(pool)
+	if err = attachmentRepo.ConfigureDeletionWorkerAdmission(gate); err != nil {
+		return nil, nil, err
+	}
+	if err = attachmentRepo.ConfigureAttachmentDeletionLocalCleanup(cleanup); err != nil {
+		return nil, nil, err
+	}
+	workerEvidence := store.NewPostgresEvidenceRepository(pool, gate, nil)
+	markdown, err := recorddeletion.NewMarkdownClientAdapter(workerRepo)
+	if err != nil {
+		return nil, nil, err
+	}
+	comparison, err := recorddeletion.NewComparisonAdapter(workerEvidence)
+	if err != nil {
+		return nil, nil, err
+	}
+	service.markdown = markdown
+	service.comparison = &workerComparison{adapter: comparison, binding: service.binding}
+	var adapters []recorddeletion.Adapter
+	add := func(adapter recorddeletion.Adapter, err error) error {
+		if err == nil {
+			adapters = append(adapters, adapter)
+		}
+		return err
+	}
+	if err = add(recorddeletion.NewCoreAdapter(workerRepo)); err != nil {
+		return nil, nil, err
+	}
+	if err = add(attachments.NewDeletionAdapter(attachmentRepo)); err != nil {
+		return nil, nil, err
+	}
+	if err = add(evidence.NewDeletionAdapter(workerEvidence)); err != nil {
+		return nil, nil, err
+	}
+	adapters = append(adapters, markdown)
+	if err = add(recordsearch.NewDeletionAdapter(workerRepo)); err != nil {
+		return nil, nil, err
+	}
+	if err = add(activity.NewDeletionAdapter(workerRepo)); err != nil {
+		return nil, nil, err
+	}
+	adapters = append(adapters, service.comparison)
+	if err = add(recordcollaboration.NewDeletionAdapter(workerRepo)); err != nil {
+		return nil, nil, err
+	}
+	if err = add(portability.NewDeletionAdapter(workerRepo)); err != nil {
+		return nil, nil, err
+	}
+	registry, err := recorddeletion.NewRegistry(adapters)
+	if err != nil {
+		return nil, nil, err
+	}
+	service.worker = recorddeletion.NewV2DeletionWorker(workerRepo, recorddeletion.NewRegistryPurger(registry), recorddeletion.DeletionWorkerOptions{OwnerID: "compose_deletion_worker", OwnerLeaseDuration: 5 * time.Minute})
+	ok = true
+	return service, func() { _ = blob.Close(); pool.Close() }, nil
+}
+
+// checkAdmission observes the existing processor membership without renewing it.
+// The restricted source admission function also checks the protected launch
+// digest registered for the actual worker login in the same transaction.
+func (s *workerService) checkAdmission(ctx context.Context) error {
+	return s.checkAdmissionWithLaunchProof(ctx, false)
+}
+
+func (s *workerService) checkAdmissionWithLaunchProof(ctx context.Context, proveRegistration bool) error {
+	launch, digest, err := recordbirth.ReadPublishedLaunchBinding(launchFile, "center")
+	if err != nil || launch.SourceGeneration != 0 || launch.BirthInstalled || launch.DeploymentID != s.binding.DeploymentID || digest != s.binding.LaunchSHA256 {
+		return errUnavailable
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var session, current, database, role, sessionDigest string
+	var sourceEnrolled bool
+	expectedDigest := hex.EncodeToString(s.binding.LaunchSHA256[:])
+	if err = tx.QueryRow(ctx, `select session_user,current_user,current_database(),current_setting('role'),current_setting('houfeng.birth_launch_digest',true),exists(select 1 from public.source_authority_admission)`).Scan(&session, &current, &database, &role, &sessionDigest, &sourceEnrolled); err != nil || session != workerRole || current != workerRole || database != "houfeng" || role != "none" || sessionDigest != expectedDigest || sourceEnrolled {
+		return errUnavailable
+	}
+	if err = s.gate.Admit(ctx, tx); err != nil {
+		return err
+	}
+	if proveRegistration {
+		// A valid binding must be registered for this login, not merely
+		// accepted by the legacy absent-registry path. Change one hex digit
+		// transaction-locally and require the registry's precise refusal.
+		wrong := []byte(expectedDigest)
+		if wrong[0] == '0' {
+			wrong[0] = '1'
+		} else {
+			wrong[0] = '0'
+		}
+		if _, err = tx.Exec(ctx, `select set_config('houfeng.birth_launch_digest',$1,true)`, string(wrong)); err != nil {
+			return errUnavailable
+		}
+		_, err = tx.Exec(ctx, `select public.source_application_admit()`)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != "runtime launch admission is stale" {
+			return errUnavailable
+		}
+		// The rejected statement aborts this transaction; never return the
+		// temporary digest to the connection pool as session state.
+		return tx.Rollback(ctx)
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *workerService) probe(adapter recorddeletion.Adapter) deletionworker.Probe {
+	return func(ctx context.Context) (recorddeletion.AdapterHealthSnapshot, error) {
+		if err := s.checkAdmission(ctx); err != nil {
+			return recorddeletion.AdapterHealthSnapshot{}, err
+		}
+		return adapter.HealthSnapshot(ctx)
+	}
+}
+
+// The fence owns both goroutines: on freeze or shutdown it cancels and joins
+// them before releasing the shared effect lease and closing local resources.
+func (s *workerService) run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 2)
+	go func() { done <- s.worker.Run(runCtx) }()
+	go func() {
+		done <- deletionworker.ServeWorker(runCtx, s.binding, s.probe(s.markdown), s.probe(s.comparison))
+	}()
+	first := <-done
+	cancel()
+	second := <-done
+	if first != nil && !errors.Is(first, context.Canceled) {
+		return first
+	}
+	if second != nil && !errors.Is(second, context.Canceled) {
+		return second
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return errUnavailable
+}
+
+type workerComparison struct {
+	adapter *recorddeletion.ComparisonAdapter
+	binding deletionworker.Binding
+}
+
+func (a *workerComparison) Descriptor() recorddeletion.AdapterDescriptor {
+	return a.adapter.Descriptor()
+}
+func (a *workerComparison) HealthSnapshot(ctx context.Context) (recorddeletion.AdapterHealthSnapshot, error) {
+	return deletionworker.ReadComparison(ctx, a.binding)
+}
+func (a *workerComparison) PurgeDeletion(ctx context.Context, target recorddeletion.PurgeTarget) (recorddeletion.AdapterPurgeReceipt, error) {
+	return a.adapter.PurgeDeletion(ctx, target)
+}
+func (a *workerComparison) VerifyDeletion(ctx context.Context, target recorddeletion.PurgeTarget, receipt recorddeletion.AdapterPurgeReceipt) error {
+	return a.adapter.VerifyDeletion(ctx, target, receipt)
+}

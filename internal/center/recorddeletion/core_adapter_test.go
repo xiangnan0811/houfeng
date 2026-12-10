@@ -174,6 +174,31 @@ func TestRegistryPurgerUsesDependencySafeReverseOrderAndVerifiesEachReceiptBefor
 	}
 }
 
+// A worker can purge and verify without exposing an issuer preview operation.
+type physicalOnlyTestAdapter struct{ physicalDeletionAdapter }
+
+func TestRegistryPurgerAcceptsPhysicalOnlyAdapter(t *testing.T) {
+	registry, adapters := deletionTestRegistry(t)
+	operation := deletionTestOperation(DeletionStateOnlinePurging)
+	for index, adapter := range adapters {
+		adapter.purge = AdapterPurgeReceipt{
+			AdapterName: adapter.name, OperationID: operation.OperationID,
+			SurfaceDigest:    digestAdapterSurfaces(adapter.descriptor),
+			ReceiptDigest:    deletionTestDigest(byte(150 + index)),
+			VerifiedAbsentAt: time.Date(2026, time.August, 3, 15, index, 0, 0, time.UTC),
+		}
+	}
+	registered := registry.adapters[AdapterNameRecordComparison]
+	registered.adapter = physicalOnlyTestAdapter{adapters[6]}
+	registry.adapters[AdapterNameRecordComparison] = registered
+	if _, err := NewRegistryPurger(registry).PurgeOnline(context.Background(), coreTestPurgeTarget(operation)); err != nil {
+		t.Fatalf("physical-only comparison purge: %v", err)
+	}
+	if adapters[6].purgeCalls != 1 || adapters[6].verifyCalls != 1 {
+		t.Fatalf("comparison purge/verify calls = %d/%d", adapters[6].purgeCalls, adapters[6].verifyCalls)
+	}
+}
+
 func TestRegistryPurgerStopsAtFirstPurgeOrVerificationFailure(t *testing.T) {
 	t.Parallel()
 

@@ -366,6 +366,9 @@ func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.C
 	if image == "" || session == "" {
 		return "", errors.New("restore Compose image or session configuration is missing")
 	}
+	if _, err := restoreWorkerRecipe(ctx, deployment, "", composeProxyOverlay(files), id.Build, false); err != nil {
+		return "", err
+	}
 	dbImage, err := imageID(ctx, "postgres:16.12")
 	if err != nil || dbImage != id.DatabaseImage {
 		return "", errors.New("ordinary PostgreSQL image tag does not match the bundle")
@@ -449,30 +452,72 @@ func restorePinEnvironment(path, project, image string) error {
 	return err
 }
 
-func restoreValidatePinnedConfig(ctx context.Context, dir, project string, id recordbackup.ComposeBundleIdentity, expectedSession string) error {
+// The asset was authenticated against image before this is called. Recipe
+// membership, rather than an operator variable, selects the worker topology.
+func restoreWorkerRecipe(ctx context.Context, dir, project, overlay, image string, pinned bool) (bool, error) {
+	body, err := composeConfigCommand(ctx, dir, project, overlay, "config", "--format", "json")
+	var config captureCompose
+	if err != nil || json.Unmarshal(body, &config) != nil {
+		return false, errors.New("cannot resolve authenticated restore recipe")
+	}
+	worker, ok := config.Services["houfeng-record-deletion-worker"]
+	if !ok {
+		return false, nil
+	}
+	if pinned && worker.Image != image {
+		return false, errors.New("restore worker image differs from candidate")
+	}
+	if _, err = restoreImageExecutableDigest(ctx, image, "/usr/local/bin/houfeng-record-deletion-worker"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Reuse the target's credential commitment checks and atomic publisher while
+// the isolated restored database is live. The archived groups remain the
+// only inputs; the worker-only derivative is sealed with the stopped target.
+func restoreStageWorkerSecret(ctx context.Context, op restoreOperation, deployment, image string) error {
+	data := filepath.Join(deployment, "data")
+	secrets := filepath.Join(data, "secrets")
+	_, err := docker(ctx, "run", "--rm", "--pull=never", "--network", op.Network,
+		"--user=10002:10002", "--group-add=10001", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"-e", "HOUFENG_RECORD_DELETION_WORKER_WIRED=true",
+		"--mount", restoreDockerMount(secrets, "/state/secrets", false),
+		"--mount", restoreDockerMount(filepath.Join(secrets, "db-init"), "/run/secrets", true),
+		"--mount", restoreDockerMount(data, "/var/lib/houfeng", true),
+		"--mount", restoreDockerMount(filepath.Join(deployment, "maintenance"), "/var/lib/houfeng-maintenance", false),
+		"--tmpfs", "/var/lib/houfeng/secrets:mode=000,size=4096",
+		"--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", image, "deploy-stage-secrets", "--scope", "compose")
+	if err != nil {
+		return errors.New("restore worker credential staging failed")
+	}
+	return nil
+}
+
+func restoreValidatePinnedConfig(ctx context.Context, dir, project string, id recordbackup.ComposeBundleIdentity, expectedSession string) (bool, error) {
 	var st unix.Stat_t
 	if unix.Lstat(filepath.Join(dir, ".env"), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0777 != 0600 || st.Uid != 0 || st.Gid != 0 || st.Nlink != 1 {
-		return errors.New("restored Compose environment is not protected")
+		return false, errors.New("restored Compose environment is not protected")
 	}
 	out, err := compose(ctx, dir, "config", "--environment")
 	if err != nil {
-		return errors.New("restored Compose configuration is invalid")
+		return false, errors.New("restored Compose configuration is invalid")
 	}
 	values := composeEnvironment(out)
 	overlay := composeProxyOverlay(values["COMPOSE_FILE"])
 	if values["HOUFENG_IMAGE"] != id.Build || values["COMPOSE_PROJECT_NAME"] != project ||
 		overlay == "" ||
 		(expectedSession != "" && values["HOUFENG_SESSION_HMAC_KEY"] != expectedSession) {
-		return errors.New("restored Compose environment does not match its operation")
+		return false, errors.New("restored Compose environment does not match its operation")
 	}
 	if _, err := composeConfigCommand(ctx, dir, project, overlay, "config", "--quiet"); err != nil {
-		return errors.New("restored Compose proxy configuration is invalid")
+		return false, errors.New("restored Compose proxy configuration is invalid")
 	}
 	pg, err := imageID(ctx, "postgres:16.12")
 	if err != nil || pg != id.DatabaseImage {
-		return errors.New("ordinary PostgreSQL image tag does not match the bundle")
+		return false, errors.New("ordinary PostgreSQL image tag does not match the bundle")
 	}
-	return nil
+	return restoreWorkerRecipe(ctx, dir, project, overlay, id.Build, true)
 }
 
 func restorePrepareDeployment(deployment string) error {
@@ -806,7 +851,8 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	}
 	pinnedIdentity := summary.Identity
 	pinnedIdentity.Build = targetImage
-	if err = restoreValidatePinnedConfig(ctx, deployment, project, pinnedIdentity, session); err != nil {
+	workerRecipe, err := restoreValidatePinnedConfig(ctx, deployment, project, pinnedIdentity, session)
+	if err != nil {
 		return Report{}, err
 	}
 	if err = restoreOptionalDirectories(deployment); err != nil {
@@ -896,7 +942,13 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
 		return Report{}, err
 	}
-	_, err = docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges", "--mount", restoreDockerMount(filepath.Join(deployment, "maintenance"), "/var/lib/houfeng-maintenance", false), "--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", targetImage, "deploy-prepare-storage", "--scope", "compose")
+	prepareArgs := []string{"run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges"}
+	if workerRecipe {
+		prepareArgs = append(prepareArgs, "-e", "HOUFENG_RECORD_DELETION_WORKER_WIRED=true")
+		prepareArgs = append(prepareArgs, "--mount", restoreDockerMount(filepath.Join(deployment, "data"), "/state", false))
+	}
+	prepareArgs = append(prepareArgs, "--mount", restoreDockerMount(filepath.Join(deployment, "maintenance"), "/var/lib/houfeng-maintenance", false), "--entrypoint", "/usr/local/bin/houfeng-record-platform-admin", targetImage, "deploy-prepare-storage", "--scope", "compose")
+	_, err = docker(ctx, prepareArgs...)
 	if err != nil {
 		return Report{}, err
 	}
@@ -914,6 +966,11 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	}
 	if err = restoreNamespaceCommand(ctx, op, deployment, true); err != nil {
 		return Report{}, err
+	}
+	if workerRecipe {
+		if err = restoreStageWorkerSecret(ctx, op, deployment, targetImage); err != nil {
+			return Report{}, err
+		}
 	}
 	if err = restoreInspectIsolation(ctx, dbID, op); err != nil {
 		return Report{}, err
@@ -1049,7 +1106,7 @@ func restoreVerify(ctx context.Context, o Options, completion bool) (Report, err
 	}
 	pinnedIdentity := op.Identity
 	pinnedIdentity.Build = targetImage
-	if err = restoreValidatePinnedConfig(ctx, target, project, pinnedIdentity, ""); err != nil {
+	if _, err = restoreValidatePinnedConfig(ctx, target, project, pinnedIdentity, ""); err != nil {
 		return Report{}, err
 	}
 	marker, err := restoreDigestFile(filepath.Join(target, "data", "attachments", ".houfeng-local-namespace"))

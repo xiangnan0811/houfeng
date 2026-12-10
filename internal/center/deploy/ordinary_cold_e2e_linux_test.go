@@ -347,6 +347,8 @@ type ordinaryColdFixture struct {
 	oldCenterHash, targetCenterHash, targetAdminHash, targetProcessorHash             [32]byte
 	overlay, proxyNetwork                                                             string
 	previousOperation                                                                 string
+	targetWorker                                                                      bool
+	targetC85                                                                         bool
 }
 
 func coldCommand(t *testing.T, ctx context.Context, args ...string) []byte {
@@ -621,6 +623,13 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 		t.Fatal(err)
 	}
 	initialCompose := compose
+	baseRecipe := os.Getenv("HOUFENG_ORDINARY_COLD_BASE_RECIPE")
+	if baseRecipe != "" {
+		initialCompose, err = os.ReadFile(baseRecipe)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if released {
 		initialCompose, err = os.ReadFile("/root/fixture-input/released-compose.yaml")
 		if err != nil {
@@ -650,6 +659,8 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 		source := "/root/fixture-input/" + overlay
 		if released {
 			source = "/root/fixture-input/released-" + overlay
+		} else if baseRecipe != "" {
+			source = filepath.Join(filepath.Dir(baseRecipe), overlay)
 		}
 		coldCopy(t, source, f.work+"/"+overlay, 0o644)
 	}
@@ -668,7 +679,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	if f.oldCenterHash == f.targetCenterHash {
 		t.Fatal("different Center builds produced the same executable")
 	}
-	if released {
+	if released || baseRecipe != "" {
 		f.extractImageBinary(t, oldImage, "houfeng-record-platform-admin", f.work+"/released-admin")
 		f.extractImageBinary(t, targetImage, "houfeng-record-platform-admin", f.admin)
 	} else {
@@ -680,6 +691,8 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	targetProcessor := f.targetProcessorHash
 	if released {
 		t.Log("released v1.27.5 producer image; migrations are checked on the target")
+	} else if baseRecipe != "" {
+		t.Log("using the retained predecessor recipe and candidate target recipe")
 	} else if oldImage == os.Getenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE") {
 		if oldProcessor != targetProcessor {
 			t.Fatal("plain production processor unexpectedly changed")
@@ -692,13 +705,15 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 		t.Log("production Dockerfile plus same-source processor with distinct build ID: Center and processor differ")
 	}
 	targetContract := f.probeContract(t, f.work+"/target-admin")
-	if !released && !bytes.Equal(f.probeContract(t, f.admin), targetContract) {
+	if !released && baseRecipe == "" && !bytes.Equal(f.probeContract(t, f.admin), targetContract) {
 		t.Fatal("old and target binaries do not embed the same current contract")
 	}
 	var contract ordinaryTargetContract
 	if err := json.Unmarshal(targetContract, &contract); err != nil {
 		t.Fatalf("decode target contract: %v", err)
 	}
+	f.targetWorker = contract.RecordDeletionWorker
+	f.targetC85 = contract.SchemaVersion == 85
 	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
 		if contract.SchemaVersion != 81 {
 			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
@@ -709,7 +724,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	t.Logf("image IDs old=%s target=%s; center SHA256 old=%x target=%x; processor SHA256 old=%x target=%x; target identity=%s", oldImage, targetImage, f.oldCenterHash, f.targetCenterHash, oldProcessor, targetProcessor, contract.SourceIdentitySHA256)
 	f.compose(t, "up", "-d")
 	f.waitHTTP(t)
-	if released {
+	if released || baseRecipe != "" {
 		coldWrite(t, f.work+"/compose.yaml", []byte(compose), 0o644)
 		for _, overlay := range []string{"compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
 			coldCopy(t, "/root/fixture-input/"+targetPrefix+overlay, f.work+"/"+overlay, 0o644)
@@ -1531,7 +1546,7 @@ func (f *ordinaryColdFixture) coldBoundaryWitness(t *testing.T, stage, phase, pa
 		}
 		if foundOverride {
 			request, requestErr := ordinaryReadRequestFile(f.request)
-			expected, expectedErr := ordinaryComposeOverride(request)
+			expected, expectedErr := ordinaryComposeOverride(request, false, f.targetWorker, f.targetC85)
 			actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 			if requestErr != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 				t.Fatal("published override differs from canonical request")
@@ -1548,7 +1563,12 @@ func (f *ordinaryColdFixture) coldBoundaryWitness(t *testing.T, stage, phase, pa
 			t.Fatal("managed inventory is not a protected sealed operation file")
 		}
 		var record ordinaryManagedInventoryRecord
-		if firstTempOpens != 1 || event.pid != controllerPID || !ordinaryOperationTemporaryName.MatchString(filepath.Base(event.path)) || named.Uid != 0 || named.Gid != 0 || named.Mode&0o7777 != 0o600 || json.Unmarshal(inventory, &record) != nil || record.Version != 1 || record.OperationID != f.operation || record.IntentSHA256 != ordinaryDigestHex(coldSuccessorRead(t, filepath.Join(op, "intent.json"))) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != 6 || len(processes) != 3 {
+		intent := f.coldIntent(t)
+		processCount := 3
+		if intent.Target.WorkerSHA256 != "" {
+			processCount++
+		}
+		if firstTempOpens != 1 || event.pid != controllerPID || !ordinaryOperationTemporaryName.MatchString(filepath.Base(event.path)) || named.Uid != 0 || named.Gid != 0 || named.Mode&0o7777 != 0o600 || json.Unmarshal(inventory, &record) != nil || record.Version != 1 || record.OperationID != f.operation || record.IntentSHA256 != ordinaryDigestHex(coldSuccessorRead(t, filepath.Join(op, "intent.json"))) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != len(ordinarySelectedManagedServices(intent)) || len(processes) != processCount {
 			t.Fatal("managed runtime cut did not witness the first receipt temporary and sealed process identities")
 		}
 		ids := ordinaryManagedInventoryIDs(&record.Inventory)
@@ -2152,7 +2172,8 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	f.coldRunUpgrade(t, caseCtx, stage+"-retry")
 	if stage == "intent" || stage == "override" {
 		request, err := ordinaryReadRequestFile(f.request)
-		expected, expectedErr := ordinaryComposeOverride(request)
+		intent := f.coldIntent(t)
+		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent))
 		actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 		if err != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 			t.Fatal("exact retry did not preserve the canonical Compose override")

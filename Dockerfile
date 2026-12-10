@@ -34,6 +34,7 @@ COPY internal/ ./internal/
 ARG VERSION=dev
 RUN go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/houfeng-center ./cmd/houfeng-center
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-content-processor ./cmd/houfeng-content-processor
+RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-record-deletion-worker ./cmd/houfeng-record-deletion-worker
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-record-platform-admin ./cmd/houfeng-record-platform-admin
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-backup ./cmd/houfeng-backup
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-restore ./cmd/houfeng-restore
@@ -58,6 +59,7 @@ ENV HOUFENG_WEB_DIST_DIR=/app/web/dist
 
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-center /usr/local/bin/houfeng-center
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-content-processor /usr/local/bin/houfeng-content-processor
+COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-record-deletion-worker /usr/local/bin/houfeng-record-deletion-worker
 COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin
 COPY --from=go-build /out/houfeng-backup /out/houfeng-restore /usr/local/bin/
 COPY --chmod=0644 compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml /usr/share/houfeng/compose/

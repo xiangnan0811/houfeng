@@ -16,7 +16,7 @@ type ordinaryReadyPredecessor struct {
 
 // Read a linked predecessor using the immutable digest after disposition has
 // advanced to ACTIVE; no live READY selection is assumed at that point.
-func ordinaryLinkedManagedPredecessor(intent ordinaryUpgradeIntent) (*ordinaryUpgradeIntent, error) {
+func ordinaryLinkedPredecessor(intent ordinaryUpgradeIntent) (*ordinaryUpgradeIntent, error) {
 	if intent.Previous == nil {
 		return nil, nil
 	}
@@ -30,10 +30,15 @@ func ordinaryLinkedManagedPredecessor(intent ordinaryUpgradeIntent) (*ordinaryUp
 	if err != nil || !present || ordinaryDigestHex(body) != intent.Previous.IntentSHA256 || fenceDecode(body, &prior) != nil || ordinaryValidateIntent(prior) != nil || prior.Request.OperationID != intent.Previous.OperationID || prior.Request.WorkingDirectory != intent.Request.WorkingDirectory || prior.Request.Project != intent.Request.Project || !composeLaunchDirectoriesUnchanged(dirs.dirs) {
 		return nil, errOrdinaryUpgrade
 	}
-	if prior.ManagedBoot == nil {
-		return nil, nil
-	}
 	return &prior, nil
+}
+
+func ordinaryLinkedManagedPredecessor(intent ordinaryUpgradeIntent) (*ordinaryUpgradeIntent, error) {
+	prior, err := ordinaryLinkedPredecessor(intent)
+	if err != nil || prior == nil || prior.ManagedBoot == nil {
+		return nil, err
+	}
+	return prior, nil
 }
 
 // Called with the controller lock and the exclusive ordinary guard. The

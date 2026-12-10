@@ -35,14 +35,21 @@ func ordinaryComposeOverride(request ordinaryUpgradeRequest, continuity ...bool)
 	}
 	var body strings.Builder
 	body.WriteString("services:\n")
-	for _, service := range []string{"houfeng-storage-init", "houfeng-secrets-init", "houfeng-db-init", "houfeng-local-namespace-init", "houfeng-record-authority", "houfeng", "houfeng-content-processor"} {
+	services := []string{"houfeng-storage-init", "houfeng-secrets-init", "houfeng-db-init", "houfeng-local-namespace-init", "houfeng-record-authority", "houfeng", "houfeng-content-processor"}
+	if len(continuity) > 1 && continuity[1] {
+		services = append(services, "houfeng-record-deletion-worker")
+	}
+	for _, service := range services {
 		body.WriteString("  ")
 		body.WriteString(service)
 		body.WriteString(":\n    image: ")
 		body.WriteString(quote(request.TargetImageID))
 		body.WriteByte('\n')
-		managedService := request.ManagedLocalBoot && (service == "houfeng-local-namespace-init" || service == "houfeng-record-authority" || service == "houfeng" || service == "houfeng-content-processor")
-		continuityService := !request.ManagedLocalBoot && len(continuity) == 1 && continuity[0] && (service == "houfeng-local-namespace-init" || service == "houfeng" || service == "houfeng-content-processor")
+		if service == "houfeng-db-init" && len(continuity) > 2 && continuity[2] {
+			body.WriteString("    environment:\n      HOUFENG_ATTACHMENT_BLOB_BACKEND: \"${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}\"\n")
+		}
+		managedService := request.ManagedLocalBoot && (service == "houfeng-local-namespace-init" || service == "houfeng-record-authority" || service == "houfeng" || service == "houfeng-content-processor" || service == "houfeng-record-deletion-worker")
+		continuityService := !request.ManagedLocalBoot && len(continuity) >= 1 && continuity[0] && (service == "houfeng-local-namespace-init" || service == "houfeng" || service == "houfeng-content-processor" || service == "houfeng-record-deletion-worker")
 		if managedService {
 			body.WriteString("    environment:\n      HOUFENG_MANAGED_LOCAL_BOOT: \"true\"\n")
 			body.WriteString("      HOUFENG_MANAGED_LOCAL_BOOT_OPERATION: ")
@@ -82,7 +89,7 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	if ctx == nil || ordinaryValidateIntent(intent) != nil {
 		return "", errOrdinaryUpgrade
 	}
-	if err := ordinaryStageComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid()); err != nil {
+	if err := ordinaryStageComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent)); err != nil {
 		return "", errOrdinaryUpgrade
 	}
 	version, err := fenceDocker(ctx, "compose", "version", "--short")
@@ -191,9 +198,9 @@ func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...
 	defer dirs.Close()
 	body, exists, err := ordinaryReadOperationFile(dirs.dirs[len(dirs.dirs)-1].fd, "compose-override.yaml")
 	selected := intent.LocalBootContinuity.Valid()
-	if len(continuity) == 1 {
+	if len(continuity) >= 1 {
 		selected = continuity[0]
 	}
-	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected)
+	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent))
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }

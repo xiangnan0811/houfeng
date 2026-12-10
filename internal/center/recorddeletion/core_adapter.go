@@ -182,6 +182,14 @@ type DeletionPurgeAdapter interface {
 	VerifyDeletion(context.Context, PurgeTarget, AdapterPurgeReceipt) error
 }
 
+// physicalDeletionAdapter is the worker's narrower contract; preview remains
+// part of the exported issuer-facing DeletionPurgeAdapter contract.
+type physicalDeletionAdapter interface {
+	Adapter
+	PurgeDeletion(context.Context, PurgeTarget) (AdapterPurgeReceipt, error)
+	VerifyDeletion(context.Context, PurgeTarget, AdapterPurgeReceipt) error
+}
+
 type RegistryPurger struct {
 	registry Registry
 }
@@ -215,7 +223,7 @@ func (purger *RegistryPurger) PurgeOnline(ctx context.Context, target PurgeTarge
 		if !exists {
 			return OnlinePurgeReceipt{}, ErrDeletionSafetyUnavailable
 		}
-		adapter, ok := registered.adapter.(DeletionPurgeAdapter)
+		adapter, ok := registered.adapter.(physicalDeletionAdapter)
 		if !ok || nilDeletionServiceDependency(adapter) {
 			return OnlinePurgeReceipt{}, fmt.Errorf("%w: adapter %q purge contract", ErrDeletionSafetyUnavailable, name)
 		}

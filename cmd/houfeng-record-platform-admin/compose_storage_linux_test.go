@@ -24,6 +24,44 @@ func TestComposeStoragePreparationRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
+func TestPrepareComposeDeletionWorkerDirectories(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to set production ownership")
+	}
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	maintenance := filepath.Join(root, "maintenance")
+	if err := os.MkdirAll(filepath.Join(data, "secrets"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(maintenance, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := prepareComposeDeletionWorkerDirectories(data, maintenance); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []struct {
+		path     string
+		uid, gid uint32
+		mode     os.FileMode
+	}{
+		{filepath.Join(data, "secrets", "deletion-worker"), 10002, 10001, 0750},
+		{filepath.Join(maintenance, "record-deletion"), 0, 0, 0755},
+		{filepath.Join(maintenance, "record-deletion", "center"), 10001, 10001, 0700},
+		{filepath.Join(maintenance, "record-deletion", "worker"), 10001, 10001, 0700},
+	} {
+		var stat unix.Stat_t
+		if err := unix.Lstat(dir.path, &stat); err != nil {
+			t.Fatal(err)
+		}
+		if stat.Uid != dir.uid || stat.Gid != dir.gid || os.FileMode(stat.Mode).Perm() != dir.mode {
+			t.Fatalf("wrong metadata for %s: uid=%d gid=%d mode=%o", dir.path, stat.Uid, stat.Gid, stat.Mode)
+		}
+	}
+}
+
 func TestComposeStorageSafeAncestor(t *testing.T) {
 	for _, tt := range []struct {
 		name string

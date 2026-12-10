@@ -33,6 +33,15 @@ import (
 )
 
 func TestPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T) {
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, false)
+}
+
+func TestPostgresIntegrationComparisonDeletionContinuation(t *testing.T) {
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, true)
+}
+
+func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, continuation bool) {
+	t.Helper()
 	ctx := context.Background()
 	fixture := store.NewImportAttachmentGCBackendFixture(t, ctx, attachments.BackendKindLocal, false)
 	vpsRepository := store.NewPostgresVPSAssetRepository(fixture.Runtime)
@@ -402,11 +411,147 @@ func TestPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T) {
 			  order by dependency.result_snapshot_id collate "C", dependency.source_record_id collate "C",
 			    dependency.source_revision_id collate "C", dependency.source_snapshot_id collate "C")
 			  from public.comparison_result_dependencies as dependency join public.evidence_snapshots as snapshot
-			    on snapshot.snapshot_id = dependency.result_snapshot_id where snapshot.record_id <> $1)
+			    on snapshot.snapshot_id = dependency.result_snapshot_id where snapshot.record_id <> $1),
+			'completions', (select jsonb_agg(to_jsonb(completion)
+			  order by completion.result_snapshot_id collate "C")
+			  from public.comparison_result_dependency_index_completions as completion join public.evidence_snapshots as snapshot
+			    on snapshot.snapshot_id = completion.result_snapshot_id where snapshot.record_id <> $1)
 			)::text, 'UTF8')`, a.RecordID).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		return state
+	}
+	// Build real job, allocation and mapping rows. Both records belong to the
+	// same plan, but only the first owns this imported evidence identity.
+	importFixture := func(label string, wrongOwner bool) (evidence.PreparedImportedSnapshot, error) {
+		t.Helper()
+		portability := store.NewPostgresRecordPortabilityRepository(fixture.Runtime, fixture.Gate, tombstones, nil)
+		destination := importDestinationReference(records.SubjectKindVPS, vps.VPSID)
+		archiveDigest := sha256.Sum256([]byte("comparison-import-archive:" + label))
+		job, err := portability.ClaimImportJob(ctx, store.ClaimRecordImportJobInput{ActorID: actor.UserID,
+			IdempotencyKey: label, ArchiveDigest: archiveDigest, DestinationSubject: destination, ExpiresAt: time.Now().UTC().Add(time.Hour)})
+		if err != nil {
+			return evidence.PreparedImportedSnapshot{}, err
+		}
+		sourceIDs := []string{"rec_archivea", "rec_archiveb"}
+		allocated := make([]recordbirth.Allocation, 0, len(sourceIDs))
+		remaps := make([]store.ImportRemap, 0, 3)
+		documents := make([]store.ImportDocumentPlan, 0, 2)
+		for _, sourceID := range sourceIDs {
+			identity, err := json.Marshal(struct{ Domain, JobID, SourceID string }{"houfeng.record-import-allocation-key.v1", job.ImportJobID, sourceID})
+			if err != nil {
+				return evidence.PreparedImportedSnapshot{}, err
+			}
+			keyDigest := sha256.Sum256(identity)
+			fingerprint, err := json.Marshal(struct {
+				Domain        string
+				JobID         string
+				ArchiveDigest [32]byte
+				SourceID      string
+				Destination   records.SubjectReference
+			}{"houfeng.record-import-allocation.v1", job.ImportJobID, job.ArchiveDigest, sourceID, destination})
+			if err != nil {
+				return evidence.PreparedImportedSnapshot{}, err
+			}
+			allocation, err := birth.Reserve(ctx, recordbirth.Request{ProjectID: string(actor.ProjectID), ActorID: actor.UserID,
+				ActorScopeDigest: actor.CanonicalHash(), Purpose: recordbirth.PurposeImport,
+				IdempotencyKey: fmt.Sprintf("import-%x", keyDigest), RequestFingerprint: sha256.Sum256(fingerprint)})
+			if err != nil {
+				return evidence.PreparedImportedSnapshot{}, err
+			}
+			allocated = append(allocated, allocation)
+			remaps = append(remaps, store.ImportRemap{EntityKind: "record", SourceID: sourceID, TargetID: allocation.RecordID, BirthAllocationID: allocation.AllocationID})
+			documents = append(documents, store.ImportDocumentPlan{SourceID: sourceID, TargetID: allocation.RecordID, Title: sourceID})
+		}
+		snapshotID := "evs_g2cmpimport"
+		if wrongOwner {
+			snapshotID = "evs_g2cmpimportwrong"
+		}
+		remaps = append(remaps, store.ImportRemap{EntityKind: "evidence", SourceID: "evs_archiveresult", TargetID: snapshotID, OwnerTargetRecordID: allocated[0].RecordID})
+		planDigest := sha256.Sum256([]byte("comparison-import-plan:" + label))
+		plan, err := portability.SaveImportPlan(ctx, store.SaveRecordImportPlanInput{ImportJobID: job.ImportJobID, Actor: actor,
+			ArchiveDigest: archiveDigest, PlanDigest: planDigest, ObjectCount: 3, RemapCount: 3, Remaps: remaps,
+			Allocations: allocated, Documents: documents, DestinationSubject: destination, ExpiresAt: time.Now().UTC().Add(time.Hour)})
+		if err != nil {
+			return evidence.PreparedImportedSnapshot{}, err
+		}
+		if err := portability.AdvanceImportJob(ctx, store.AdvanceRecordImportJobInput{ImportJobID: job.ImportJobID,
+			LockVersion: job.LockVersion, JobState: store.RecordImportJobStatePlanned}); err != nil {
+			return evidence.PreparedImportedSnapshot{}, err
+		}
+		ownerIndex := 0
+		if wrongOwner {
+			ownerIndex = 1
+		}
+		imported, err := evidence.NewPreparedImportedSnapshot(allocated[ownerIndex].RecordID, snapshotID, metadata.Result.Snapshot(),
+			evidence.ImportedSnapshotRoute{ImportJobID: job.ImportJobID, ImportPlanID: plan.ImportPlanID})
+		if err != nil {
+			return evidence.PreparedImportedSnapshot{}, err
+		}
+		requests := make([]records.RevisionSaveRequest, 0, 2)
+		for index := range allocated {
+			values := evidence.RevisionPreparationValues{}
+			if index == ownerIndex {
+				values.Imported = []evidence.PreparedImportedSnapshot{imported}
+				values.OrderedSnapshotIDs = []string{snapshotID}
+			}
+			preparation, err := evidence.NewRevisionPreparation(allocated[index].RecordID, values)
+			if err != nil {
+				return evidence.PreparedImportedSnapshot{}, err
+			}
+			requests = append(requests, records.RevisionSaveRequest{Actor: actor, RecordID: allocated[index].RecordID, Allocation: &allocated[index],
+				Values: records.CompleteRevisionValues{Title: sourceIDs[index], BodyMarkdown: "# import\n", MarkdownDialectVersion: records.MarkdownDialectVersionV1,
+					RecordType: records.RecordTypeNote, ImpactLevel: "informational", VisibilityScope: visibility},
+				SubjectReferences: []records.SubjectReference{destination}, EvidencePreparation: preparation, ActivityKind: records.DomainActivityRecordCreated,
+				IdempotencyKey: label + sourceIDs[index], IdempotencyOwnerID: "g2-comparison", OwnerLeaseDuration: time.Minute,
+				IdempotencyTTL: time.Hour, OutboxTTL: time.Hour})
+		}
+		_, err = revisions.SaveRevisionsFinishing(ctx, requests, records.RevisionCommitFinish{Actor: actor, OriginKind: "import",
+			OriginDigest: archiveDigest, SourceRecord: sourceIDs[0], ImportJobID: job.ImportJobID, JobLockVersion: job.LockVersion + 1})
+		if wrongOwner {
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "55000" || pgErr.Message != "evidence payload binding unavailable or ambiguous" {
+				return imported, fmt.Errorf("same-plan wrong owner did not reach restricted payload guard: %w", err)
+			}
+			var count int
+			if scanErr := fixture.Runtime.QueryRow(ctx, `select count(*) from public.records where record_id=any($1::text[])`, []string{allocated[0].RecordID, allocated[1].RecordID}).Scan(&count); scanErr != nil || count != 0 {
+				return imported, fmt.Errorf("wrong-owner import left %d roots: %v", count, scanErr)
+			}
+			return imported, nil
+		}
+		return imported, err
+	}
+	if continuation {
+		if !t.Run("receipt backed continuation after comparison purge", func(t *testing.T) {
+			before := retainedState()
+			store.ExerciseComparisonContinuationForTest(t, ctx, fixture, evidenceRepository, target, own.Result.SnapshotID(), multiple.Result.SnapshotID())
+			if after := retainedState(); !bytes.Equal(before, after) {
+				t.Fatal("comparison purge changed retained results")
+			}
+		}) {
+			return
+		}
+		t.Run("unrelated uncertified import refuses continuation", func(t *testing.T) {
+			imported, err := importFixture("comparison-continuation-import", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var owner string
+			var dependencies, completions int
+			if err := fixture.Runtime.QueryRow(ctx, `select snapshot.record_id,
+				(select count(*) from public.comparison_result_dependencies where result_snapshot_id=snapshot.snapshot_id),
+				(select count(*) from public.comparison_result_dependency_index_completions where result_snapshot_id=snapshot.snapshot_id)
+				from public.evidence_snapshots snapshot where snapshot.snapshot_id=$1`, imported.SnapshotID()).Scan(&owner, &dependencies, &completions); err != nil {
+				t.Fatal(err)
+			}
+			if owner == a.RecordID || dependencies != 0 || completions != 0 {
+				t.Fatalf("imported result owner=%q dependencies=%d completions=%d; want an unrelated uncertified result", owner, dependencies, completions)
+			}
+			if health, err := evidenceRepository.RecordComparisonContinuationHealth(ctx); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) || health != (recorddeletion.AdapterHealthSnapshot{}) {
+				t.Fatalf("unrelated uncertified import continuation health = (%#v, %v)", health, err)
+			}
+		})
+		return
 	}
 	t.Run("comparison preview counts distinct retained results without identities", func(t *testing.T) {
 		before := retainedState()
@@ -791,106 +936,6 @@ func TestPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T) {
 	if got, err := evidenceRepository.PreviewComparisonDeletion(ctx, target); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) ||
 		!reflect.DeepEqual(got, recorddeletion.AdapterPreviewSnapshot{}) {
 		t.Fatalf("missing index disclosed a preview: (%#v, %v)", got, err)
-	}
-	// Build real job, allocation and mapping rows. Both records belong to the
-	// same plan, but only the first owns this imported evidence identity.
-	importFixture := func(label string, wrongOwner bool) (evidence.PreparedImportedSnapshot, error) {
-		t.Helper()
-		portability := store.NewPostgresRecordPortabilityRepository(fixture.Runtime, fixture.Gate, tombstones, nil)
-		destination := importDestinationReference(records.SubjectKindVPS, vps.VPSID)
-		archiveDigest := sha256.Sum256([]byte("comparison-import-archive:" + label))
-		job, err := portability.ClaimImportJob(ctx, store.ClaimRecordImportJobInput{ActorID: actor.UserID,
-			IdempotencyKey: label, ArchiveDigest: archiveDigest, DestinationSubject: destination, ExpiresAt: time.Now().UTC().Add(time.Hour)})
-		if err != nil {
-			return evidence.PreparedImportedSnapshot{}, err
-		}
-		sourceIDs := []string{"rec_archivea", "rec_archiveb"}
-		allocated := make([]recordbirth.Allocation, 0, len(sourceIDs))
-		remaps := make([]store.ImportRemap, 0, 3)
-		documents := make([]store.ImportDocumentPlan, 0, 2)
-		for _, sourceID := range sourceIDs {
-			identity, err := json.Marshal(struct{ Domain, JobID, SourceID string }{"houfeng.record-import-allocation-key.v1", job.ImportJobID, sourceID})
-			if err != nil {
-				return evidence.PreparedImportedSnapshot{}, err
-			}
-			keyDigest := sha256.Sum256(identity)
-			fingerprint, err := json.Marshal(struct {
-				Domain        string
-				JobID         string
-				ArchiveDigest [32]byte
-				SourceID      string
-				Destination   records.SubjectReference
-			}{"houfeng.record-import-allocation.v1", job.ImportJobID, job.ArchiveDigest, sourceID, destination})
-			if err != nil {
-				return evidence.PreparedImportedSnapshot{}, err
-			}
-			allocation, err := birth.Reserve(ctx, recordbirth.Request{ProjectID: string(actor.ProjectID), ActorID: actor.UserID,
-				ActorScopeDigest: actor.CanonicalHash(), Purpose: recordbirth.PurposeImport,
-				IdempotencyKey: fmt.Sprintf("import-%x", keyDigest), RequestFingerprint: sha256.Sum256(fingerprint)})
-			if err != nil {
-				return evidence.PreparedImportedSnapshot{}, err
-			}
-			allocated = append(allocated, allocation)
-			remaps = append(remaps, store.ImportRemap{EntityKind: "record", SourceID: sourceID, TargetID: allocation.RecordID, BirthAllocationID: allocation.AllocationID})
-			documents = append(documents, store.ImportDocumentPlan{SourceID: sourceID, TargetID: allocation.RecordID, Title: sourceID})
-		}
-		snapshotID := "evs_g2cmpimport"
-		if wrongOwner {
-			snapshotID = "evs_g2cmpimportwrong"
-		}
-		remaps = append(remaps, store.ImportRemap{EntityKind: "evidence", SourceID: "evs_archiveresult", TargetID: snapshotID, OwnerTargetRecordID: allocated[0].RecordID})
-		planDigest := sha256.Sum256([]byte("comparison-import-plan:" + label))
-		plan, err := portability.SaveImportPlan(ctx, store.SaveRecordImportPlanInput{ImportJobID: job.ImportJobID, Actor: actor,
-			ArchiveDigest: archiveDigest, PlanDigest: planDigest, ObjectCount: 3, RemapCount: 3, Remaps: remaps,
-			Allocations: allocated, Documents: documents, DestinationSubject: destination, ExpiresAt: time.Now().UTC().Add(time.Hour)})
-		if err != nil {
-			return evidence.PreparedImportedSnapshot{}, err
-		}
-		if err := portability.AdvanceImportJob(ctx, store.AdvanceRecordImportJobInput{ImportJobID: job.ImportJobID,
-			LockVersion: job.LockVersion, JobState: store.RecordImportJobStatePlanned}); err != nil {
-			return evidence.PreparedImportedSnapshot{}, err
-		}
-		ownerIndex := 0
-		if wrongOwner {
-			ownerIndex = 1
-		}
-		imported, err := evidence.NewPreparedImportedSnapshot(allocated[ownerIndex].RecordID, snapshotID, metadata.Result.Snapshot(),
-			evidence.ImportedSnapshotRoute{ImportJobID: job.ImportJobID, ImportPlanID: plan.ImportPlanID})
-		if err != nil {
-			return evidence.PreparedImportedSnapshot{}, err
-		}
-		requests := make([]records.RevisionSaveRequest, 0, 2)
-		for index := range allocated {
-			values := evidence.RevisionPreparationValues{}
-			if index == ownerIndex {
-				values.Imported = []evidence.PreparedImportedSnapshot{imported}
-				values.OrderedSnapshotIDs = []string{snapshotID}
-			}
-			preparation, err := evidence.NewRevisionPreparation(allocated[index].RecordID, values)
-			if err != nil {
-				return evidence.PreparedImportedSnapshot{}, err
-			}
-			requests = append(requests, records.RevisionSaveRequest{Actor: actor, RecordID: allocated[index].RecordID, Allocation: &allocated[index],
-				Values: records.CompleteRevisionValues{Title: sourceIDs[index], BodyMarkdown: "# import\n", MarkdownDialectVersion: records.MarkdownDialectVersionV1,
-					RecordType: records.RecordTypeNote, ImpactLevel: "informational", VisibilityScope: visibility},
-				SubjectReferences: []records.SubjectReference{destination}, EvidencePreparation: preparation, ActivityKind: records.DomainActivityRecordCreated,
-				IdempotencyKey: label + sourceIDs[index], IdempotencyOwnerID: "g2-comparison", OwnerLeaseDuration: time.Minute,
-				IdempotencyTTL: time.Hour, OutboxTTL: time.Hour})
-		}
-		_, err = revisions.SaveRevisionsFinishing(ctx, requests, records.RevisionCommitFinish{Actor: actor, OriginKind: "import",
-			OriginDigest: archiveDigest, SourceRecord: sourceIDs[0], ImportJobID: job.ImportJobID, JobLockVersion: job.LockVersion + 1})
-		if wrongOwner {
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55000" || pgErr.Message != "evidence payload binding unavailable or ambiguous" {
-				return imported, fmt.Errorf("same-plan wrong owner did not reach restricted payload guard: %w", err)
-			}
-			var count int
-			if scanErr := fixture.Runtime.QueryRow(ctx, `select count(*) from public.records where record_id=any($1::text[])`, []string{allocated[0].RecordID, allocated[1].RecordID}).Scan(&count); scanErr != nil || count != 0 {
-				return imported, fmt.Errorf("wrong-owner import left %d roots: %v", count, scanErr)
-			}
-			return imported, nil
-		}
-		return imported, err
 	}
 	if _, err := importFixture("comparison-import-wrong-owner", true); err != nil {
 		t.Fatal(err)

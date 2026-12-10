@@ -70,11 +70,26 @@ func ordinaryManagedDependencyRootsValid(roots *ordinaryManagedDependencyRoots) 
 
 var ordinaryManagedServices = []string{"db", "clamav", "houfeng-local-namespace-init", "houfeng-record-authority", "houfeng", "houfeng-content-processor"}
 
+func ordinarySelectedManagedServices(intent ordinaryUpgradeIntent) []string {
+	services := append([]string(nil), ordinaryManagedServices...)
+	if intent.Target.WorkerSHA256 != "" {
+		services = append(services, "houfeng-record-deletion-worker")
+	}
+	return services
+}
+
 func ordinaryManagedInventoryMismatch(recorded, live *ordinaryManagedInventory) string {
-	if recorded == nil || live == nil || recorded.Version != 1 || live.Version != 1 || len(recorded.Containers) != len(ordinaryManagedServices) || len(live.Containers) != len(ordinaryManagedServices) {
+	if recorded == nil || live == nil || recorded.Version != 1 || live.Version != 1 || len(recorded.Containers) != len(live.Containers) {
 		return "boot-inventory-receipt"
 	}
-	for i, service := range ordinaryManagedServices {
+	services := ordinaryManagedServices
+	if len(recorded.Containers) == len(ordinaryManagedServices)+1 {
+		services = append(append([]string(nil), ordinaryManagedServices...), "houfeng-record-deletion-worker")
+	}
+	if len(recorded.Containers) != len(services) {
+		return "boot-inventory-receipt"
+	}
+	for i, service := range services {
 		expected, actual := recorded.Containers[i], live.Containers[i]
 		if expected.Container.Service != service || !fenceID.MatchString(expected.Container.ID) || !fenceID.MatchString(expected.ConfigSHA256) {
 			return "boot-inventory-receipt"
@@ -296,7 +311,8 @@ func ordinaryCaptureManagedInventory(ctx context.Context, intent ordinaryUpgrade
 	if err != nil {
 		return nil, errOrdinaryUpgrade
 	}
-	selected := make(map[string]fenceObservation, len(ordinaryManagedServices))
+	services := ordinarySelectedManagedServices(intent)
+	selected := make(map[string]fenceObservation, len(services))
 	old := make(map[string]bool, len(intent.Fence.Containers))
 	for _, item := range intent.Fence.Containers {
 		if item.ID != intent.Request.DatabaseContainerID {
@@ -328,7 +344,7 @@ func ordinaryCaptureManagedInventory(ctx context.Context, intent ordinaryUpgrade
 			continue
 		}
 		wanted := false
-		for _, service := range ordinaryManagedServices {
+		for _, service := range services {
 			if item.anchor.Service == service {
 				wanted = true
 				break
@@ -357,7 +373,7 @@ func ordinaryCaptureManagedInventory(ctx context.Context, intent ordinaryUpgrade
 		}
 		selected[item.anchor.Service] = item
 	}
-	if len(selected) != len(ordinaryManagedServices) {
+	if len(selected) != len(services) {
 		return nil, ordinaryUpgradePhase("boot-inventory-identity", errOrdinaryUpgrade)
 	}
 	if ordinaryVerifyManagedDependencyRoots(ctx, intent.Request.DatabaseContainerID, intent.ManagedBoot.DependencyRoots) != nil {
@@ -369,7 +385,7 @@ func ordinaryCaptureManagedInventory(ctx context.Context, intent ordinaryUpgrade
 		return nil, ordinaryUpgradePhase("boot-inventory-roots", errOrdinaryUpgrade)
 	}
 	inventory := &ordinaryManagedInventory{Version: 1}
-	for _, service := range ordinaryManagedServices {
+	for _, service := range services {
 		anchor, err := ordinaryManagedAnchor(ctx, selected[service])
 		if err != nil {
 			return nil, err
@@ -406,13 +422,14 @@ func ordinaryReadManagedInventory(dir int, intent ordinaryUpgradeIntent, digest 
 		return nil, true, errOrdinaryUpgrade
 	}
 	canonical, err := json.Marshal(record)
-	if err != nil || !bytes.Equal(canonical, body) || record.Version != 1 || record.OperationID != intent.Request.OperationID || record.IntentSHA256 != digest || !ordinarySamePhysical(record.Physical, intent.Physical) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != len(ordinaryManagedServices) {
+	services := ordinarySelectedManagedServices(intent)
+	if err != nil || !bytes.Equal(canonical, body) || record.Version != 1 || record.OperationID != intent.Request.OperationID || record.IntentSHA256 != digest || !ordinarySamePhysical(record.Physical, intent.Physical) || record.Inventory.Version != 1 || len(record.Inventory.Containers) != len(services) {
 		return nil, true, errOrdinaryUpgrade
 	}
 	seen := make(map[string]bool, len(record.Inventory.Containers))
 	for i, item := range record.Inventory.Containers {
 		container := item.Container
-		if container.Service != ordinaryManagedServices[i] || !fenceID.MatchString(container.ID) || seen[container.ID] || !fenceID.MatchString(item.ConfigSHA256) || container.Project != intent.Request.Project || container.WorkingDirectory != intent.Request.WorkingDirectory || (container.Service == "db" && container.ID != intent.Request.DatabaseContainerID) || (ordinaryManagedService(container.Service) && container.Image != intent.Request.TargetImageID) {
+		if container.Service != services[i] || !fenceID.MatchString(container.ID) || seen[container.ID] || !fenceID.MatchString(item.ConfigSHA256) || container.Project != intent.Request.Project || container.WorkingDirectory != intent.Request.WorkingDirectory || (container.Service == "db" && container.ID != intent.Request.DatabaseContainerID) || (ordinaryManagedService(container.Service) && container.Image != intent.Request.TargetImageID) {
 			return nil, true, errOrdinaryUpgrade
 		}
 		seen[container.ID] = true

@@ -85,6 +85,7 @@ type captureSource struct {
 	containers                  map[string]captureContainer
 	config                      captureCompose
 	configDigests               [4][32]byte
+	workerDigest                string
 }
 
 func captureCanonicalDir(path string) (string, error) {
@@ -224,6 +225,15 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		return s, errors.New("cannot resolve ordinary Compose configuration")
 	}
 	services := []string{"houfeng", "houfeng-content-processor", "houfeng-record-authority", "db"}
+	_, workerRecipe := s.config.Services["houfeng-record-deletion-worker"]
+	if workerRecipe {
+		services = append(services, "houfeng-record-deletion-worker")
+	} else {
+		data, err := docker(ctx, "ps", "--no-trunc", "--filter", "label=com.docker.compose.project="+s.project, "--filter", "label=com.docker.compose.service=houfeng-record-deletion-worker", "--format", "{{.ID}}")
+		if err != nil || len(strings.Fields(string(data))) != 0 {
+			return captureSource{}, errors.New("unexpected worker in legacy Compose project")
+		}
+	}
 	s.containers = make(map[string]captureContainer, len(services))
 	for _, service := range services {
 		data, err := docker(ctx, "ps", "--no-trunc", "--filter", "label=com.docker.compose.project="+s.project, "--filter", "label=com.docker.compose.service="+service, "--format", "{{.ID}}")
@@ -261,6 +271,16 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	if center.Image != candidateImage {
 		return captureSource{}, errors.New("container changed during backup")
 	}
+	if workerRecipe {
+		worker := s.containers["houfeng-record-deletion-worker"]
+		if worker.Image != center.Image {
+			return captureSource{}, errors.New("deletion worker image differs from candidate")
+		}
+		s.workerDigest, err = restoreImageExecutableDigest(ctx, center.Image, "/usr/local/bin/houfeng-record-deletion-worker")
+		if err != nil {
+			return captureSource{}, err
+		}
+	}
 	if err := captureIngress(s); err != nil {
 		return captureSource{}, err
 	}
@@ -289,6 +309,9 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		if !captureMount(c, "/run/houfeng-backup", backupDir, false) || !captureSameObject(backupDir, fmt.Sprintf("/proc/%d/root/run/houfeng-backup", c.State.Pid)) || !captureMount(c, "/var/lib/houfeng/attachments", filepath.Join(s.dir, "data", "attachments"), true) || captureEnv(c)["HOUFENG_BACKUP_FENCE_REQUIRED"] != "true" || captureEnv(c)["HOUFENG_ATTACHMENT_BLOB_BACKEND"] != "local" {
 			return captureSource{}, errors.New("writer fence or local namespace mount differs from source")
 		}
+	}
+	if err := captureWorkerProof(s); err != nil {
+		return captureSource{}, err
 	}
 	if !captureMount(db, "/var/lib/postgresql/data", filepath.Join(s.dir, "data", "postgres"), true) || !captureMount(authority, "/var/lib/houfeng", filepath.Join(s.dir, "data"), false) {
 		return captureSource{}, errors.New("ordinary database or authority mount differs from source")
@@ -343,6 +366,99 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		return captureSource{}, errors.New("Compose configuration changed during inspection")
 	}
 	return s, nil
+}
+
+// captureWorkerProof binds the authenticated recipe's worker and its private
+// channels to the live process. Legacy recipes must not expose those channels.
+func captureWorkerProof(s captureSource) error {
+	center := s.containers["houfeng"]
+	worker, wired := s.containers["houfeng-record-deletion-worker"]
+	centerDir := filepath.Join(s.dir, "maintenance", "record-deletion", "center")
+	workerDir := filepath.Join(s.dir, "maintenance", "record-deletion", "worker")
+	if !wired {
+		for _, c := range s.containers {
+			for _, m := range c.Mounts {
+				if m.Destination == "/run/houfeng-deletion/center" || m.Destination == "/run/houfeng-deletion/worker" || m.Source == centerDir || m.Source == workerDir || m.Source == filepath.Join(s.dir, "data", "secrets", "deletion-worker") {
+					return errors.New("unexpected deletion worker mount in legacy recipe")
+				}
+			}
+		}
+		return nil
+	}
+	if !captureMount(center, "/run/houfeng-deletion/center", centerDir, true) || !captureMount(center, "/run/houfeng-deletion/worker", workerDir, false) ||
+		!captureMount(worker, "/run/houfeng-deletion/center", centerDir, false) || !captureMount(worker, "/run/houfeng-deletion/worker", workerDir, true) ||
+		!captureMount(worker, "/run/houfeng-backup", filepath.Join(s.dir, "maintenance", "backup"), false) ||
+		!captureMount(worker, "/var/lib/houfeng/attachments", filepath.Join(s.dir, "data", "attachments"), true) ||
+		!captureMount(worker, "/run/houfeng/records-authority", filepath.Join(s.dir, "data", "center-config"), false) ||
+		!captureMount(worker, "/run/secrets", filepath.Join(s.dir, "data", "secrets", "deletion-worker"), false) ||
+		captureEnv(worker)["HOUFENG_BACKUP_FENCE_REQUIRED"] != "true" || captureEnv(worker)["HOUFENG_ATTACHMENT_BLOB_BACKEND"] != "local" ||
+		captureEnv(worker)["HOUFENG_RECORD_DELETION_WORKER_WIRED"] != "true" || captureEnv(center)["HOUFENG_RECORD_DELETION_WORKER_WIRED"] != "true" {
+		return errors.New("deletion worker mounts or wiring differ from source")
+	}
+	if len(worker.NetworkSettings.Networks) != 1 || len(worker.HostConfig.PortBindings) != 0 {
+		return errors.New("deletion worker network differs from ordinary source")
+	}
+	for _, binding := range worker.NetworkSettings.Ports {
+		if string(binding) != "null" && string(binding) != "[]" {
+			return errors.New("deletion worker publishes host ports")
+		}
+	}
+	for _, m := range worker.Mounts {
+		switch m.Destination {
+		case "/var/lib/houfeng/attachments", "/run/houfeng-backup", "/run/houfeng/records-authority", "/run/secrets", "/run/houfeng-deletion/center", "/run/houfeng-deletion/worker", "/run/houfeng-local-boot-continuity.json", "/run/houfeng-managed-local-boot":
+		default:
+			return errors.New("unexpected deletion worker mount")
+		}
+	}
+	for _, item := range []struct{ host, path string }{
+		{filepath.Join(s.dir, "maintenance", "backup"), "/run/houfeng-backup"},
+		{filepath.Join(s.dir, "data", "attachments"), "/var/lib/houfeng/attachments"},
+		{filepath.Join(s.dir, "data", "center-config"), "/run/houfeng/records-authority"},
+		{centerDir, "/run/houfeng-deletion/center"}, {workerDir, "/run/houfeng-deletion/worker"},
+		{filepath.Join(s.dir, "data", "secrets", "deletion-worker"), "/run/secrets"},
+	} {
+		if !captureSameObject(item.host, fmt.Sprintf("/proc/%d/root%s", worker.State.Pid, item.path)) {
+			return errors.New("deletion worker mount identity differs from source")
+		}
+	}
+	if !captureSameObject(centerDir, fmt.Sprintf("/proc/%d/root/run/houfeng-deletion/center", center.State.Pid)) || !captureSameObject(workerDir, fmt.Sprintf("/proc/%d/root/run/houfeng-deletion/worker", center.State.Pid)) {
+		return errors.New("Center deletion channel identity differs from source")
+	}
+	for _, path := range []string{"/run/houfeng-local-boot-continuity.json", "/run/houfeng-managed-local-boot"} {
+		for _, m := range center.Mounts {
+			if m.Destination == path && (!captureMount(worker, path, m.Source, false) || !captureSameObject(m.Source, fmt.Sprintf("/proc/%d/root%s", worker.State.Pid, path))) {
+				return errors.New("deletion worker boot mount differs from Center")
+			}
+		}
+		for _, m := range worker.Mounts {
+			if m.Destination == path && !captureMount(center, path, m.Source, false) {
+				return errors.New("unexpected deletion worker boot mount")
+			}
+		}
+	}
+	secret := filepath.Join(s.dir, "data", "secrets", "deletion-worker", "houfeng_record_deletion_worker_password")
+	var st unix.Stat_t
+	if unix.Lstat(filepath.Dir(secret), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&07777 != 0750 || st.Uid != 10002 || st.Gid != 10001 {
+		return errors.New("deletion worker credential directory is not protected")
+	}
+	if unix.Lstat(secret, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&07777 != 0040 || st.Uid != 10002 || st.Gid != 10001 || st.Nlink != 1 || st.Size <= 0 || st.Size > 4096 {
+		return errors.New("deletion worker credential is not protected")
+	}
+	workerSecret, err := os.ReadFile(secret)
+	if err != nil {
+		return errors.New("deletion worker credential unavailable")
+	}
+	defer clear(workerSecret)
+	stagedSecret, err := os.ReadFile(filepath.Join(s.dir, "data", "secrets", "db-init", "houfeng_record_deletion_worker_password"))
+	defer clear(stagedSecret)
+	if err != nil || !bytes.Equal(workerSecret, stagedSecret) {
+		return errors.New("deletion worker credential differs from staged credential")
+	}
+	digest, err := recordbirth.DigestExecutable(fmt.Sprintf("/proc/%d/exe", worker.State.Pid))
+	if err != nil || hex.EncodeToString(digest[:]) != s.workerDigest {
+		return errors.New("deletion worker executable differs from candidate")
+	}
+	return nil
 }
 
 // captureIngress compares both the published recipe and the observed Docker
@@ -581,6 +697,15 @@ func captureRecheck(ctx context.Context, s captureSource) error {
 			}
 		}
 	}
+	data, err := docker(ctx, "ps", "--no-trunc", "--filter", "label=com.docker.compose.project="+s.project, "--filter", "label=com.docker.compose.service=houfeng-record-deletion-worker", "--format", "{{.ID}}")
+	ids := strings.Fields(string(data))
+	worker, wired := s.containers["houfeng-record-deletion-worker"]
+	if err != nil || (!wired && len(ids) != 0) || (wired && (len(ids) != 1 || ids[0] != worker.ID)) {
+		return errors.New("deletion worker project membership changed during backup")
+	}
+	if err := captureWorkerProof(observed); err != nil {
+		return err
+	}
 	if err := captureIngress(observed); err != nil {
 		return err
 	}
@@ -670,6 +795,19 @@ func captureCopy(ctx context.Context, source, target string) error {
 	}
 	_ = f.Close()
 	return backupCopyFile(ctx, source, target, st)
+}
+
+// The worker copy is derived at startup and is never a portable secret group.
+func captureCopyPortableSecrets(ctx context.Context, source, target string) error {
+	if err := os.Mkdir(target, 0700); err != nil {
+		return err
+	}
+	for _, name := range []string{"db-init", "processor", "local-namespace-init"} {
+		if err := captureCopy(ctx, filepath.Join(source, name), filepath.Join(target, name)); err != nil {
+			return err
+		}
+	}
+	return backupCopyDirectoryMetadata(source, target)
 }
 
 type captureSnapshot struct {
@@ -825,7 +963,11 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 			}
 			cutCtx, cancel := context.WithTimeout(ctx, o.FreezeTimeout)
 			defer cancel()
-			return backupfence.WithFreeze(cutCtx, filepath.Join(s.dir, "maintenance", "backup"), func(frozen context.Context) error {
+			freeze := backupfence.WithFreeze
+			if s.workerDigest != "" {
+				freeze = backupfence.WithDeletionWorkerFreeze
+			}
+			return freeze(cutCtx, filepath.Join(s.dir, "maintenance", "backup"), func(frozen context.Context) error {
 				if err := captureRecheck(frozen, s); err != nil {
 					return err
 				}
@@ -851,10 +993,13 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 				if err := backupTreeReconcile(frozen, attachmentSource, attachmentTarget, versions); err != nil {
 					return err
 				}
-				for _, name := range []string{"local-namespace-init", "records-authority", "center-config", "secrets"} {
+				for _, name := range []string{"local-namespace-init", "records-authority", "center-config"} {
 					if err := captureCopy(frozen, filepath.Join(s.dir, "data", name), filepath.Join(deployment, "data", name)); err != nil {
 						return errors.New("cannot stage ordinary state")
 					}
+				}
+				if err := captureCopyPortableSecrets(frozen, filepath.Join(s.dir, "data", "secrets"), filepath.Join(deployment, "data", "secrets")); err != nil {
+					return errors.New("cannot stage ordinary secrets")
 				}
 				snapshot, err = captureStartSnapshot(frozen, ctx, s.containers["db"].ID)
 				if err != nil {

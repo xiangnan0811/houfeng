@@ -97,6 +97,26 @@ func TestManagedInventoryRejectsRuntimeDrift(t *testing.T) {
 	}
 }
 
+func TestManagedInventoryRetainsSelectedWorker(t *testing.T) {
+	intent := ordinaryUpgradeIntent{Target: ordinaryTargetIntent{WorkerSHA256: strings.Repeat("a", 64)}}
+	recorded := &ordinaryManagedInventory{Version: 1}
+	for i, service := range ordinarySelectedManagedServices(intent) {
+		recorded.Containers = append(recorded.Containers, ordinaryManagedContainerAnchor{Container: fenceContainer{ID: fmt.Sprintf("%064x", i+1), Service: service}, ConfigSHA256: strings.Repeat("b", 64)})
+	}
+	live := &ordinaryManagedInventory{Version: 1, Containers: append([]ordinaryManagedContainerAnchor(nil), recorded.Containers...)}
+	if !ordinaryManagedInventoryMatches(recorded, live) {
+		t.Fatal("matching worker inventory rejected")
+	}
+	live.Containers[len(live.Containers)-1].Container.ID = strings.Repeat("c", 64)
+	if ordinaryManagedInventoryMatches(recorded, live) {
+		t.Fatal("worker replacement accepted")
+	}
+	live.Containers = live.Containers[:len(live.Containers)-1]
+	if ordinaryManagedInventoryMatches(recorded, live) {
+		t.Fatal("missing selected worker accepted")
+	}
+}
+
 func TestManagedConfigDigestTracksSafetySettings(t *testing.T) {
 	base := []byte(`{"healthcheck":{"Test":["CMD","check"]},"privileged":false,"cap_add":["NET_BIND_SERVICE"],"security_opt":["no-new-privileges"],"readonly_rootfs":true,"port_bindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}]}}`)
 	want, err := ordinaryManagedConfigDigest(base)

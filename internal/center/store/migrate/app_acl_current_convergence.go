@@ -25,6 +25,8 @@ type appACLCurrentConvergenceDependencies struct {
 	readPhaseState          func(context.Context, pgx.Tx) (appACLConvergencePhaseState, error)
 	readSourceAdmission     func(context.Context, pgx.Tx) (bool, error)
 	sourcePredecessor       *[32]byte
+	ordinaryC85             bool
+	ordinaryPredecessor     *[32]byte
 	lockLedger              func(context.Context, pgx.Tx) error
 	rejectFresh             func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error
 	ensureLedger            func(context.Context, pgx.Tx, map[string]migrationSource) error
@@ -252,11 +254,19 @@ func convergeAppACLCurrentInTx(
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
+	if dependencies.ordinaryC85 {
+		if err := requireOrdinaryComposeC85AuthorityAbsent(ctx, tx, true); err != nil {
+			return AppACLManifestPersistedV1{}, err
+		}
+	}
 
 	fresh := !phase.LedgerExists && !phase.ManifestRevisionsExists && !phase.ManifestHeadExists
 	exactCandidate := phase.LedgerExists && phase.ManifestRevisionsExists && phase.ManifestHeadExists
 	switch {
 	case fresh:
+		if dependencies.ordinaryC85 && dependencies.ordinaryPredecessor != nil {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary C85 predecessor cannot authorize a fresh database")
+		}
 		if dependencies.sourcePredecessor != nil {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("source C84 convergence requires the exact admitted C83 predecessor")
 		}
@@ -328,6 +338,22 @@ func verifyExactAppACLCurrentInTx(
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
+	if dependencies.ordinaryC85 {
+		switch shape.kind {
+		case appACLCurrentManifestShapePredecessor:
+			if dependencies.ordinaryPredecessor == nil || shape.latest.ManifestDigest != *dependencies.ordinaryPredecessor {
+				return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary C85 requires its pinned C84 predecessor")
+			}
+		case appACLCurrentManifestShapeSuccessor:
+			if dependencies.ordinaryPredecessor != nil && shape.latest.PreviousManifestDigest != *dependencies.ordinaryPredecessor {
+				return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary C85 successor predecessor differs")
+			}
+		case appACLCurrentManifestShapeGenesis:
+			if dependencies.ordinaryPredecessor != nil {
+				return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary C85 genesis has no predecessor")
+			}
+		}
+	}
 	if dependencies.sourcePredecessor != nil {
 		if shape.transition == nil || shape.transition.profile != appACLCurrentProfileP83 ||
 			len(shape.transition.successor.names) != 1 || shape.transition.successor.names[0] != composeSourceMembershipMigration ||
@@ -393,6 +419,11 @@ func verifyExactAppACLCurrentInTx(
 			return AppACLManifestPersistedV1{}, fmt.Errorf("verify current APP genesis incident sweep ownership column: %w", err)
 		}
 		return shape.latest, nil
+	}
+	if dependencies.ordinaryC85 {
+		if err := requireOrdinaryComposeC85ClosedPredecessor(ctx, tx, shape.latest); err != nil {
+			return AppACLManifestPersistedV1{}, err
+		}
 	}
 
 	before, err := dependencies.preflightTransition(ctx, tx, *shape.transition)

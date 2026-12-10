@@ -286,6 +286,7 @@ const (
 	appACLCurrentProfileP81
 	appACLCurrentProfileP82
 	appACLCurrentProfileP83
+	appACLCurrentProfileP84
 )
 
 type appACLCurrentTransitionDefinition struct {
@@ -844,6 +845,13 @@ func compileAppACLCurrentTransitions(
 	current appACLCurrentSourceContract,
 	definitions []appACLCurrentTransitionDefinition,
 ) ([]appACLCurrentTransition, error) {
+	if len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == ordinaryComposeC85Migration {
+		c84, _, err := ordinaryComposeC85Predecessor(current)
+		if err != nil {
+			return nil, err
+		}
+		return compileAppACLCurrentTransitions(c84, definitions)
+	}
 	if len(definitions) == 0 {
 		return nil, fmt.Errorf("current APP ACL transition registry has no definitions")
 	}

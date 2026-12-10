@@ -10,13 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 
-	"houfeng/db/migrations"
+	"houfeng/internal/center/platformmigrate"
 	"houfeng/internal/center/store/migrate"
 )
 
@@ -140,32 +139,12 @@ func TestOrdinaryImageContainerProvenance(t *testing.T) {
 
 func assertOrdinaryCurrentMigrations(t *testing.T, contract ordinaryTargetContract) {
 	t.Helper()
-	names, err := migrate.Names()
-	if err != nil || len(names) == 0 {
-		t.Fatalf("list embedded migrations: names=%v error=%v", names, err)
-	}
-	name := names[len(names)-1]
-	if len(name) < 5 || name[4] != '_' {
-		t.Fatalf("invalid embedded migration name %q", name)
-	}
-	for _, digit := range name[:4] {
-		if digit < '0' || digit > '9' {
-			t.Fatalf("invalid embedded migration name %q", name)
-		}
-	}
-	latest, err := strconv.ParseUint(name[:4], 10, 64)
-	if err != nil || latest == 0 {
-		t.Fatalf("invalid embedded migration name %q", name)
-	}
-	migrationsBody, err := migrate.CanonicalMigrationSetFromFS(migrations.FS)
-	if err != nil {
-		t.Fatalf("read embedded migration set: %v", err)
-	}
-	if !bytes.Equal(contract.CanonicalMigrationSet, migrationsBody) {
-		t.Fatal("contract does not contain the complete embedded migration set")
-	}
-	if contract.SchemaVersion != latest {
-		t.Fatalf("contract schema version = %d, want %d", contract.SchemaVersion, latest)
+	identity, err := migrate.CompileOrdinaryComposeC85SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
+		CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole,
+		DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole,
+	})
+	if err != nil || identity.SchemaVersion != 85 || contract.SchemaVersion != identity.SchemaVersion || !bytes.Equal(contract.CanonicalMigrationSet, identity.CanonicalMigrationSet) || !bytes.Equal(contract.CanonicalPrivilegeSet, identity.CanonicalPrivilegeSet) {
+		t.Fatal("contract does not match the ordinary C85 compiler identity")
 	}
 }
 
