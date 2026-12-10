@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"houfeng/internal/center/recorddeletion"
 )
 
@@ -43,7 +45,19 @@ func testHealth(t *testing.T, healthy bool) recorddeletion.AdapterHealthSnapshot
 
 func startServer(t *testing.T, dir, name string, binding Binding, probes map[byte]Probe) (context.CancelFunc, chan error) {
 	t.Helper()
-	previous, _ := os.Lstat(filepath.Join(dir, name))
+	path := filepath.Join(dir, name)
+	var previous os.FileInfo
+	old, err := os.OpenFile(path, unix.O_PATH|unix.O_NOFOLLOW, 0)
+	if err == nil {
+		// Keep the old inode allocated until the replacement is observable.
+		defer old.Close()
+		previous, err = old.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, dir, name, binding, probes) }()
@@ -57,7 +71,7 @@ func startServer(t *testing.T, dir, name string, binding Binding, probes map[byt
 	})
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if st, err := os.Lstat(filepath.Join(dir, name)); err == nil && st.Mode()&os.ModeSocket != 0 && st.Mode().Perm() == 0600 && (previous == nil || !os.SameFile(previous, st)) {
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSocket != 0 && st.Mode().Perm() == 0600 && (previous == nil || !os.SameFile(previous, st)) {
 			return cancel, done
 		}
 		select {
