@@ -116,6 +116,7 @@ type recordCollaborationRuntime struct {
 	portabilityHandler         http.Handler
 	clientCleanup              *store.PostgresRecordClientCleanupRepository
 	projectionWorker           *recordcollaboration.NotificationProjectionWorker
+	searchRebuildWorker        *recordsearch.RebuildWorker
 	activityDeletionAdapter    recorddeletion.Adapter
 	portabilityDeletionAdapter recorddeletion.Adapter
 	readiness                  *recordreadiness.Registry
@@ -590,31 +591,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		if evidenceMaintenance != nil {
 			workers = append(workers, evidenceMaintenance)
 		}
-		// A lease only excludes a second writer if the two disagree about who they
-		// are, so the owner is minted per process rather than fixed. A restarted
-		// center therefore waits out the dead lease instead of stealing a
-		// generation a still-live process is writing.
-		rebuildOwnerID, err := ids.New("rso")
-		if err != nil {
-			return nil, nil, fmt.Errorf("mint record search rebuild owner id: %w", err)
-		}
-		// The in-transaction projector only indexes commits, so records that
-		// predate the index, or a generation abandoned by a crashed rebuild, need a
-		// backfill pass to become searchable.
-		searchRebuilder, err := recordsearch.NewRebuildWorker(
-			store.NewPostgresRecordSearchRebuildStore(db.Pool(), deps.recordPlatformAdmissionGate),
-			recordsearch.RebuildWorkerOptions{
-				OwnerID:            rebuildOwnerID,
-				OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,
-				BatchSize:          recordsearch.DefaultRebuildBatchSize,
-				PollInterval:       recordsearch.DefaultRebuildPollInterval,
-				Logger:             slog.Default(),
-			},
-		)
-		if err != nil {
-			return nil, nil, fmt.Errorf("create record search rebuild worker: %w", err)
-		}
-		workers = append(workers, searchRebuilder)
+		workers = append(workers, collaborationRuntime.searchRebuildWorker)
 
 		activityOwnerID, err := ids.New("rao")
 		if err != nil {
@@ -1159,6 +1136,26 @@ func newRecordsHTTPHandlers(
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create record search service: %w", err)
 	}
+	// A process-unique owner lets a restarted center wait out a dead lease
+	// without taking over a generation still being written by a live process.
+	rebuildOwnerID, err := ids.New("rso")
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("mint record search rebuild owner id: %w", err)
+	}
+	// Backfill records predating the index and resume abandoned generations.
+	collaborationRuntime.searchRebuildWorker, err = recordsearch.NewRebuildWorker(
+		store.NewPostgresRecordSearchRebuildStore(pool, effectiveGate),
+		recordsearch.RebuildWorkerOptions{
+			OwnerID:            rebuildOwnerID,
+			OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,
+			BatchSize:          recordsearch.DefaultRebuildBatchSize,
+			PollInterval:       recordsearch.DefaultRebuildPollInterval,
+			Logger:             slog.Default(),
+		},
+	)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create record search rebuild worker: %w", err)
+	}
 	var evidencePreparer *centerevidence.RevisionPreparer
 	var evidenceHandler http.Handler = handlers.Evidence(nil)
 	var evidenceWorker *centerevidence.MaintenanceWorker
@@ -1201,6 +1198,7 @@ func newRecordsHTTPHandlers(
 		evidenceComposition,
 		activityDeletionAdapter,
 		portabilityDeletionAdapter,
+		collaborationRuntime.searchRebuildWorker,
 		effectiveGate,
 		witness,
 		pool,
@@ -1303,6 +1301,7 @@ func newProductionRecordReadinessRegistry(
 	evidenceComposition *productionEvidenceComposition,
 	activityDeletion recorddeletion.Adapter,
 	portabilityDeletion recorddeletion.Adapter,
+	searchRebuildWorker *recordsearch.RebuildWorker,
 	gate store.AdmissionGate,
 	witness store.WitnessedRecordSubjectTombstoneSource,
 	pool *pgxpool.Pool,
@@ -1341,8 +1340,14 @@ func newProductionRecordReadinessRegistry(
 			recordreadiness.CapabilityRecoveryRecordAttachments, recordreadiness.CapabilityContractVersionV1,
 		))
 	}
-	// Evidence restoration requires an authenticated maintenance executor.
-	// An ordinary runtime repository is not that recovery authority.
+	// Evidence restoration requires an authenticated maintenance executor;
+	// the ordinary runtime repository does not supply that authority.
+	// Search presence requires the scheduled worker and its admission gate.
+	if searchRebuildWorker != nil && !nilBootstrapAdmissionGate(gate) {
+		recoveries = append(recoveries, recordreadiness.NewPresentRecovery(
+			recordreadiness.CapabilityRecoveryRecordSearch, recordreadiness.CapabilityContractVersionV1,
+		))
+	}
 	if activityStore, err := store.NewActivityProjectionRepository(pool); err == nil {
 		if _, err := activity.NewRecoveryAdapter(activityStore); err == nil {
 			recoveries = append(recoveries, recordreadiness.NewPresentRecovery(
