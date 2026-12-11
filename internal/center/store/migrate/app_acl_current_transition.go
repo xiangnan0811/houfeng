@@ -845,6 +845,13 @@ func compileAppACLCurrentTransitions(
 	current appACLCurrentSourceContract,
 	definitions []appACLCurrentTransitionDefinition,
 ) ([]appACLCurrentTransition, error) {
+	if len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == sourceRecoveryMigration {
+		root, err := sourceRecoveryRoot(current)
+		if err != nil {
+			return nil, err
+		}
+		return compileAppACLCurrentTransitions(root, definitions)
+	}
 	if len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == ordinaryComposeC85Migration {
 		c84, _, err := ordinaryComposeC85Predecessor(current)
 		if err != nil {

@@ -27,6 +27,7 @@ type appACLCurrentConvergenceDependencies struct {
 	sourcePredecessor       *[32]byte
 	ordinaryC85             bool
 	ordinaryPredecessor     *[32]byte
+	sourceRecovery          bool
 	lockLedger              func(context.Context, pgx.Tx) error
 	rejectFresh             func(context.Context, pgx.Tx, appACLEffectiveCatalogContract) error
 	ensureLedger            func(context.Context, pgx.Tx, map[string]migrationSource) error
@@ -264,6 +265,9 @@ func convergeAppACLCurrentInTx(
 	exactCandidate := phase.LedgerExists && phase.ManifestRevisionsExists && phase.ManifestHeadExists
 	switch {
 	case fresh:
+		if dependencies.sourceRecovery {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("source recovery requires the exact C80 predecessor")
+		}
 		if dependencies.ordinaryC85 && dependencies.ordinaryPredecessor != nil {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary C85 predecessor cannot authorize a fresh database")
 		}
@@ -408,6 +412,11 @@ func verifyExactAppACLCurrentInTx(
 	if err := verifyAppACLCurrentConvergenceCatalog(ctx, tx, priorVerifier, dependencies); err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
+	if dependencies.sourceRecovery && shape.kind == appACLCurrentManifestShapeSuccessor {
+		if err := verifySourceRecoveryReplayBody(ctx, tx); err != nil {
+			return AppACLManifestPersistedV1{}, err
+		}
+	}
 	if shape.kind == appACLCurrentManifestShapeSuccessor {
 		if err := dependencies.verifyTransitionCurrent(ctx, tx, *shape.transition); err != nil {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("verify current registered APP transition: %w", err)
@@ -448,6 +457,11 @@ func verifyExactAppACLCurrentInTx(
 	}
 	if err := verifyAppACLCurrentConvergenceCatalog(ctx, tx, verifierInput, dependencies); err != nil {
 		return AppACLManifestPersistedV1{}, err
+	}
+	if dependencies.sourceRecovery {
+		if err := verifySourceRecoveryReplayBody(ctx, tx); err != nil {
+			return AppACLManifestPersistedV1{}, err
+		}
 	}
 	inserted, err := dependencies.insertSuccessor(
 		ctx,

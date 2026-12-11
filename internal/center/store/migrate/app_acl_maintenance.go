@@ -125,6 +125,15 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 		return result, fmt.Errorf("APP maintenance manifest chain unavailable")
 	}
 	latest := manifest.Manifests[len(manifest.Manifests)-1]
+	// The source-only successor is selected by its complete embedded migration
+	// identity. Historical C80 and C84 remain on the root registry.
+	recovery, err := compileSourceRecoveryContract()
+	if err != nil {
+		return result, err
+	}
+	if !allowP81 && len(source.sources.names) > 0 && source.sources.names[len(source.sources.names)-1] == composeSourceMembershipMigration && bytes.Equal(latest.CanonicalMigrationSet, recovery.sources.canonicalSet) {
+		source = recovery
+	}
 	privileges, _, err := parseCanonicalPrivilegeSetBodyAnyVersion(latest.CanonicalPrivilegeSet)
 	if err != nil {
 		return result, err
@@ -229,6 +238,11 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 	}
 	if err := verifyAppACLMaintenanceCatalog(ctx, tx, catalog, input, states); err != nil {
 		return result, err
+	}
+	if len(selected.sources.names) > 0 && selected.sources.names[len(selected.sources.names)-1] == sourceRecoveryMigration {
+		if err := verifySourceRecoveryReplayBody(ctx, tx); err != nil {
+			return result, err
+		}
 	}
 	result.Manifest, result.Catalog = manifest, catalog
 	return result, nil
