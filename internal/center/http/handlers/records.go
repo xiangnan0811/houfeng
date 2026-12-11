@@ -45,21 +45,14 @@ type recordHandlerApplication interface {
 }
 
 type RecordHandlerOptions struct {
-	Birth                *recordbirth.Coordinator
-	Allocations          recordAllocationRepository
-	CreateReplay         recordCreateReplayLookup
-	ComparisonReplay     recordComparisonReplayService
-	EvidencePreparer     recordEvidencePreparationService
-	ComparisonSave       recordComparisonSaveService
-	CompletedIdempotency completedComparisonSaveLookup
+	Birth                     *recordbirth.Coordinator
+	Allocations               recordAllocationRepository
+	CreateReplay              recordCreateReplayLookup
+	ComparisonReplay          recordComparisonReplayService
+	EvidencePreparer          recordEvidencePreparationService
+	ComparisonSave            recordComparisonSaveService
+	RevisionPublicationReplay recordRevisionPublicationReplay
 }
-
-type completedComparisonSaveLookup func(
-	context.Context,
-	recordauth.ActorScope,
-	recordplatform.OperationKind,
-	string,
-) (bool, error)
 
 type recordComparisonSaveService interface {
 	PrepareComparisonSave(context.Context, evidence.ComparisonSaveRequest) (evidence.ComparisonSavePreparation, error)
@@ -67,6 +60,66 @@ type recordComparisonSaveService interface {
 
 type recordEvidencePreparationService interface {
 	Prepare(context.Context, evidence.ActorScope, evidence.RevisionPreparationRequest) (evidence.RevisionPreparation, error)
+}
+
+type recordRevisionPublicationReplay interface {
+	ReplayRevisionPublication(context.Context, records.RevisionPublicationBinding) (records.RevisionCommitResult, bool, error)
+}
+
+// publicationPreparationResponse holds a preparation failure until the
+// one permitted completed-publication recheck has finished.
+type publicationPreparationResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (response *publicationPreparationResponse) Header() http.Header { return response.header }
+func (response *publicationPreparationResponse) WriteHeader(status int) {
+	if response.status == 0 {
+		response.status = status
+	}
+}
+func (response *publicationPreparationResponse) Write(body []byte) (int, error) {
+	if response.status == 0 {
+		response.status = http.StatusOK
+	}
+	return response.body.Write(body)
+}
+func (response *publicationPreparationResponse) flush(w http.ResponseWriter) {
+	for key, values := range response.header {
+		w.Header()[key] = values
+	}
+	w.WriteHeader(response.status)
+	_, _ = w.Write(response.body.Bytes())
+}
+
+func writeRevisionPublicationReplay(w http.ResponseWriter, request *http.Request, options RecordHandlerOptions, binding records.RevisionPublicationBinding) bool {
+	if options.RevisionPublicationReplay == nil || binding.Validate() != nil {
+		return false
+	}
+	result, found, err := options.RevisionPublicationReplay.ReplayRevisionPublication(request.Context(), binding)
+	if err != nil {
+		writeRecordsApplicationError(w, err)
+		return true
+	}
+	if !found {
+		return false
+	}
+	status := http.StatusOK
+	if result.Created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, newRecordMutationResponse(result))
+	return true
+}
+
+func recheckPublicationAfterMutationError(err error) bool {
+	return errors.Is(err, records.ErrDraftNotFound) || errors.Is(err, records.ErrDraftConflict) ||
+		errors.Is(err, records.ErrDraftRevisionConflict) || errors.Is(err, records.ErrRecordRevisionConflict) || errors.Is(err, recordplatform.ErrIdempotencyKeyReused) ||
+		errors.Is(err, evidence.ErrCaptureIntentUnavailable) || errors.Is(err, evidence.ErrPreviewStale) ||
+		errors.Is(err, evidence.ErrInvalidPreparedCapture) || errors.Is(err, evidence.ErrInvalidCaptureIntentBinding) ||
+		errors.Is(err, evidence.ErrComparisonIntentStale) || errors.Is(err, evidence.ErrComparisonIntentUnavailable)
 }
 
 func Records(application recordHandlerApplication) http.Handler {
@@ -159,7 +212,7 @@ func handleRecordsCollection(
 		}
 		recordID := allocation.RecordID
 		evidencePreparation, ok := prepareRecordEvidenceOrComparison(
-			w, request, actor, options, recordID, input, idempotencyKey, recordplatform.OperationKindRecordCreate,
+			w, request, actor, options, recordID, input,
 		)
 		if !ok {
 			return
@@ -277,36 +330,49 @@ func handleRecordRevisions(
 		if !decodeRecordsRequestJSON(w, request, &input) {
 			return
 		}
-		draft, etag, values, references, ok := prepareRecordDraftForPublish(w, request, actor, application, input.recordPublishRequest)
-		if !ok {
+		etag, etagErr := records.ParseDraftETag(input.DraftETag)
+		binding := records.RevisionPublicationBinding{Actor: actor, RecordID: recordID, IdempotencyKey: idempotencyKey, BaseRevisionID: input.BaseRevisionID, LockVersion: input.LockVersion, AuthorizationEpoch: input.AuthorizationEpoch, DraftID: input.DraftID, DraftETag: etag, ComparisonIntent: input.ComparisonIntent}
+		for _, item := range input.EvidenceItems {
+			binding.EvidenceItems = append(binding.EvidenceItems, records.RevisionPublicationEvidenceItem{CaptureIntentID: item.CaptureIntentID, ExistingSnapshotID: item.ExistingSnapshotID})
+		}
+		if etagErr == nil && writeRevisionPublicationReplay(w, request, options, binding) {
 			return
 		}
-		if draft.RecordID != recordID || draft.BaseRevisionID != input.BaseRevisionID || input.LockVersion == 0 ||
-			input.AuthorizationEpoch == 0 {
+		failure := &publicationPreparationResponse{header: make(http.Header)}
+		draft, etag, values, references, ok := prepareRecordDraftForPublish(failure, request, actor, application, input.recordPublishRequest)
+		if !ok {
+			if etagErr == nil && writeRevisionPublicationReplay(w, request, options, binding) {
+				return
+			}
+			failure.flush(w)
+			return
+		}
+		if draft.RecordID != recordID || draft.BaseRevisionID != input.BaseRevisionID || input.LockVersion == 0 || input.AuthorizationEpoch == 0 {
+			if etagErr == nil && writeRevisionPublicationReplay(w, request, options, binding) {
+				return
+			}
 			writeRecordsApplicationError(w, records.ErrDraftRevisionConflict)
 			return
 		}
-		evidencePreparation, ok := prepareRecordEvidenceOrComparison(
-			w, request, actor, options, recordID, input.recordPublishRequest,
-			idempotencyKey, recordplatform.OperationKindRecordUpdate,
-		)
+		evidencePreparation, ok := prepareRecordEvidenceOrComparison(failure, request, actor, options, recordID, input.recordPublishRequest)
 		if !ok {
+			if etagErr == nil && writeRevisionPublicationReplay(w, request, options, binding) {
+				return
+			}
+			failure.flush(w)
 			return
 		}
 		result, err := application.CreateRevision(request.Context(), records.RecordRevisionCreateRequest{
-			Actor:               actor,
-			RecordID:            recordID,
-			BaseRevisionID:      input.BaseRevisionID,
-			LockVersion:         input.LockVersion,
-			AuthorizationEpoch:  input.AuthorizationEpoch,
-			DraftID:             draft.DraftID,
-			DraftETag:           etag,
-			Values:              values,
-			SubjectReferences:   references,
-			EvidencePreparation: evidencePreparation,
-			IdempotencyKey:      idempotencyKey,
+			Actor: actor, RecordID: recordID, BaseRevisionID: input.BaseRevisionID,
+			LockVersion: input.LockVersion, AuthorizationEpoch: input.AuthorizationEpoch,
+			DraftID: draft.DraftID, DraftETag: etag, Values: values, SubjectReferences: references,
+			EvidencePreparation: evidencePreparation, IdempotencyKey: idempotencyKey,
+			PublicationBinding: &binding,
 		})
 		if err != nil {
+			if etagErr == nil && recheckPublicationAfterMutationError(err) && writeRevisionPublicationReplay(w, request, options, binding) {
+				return
+			}
 			writeRecordsApplicationError(w, err)
 			return
 		}
@@ -506,8 +572,6 @@ func prepareRecordEvidenceOrComparison(
 	options RecordHandlerOptions,
 	recordID string,
 	input recordPublishRequest,
-	idempotencyKey string,
-	operation recordplatform.OperationKind,
 ) (evidence.RevisionPreparation, bool) {
 	allocationID := ""
 	if input.Allocation != nil {
@@ -527,21 +591,7 @@ func prepareRecordEvidenceOrComparison(
 			AllocationID: allocationID,
 		}
 		plan, err := options.ComparisonSave.PrepareComparisonSave(request.Context(), saveRequest)
-		if errors.Is(err, evidence.ErrComparisonIntentExpired) && operation != recordplatform.OperationKindRecordCreate {
-			completed, peekErr := peekCompletedComparisonSave(
-				request.Context(), options, actor, operation, idempotencyKey,
-			)
-			if peekErr != nil {
-				writeRecordsApplicationError(w, peekErr)
-				return evidence.RevisionPreparation{}, false
-			}
-			if !completed {
-				writeRecordsApplicationError(w, evidence.ErrComparisonIntentExpired)
-				return evidence.RevisionPreparation{}, false
-			}
-			saveRequest.AllowExpiredReplay = true
-			plan, err = options.ComparisonSave.PrepareComparisonSave(request.Context(), saveRequest)
-		}
+		// A completed-key peek does not authorize expired comparison work.
 		if err != nil {
 			writeRecordsApplicationError(w, err)
 			return evidence.RevisionPreparation{}, false
@@ -554,19 +604,6 @@ func prepareRecordEvidenceOrComparison(
 		return prepared, true
 	}
 	return prepareRecordEvidence(w, request, actor, options.EvidencePreparer, recordID, allocationID, input.EvidenceItems)
-}
-
-func peekCompletedComparisonSave(
-	ctx context.Context,
-	options RecordHandlerOptions,
-	actor recordauth.ActorScope,
-	operation recordplatform.OperationKind,
-	idempotencyKey string,
-) (bool, error) {
-	if options.CompletedIdempotency == nil {
-		return false, nil
-	}
-	return options.CompletedIdempotency(ctx, actor, operation, idempotencyKey)
 }
 
 func prepareRecordEvidence(

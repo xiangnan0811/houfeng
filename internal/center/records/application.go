@@ -208,6 +208,7 @@ type RecordRevisionCreateRequest struct {
 	SubjectReferences   []SubjectReference
 	EvidencePreparation evidence.RevisionPreparation
 	IdempotencyKey      string
+	PublicationBinding  *RevisionPublicationBinding
 }
 
 type RecordLifecycleChangeRequest struct {
@@ -265,6 +266,7 @@ func (application *Application) CreateRevision(
 		EvidencePreparation: request.EvidencePreparation,
 		ActivityKind:        DomainActivityRecordRevised,
 		IdempotencyKey:      request.IdempotencyKey,
+		PublicationBinding:  request.PublicationBinding,
 	})
 }
 

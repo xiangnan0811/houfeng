@@ -123,6 +123,34 @@ func NewImportAttachmentGCBackendFixture(t *testing.T, ctx context.Context, back
 	return newImportAttachmentGCBackendFixture(t, ctx, backend, repeatableRead, nil)
 }
 
+// SeedMonitoringEvidenceSource installs actual monitoring observations for
+// external-package tests; capture and publication still use runtime authority.
+func (fixture ImportAttachmentGCFixture) SeedMonitoringEvidenceSource(t *testing.T, ctx context.Context, id string, now time.Time) {
+	t.Helper()
+	const fingerprint = "draft-commit-loss-monitoring"
+	insertRuntimeFactsMonitoringInstance(t, ctx, fixture.platform.db, id, fingerprint, now.Add(-4*time.Hour))
+	observed := now.Add(-50 * time.Minute)
+	insertRuntimeFactsHostSample(t, ctx, fixture.platform.db, id, observed, observed.Add(time.Second), fingerprint, 20, 1, false, "draft-commit-loss")
+}
+
+// SeedCommittedRecordDeletionFence prepares fixture state while HTTP uses only
+// the admitted runtime role, which cannot insert deletion reservations.
+func (fixture ImportAttachmentGCFixture) SeedCommittedRecordDeletionFence(t *testing.T, ctx context.Context, recordID, revisionID string, lockVersion, authorizationEpoch int64) {
+	t.Helper()
+	if _, err := fixture.platform.db.Exec(ctx, `insert into public.deletion_reservations (
+		reservation_id, project_id, object_kind, object_id, deletion_token_commitment, request_fingerprint,
+		actor_scope_digest, preview_binding_digest, preview_current_revision_id, preview_lock_version,
+		preview_authorization_epoch, preview_content_delivery_epoch, preview_dependency_graph_digest,
+		preview_backup_inventory_digest, preview_processor_inventory_digest, adapter_readiness_digest,
+		adapter_preview_digest, preview_witness_sequence, preview_witness_entry_hash, state, expires_at, completed_at
+	) values ('drs_lossfenced','default','record',$1,decode(repeat('31',32),'hex'),decode(repeat('32',32),'hex'),
+		decode(repeat('33',32),'hex'),decode(repeat('34',32),'hex'),$2,$3,$4,0,decode(repeat('35',32),'hex'),
+		decode(repeat('36',32),'hex'),decode(repeat('37',32),'hex'),decode(repeat('38',32),'hex'),
+		decode(repeat('39',32),'hex'),1,decode(repeat('3a',32),'hex'),'committed',transaction_timestamp()+interval '5 minutes',transaction_timestamp())`, recordID, revisionID, lockVersion, authorizationEpoch); err != nil {
+		t.Fatalf("install deletion fence: %v", err)
+	}
+}
+
 func newImportAttachmentGCBackendFixture(t *testing.T, ctx context.Context, backend attachments.BackendKind, repeatableRead bool, beforeC81 func(context.Context, *pgx.Conn, recordplatform.DeploymentID) error) ImportAttachmentGCFixture {
 
 	t.Helper()

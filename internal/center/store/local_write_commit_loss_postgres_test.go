@@ -63,6 +63,7 @@ type commitLossConnection struct {
 type commitLossSnapshot struct {
 	dropped       bool
 	droppedID     uint64
+	connections   uint64
 	queries       map[string][]uint64
 	resolveDenied []uint64
 }
@@ -218,6 +219,9 @@ func (proxy *commitLossProxy) forwardClient(client, upstream net.Conn, state *co
 				break
 			}
 		}
+		if kind == "" && strings.Contains(sql, proxy.target) {
+			kind = proxy.target
+		}
 		if kind != "" {
 			proxy.mu.Lock()
 			proxy.queries[kind] = append(proxy.queries[kind], state.id)
@@ -286,7 +290,7 @@ func (proxy *commitLossProxy) snapshot() commitLossSnapshot {
 	proxy.mu.Lock()
 	defer proxy.mu.Unlock()
 	snapshot := commitLossSnapshot{
-		dropped: proxy.dropped, droppedID: proxy.droppedID,
+		dropped: proxy.dropped, droppedID: proxy.droppedID, connections: proxy.nextID,
 		queries:       make(map[string][]uint64, len(proxy.queries)),
 		resolveDenied: append([]uint64(nil), proxy.resolveDenied...),
 	}

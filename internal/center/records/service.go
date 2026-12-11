@@ -42,6 +42,7 @@ type RevisionSaveRequest struct {
 	OwnerLeaseDuration  time.Duration
 	IdempotencyTTL      time.Duration
 	OutboxTTL           time.Duration
+	PublicationBinding  *RevisionPublicationBinding
 }
 
 type CurrentRecordAuthorization struct {
@@ -277,6 +278,7 @@ func (service *RevisionService) prepareRevisionCommit(
 		ImportedAttachments: append([]attachments.ImportedAvailableAttachment(nil), request.ImportedAttachments...),
 		ActivityKind:        request.ActivityKind,
 		OutboxTTL:           request.OutboxTTL,
+		PublicationBinding:  request.PublicationBinding,
 		Idempotency: recordplatform.IdempotencyClaimInputV1{
 			Key: recordplatform.IdempotencyKey{
 				ProjectID:     recordplatform.ProjectID(actor.ProjectID),
