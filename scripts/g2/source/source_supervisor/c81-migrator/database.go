@@ -129,7 +129,7 @@ func checkBackend(ctx context.Context, conn *pgx.Conn, input privateConfig, expe
 }
 
 func converge(ctx context.Context, pool *pgxpool.Pool, input privateConfig) (migrate.AppACLManifestPersistedV1, error) {
-	manifest, err := migrate.ConvergeAppACLCurrent(ctx, pool, input.runtimeRole, input.adminRole, input.workerRole)
+	manifest, err := migrate.ConvergeSourceRecoveryAppACLCurrent(ctx, pool, input.runtimeRole, input.adminRole, input.workerRole)
 	if err != nil || manifest.Validate() != nil || manifest.ManifestDigest == ([32]byte{}) {
 		return migrate.AppACLManifestPersistedV1{}, denied
 	}

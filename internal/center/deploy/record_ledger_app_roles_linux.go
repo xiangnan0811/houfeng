@@ -823,8 +823,8 @@ func ledgerCurrentManifestObserved(ctx context.Context, app *pgxpool.Pool, inven
 	}
 	applied, e1 := migrate.CanonicalMigrationSetBodyV1(snapshot.AppliedMigrations)
 	current, e2 := migrate.CanonicalMigrationSetFromFS(migrations.FS)
-	return e1 == nil && e2 == nil && bytes.Equal(applied, current) &&
-		bytes.Equal(snapshot.Manifests[len(snapshot.Manifests)-1].CanonicalMigrationSet, current)
+	return e1 == nil && e2 == nil && (bytes.Equal(applied, current) || migrate.IsSourceRecoveryMigrationSet(applied)) &&
+		bytes.Equal(snapshot.Manifests[len(snapshot.Manifests)-1].CanonicalMigrationSet, applied)
 }
 
 func ledgerAppObservedState(ctx context.Context, app *pgxpool.Pool, inventory ledgerAppInventory, credential ledgerAdminCredential) (ledgerAppState, error) {

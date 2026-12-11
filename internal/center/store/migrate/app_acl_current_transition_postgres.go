@@ -327,6 +327,11 @@ func appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition appACLCur
 			continue
 		}
 		names := definition.successorMigrations
+		if transition.profile == appACLCurrentProfileP80 && len(transition.successor.names) == len(names)+1 &&
+			transition.successor.names[len(names)] == sourceRecoveryMigration &&
+			equalAppACLCurrentMigrationNames(transition.successor.names[:len(names)], names) {
+			return appACLCurrentTransitionContainsMigration(transition, "0063_tune_heartbeat_incident_policy.sql"), nil
+		}
 		current := equalAppACLCurrentMigrationNames(transition.successor.names, names)
 		historicalC83 := len(names) >= 2 &&
 			names[len(names)-2] == composeLocalRestoreMigration &&
