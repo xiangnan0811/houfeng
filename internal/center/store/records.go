@@ -300,7 +300,40 @@ func (repository *PostgresRecordRepository) commitRevisionOnTx(
 		return records.RevisionCommitResult{}, fmt.Errorf("%w: missing idempotency owner", records.ErrInvalidRevisionCommand)
 	}
 	if claim.ReplayResult != nil {
-		return loadRecordRevisionReplayResult(ctx, transaction.tx, command, prepared)
+		result, err := loadRecordRevisionReplayResult(ctx, transaction.tx, command, prepared)
+		if err != nil {
+			return records.RevisionCommitResult{}, err
+		}
+		if command.PublicationBinding != nil {
+			semantic, err := command.Idempotency.RequestFingerprint.PersistedBytes()
+			if err != nil {
+				return records.RevisionCommitResult{}, err
+			}
+			receipt, err := records.RevisionPublicationReceipt(*command.PublicationBinding, semantic, result.RevisionID, result.Created)
+			if err != nil {
+				return records.RevisionCommitResult{}, err
+			}
+			if !receipt.MatchesPersisted(*claim.ReplayResult) {
+				if !command.Idempotency.RequestFingerprint.MatchesPersisted(*claim.ReplayResult) ||
+					command.PublicationBinding.ComparisonIntent != "" || len(command.PublicationBinding.EvidenceItems) != 0 {
+					return records.RevisionCommitResult{}, recordplatform.ErrIdempotencyKeyReused
+				}
+				snapshots, err := loadStoredRecordRevisionEvidenceSnapshotIDs(ctx, transaction.tx, result.RevisionID)
+				if err != nil {
+					return records.RevisionCommitResult{}, err
+				}
+				var author, reason string
+				if err := transaction.tx.QueryRow(ctx, `select author_id, save_reason from public.record_revisions where record_id=$1 and revision_id=$2`, command.RecordID, result.RevisionID).Scan(&author, &reason); err != nil {
+					return records.RevisionCommitResult{}, err
+				}
+				if len(snapshots) != 0 || reason != command.Input.SaveReason() || (result.Created && author != command.Actor.UserID) {
+					return records.RevisionCommitResult{}, recordplatform.ErrIdempotencyKeyReused
+				}
+			}
+		} else if !command.Idempotency.RequestFingerprint.MatchesPersisted(*claim.ReplayResult) {
+			return records.RevisionCommitResult{}, recordplatform.ErrIdempotencyKeyReused
+		}
+		return result, nil
 	}
 	var root lockedRecordRoot
 	switch command.Idempotency.Key.OperationKind {
@@ -346,12 +379,7 @@ func (repository *PostgresRecordRepository) commitRevisionOnTx(
 		if err := cleanupPublishedRecordDraft(ctx, transaction.tx, command); err != nil {
 			return records.RevisionCommitResult{}, err
 		}
-		if err := transaction.CompleteIdempotency(
-			ctx,
-			command.Idempotency.Key,
-			*claim.Owner,
-			command.Idempotency.RequestFingerprint,
-		); err != nil {
+		if err := completeRevisionIdempotency(ctx, transaction, command, *claim.Owner, result); err != nil {
 			return records.RevisionCommitResult{}, err
 		}
 		return result, nil
@@ -422,15 +450,25 @@ func (repository *PostgresRecordRepository) commitRevisionOnTx(
 	if err := cleanupPublishedRecordDraft(ctx, transaction.tx, command); err != nil {
 		return records.RevisionCommitResult{}, err
 	}
-	if err := transaction.CompleteIdempotency(
-		ctx,
-		command.Idempotency.Key,
-		*claim.Owner,
-		command.Idempotency.RequestFingerprint,
-	); err != nil {
+	if err := completeRevisionIdempotency(ctx, transaction, command, *claim.Owner, result); err != nil {
 		return records.RevisionCommitResult{}, err
 	}
 	return result, nil
+}
+
+func completeRevisionIdempotency(ctx context.Context, transaction *RecordPlatformTransaction, command records.RevisionCommitCommand, owner recordplatform.OwnerLease, result records.RevisionCommitResult) error {
+	fingerprint := command.Idempotency.RequestFingerprint
+	if command.PublicationBinding != nil {
+		semantic, err := fingerprint.PersistedBytes()
+		if err != nil {
+			return err
+		}
+		fingerprint, err = records.RevisionPublicationReceipt(*command.PublicationBinding, semantic, result.RevisionID, result.Created)
+		if err != nil {
+			return err
+		}
+	}
+	return transaction.CompleteIdempotency(ctx, command.Idempotency.Key, owner, fingerprint)
 }
 
 func lockPublishedRecordDraft(ctx context.Context, tx pgx.Tx, command records.RevisionCommitCommand) error {

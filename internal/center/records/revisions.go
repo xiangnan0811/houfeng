@@ -57,6 +57,7 @@ type RevisionCommitCommand struct {
 	Idempotency         recordplatform.IdempotencyClaimInputV1
 	BirthRequest        recordbirth.Request
 	BirthPermit         recordbirth.Permit
+	PublicationBinding  *RevisionPublicationBinding
 }
 
 type RevisionCommitResult struct {
@@ -154,6 +155,16 @@ func (command RevisionCommitCommand) Validate() error {
 	hasDraftETag := draftETagErr == nil
 	if hasDraftID != hasDraftETag || (hasDraftID && !validDraftID(command.DraftID)) {
 		return fmt.Errorf("%w: published draft", ErrInvalidRevisionCommand)
+	}
+	if binding := command.PublicationBinding; binding != nil {
+		bindingActor, bindingErr := recordauth.NormalizeActorScope(binding.Actor)
+		if bindingErr != nil || binding.Validate() != nil || command.ActivityKind != DomainActivityRecordRevised ||
+			bindingActor.CanonicalHash() != actor.CanonicalHash() || binding.RecordID != command.RecordID ||
+			binding.IdempotencyKey != command.Idempotency.Key.Key || binding.BaseRevisionID != command.BaseRevisionID ||
+			binding.LockVersion != command.LockVersion || binding.AuthorizationEpoch != command.AuthorizationEpoch ||
+			binding.DraftID != command.DraftID || binding.DraftETag != command.DraftETag {
+			return fmt.Errorf("%w: publication binding", ErrInvalidRevisionCommand)
+		}
 	}
 	if string(command.Input.visibilityScope.ProjectID) != string(recordplatform.ProjectIDDefault) {
 		return fmt.Errorf("%w: project", ErrInvalidRevisionCommand)

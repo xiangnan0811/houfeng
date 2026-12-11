@@ -1,16 +1,15 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"houfeng/internal/center/evidence"
-	"houfeng/internal/center/recordauth"
 	"houfeng/internal/center/recordbirth"
 	"houfeng/internal/center/recordplatform"
 	"houfeng/internal/center/records"
@@ -58,29 +57,76 @@ func TestSaveComparisonRecordHTTPRejectsForgedExpiredStaleAndClientItems(t *test
 	}
 }
 
-func TestSaveComparisonRecordHTTPExpiredIntentCannotCreateWithoutCompletedResult(t *testing.T) {
+func TestSaveComparisonRecordHTTPExpiredIntentCannotPrepareWithoutReceipt(t *testing.T) {
 	actor := mustRecordsHandlerActor(t)
-	draft := mustRecordsHandlerDraft(t, actor, "", "")
-	for _, completedHint := range []bool{false, true} {
-		t.Run(fmt.Sprintf("completed_hint_%t", completedHint), func(t *testing.T) {
-			options, _ := newHandlerBirthFixture(t)
-			options.ComparisonSave = recordComparisonSaveStub{err: evidence.ErrComparisonIntentExpired}
-			options.CompletedIdempotency = func(context.Context, recordauth.ActorScope, recordplatform.OperationKind, string) (bool, error) {
-				return completedHint, nil
-			}
+	draft := mustRecordsHandlerDraft(t, actor, "rec_httpcontract", "rrv_httpbase")
+	lookups := 0
+	options := RecordHandlerOptions{
+		ComparisonSave: recordComparisonSaveStub{err: evidence.ErrComparisonIntentExpired},
+		RevisionPublicationReplay: comparisonPublicationReplayFunc(func(context.Context, records.RevisionPublicationBinding) (records.RevisionCommitResult, bool, error) {
+			lookups++
+			return records.RevisionCommitResult{}, false, nil
+		}),
+	}
+	handler := RecordsWithOptions(&recordsHandlerApplicationStub{
+		preparePublish: func(context.Context, records.DraftPublishRequest) (records.Draft, error) { return draft, nil },
+		createRevision: func(context.Context, records.RecordRevisionCreateRequest) (records.RevisionCommitResult, error) {
+			t.Fatal("expired comparison without receipt must not mutate")
+			return records.RevisionCommitResult{}, nil
+		},
+	}, options)
+	body := `{"base_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":5,"draft_id":"` + draft.DraftID + `","draft_etag":` + strconvQuote(draft.ETag.String()) + `,"comparison_intent":"cmp1.expired.payload.mac"}`
+	request := recordsHandlerRequest(t, actor, http.MethodPost, "/api/records/rec_httpcontract/revisions", body)
+	request.Header.Set("Idempotency-Key", "expired-comparison-publication")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	assertRecordsHandlerError(t, recorder, http.StatusUnprocessableEntity, "comparison_intent_expired")
+	if lookups != 2 {
+		t.Fatalf("replay lookups = %d, want 2", lookups)
+	}
+}
+
+type comparisonPublicationReplayFunc func(context.Context, records.RevisionPublicationBinding) (records.RevisionCommitResult, bool, error)
+
+func (fn comparisonPublicationReplayFunc) ReplayRevisionPublication(ctx context.Context, binding records.RevisionPublicationBinding) (records.RevisionCommitResult, bool, error) {
+	return fn(ctx, binding)
+}
+
+func TestRevisionPublicationKeyReuseRechecksCompletedReceipt(t *testing.T) {
+	actor := mustRecordsHandlerActor(t)
+	draft := mustRecordsHandlerDraft(t, actor, "rec_httpcontract", "rrv_httpbase")
+	for _, found := range []bool{false, true} {
+		t.Run(map[bool]string{false: "miss_preserves_conflict", true: "completed_receipt_replays"}[found], func(t *testing.T) {
+			lookups, mutations := 0, 0
+			options := RecordHandlerOptions{RevisionPublicationReplay: comparisonPublicationReplayFunc(func(context.Context, records.RevisionPublicationBinding) (records.RevisionCommitResult, bool, error) {
+				lookups++
+				if lookups == 2 && found {
+					return records.RevisionCommitResult{RecordID: draft.RecordID, RevisionID: "rrv_completed", RevisionNo: 2, LockVersion: 8, AuthorizationEpoch: 6, Lifecycle: records.LifecycleActive, Created: true, Replayed: true, CommittedAt: time.Date(2026, time.August, 20, 10, 0, 0, 0, time.UTC)}, true, nil
+				}
+				return records.RevisionCommitResult{}, false, nil
+			})}
 			handler := RecordsWithOptions(&recordsHandlerApplicationStub{
 				preparePublish: func(context.Context, records.DraftPublishRequest) (records.Draft, error) { return draft, nil },
-				createRecord: func(context.Context, records.RecordCreateRequest) (records.RevisionCommitResult, error) {
-					t.Fatal("an idempotency hint is not proof of a completed result")
-					return records.RevisionCommitResult{}, nil
+				createRevision: func(context.Context, records.RecordRevisionCreateRequest) (records.RevisionCommitResult, error) {
+					mutations++
+					return records.RevisionCommitResult{}, recordplatform.ErrIdempotencyKeyReused
 				},
 			}, options)
-			allocation := mustHandlerAllocation(t, handler, actor, recordbirth.PurposeComparison, "expired-comparison-allocation")
-			request := recordsHandlerRequest(t, actor, http.MethodPost, "/api/records", comparisonSaveBody(t, allocation, draft, "cmp1.expired.payload.mac"))
-			request.Header.Set("Idempotency-Key", "expired-comparison-publication")
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, request)
-			assertRecordsHandlerError(t, recorder, http.StatusUnprocessableEntity, "comparison_intent_expired")
+			body := `{"base_revision_id":"rrv_httpbase","lock_version":7,"authorization_epoch":5,"draft_id":"` + draft.DraftID + `","draft_etag":` + strconvQuote(draft.ETag.String()) + `}`
+			request := recordsHandlerRequest(t, actor, http.MethodPost, "/api/records/rec_httpcontract/revisions", body)
+			request.Header.Set("Idempotency-Key", "revision-recheck")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if found {
+				if response.Code != http.StatusCreated || !bytes.Contains(response.Body.Bytes(), []byte(`"replayed":true`)) || !bytes.Contains(response.Body.Bytes(), []byte(`"revision_id":"rrv_completed"`)) {
+					t.Fatalf("replay response = %d %s", response.Code, response.Body.String())
+				}
+			} else {
+				assertRecordsHandlerError(t, response, http.StatusConflict, "idempotency_key_reused")
+			}
+			if lookups != 2 || mutations != 1 {
+				t.Fatalf("lookups = %d, mutations = %d", lookups, mutations)
+			}
 		})
 	}
 }

@@ -1288,26 +1288,15 @@ func newRecordsHTTPHandlers(
 
 	recordOptions := handlers.RecordHandlerOptions{
 		Birth: birthCoordinator, Allocations: birthRepository,
-		CreateReplay:     recordRepository.LookupCompletedRecordCreate,
-		EvidencePreparer: evidencePreparer,
+		CreateReplay:              recordRepository.LookupCompletedRecordCreate,
+		RevisionPublicationReplay: recordRepository,
+		EvidencePreparer:          evidencePreparer,
 	}
 	if evidenceComposition != nil {
 		recordOptions.ComparisonReplay = evidenceComposition.application
 	}
 	if comparison.Enabled && evidenceComposition != nil {
 		recordOptions.ComparisonSave = evidenceComposition.application
-		recordOptions.CompletedIdempotency = func(
-			ctx context.Context,
-			actor recordauth.ActorScope,
-			operation recordplatform.OperationKind,
-			key string,
-		) (bool, error) {
-			return recordRepository.PeekCompletedIdempotency(ctx, recordplatform.IdempotencyKey{
-				ProjectID:     recordplatform.ProjectID(actor.ProjectID),
-				OperationKind: operation,
-				Key:           key,
-			})
-		}
 	}
 	collaborationRuntime.clientCleanup = store.NewPostgresRecordClientCleanupRepository(pool, effectiveGate, authorizations)
 	if local, ok := blob.(*attachments.LocalBlobStore); ok {
