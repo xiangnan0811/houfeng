@@ -25,6 +25,47 @@ import (
 	"houfeng/internal/center/store/migrate"
 )
 
+func TestOrdinaryRestoredEvidenceProbe(t *testing.T) {
+	const childEnv = "HOUFENG_TEST_EVIDENCE_PROBE_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		os.Args = append([]string{os.Args[0]}, os.Args[3:]...)
+		main()
+		os.Exit(0)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		output string
+		ok     bool
+	}{
+		{name: "probe", args: []string{"--probe"}, output: "evidence-recovery-v1\n", ok: true},
+		{name: "extra argument", args: []string{"--probe", "extra"}},
+		{name: "unknown flag", args: []string{"--other"}},
+		{name: "repeated flag", args: []string{"--probe", "--probe"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-test.run=^TestOrdinaryRestoredEvidenceProbe$", "--", "_ordinary-recover-restored-evidence"}, tc.args...)
+			command := exec.Command(os.Args[0], args...)
+			command.Env = []string{childEnv + "=1"}
+			var stdout, stderr bytes.Buffer
+			command.Stdout = &stdout
+			command.Stderr = &stderr
+			err := command.Run()
+			if got := stdout.String(); got != tc.output {
+				t.Fatalf("stdout = %q, want %q", got, tc.output)
+			}
+			if tc.ok {
+				if err != nil || stderr.Len() != 0 {
+					t.Fatalf("probe error = %v, stderr = %q", err, stderr.String())
+				}
+			} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 1 {
+				t.Fatalf("invalid invocation error = %v, want exit 1", err)
+			}
+		})
+	}
+}
+
 func TestOrdinaryUpgradeCompletionReporting(t *testing.T) {
 	args := []string{"deploy-ordinary-upgrade", "--request-file", "/protected/request.json"}
 	var stderr bytes.Buffer

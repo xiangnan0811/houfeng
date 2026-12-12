@@ -29,6 +29,7 @@ import (
 const (
 	restoreForwardSourceContract  = "3b59f3290149d94d4e931ee248bfb3c5052c4bfb076f6918f9a7c7641936eb29"
 	restoreForwardTargetContract  = "f239a260c408be4ab5af4e92441e2b84aacfe80cb02ff8d7c3aa18c3b5a38147"
+	restoreHistoricalC85Contract  = "ff0757330ef038006d6ddbc89365eed59ce98d5084a546128faa5620a2e258cf"
 	restoreForwardSelectionPath   = "/run/houfeng-restore/forward-selection.json"
 	restoreForwardPasswordPath    = "/run/houfeng-restore/db-init/houfeng_migrator_password"
 	restoreForwardAuthority       = "/var/lib/houfeng/records-authority"
@@ -61,6 +62,30 @@ func ValidateRestoreForwardContracts(source, target []byte) error {
 		return errors.New("unsupported forward restore target contract")
 	}
 	return nil
+}
+
+// ValidateRestoreHistoricalContract identifies only canonical compiler contracts
+// already supported by ordinary restore. C83 is retained for matching controllers.
+func ValidateRestoreHistoricalContract(body []byte) (uint64, error) {
+	contract, err := ordinaryDecodeTargetContract(body)
+	if err != nil {
+		return 0, errors.New("invalid historical restore contract")
+	}
+	switch contract.SchemaVersion {
+	case 83:
+		if contract.SourceIdentitySHA256 == restoreForwardSourceContract {
+			return 83, nil
+		}
+	case 84:
+		if contract.SourceIdentitySHA256 == restoreForwardTargetContract {
+			return 84, nil
+		}
+	case 85:
+		if contract.SourceIdentitySHA256 == restoreHistoricalC85Contract {
+			return 85, nil
+		}
+	}
+	return 0, errors.New("unsupported historical restore contract")
 }
 
 func restoreForwardHex(value string) bool {

@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"houfeng/internal/center/evidence"
+	"houfeng/internal/center/evidence/adapters"
 	"houfeng/internal/center/platformmigrate"
 	"houfeng/internal/center/recordauthority"
 	"houfeng/internal/center/recordbirth"
@@ -105,6 +108,7 @@ func TestPostgresIntegrationComposeInitialize(t *testing.T) {
 	assertComposeIntegrationCatalog(t, ctx, bootstrapPool, openPostgres, config)
 	assertComposeIntegrationAuthorityProof(t, ctx, openPostgres, config)
 	assertComposeIntegrationHeartbeatRejectionsDoNotMutate(t, ctx, openPostgres, config)
+	assertComposeMigratorEvidenceRecovery(t, ctx, openPostgres, config)
 	beforeRepeat := readComposeIntegrationDurableCounts(t, ctx, openPostgres, config)
 	privateDir := filepath.Join(config.AuthorityStateRoot, "private")
 	immutableNames := []string{"membership-successor.json", "activation-receipt.json", "membership-rotation-receipt.json"}
@@ -220,6 +224,72 @@ func TestPostgresIntegrationComposeInitialize(t *testing.T) {
 	if !reflect.DeepEqual(passwordsAfterRejectedRotation, passwordsBeforeRejectedRotation) {
 		t.Fatal("membership-drift rejection partially rotated role passwords")
 	}
+}
+
+// This exercises the real ordinary ACL and evidence trigger as the direct
+// migrator, including a fresh orphan that online GC would leave in place.
+func assertComposeMigratorEvidenceRecovery(t *testing.T, ctx context.Context, open func(context.Context, composePostgresEndpoint) (*pgxpool.Pool, error), config ComposeInitConfig) {
+	t.Helper()
+	bootstrap, err := open(ctx, composePostgresEndpoint{Database: config.DatabaseName, Role: config.BootstrapRole, Password: config.Passwords.Bootstrap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bootstrap.Close()
+	owner, err := open(ctx, composePostgresEndpoint{Database: config.DatabaseName, Role: config.Roles.Migrator, Password: config.Passwords.Migrator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	canonical, compressed, digest := composeRecoveryOrphanPayload(t)
+	if _, err = bootstrap.Exec(ctx, `insert into public.evidence_payloads(payload_digest,canonical_size_bytes,compressed_size_bytes,compressed_payload) values($1,$2,$3,$4)`, digest[:], len(canonical), len(compressed), compressed); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	if err = bootstrap.QueryRow(ctx, `select count(*) from public.evidence_payload_gc_receipts`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	complete, err := store.RecoverRestoredEvidence(ctx, tx)
+	if err != nil || !complete {
+		t.Fatalf("direct migrator evidence recovery: complete=%t error=%v", complete, err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var remaining, receipts int
+	if err = bootstrap.QueryRow(ctx, `select (select count(*) from public.evidence_payloads where payload_digest=$1),(select count(*) from public.evidence_payload_gc_receipts)`, digest[:]).Scan(&remaining, &receipts); err != nil || remaining != 0 || receipts != before+1 {
+		t.Fatalf("direct migrator recovery: payloads=%d receipts=%d (before %d), error=%v", remaining, receipts, before, err)
+	}
+}
+
+func composeRecoveryOrphanPayload(t *testing.T) ([]byte, []byte, [32]byte) {
+	t.Helper()
+	descriptor, err := adapters.RecoveryDescriptor(evidence.MonitoringHostV1Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _, err := evidence.CanonicalizePayload(descriptor, map[string]any{"requested_start": "2026-08-12T07:00:00Z"}, evidence.RedactionNormalOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := payload.Bytes()
+	var compressed bytes.Buffer
+	w, err := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Header.ModTime, w.Header.OS = time.Unix(0, 0).UTC(), 255
+	if _, err = w.Write(canonical); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return canonical, compressed.Bytes(), evidence.CanonicalPayloadDigest(canonical)
 }
 
 // These database fixtures use synthetic executable digests and do not prove

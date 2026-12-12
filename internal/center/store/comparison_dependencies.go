@@ -119,6 +119,10 @@ func restorePersistedComparisonSnapshot(row persistedEvidenceSnapshotRow) (evide
 // actual copy ID and content to a source. Neither an unkeyed ID derivation nor
 // a recovery-supplied lineage row is a native-origin attestation by itself.
 func backfillPersistedComparisonResult(ctx context.Context, tx pgx.Tx, snapshotID string) (bool, error) {
+	return backfillPersistedComparisonResultWithWriter(ctx, tx, snapshotID, insertComparisonDependencyIndex)
+}
+
+func backfillPersistedComparisonResultWithWriter(ctx context.Context, tx pgx.Tx, snapshotID string, write func(context.Context, pgx.Tx, string, string, evidence.CanonicalSnapshot, []evidence.ComparisonDependency, string) error) (bool, error) {
 	snapshot, recordID, valid, err := loadComparisonCanonicalSnapshot(ctx, tx, snapshotID)
 	if err != nil || !valid {
 		return false, err
@@ -203,7 +207,7 @@ func backfillPersistedComparisonResult(ctx context.Context, tx pgx.Tx, snapshotI
 			if !complete {
 				continue
 			}
-			if err := insertComparisonDependencyIndex(ctx, tx, recordID, snapshotID, snapshot, dependencies, item.OriginalSnapshotID); err != nil {
+			if err := write(ctx, tx, recordID, snapshotID, snapshot, dependencies, item.OriginalSnapshotID); err != nil {
 				return false, err
 			}
 			return true, nil
