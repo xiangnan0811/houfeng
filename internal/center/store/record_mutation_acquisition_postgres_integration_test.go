@@ -161,7 +161,7 @@ func TestPostgresIntegrationRecordMutationAcquisitionRanksAndLiveFence(t *testin
 
 	// The existing lease API supplies a real, live deletion fence. A missing
 	// root must not allow the new writer to bypass it.
-	platform := NewPostgresRecordPlatformRepository(runtime, allowRecordPlatformAdmissionGate)
+	platform := NewPostgresRecordPlatformRepository(fixture.db, allowRecordPlatformAdmissionGate)
 	if _, err := platform.AcquireDeletionFenceLease(ctx, recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: first}, recordplatform.LeaseClaimInputV1{OwnerID: "rank_fence_owner", LeaseDuration: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
