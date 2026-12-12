@@ -3,10 +3,14 @@
 package composerecovery
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -63,9 +67,142 @@ func TestRestoreLegacyReceiptSelection(t *testing.T) {
 	if got, err := restoreReceiptSelection("", op, summary); err != nil || got != summary.Identity.Build {
 		t.Fatalf("legacy receipt rejected: %v", err)
 	}
+	op.Version = 3
+	if got, err := restoreReceiptSelection("", op, summary); err != nil || got != summary.Identity.Build {
+		t.Fatalf("current same-image receipt rejected: %v", err)
+	}
+	op.Version = 5
+	if got, err := restoreReceiptSelection("", op, summary); err != nil || got != summary.Identity.Build {
+		t.Fatalf("bound historical same-image receipt rejected: %v", err)
+	}
 	op.TargetImageID = "sha256:" + strings.Repeat("b", 64)
 	if _, err := restoreReceiptSelection("", op, summary); err == nil {
 		t.Fatal("legacy receipt with a target override was accepted")
+	}
+}
+
+func TestRestoreEvidenceReceiptCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		version int
+		outcome string
+		valid   bool
+	}{
+		{1, "", true}, {2, "", true}, {5, "", true},
+		{1, "verified", false}, {2, "legacy-incomplete", false}, {5, "verified", false},
+		{3, "verified", true}, {3, "legacy-incomplete", true},
+		{4, "verified", true}, {4, "legacy-incomplete", true},
+		{3, "", false}, {4, "unknown", false},
+	} {
+		err := restoreValidateEvidenceOutcome(restoreOperation{Version: tc.version, EvidenceRecovery: tc.outcome})
+		if (err == nil) != tc.valid {
+			t.Errorf("version %d outcome %q: %v", tc.version, tc.outcome, err)
+		}
+	}
+}
+
+func TestRestoreEvidenceProbeResponses(t *testing.T) {
+	exitOne := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	exitTwo := exec.Command("/bin/sh", "-c", "exit 2").Run()
+	legacy := "2026/12/12 02:59:32 ERROR record platform admin command failed error=\"only migrate --scope app is supported\"\n"
+	for _, tc := range []struct {
+		name, out, stderr string
+		err               error
+		capable, accepted bool
+	}{
+		{"capable", "evidence-recovery-v1\n", "", nil, true, true},
+		{"released legacy", "", legacy, exitOne, false, true},
+		{"extra output", "x", legacy, exitOne, false, false},
+		{"missing newline", "", strings.TrimSuffix(legacy, "\n"), exitOne, false, false},
+		{"extra diagnostic", "", legacy + "x", exitOne, false, false},
+		{"wrong exit", "", legacy, exitTwo, false, false},
+		{"daemon error", "", legacy, errors.New("daemon failure"), false, false},
+		{"cancelled", "", legacy, context.Canceled, false, false},
+		{"old donor rejection", "", "invalid ordinary evidence recovery invocation\n", exitOne, false, false},
+		{"malformed success", "evidence-recovery-v1", "", nil, false, false},
+		{"success with stderr", "evidence-recovery-v1\n", "warning\n", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := restoreClassifyEvidenceProbe([]byte(tc.out), []byte(tc.stderr), tc.err)
+			if (err == nil) != tc.accepted || got != tc.capable {
+				t.Fatalf("capable=%v err=%v", got, err)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := restoreEvidenceAdmission(ctx, "sha256:"+strings.Repeat("a", 64)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled probe: %v", err)
+	}
+	var out bytes.Buffer
+	w := &restoreProbeWriter{captureLimitedWriter: captureLimitedWriter{w: &out, remaining: 1}}
+	if _, err := w.Write([]byte("xx")); err == nil || !w.exceeded {
+		t.Fatal("oversized probe output accepted")
+	}
+}
+
+func TestRestoreVersionSelection(t *testing.T) {
+	for _, tc := range []struct {
+		forward, evidence bool
+		version           int
+	}{
+		{false, false, 1}, {true, false, 2}, {false, true, 3}, {true, true, 4},
+	} {
+		got := restoreOperationVersion(tc.forward, tc.evidence)
+		if got != tc.version || restoreForwardVersion(got) != tc.forward || restoreEvidenceVersion(got) != tc.evidence {
+			t.Fatalf("selection %+v produced %d", tc, got)
+		}
+	}
+}
+
+func TestRestoreHistoricalControllerBinding(t *testing.T) {
+	source := "sha256:" + strings.Repeat("a", 64)
+	other := "sha256:" + strings.Repeat("b", 64)
+	controller := strings.Repeat("c", 64)
+	imageController := strings.Repeat("d", 64)
+	for _, tc := range []struct {
+		name            string
+		evidence        bool
+		version         uint64
+		target, current string
+		valid, bound    bool
+	}{
+		{"C84 mismatch", false, 84, source, controller, true, true},
+		{"C85 mismatch", false, 85, source, controller, true, true},
+		{"C83 mismatch", false, 83, source, controller, false, false},
+		{"C83 matching", false, 83, source, imageController, true, false},
+		{"forward mismatch", false, 84, other, controller, false, false},
+		{"capable mismatch", true, 85, source, controller, false, false},
+		{"capable matching", true, 85, source, imageController, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding, err := restoreSelectController(tc.evidence, tc.version, source, tc.target, tc.current, imageController)
+			if (err == nil) != tc.valid || (binding != "") != tc.bound {
+				t.Fatalf("binding=%q err=%v", binding, err)
+			}
+		})
+	}
+	op := restoreOperation{Version: 5, ControllerSHA256: controller}
+	op.Identity.Build = source
+	if restoreValidateControllerBinding(op, source) != nil || restoreValidateControllerCompletion(controller, controller, imageController) != nil {
+		t.Fatal("bound exact replay rejected")
+	}
+	if restoreValidateControllerCompletion(controller, imageController, imageController) == nil || restoreValidateControllerCompletion("", controller, imageController) == nil {
+		t.Fatal("replay accepted a different controller")
+	}
+	if restoreValidateControllerBinding(op, other) == nil {
+		t.Fatal("binding accepted for another image")
+	}
+	op.Version = 2
+	if restoreValidateControllerBinding(op, source) == nil {
+		t.Fatal("binding accepted for a forward receipt")
+	}
+	op.Version, op.ControllerSHA256 = 5, "invalid"
+	if restoreValidateControllerBinding(op, source) == nil {
+		t.Fatal("malformed controller binding accepted")
+	}
+	op.ControllerSHA256 = ""
+	if restoreValidateControllerBinding(op, source) == nil {
+		t.Fatal("exceptional receipt accepted without controller binding")
 	}
 }
 

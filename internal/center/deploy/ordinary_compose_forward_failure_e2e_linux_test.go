@@ -33,8 +33,8 @@ func recoveryForwardPostRenameReplay(t *testing.T, ctx context.Context, binary, 
 		Target  string `json:"target"`
 		Stage   string `json:"stage"`
 	}
-	if json.Unmarshal(published, &receipt) != nil || receipt.Version != 2 || receipt.Target != target || receipt.Stage != "published" {
-		t.Fatal("post-rename replay requires the published mixed operation")
+	if json.Unmarshal(published, &receipt) != nil || (receipt.Version != 3 && receipt.Version != 4) || receipt.Target != target || receipt.Stage != "published" {
+		t.Fatal("post-rename replay requires a published current operation")
 	}
 	before := []byte(`"stage":"published"`)
 	after := []byte(`"stage":"verified-private"`)
@@ -45,10 +45,12 @@ func recoveryForwardPostRenameReplay(t *testing.T, ctx context.Context, binary, 
 	if err := os.WriteFile(path, cut, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// A missing target selection must not finish the receipt.
-	recoveryCLIFailure(t, ctx, "forward-post-rename-unselected", "restore target selection differs from the operation", binary, append([]string{"apply"}, verifyArgs...)...)
-	if !bytes.Equal(coldSuccessorRead(t, path), cut) {
-		t.Fatal("refused post-rename replay changed the operation")
+	// Mixed-image recovery requires an explicit matching target selection.
+	if receipt.Version == 4 {
+		recoveryCLIFailure(t, ctx, "forward-post-rename-unselected", "restore target selection differs from the operation", binary, append([]string{"apply"}, verifyArgs...)...)
+		if !bytes.Equal(coldSuccessorRead(t, path), cut) {
+			t.Fatal("refused post-rename replay changed the operation")
+		}
 	}
 	recoveryCLI(t, ctx, "forward-post-rename-apply", true, binary, append([]string{"apply"}, applyArgs...)...)
 	if !bytes.Equal(coldSuccessorRead(t, path), published) {

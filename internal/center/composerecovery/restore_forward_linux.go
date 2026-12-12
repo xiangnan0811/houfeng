@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -35,7 +37,7 @@ func restoreReadOperation(dir string) (restoreOperation, error) {
 	if err != nil {
 		return op, err
 	}
-	if err = json.Unmarshal(body, &op); err != nil || (op.Version != 1 && op.Version != 2) {
+	if err = json.Unmarshal(body, &op); err != nil || (op.Version != 1 && op.Version != 2 && op.Version != 3 && op.Version != 4 && op.Version != 5) {
 		return restoreOperation{}, errors.New("invalid restore operation record")
 	}
 	return op, nil
@@ -67,6 +69,122 @@ func restoreImageExecutableDigest(ctx context.Context, image, path string) (stri
 
 func restoreContract(ctx context.Context, image string) ([]byte, error) {
 	return captureLimitedDocker(ctx, 8<<20, "run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--read-only", "--cap-drop=ALL", "--cap-add=SETUID", "--cap-add=SETGID", "--security-opt=no-new-privileges", "--entrypoint", "/usr/bin/setpriv", image, "--reuid=10002", "--regid=10001", "--clear-groups", "/usr/bin/env", "-i", "/usr/local/bin/houfeng-record-platform-admin", "_ordinary-target-contract")
+}
+
+var restoreLegacyProbeDiagnostic = regexp.MustCompile(`^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ERROR record platform admin command failed error="only migrate --scope app is supported"\n$`)
+
+// A single deadline covers volume inspection, capability probing and any
+// historical contract qualification. Neither participant receives state.
+func restoreEvidenceAdmission(ctx context.Context, image string) (bool, uint64, error) {
+	return restoreEvidenceAdmissionDocker(ctx, image, "/usr/bin/docker")
+}
+
+func restoreEvidenceAdmissionDocker(ctx context.Context, image, dockerPath string) (bool, uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var volumes bytes.Buffer
+	inspect := restoreAdmissionCommand(ctx, dockerPath, "image", "inspect", "--format", "{{json (index .Config \"Volumes\")}}", image)
+	inspect.Stdout = &captureLimitedWriter{w: &volumes, remaining: 1024}
+	if err := inspect.Run(); err != nil {
+		if ctx.Err() != nil {
+			return false, 0, ctx.Err()
+		}
+		return false, 0, errors.New("cannot inspect restore evidence image volumes")
+	}
+	var mounts map[string]json.RawMessage
+	if err := json.Unmarshal(volumes.Bytes(), &mounts); err != nil || len(mounts) != 0 {
+		return false, 0, errors.New("restore evidence capability image declares volumes")
+	}
+	stdout, stderr, err := restoreAdmissionParticipant(ctx, dockerPath, image, 1024, "_ordinary-recover-restored-evidence", "--probe")
+	if ctx.Err() != nil {
+		return false, 0, ctx.Err()
+	}
+	evidence, err := restoreClassifyEvidenceProbe(stdout, stderr, err)
+	if err != nil || evidence {
+		return evidence, 0, err
+	}
+	body, _, err := restoreAdmissionParticipant(ctx, dockerPath, image, 8<<20, "_ordinary-target-contract")
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, 0, ctx.Err()
+		}
+		return false, 0, errors.New("cannot read historical restore contract")
+	}
+	version, err := deploy.ValidateRestoreHistoricalContract(body)
+	if ctx.Err() != nil {
+		return false, 0, ctx.Err()
+	}
+	return false, version, err
+}
+
+func restoreAdmissionCommand(ctx context.Context, dockerPath string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, dockerPath, append([]string{"--host", "unix://" + localDockerSocket}, args...)...)
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
+	return cmd
+}
+
+// Name each new admission participant so an interrupted or overflowing Docker
+// client can remove only its own container using a bounded detached context.
+func restoreAdmissionParticipant(ctx context.Context, dockerPath, image string, maxOutput int64, command ...string) ([]byte, []byte, error) {
+	id, err := restoreNewUUID()
+	if err != nil {
+		return nil, nil, err
+	}
+	name := "houfeng-restore-admission-" + id
+	args := []string{"run", "--rm", "--name", name, "--pull=never", "--network=none", "--user=0:0", "--read-only", "--cap-drop=ALL", "--cap-add=SETUID", "--cap-add=SETGID", "--security-opt=no-new-privileges", "--entrypoint", "/usr/bin/setpriv", image, "--reuid=10002", "--regid=10001", "--clear-groups", "/usr/bin/env", "-i", "/usr/local/bin/houfeng-record-platform-admin"}
+	cmd := restoreAdmissionCommand(ctx, dockerPath, append(args, command...)...)
+	var stdout, stderr bytes.Buffer
+	out := &restoreProbeWriter{captureLimitedWriter: captureLimitedWriter{w: &stdout, remaining: maxOutput}}
+	errout := &restoreProbeWriter{captureLimitedWriter: captureLimitedWriter{w: &stderr, remaining: 1024}}
+	cmd.Stdout, cmd.Stderr = out, errout
+	err = cmd.Run()
+	if ctx.Err() != nil || out.exceeded || errout.exceeded {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = restoreAdmissionCommand(cleanupCtx, dockerPath, "rm", "--force", name).Run()
+		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, errors.New("restore admission output exceeds limit")
+	}
+	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+type restoreProbeWriter struct {
+	captureLimitedWriter
+	exceeded bool
+}
+
+func (w *restoreProbeWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		w.exceeded = true
+	}
+	return w.captureLimitedWriter.Write(p)
+}
+
+func restoreClassifyEvidenceProbe(stdout, stderr []byte, err error) (bool, error) {
+	if err == nil && string(stdout) == "evidence-recovery-v1\n" && len(stderr) == 0 {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && len(stdout) == 0 && restoreLegacyProbeDiagnostic.Match(stderr) {
+		return false, nil
+	}
+	return false, errors.New("unsupported restore evidence capability response")
+}
+
+func restoreForwardVersion(version int) bool  { return version == 2 || version == 4 }
+func restoreEvidenceVersion(version int) bool { return version == 3 || version == 4 }
+
+func restoreOperationVersion(forward, evidence bool) int {
+	version := 1
+	if forward {
+		version++
+	}
+	if evidence {
+		version += 2
+	}
+	return version
 }
 
 func restoreCheckForwardContracts(ctx context.Context, source, target string) error {
@@ -122,13 +240,13 @@ func restoreWriteForwardSelection(ctx context.Context, dir string, op restoreOpe
 }
 
 func restoreReceiptSelection(dir string, op restoreOperation, summary recordbackup.ComposeBundleSummary) (string, error) {
-	if op.Version == 1 {
+	if op.Version == 1 || op.Version == 3 || op.Version == 5 {
 		if op.TargetImageID != "" || op.SelectionSHA256 != "" {
 			return "", errors.New("invalid legacy restore selection")
 		}
 		return summary.Identity.Build, nil
 	}
-	if op.Version != 2 || !immutableImagePattern.MatchString(op.TargetImageID) || op.TargetImageID == summary.Identity.Build || !restoreSHA256.MatchString(op.SelectionSHA256) {
+	if (op.Version != 2 && op.Version != 4) || !immutableImagePattern.MatchString(op.TargetImageID) || op.TargetImageID == summary.Identity.Build || !restoreSHA256.MatchString(op.SelectionSHA256) {
 		return "", errors.New("invalid forward restore selection")
 	}
 	path := filepath.Join(dir, "forward-selection.json")

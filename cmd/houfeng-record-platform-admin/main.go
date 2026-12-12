@@ -116,6 +116,13 @@ func main() {
 	// constructing the ordinary administrative dependencies.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "_ordinary-recover-restored-evidence":
+			if len(os.Args) == 3 && os.Args[2] == "--probe" {
+				if _, err := fmt.Fprint(os.Stdout, "evidence-recovery-v1\n"); err != nil {
+					os.Exit(1)
+				}
+				return
+			}
 		case "_ordinary-launch-target":
 			if runOrdinaryTargetLauncher(os.Args[1:]) != nil {
 				os.Exit(1)
@@ -234,6 +241,20 @@ func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependenc
 				return errors.New("invalid ordinary native participant invocation")
 			}
 			return centerdeploy.RunOrdinaryNativeParticipant(ctx)
+		case "_ordinary-recover-restored-evidence":
+			if len(args) != 1 {
+				return errors.New("invalid ordinary evidence recovery invocation")
+			}
+			complete, err := centerdeploy.RecoverComposeRestoredEvidence(ctx)
+			if err != nil {
+				return err
+			}
+			if complete {
+				fmt.Fprintln(os.Stdout, "verified")
+			} else {
+				fmt.Fprintln(os.Stdout, "legacy-incomplete")
+			}
+			return nil
 		case "local-namespace":
 			return runLocalNamespace(ctx, args)
 		case "source-authority":

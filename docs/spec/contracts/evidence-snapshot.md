@@ -186,7 +186,9 @@ GET /api/evidence/{snapshot_id}
 - deletion receipt必须对相同输入幂等；已提交后响应丢失不能让重试永久冲突。分歧receipt必须失败关闭，不能`ON CONFLICT DO NOTHING`后假装成功。
 - export只能在exact registry lookup、canonical reconstruction和授权成功后调用`kind.Export`；返回bytes仍需runtime forbidden-corpus检查，禁止raw canonical JSON fallback。
 - inventory 的纯校验要求每个payload被待恢复logical snapshot引用，source authorization、copy lineage和所有snapshot时间保持一致且时间为exact UTC、无monotonic、PostgreSQL微秒可表示。`comparison.result/*`仅在具体kind/version已显式注册时通过校验，prefix本身不构成许可。
-- 完整 authenticated maintenance recovery 仍未交付，runtime 不接受任意 inventory 的重放，也不将纯校验或无保护的 orphan sweep 作为恢复能力。将来实现必须闭合 source/birth 准入、writer fencing、copy lineage、恢复后全局引用检查与幂等重放，再声明 readiness。
+- 普通 Compose `apply` 以操作者选定的可信加密归档为恢复来源。验证完整归档后，私有 PostgreSQL 从同一快照重放 payload、snapshot、capture intent、修订引用和 copy lineage。副本的来源被清除后仍保留其 lineage。支持 evidence recovery 的目标在已核对部署与候选镜像的隔离目标中，持有数据库 writer 围栏，核对已恢复的逻辑证据，并重建及完整验证可认证的 Comparison 索引。
+- 全局引用核验通过且 Comparison 索引完整时，同一事务立即删除全库无 snapshot 引用的 payload，并为每一精确版本写入 GC 回执。共享 payload 保留，回执冲突或损坏导致恢复失败。有效的历史导入缺少来源证明时，原数据保留，仍可发布停止态物理恢复目标，本次跳过即时清理并记录 `legacy-incomplete`；该结果表示恢复步骤已执行。已发布的同输入恢复执行只读核对。后台 janitor 仍按其独立的 24 小时规则运行。
+- 所选历史 admin 经正向识别不含 evidence recovery 命令时，普通恢复不执行上述 evidence 校验、索引重建或即时清理，操作不含 evidence outcome，历史 evidence 不由该步骤改写；不能将未执行记为 `legacy-incomplete`。普通同镜像 C84/C85 可按[恢复合同](records/integration-recovery.md)使用新的可信 CLI，且精确 `apply` 重跑绑定同一控制器；支持该命令的目标仍要求匹配 CLI。既有 C83→C84 前向恢复与 source 等独立边界不因此扩展。
 
 ### 3.7 Capacity、janitor 与 aggregate state
 

@@ -930,6 +930,64 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, cont
 	if err := store.DamageComparisonIndexForTest(t, ctx, fixture.Runtime, copied.Copies[0].SnapshotID(), "drop_index", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("private restore rebuilds certified copied result", func(t *testing.T) {
+		var database string
+		if err := fixture.Runtime.QueryRow(ctx, `select current_database()`).Scan(&database); err != nil {
+			t.Fatal(err)
+		}
+		config, err := pgxpool.ParseConfig(os.Getenv("HOUFENG_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.ConnConfig.Database = database
+		private, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer private.Close()
+		tx, err := private.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		complete, err := store.RecoverRestoredEvidence(ctx, tx)
+		if err != nil || !complete {
+			t.Fatalf("private evidence recovery = %t, %v", complete, err)
+		}
+		var bound bool
+		digest := metadata.Result.Snapshot().Hash()
+		if err := tx.QueryRow(ctx, `select exists(select 1 from public.comparison_result_dependency_index_completions where result_snapshot_id=$1 and payload_digest=$2)`, copied.Copies[0].SnapshotID(), digest[:]).Scan(&bound); err != nil || !bound {
+			t.Fatalf("private recovery completion = %t, %v", bound, err)
+		}
+		rows, err := tx.Query(ctx, `select source_record_id, coalesce(source_revision_id,''), coalesce(source_snapshot_id,'') from public.comparison_result_dependencies where result_snapshot_id=$1 order by source_record_id, coalesce(source_revision_id,''), coalesce(source_snapshot_id,'')`, copied.Copies[0].SnapshotID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []evidence.ComparisonDependency
+		for rows.Next() {
+			var dependency evidence.ComparisonDependency
+			if err := rows.Scan(&dependency.SourceRecordID, &dependency.SourceRevisionID, &dependency.SourceSnapshotID); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, dependency)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, wantMetadata) {
+			t.Fatalf("private restored dependencies = %#v, want %#v", got, wantMetadata)
+		}
+		if _, err := tx.Exec(ctx, `set local session_replication_role=replica`); err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(ctx, `update public.comparison_result_dependencies set source_record_id=$3 where result_snapshot_id=$1 and source_snapshot_id=$2`, copied.Result.SnapshotID(), metadataID, other.RecordID); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("damage snapshot owner: %v", err)
+		}
+		if _, err := store.RecoverRestoredEvidence(ctx, tx); err == nil {
+			t.Fatal("accepted a coverage-valid certificate with the wrong surviving snapshot owner")
+		}
+	})
 	if err := evidenceRepository.VerifyComparisonDependencyIndex(ctx); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) {
 		t.Fatalf("missing copy index did not block readiness: %v", err)
 	}

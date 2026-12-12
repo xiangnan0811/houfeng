@@ -720,11 +720,21 @@ current session and the final draft's subject and visibility before publishing.
 ### Backup, restore, and host migration
 
 Use `houfeng-backup` and `houfeng-restore` for ordinary local Compose on rootful
-Linux Docker. Run the backup binary from the source image and the restore binary
-from the selected target image. The default target is the exact image recorded
-in the backup. Keep the X25519 age identity independently of the source and its
-backup files. Use its public `age1…` recipient on the source. Give the private
-identity file to the verifier or recovery host only, with mode `0600`.
+Linux Docker. Run the backup binary from the source image and normally run the
+restore binary from the selected target image. The default target is the exact
+image recorded in the backup. For a same-image ordinary restore from a historical
+C84 or C85 image, a newer trusted restore binary is also accepted when the selected
+image's admin is positively identified as lacking the evidence recovery command.
+The image and deployment assets remain those recorded in the archive. Use the
+same restore binary for an exact `apply` retry of this exceptional operation.
+Standalone `verify` requires a restore CLI that understands the newer operation
+receipt: the same binary can verify it, as can another compatible binary with a
+different digest. Evidence-capable targets still require the matching restore
+binary for `plan` and `apply`; the existing C83→C84 forward path continues to
+use the target image's binary. Keep the X25519
+age identity independently of the source and its backup files. Use its public
+`age1…` recipient on the source. Give the private identity file to the verifier
+or recovery host only, with mode `0600`.
 
 For managed local boot, `create` requires the current boot and committed
 operation to be ready. If a cold upgrade or startup was interrupted, complete
@@ -781,6 +791,17 @@ selected target separately from the source archive identity. Run `verify`
 as shown above. It reads the image selection from the restore operation record.
 Keep the same flag and ID when repeating `apply` for the completed operation.
 Other version transitions, including downgrade, are currently refused.
+
+With a target image that supports evidence recovery, `apply` verifies recovered
+evidence and rebuilds the Comparison index before publishing the stopped target.
+`evidence_recovery` is `verified` after full index verification and removal of
+payloads with no snapshot references. With historical Comparison imports that
+lack provenance, it is `legacy-incomplete`. The restore preserves those records
+and skips immediate cleanup. An exact `apply` retry reports the recorded outcome.
+For a positively identified historical admin without that command, evidence
+recovery does not run: the operation has no `evidence_recovery` outcome, and
+historical evidence is left untouched by that step. This is distinct from
+`legacy-incomplete`, which records an executed recovery with incomplete provenance.
 
 The resulting deployment is stopped. Preserve the private operation directory
 after an interrupted restore and choose a new empty target for retry. If the

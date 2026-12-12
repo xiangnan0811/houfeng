@@ -4,10 +4,12 @@ package deploy
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +35,9 @@ import (
 	"filippo.io/age"
 	"golang.org/x/sys/unix"
 	"houfeng/agent/syncqueue"
+	"houfeng/internal/center/evidence"
+	"houfeng/internal/center/recordauth"
+	"houfeng/internal/center/records"
 	"houfeng/internal/contracts/agentapi"
 )
 
@@ -66,6 +71,318 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	}
 	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml"}
 	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay}
+	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
+	if !mixed {
+		recoveryAssertC85Source(t, ctx, source, sourceImage)
+	}
+	subject := coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "recovery source", "lifecycle_status": "active"}, nil))
+	subjectID := coldString(t, subject, "vps_id")
+	body := "# Durable before recovery\n" + coldRandom(t, 16)
+	recordID, attachmentID, content := recoveryCreateRecord(t, source, subjectID, body, "before", true)
+	discardDraft, discardAttachment, discardContent := recoveryCreateRecord(t, source, subjectID, "# Restored draft to discard", "discard", false)
+	agentDir, agentSession, agentToken, agentQueue := recoveryPrepareAgent(t, source, parent, subjectID)
+	var pending recoveryPendingTask
+	var beforeSnapshot func(*os.File)
+	if mixed && mode == "network" {
+		draft, _, payload := recoveryCreateRecord(t, source, subjectID, "# Pending cleanup at backup", "pending", false)
+		source.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+draft, nil, nil)
+		blobKey := fmt.Sprintf("sha256/%x", sha256.Sum256(payload))
+		beforeSnapshot = func(effect *os.File) { pending = recoveryPreparePendingTask(t, ctx, source, blobKey, effect) }
+	}
+	sourceDB := recoveryDatabase(t, source)
+	orphan, compressed, orphanDigest := composeRecoveryOrphanPayload(t)
+	orphanCreated := time.Now().UTC().Truncate(time.Microsecond)
+	orphanVersion := recoveryEvidenceVersion(orphanDigest, len(orphan), len(compressed), orphanCreated)
+	recoveryFixtureSQL(t, ctx, sourceDB, fmt.Sprintf(`insert into public.evidence_payloads(payload_digest,canonical_size_bytes,compressed_size_bytes,compressed_payload,created_at) values(decode('%x','hex'),%d,%d,decode('%x','hex'),'%s')`, orphanDigest, len(orphan), len(compressed), compressed, orphanCreated.Format(time.RFC3339Nano)))
+	var retained recoveryRetainedProof
+	if !mixed {
+		retained = recoveryPrepareRetainedProof(t, ctx, source, sourceDB, subjectID, workerPassword)
+	}
+	if mixed {
+		recoveryAssertSchema(t, ctx, sourceDB, false)
+	}
+	var sourceAuthority map[string][32]byte
+	var forwardProof recoveryForwardProof
+	if mixed {
+		sourceAuthority = recoveryAuthorityFiles(t, source.work)
+		forwardProof = recoveryCaptureForwardProof(t, ctx, source)
+	}
+	discardKey := fmt.Sprintf("sha256/%x", sha256.Sum256(discardContent))
+	// Set the age of only this synthetic, still-referenced object so the real
+	// worker's orphan grace elapses before the target releases its final ref.
+	aged := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, sourceDB, `begin;
+alter table public.blob_objects disable trigger blob_objects_reject_update;
+with aged as (update public.blob_objects set created_at=clock_timestamp()-interval '48 hours'
+ where blob_key='`+discardKey+`' returning 1) select count(*) from aged;
+set constraints all immediate;
+alter table public.blob_objects enable trigger blob_objects_reject_update;
+commit;`)))
+	if aged != "1" {
+		t.Fatal("could not age the single referenced fixture object")
+	}
+	sourceSystem := recoverySystemID(t, ctx, sourceDB)
+	sourceMarker, err := os.ReadFile(source.work + "/data/attachments/.houfeng-local-namespace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath, wrongPath, archive := parent+"/identity", parent+"/wrong-identity", parent+"/recovery.age"
+	coldWrite(t, keyPath, []byte(identity.String()+"\n"), 0600)
+	coldWrite(t, wrongPath, []byte(wrong.String()+"\n"), 0600)
+	backup := recoveryExtractCLI(t, ctx, sourceImage, parent, "houfeng-backup")
+	restore := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-restore")
+	backupArgs := []string{"--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", agentDir}
+	recoveryCLI(t, ctx, "backup-plan", true, backup, append([]string{"plan"}, backupArgs...)...)
+	var comparisonBaseline []byte
+	var comparisonRevision string
+	priorBeforeSnapshot := beforeSnapshot
+	beforeSnapshot = func(effect *os.File) {
+		if priorBeforeSnapshot != nil {
+			priorBeforeSnapshot(effect)
+		}
+		// The exclusive intent closes new effects, and the shared effect held
+		// by this fixture keeps the backup cut waiting until the SQL calls end.
+		recoveryWaitForEffectsDrain(t, ctx, source, effect)
+		comparisonRevision = recoverySeedCertifiedComparison(t, ctx, sourceDB, recordID)
+		recoveryAssertReadableComparison(t, source, recordID, comparisonRevision, body, attachmentID)
+		missing := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, sourceDB, `select (select count(*) from public.comparison_result_dependencies where result_snapshot_id='evs_recoverycopy')::text || '|' || (select count(*) from public.comparison_result_dependency_index_completions where result_snapshot_id='evs_recoverycopy')::text`)))
+		if missing != "0|0" {
+			t.Fatalf("archive copy was already indexed: %s", missing)
+		}
+		comparisonBaseline = recoveryComparisonBaseline(t, ctx, sourceDB)
+	}
+	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())
+	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "backup-create", createArgs, beforeSnapshot)
+	recoveryCLI(t, ctx, "backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
+	if !mixed {
+		recoveryEvidenceBoundaryCases(t, ctx, source, sourceDB, parent, mode, backup, restore, backupArgs, identity.Recipient().String(), keyPath, orphanDigest, compressed)
+	}
+	if mixed {
+		recoveryAssertSourceReport(t, sourceImage, "backup-create", "backup-verify")
+	}
+	recoveryCLIFailure(t, ctx, "wrong-key", "invalid or inaccessible compose bundle", backup, "verify", "--archive", archive, "--identity-file", wrongPath)
+	truncated, err := os.ReadFile(archive)
+	coldWrite(t, parent+"/truncated-identity", []byte(identity.String()[:20]+"\n"), 0600)
+	recoveryCLIFailure(t, ctx, "truncated-key", "invalid or inaccessible compose bundle", backup, "verify", "--archive", archive, "--identity-file", parent+"/truncated-identity")
+	if err != nil || len(truncated) < 100 {
+		t.Fatal("missing encrypted recovery archive")
+	}
+	coldWrite(t, parent+"/truncated.age", truncated[:len(truncated)/2], 0600)
+	recoveryCLIFailure(t, ctx, "truncated", "invalid or inaccessible compose bundle", backup, "verify", "--archive", parent+"/truncated.age", "--identity-file", keyPath)
+	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", keyPath}
+	selectedArgs := recoverySelectedArgs(args, mixed, candidate)
+	nonempty := parent + "/nonempty"
+	if err := os.Mkdir(nonempty, 0700); err != nil {
+		t.Fatal(err)
+	}
+	coldWrite(t, nonempty+"/sentinel", []byte("untouched"), 0600)
+	recoveryCLIFailure(t, ctx, "nonempty", "restore target is not a new empty directory", restore, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", nonempty, "--project-name", "hfnonempty" + id, "--archive", archive, "--identity-file", keyPath}, mixed, candidate)...)...)
+	if b, err := os.ReadFile(nonempty + "/sentinel"); err != nil || string(b) != "untouched" {
+		t.Fatal("nonempty target changed")
+	}
+	interrupted := parent + "/interrupted"
+	interruptedArgs := recoverySelectedArgs([]string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", parent + "/truncated.age", "--identity-file", keyPath}, mixed, candidate)
+	recoveryCLIFailure(t, ctx, "interrupted-apply", "invalid or inaccessible compose bundle", restore, append([]string{"apply"}, interruptedArgs...)...)
+	operationBytes, err := os.ReadFile(interrupted + ".houfeng-restore/operation.json")
+	var interruptedOperation struct {
+		Target  string `json:"target"`
+		Project string `json:"project"`
+		Stage   string `json:"stage"`
+	}
+	if err != nil || json.Unmarshal(operationBytes, &interruptedOperation) != nil || interruptedOperation.Target != interrupted || interruptedOperation.Project != "hfinterrupted"+id || interruptedOperation.Stage != "created" {
+		t.Fatal("failed restore did not retain its created operation at the archive boundary")
+	}
+	if _, err := os.Lstat(interrupted); !os.IsNotExist(err) {
+		t.Fatal("failed restore published a target")
+	}
+	recoveryCLIFailure(t, ctx, "interrupted-refusal", "restore operation already exists or cannot be created; use a new empty target", restore, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", archive, "--identity-file", keyPath}, mixed, candidate)...)...)
+	if mixed {
+		recoveryMixedInvalidTargets(t, ctx, restore, parent, archive, keyPath, id, candidate)
+	}
+	recoveryCLI(t, ctx, "restore-plan", true, restore, append([]string{"plan"}, selectedArgs...)...)
+	recoveryCLI(t, ctx, "restore-apply", true, restore, append([]string{"apply"}, selectedArgs...)...)
+	recoveryCLI(t, ctx, "restore-verify", true, restore, append([]string{"verify"}, args...)...)
+	beforeReplay := coldSuccessorRead(t, target.work+".houfeng-restore/operation.json")
+	recoveryCLI(t, ctx, "restore-evidence-replay", true, restore, append([]string{"apply"}, selectedArgs...)...)
+	if !bytes.Equal(beforeReplay, coldSuccessorRead(t, target.work+".houfeng-restore/operation.json")) {
+		t.Fatal("exact restore replay changed the protected operation")
+	}
+	for _, label := range []string{"restore-apply", "restore-verify", "restore-evidence-replay"} {
+		var report struct {
+			EvidenceRecovery string `json:"evidence_recovery"`
+		}
+		if json.Unmarshal(coldSuccessorRead(t, filepath.Join("/root/fixture-evidence", label+".log")), &report) != nil || report.EvidenceRecovery != "verified" {
+			t.Fatalf("%s did not retain the verified evidence outcome", label)
+		}
+	}
+	wrongReplay := append([]string(nil), selectedArgs...)
+	for i := range wrongReplay {
+		if wrongReplay[i] == "--identity-file" && i+1 < len(wrongReplay) {
+			wrongReplay[i+1] = wrongPath
+		}
+	}
+	recoveryCLIFailure(t, ctx, "restore-evidence-wrong-archive-key", "", restore, append([]string{"apply"}, wrongReplay...)...)
+	if mixed {
+		recoveryAssertReports(t, sourceImage, candidate, "restore-plan", "restore-apply", "restore-verify")
+		recoveryAssertReplay(t, ctx, restore, args, selectedArgs, sourceImage)
+		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
+		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
+		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs)
+		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
+	} else {
+		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify")
+		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs)
+		retained.assertRedacted(t, []string{workerPassword, source.password, identity.String()}, "backup-plan", "backup-create", "backup-verify", "restore-plan", "restore-apply", "restore-verify")
+	}
+	handoff := target.work + ".houfeng-restore/bundle/agents/" + agentSession
+	handoffToken, err := os.ReadFile(handoff + "/sync-token")
+	if err != nil {
+		t.Fatal("restored Agent credentials unavailable")
+	}
+	var credentials struct {
+		Instance string `json:"monitoring_instance_id"`
+		Token    string `json:"sync_token"`
+	}
+	if json.Unmarshal(handoffToken, &credentials) != nil || credentials.Token != agentToken {
+		t.Fatal("restored Agent credentials changed")
+	}
+	handoffQueue, err := os.ReadFile(handoff + "/sync-queue.json")
+	if err != nil || !bytes.Equal(handoffQueue, agentQueue) {
+		t.Fatal("restored Agent queue changed")
+	}
+	state, _, entries, err := syncqueue.DecodeRecoverySnapshot(handoffQueue)
+	if err != nil || state.SessionID != agentSession || len(entries) != 1 || credentials.Instance != entries[0].Request.MonitoringInstanceID {
+		t.Fatal("restored Agent queue is not replayable")
+	}
+	if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+target.project))); len(ids) != 0 {
+		t.Fatal("restore published a running deployment")
+	}
+	targetMarker, err := os.ReadFile(target.work + "/data/attachments/.houfeng-local-namespace")
+	if err != nil || bytes.Equal(sourceMarker, targetMarker) {
+		t.Fatal("restored local namespace was not rebound")
+	}
+	// Switch only the test proxy after checking the sealed Compose settings.
+	recoverySwitchProxy(t, target)
+	// The scanner database is an external fixture input, not part of the bundle.
+	if err := os.MkdirAll(target.work+"/data/clamav", 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"main.cvd", "daily.cvd", "bytecode.cvd"} {
+		coldCopy(t, "/root/fixture-input/clamdb/"+name, target.work+"/data/clamav/"+name, 0644)
+	}
+	source.compose(t, "stop")
+	if mode == "network" {
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
+		coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	}
+	target.origin, target.client, target.password = source.origin, source.client, source.password
+	target.compose(t, "up", "--wait", "db")
+	targetDB := recoveryDatabase(t, target)
+	proof := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select (select count(*) from public.evidence_payloads where payload_digest=decode('%x','hex'))::text || '|' || (select count(*) from public.evidence_payload_gc_receipts where payload_version_digest=decode('%x','hex'))::text`, orphanDigest, orphanVersion))))
+	if proof != "0|1" {
+		t.Fatalf("fresh orphan was not collected with its exact version receipt: %s", proof)
+	}
+	recoveryAssertCertifiedComparison(t, ctx, targetDB, comparisonBaseline)
+	if priorBeforeSnapshot != nil {
+		pending.assertRestoredPending(t, ctx, target)
+	}
+	target.compose(t, "up", "-d")
+	target.waitHTTP(t)
+	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	recoveryAssertReadableComparison(t, target, recordID, comparisonRevision, body, attachmentID)
+	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
+		t.Fatal("restored attachment differs from source")
+	}
+	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+discardAttachment+"/content", nil, nil), discardContent) {
+		t.Fatal("restored draft attachment differs from source")
+	}
+	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
+		response := target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil)
+		if coldString(t, coldJSON(t, response), "code") != "deletion_safety_unavailable" || bytes.Contains(response, []byte("drt1_")) {
+			t.Fatal("permanent deletion is not closed and redacted")
+		}
+	}
+	if mixed {
+		recoveryAssertSchema(t, ctx, targetDB, true)
+		forwardProof.assertRestored(t, ctx, target)
+		if priorBeforeSnapshot != nil {
+			pending.assertSettled(t, ctx, target)
+		}
+	} else {
+		retained.assertRestored(t, ctx, target, targetDB)
+		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
+	}
+	target.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+discardDraft, nil, nil)
+	if strings.Trim(discardAttachment, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+		t.Fatal("invalid attachment identity")
+	}
+	remaining := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", targetDB, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", "select count(*) from public.record_attachments where attachment_id='"+discardAttachment+"'")))
+	if remaining != "0" {
+		t.Fatal("discarded restored draft retained its attachment reference")
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		// A single deletion can settle more than one write obligation for the
+		// same content. Count persisted deletion tasks, rather than joined rows.
+		completed := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, `select count(distinct g.deletion_id)
+from public.blob_gc_deletions g join public.local_blob_gc_obligations l using (deletion_id)
+join public.record_write_obligations o using (obligation_id)
+where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physical_delete_result='deleted'
+ and g.incarnation_id<>o.incarnation_id and o.quota_settled_at is not null and g.receipt_digest=o.cleanup_receipt`)))
+		if completed == "1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ordinary processor did not settle the discarded restored object: receipts=%s", completed)
+		}
+		time.Sleep(time.Second)
+	}
+	if _, err := os.Lstat(filepath.Join(target.work, "data", "attachments", discardKey)); !os.IsNotExist(err) {
+		t.Fatal("ordinary processor left the discarded restored bytes on disk")
+	}
+	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
+		t.Fatal("ordinary cleanup changed the retained attachment")
+	}
+	t.Log("ordinary processor reclaimed the last-reference release after rebind and settled quota with the historical obligation")
+	if priorBeforeSnapshot != nil {
+		pending.assertSubsequentSettled(t, ctx, target, discardKey, discardContent)
+	}
+	target.login(t)
+	recoveryCreateRecord(t, target, subjectID, "# New restored attachment\n"+coldRandom(t, 8), "after", true)
+	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
+	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
+		t.Fatal("source and destination database identities are not distinct")
+	}
+	authority := strings.Fields(string(target.compose(t, "ps", "--quiet", "houfeng-record-authority")))
+	if len(authority) != 1 {
+		t.Fatal("restored authority is not running")
+	}
+	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath, mixed, candidate)
+	if mixed {
+		fresh := parent + "/after-killed"
+		freshProject := "hfafterkilled" + id
+		freshArgs := []string{"--project-directory", fresh, "--project-name", freshProject, "--archive", archive, "--identity-file", keyPath}
+		recoveryCLI(t, ctx, "restore-after-interruption", true, restore, append([]string{"apply"}, recoverySelectedArgs(freshArgs, true, candidate)...)...)
+		recoveryCLI(t, ctx, "restore-after-interruption-verify", true, restore, append([]string{"verify"}, freshArgs...)...)
+		if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+freshProject))); len(ids) != 0 {
+			t.Fatal("restore after interruption published a running deployment")
+		}
+		if mode == "network" {
+			recoveryForwardFailureCuts(t, ctx, restore, parent, archive, keyPath, candidate)
+		}
+	}
+}
+
+// recoveryStartOrdinarySource initializes the shared live source and proxy.
+func recoveryStartOrdinarySource(t *testing.T, ctx context.Context, source, target *ordinaryColdFixture, image, mode string, mixed bool) (string, string) {
+	t.Helper()
 	t.Cleanup(func() { source.cleanup(t); target.cleanup(t) })
 	for _, dir := range []string{source.work, source.work + "/data", source.work + "/data/clamav"} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -131,7 +448,7 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	upstream, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	source.proxy = httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(upstream))
 	source.proxy.StartTLS()
-	defer source.proxy.Close()
+	t.Cleanup(source.proxy.Close)
 	source.origin = source.proxy.URL
 	roots := x509.NewCertPool()
 	roots.AddCert(source.proxy.Certificate())
@@ -140,7 +457,7 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.client = &http.Client{Jar: jar, Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
-	env := fmt.Sprintf("COMPOSE_PROJECT_NAME=%s\nHOUFENG_IMAGE=%s\nHOUFENG_PUBLIC_BASE_URL=%s\nHOUFENG_INITIAL_USERNAME=coldfixture\nCOMPOSE_FILE=compose.yaml:%s\n", source.project, sourceImage, source.origin, source.overlay)
+	env := fmt.Sprintf("COMPOSE_PROJECT_NAME=%s\nHOUFENG_IMAGE=%s\nHOUFENG_PUBLIC_BASE_URL=%s\nHOUFENG_INITIAL_USERNAME=coldfixture\nCOMPOSE_FILE=compose.yaml:%s\n", source.project, image, source.origin, source.overlay)
 	if mode == "network" {
 		if mixed {
 			env += "HOUFENG_PROXY_NETWORK=${COMPOSE_PROJECT_NAME}-proxy\n"
@@ -163,266 +480,8 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	coldWrite(t, source.work+"/.env", []byte(env), 0600)
 	source.compose(t, "up", "-d")
 	source.waitHTTP(t)
-	if !mixed {
-		recoveryAssertC85Source(t, ctx, source, sourceImage)
-	}
 	source.login(t)
-	subject := coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "recovery source", "lifecycle_status": "active"}, nil))
-	subjectID := coldString(t, subject, "vps_id")
-	body := "# Durable before recovery\n" + coldRandom(t, 16)
-	recordID, attachmentID, content := recoveryCreateRecord(t, source, subjectID, body, "before", true)
-	discardDraft, discardAttachment, discardContent := recoveryCreateRecord(t, source, subjectID, "# Restored draft to discard", "discard", false)
-	agentDir, agentSession, agentToken, agentQueue := recoveryPrepareAgent(t, source, parent, subjectID)
-	var pending recoveryPendingTask
-	var beforeSnapshot func(*os.File)
-	if mixed && mode == "network" {
-		draft, _, payload := recoveryCreateRecord(t, source, subjectID, "# Pending cleanup at backup", "pending", false)
-		source.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+draft, nil, nil)
-		blobKey := fmt.Sprintf("sha256/%x", sha256.Sum256(payload))
-		beforeSnapshot = func(effect *os.File) { pending = recoveryPreparePendingTask(t, ctx, source, blobKey, effect) }
-	}
-	sourceDB := recoveryDatabase(t, source)
-	var retained recoveryRetainedProof
-	if !mixed {
-		retained = recoveryPrepareRetainedProof(t, ctx, source, sourceDB, subjectID, workerPassword)
-	}
-	if mixed {
-		recoveryAssertSchema(t, ctx, sourceDB, false)
-	}
-	var sourceAuthority map[string][32]byte
-	var forwardProof recoveryForwardProof
-	if mixed {
-		sourceAuthority = recoveryAuthorityFiles(t, source.work)
-		forwardProof = recoveryCaptureForwardProof(t, ctx, source)
-	}
-	discardKey := fmt.Sprintf("sha256/%x", sha256.Sum256(discardContent))
-	// Set the age of only this synthetic, still-referenced object so the real
-	// worker's orphan grace elapses before the target releases its final ref.
-	aged := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, sourceDB, `begin;
-alter table public.blob_objects disable trigger blob_objects_reject_update;
-with aged as (update public.blob_objects set created_at=clock_timestamp()-interval '48 hours'
- where blob_key='`+discardKey+`' returning 1) select count(*) from aged;
-set constraints all immediate;
-alter table public.blob_objects enable trigger blob_objects_reject_update;
-commit;`)))
-	if aged != "1" {
-		t.Fatal("could not age the single referenced fixture object")
-	}
-	sourceSystem := recoverySystemID(t, ctx, sourceDB)
-	sourceMarker, err := os.ReadFile(source.work + "/data/attachments/.houfeng-local-namespace")
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrong, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath, wrongPath, archive := parent+"/identity", parent+"/wrong-identity", parent+"/recovery.age"
-	coldWrite(t, keyPath, []byte(identity.String()+"\n"), 0600)
-	coldWrite(t, wrongPath, []byte(wrong.String()+"\n"), 0600)
-	backup := recoveryExtractCLI(t, ctx, sourceImage, parent, "houfeng-backup")
-	restore := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-restore")
-	backupArgs := []string{"--project-directory", source.work, "--project-name", source.project, "--agent-state-directory", agentDir}
-	recoveryCLI(t, ctx, "backup-plan", true, backup, append([]string{"plan"}, backupArgs...)...)
-	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())
-	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "backup-create", createArgs, beforeSnapshot)
-	recoveryCLI(t, ctx, "backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
-	if mixed {
-		recoveryAssertSourceReport(t, sourceImage, "backup-create", "backup-verify")
-	}
-	recoveryCLIFailure(t, ctx, "wrong-key", "invalid or inaccessible compose bundle", backup, "verify", "--archive", archive, "--identity-file", wrongPath)
-	truncated, err := os.ReadFile(archive)
-	coldWrite(t, parent+"/truncated-identity", []byte(identity.String()[:20]+"\n"), 0600)
-	recoveryCLIFailure(t, ctx, "truncated-key", "invalid or inaccessible compose bundle", backup, "verify", "--archive", archive, "--identity-file", parent+"/truncated-identity")
-	if err != nil || len(truncated) < 100 {
-		t.Fatal("missing encrypted recovery archive")
-	}
-	coldWrite(t, parent+"/truncated.age", truncated[:len(truncated)/2], 0600)
-	recoveryCLIFailure(t, ctx, "truncated", "invalid or inaccessible compose bundle", backup, "verify", "--archive", parent+"/truncated.age", "--identity-file", keyPath)
-	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", keyPath}
-	selectedArgs := recoverySelectedArgs(args, mixed, candidate)
-	nonempty := parent + "/nonempty"
-	if err := os.Mkdir(nonempty, 0700); err != nil {
-		t.Fatal(err)
-	}
-	coldWrite(t, nonempty+"/sentinel", []byte("untouched"), 0600)
-	recoveryCLIFailure(t, ctx, "nonempty", "restore target is not a new empty directory", restore, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", nonempty, "--project-name", "hfnonempty" + id, "--archive", archive, "--identity-file", keyPath}, mixed, candidate)...)...)
-	if b, err := os.ReadFile(nonempty + "/sentinel"); err != nil || string(b) != "untouched" {
-		t.Fatal("nonempty target changed")
-	}
-	interrupted := parent + "/interrupted"
-	interruptedArgs := recoverySelectedArgs([]string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", parent + "/truncated.age", "--identity-file", keyPath}, mixed, candidate)
-	recoveryCLIFailure(t, ctx, "interrupted-apply", "invalid or inaccessible compose bundle", restore, append([]string{"apply"}, interruptedArgs...)...)
-	operationBytes, err := os.ReadFile(interrupted + ".houfeng-restore/operation.json")
-	var interruptedOperation struct {
-		Target  string `json:"target"`
-		Project string `json:"project"`
-		Stage   string `json:"stage"`
-	}
-	if err != nil || json.Unmarshal(operationBytes, &interruptedOperation) != nil || interruptedOperation.Target != interrupted || interruptedOperation.Project != "hfinterrupted"+id || interruptedOperation.Stage != "created" {
-		t.Fatal("failed restore did not retain its created operation at the archive boundary")
-	}
-	if _, err := os.Lstat(interrupted); !os.IsNotExist(err) {
-		t.Fatal("failed restore published a target")
-	}
-	recoveryCLIFailure(t, ctx, "interrupted-refusal", "restore operation already exists or cannot be created; use a new empty target", restore, append([]string{"apply"}, recoverySelectedArgs([]string{"--project-directory", interrupted, "--project-name", "hfinterrupted" + id, "--archive", archive, "--identity-file", keyPath}, mixed, candidate)...)...)
-	if mixed {
-		recoveryMixedInvalidTargets(t, ctx, restore, parent, archive, keyPath, id, candidate)
-	}
-	recoveryCLI(t, ctx, "restore-plan", true, restore, append([]string{"plan"}, selectedArgs...)...)
-	recoveryCLI(t, ctx, "restore-apply", true, restore, append([]string{"apply"}, selectedArgs...)...)
-	recoveryCLI(t, ctx, "restore-verify", true, restore, append([]string{"verify"}, args...)...)
-	if mixed {
-		recoveryAssertReports(t, sourceImage, candidate, "restore-plan", "restore-apply", "restore-verify")
-		recoveryAssertReplay(t, ctx, restore, args, selectedArgs, sourceImage)
-		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
-		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
-		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs)
-		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
-	} else {
-		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify")
-		retained.assertRedacted(t, []string{workerPassword, source.password, identity.String()}, "backup-plan", "backup-create", "backup-verify", "restore-plan", "restore-apply", "restore-verify")
-	}
-	handoff := target.work + ".houfeng-restore/bundle/agents/" + agentSession
-	handoffToken, err := os.ReadFile(handoff + "/sync-token")
-	if err != nil {
-		t.Fatal("restored Agent credentials unavailable")
-	}
-	var credentials struct {
-		Instance string `json:"monitoring_instance_id"`
-		Token    string `json:"sync_token"`
-	}
-	if json.Unmarshal(handoffToken, &credentials) != nil || credentials.Token != agentToken {
-		t.Fatal("restored Agent credentials changed")
-	}
-	handoffQueue, err := os.ReadFile(handoff + "/sync-queue.json")
-	if err != nil || !bytes.Equal(handoffQueue, agentQueue) {
-		t.Fatal("restored Agent queue changed")
-	}
-	state, _, entries, err := syncqueue.DecodeRecoverySnapshot(handoffQueue)
-	if err != nil || state.SessionID != agentSession || len(entries) != 1 || credentials.Instance != entries[0].Request.MonitoringInstanceID {
-		t.Fatal("restored Agent queue is not replayable")
-	}
-	if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+target.project))); len(ids) != 0 {
-		t.Fatal("restore published a running deployment")
-	}
-	targetMarker, err := os.ReadFile(target.work + "/data/attachments/.houfeng-local-namespace")
-	if err != nil || bytes.Equal(sourceMarker, targetMarker) {
-		t.Fatal("restored local namespace was not rebound")
-	}
-	// Switch only the test proxy after checking the sealed Compose settings.
-	recoverySwitchProxy(t, target)
-	// The scanner database is an external fixture input, not part of the bundle.
-	if err := os.MkdirAll(target.work+"/data/clamav", 0755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"main.cvd", "daily.cvd", "bytecode.cvd"} {
-		coldCopy(t, "/root/fixture-input/clamdb/"+name, target.work+"/data/clamav/"+name, 0644)
-	}
-	source.compose(t, "stop")
-	if mode == "network" {
-		coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", source.proxyNetwork, proxyName)
-		coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
-	}
-	target.origin, target.client, target.password = source.origin, source.client, source.password
-	if beforeSnapshot != nil {
-		target.compose(t, "up", "--wait", "db")
-		pending.assertRestoredPending(t, ctx, target)
-	}
-	target.compose(t, "up", "-d")
-	target.waitHTTP(t)
-	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
-	old := coldJSON(t, target.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
-	current, ok := old["current"].(map[string]any)
-	if !ok || coldString(t, current, "body_markdown") != body {
-		t.Fatal("restored record differs from the source")
-	}
-	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
-		t.Fatal("restored attachment differs from source")
-	}
-	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+discardAttachment+"/content", nil, nil), discardContent) {
-		t.Fatal("restored draft attachment differs from source")
-	}
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		response := target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, response), "code") != "deletion_safety_unavailable" || bytes.Contains(response, []byte("drt1_")) {
-			t.Fatal("permanent deletion is not closed and redacted")
-		}
-	}
-	targetDB := recoveryDatabase(t, target)
-	if mixed {
-		recoveryAssertSchema(t, ctx, targetDB, true)
-		forwardProof.assertRestored(t, ctx, target)
-		if beforeSnapshot != nil {
-			pending.assertSettled(t, ctx, target)
-		}
-	} else {
-		retained.assertRestored(t, ctx, target, targetDB)
-		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
-	}
-	target.requestHTTP(t, 204, "DELETE", "/api/record-drafts/"+discardDraft, nil, nil)
-	if strings.Trim(discardAttachment, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-		t.Fatal("invalid attachment identity")
-	}
-	remaining := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", targetDB, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", "select count(*) from public.record_attachments where attachment_id='"+discardAttachment+"'")))
-	if remaining != "0" {
-		t.Fatal("discarded restored draft retained its attachment reference")
-	}
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		// A single deletion can settle more than one write obligation for the
-		// same content. Count persisted deletion tasks, rather than joined rows.
-		completed := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, `select count(distinct g.deletion_id)
-from public.blob_gc_deletions g join public.local_blob_gc_obligations l using (deletion_id)
-join public.record_write_obligations o using (obligation_id)
-where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physical_delete_result='deleted'
- and g.incarnation_id<>o.incarnation_id and o.quota_settled_at is not null and g.receipt_digest=o.cleanup_receipt`)))
-		if completed == "1" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("ordinary processor did not settle the discarded restored object: receipts=%s", completed)
-		}
-		time.Sleep(time.Second)
-	}
-	if _, err := os.Lstat(filepath.Join(target.work, "data", "attachments", discardKey)); !os.IsNotExist(err) {
-		t.Fatal("ordinary processor left the discarded restored bytes on disk")
-	}
-	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
-		t.Fatal("ordinary cleanup changed the retained attachment")
-	}
-	t.Log("ordinary processor reclaimed the last-reference release after rebind and settled quota with the historical obligation")
-	if beforeSnapshot != nil {
-		pending.assertSubsequentSettled(t, ctx, target, discardKey, discardContent)
-	}
-	target.login(t)
-	recoveryCreateRecord(t, target, subjectID, "# New restored attachment\n"+coldRandom(t, 8), "after", true)
-	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
-	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
-		t.Fatal("source and destination database identities are not distinct")
-	}
-	authority := strings.Fields(string(target.compose(t, "ps", "--quiet", "houfeng-record-authority")))
-	if len(authority) != 1 {
-		t.Fatal("restored authority is not running")
-	}
-	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath, mixed, candidate)
-	if mixed {
-		fresh := parent + "/after-killed"
-		freshProject := "hfafterkilled" + id
-		freshArgs := []string{"--project-directory", fresh, "--project-name", freshProject, "--archive", archive, "--identity-file", keyPath}
-		recoveryCLI(t, ctx, "restore-after-interruption", true, restore, append([]string{"apply"}, recoverySelectedArgs(freshArgs, true, candidate)...)...)
-		recoveryCLI(t, ctx, "restore-after-interruption-verify", true, restore, append([]string{"verify"}, freshArgs...)...)
-		if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+freshProject))); len(ids) != 0 {
-			t.Fatal("restore after interruption published a running deployment")
-		}
-		if mode == "network" {
-			recoveryForwardFailureCuts(t, ctx, restore, parent, archive, keyPath, candidate)
-		}
-	}
+	return workerPassword, proxyName
 }
 
 // The managed source is enrolled by the actual controller for its catalog edge.
@@ -851,6 +910,313 @@ func recoveryAssertStoppedRecipe(t *testing.T, ctx context.Context, source, targ
 	}
 	if source.proxyNetwork != "" && !slices.Contains(config, "HOUFENG_PROXY_NETWORK="+source.proxyNetwork) {
 		t.Fatal("restored target has a different effective proxy network")
+	}
+}
+
+// recoveryEvidenceVersion independently binds the receipt to the precise fresh
+// payload version inserted into the source, including its microsecond timestamp.
+func recoveryEvidenceVersion(digest [32]byte, size, compressedSize int, created time.Time) [32]byte {
+	var input bytes.Buffer
+	writeUint := func(n uint64) { _ = binary.Write(&input, binary.BigEndian, n) }
+	writeField := func(b []byte) { writeUint(uint64(len(b))); _, _ = input.Write(b) }
+	writeField([]byte("houfeng.evidence.payload-version.v1"))
+	writeField(digest[:])
+	writeField([]byte("canonical_json_gzip_v1"))
+	writeUint(uint64(size))
+	writeUint(uint64(compressedSize))
+	writeUint(uint64(created.UnixMicro()))
+	return sha256.Sum256(input.Bytes())
+}
+
+// Reconstruct the exact stored input with the same domain normalizer used by
+// revision reads, and prove it reproduces the persisted hash before changing it.
+func recoveryComparisonRevisionHashes(t *testing.T, ctx context.Context, db, recordID string) (string, [32]byte, [32]byte) {
+	t.Helper()
+	query := fmt.Sprintf(`select jsonb_build_object(
+ 'RevisionID',rev.revision_id,'Hash',encode(rev.canonical_hash,'hex'),
+ 'Values',jsonb_build_object(
+  'Title',rev.title,'BodyMarkdown',rev.body_markdown,'MarkdownDialectVersion',rev.markdown_dialect_version,
+  'RecordType',rev.record_type,'BusinessStatus',rev.business_status,'ImpactLevel',rev.impact_level,
+  'OccurredAt',rev.occurred_at,'CompletedAt',rev.completed_at,'VisibilityScope',rev.visibility_scope,
+  'Subjects',(select coalesce(jsonb_agg(jsonb_build_object('RegistryVersion',s.registry_version,'Kind',s.subject_kind,'Role',s.relation_role,'SourceID',s.source_id,'Primary',s.is_primary,'IdentitySnapshot',s.identity_snapshot,'CaptureAuthorization',s.capture_authorization) order by s.ordinal),'[]'::jsonb) from public.record_revision_subjects s where s.revision_id=rev.revision_id),
+  'Tags',(select coalesce(jsonb_agg(x.tag_value order by x.ordinal),'[]'::jsonb) from public.record_revision_tags x where x.revision_id=rev.revision_id),
+  'OwnerID',rev.owner_id,
+  'Participants',(select coalesce(jsonb_agg(jsonb_build_object('ParticipantID',x.participant_id,'IdentitySnapshot',x.identity_snapshot) order by x.ordinal),'[]'::jsonb) from public.record_revision_participants x where x.revision_id=rev.revision_id),
+  'AttachmentIDs',(select coalesce(jsonb_agg(x.attachment_id order by x.ordinal),'[]'::jsonb) from public.record_revision_attachments x where x.revision_id=rev.revision_id),
+  'EvidenceSnapshotIDs',(select coalesce(jsonb_agg(x.snapshot_id order by x.ordinal),'[]'::jsonb) from public.record_revision_evidence x where x.revision_id=rev.revision_id),
+  'FollowUpAt',rev.follow_up_at,'Template',case when rev.template_id is null then null else jsonb_build_object('ID',rev.template_id,'Version',rev.template_version) end,
+  'AuthorID',rev.author_id,'SaveReason',rev.save_reason))::text
+ from public.records root join public.record_revisions rev on rev.record_id=root.record_id and rev.revision_id=root.current_revision_id where root.record_id='%s'`, recordID)
+	var persisted struct {
+		RevisionID string
+		Hash       string
+		Values     records.CompleteRevisionValues
+	}
+	if err := json.Unmarshal(recoveryFixtureSQL(t, ctx, db, query), &persisted); err != nil || persisted.RevisionID == "" {
+		t.Fatalf("read fixture revision: %v", err)
+	}
+	if len(persisted.Values.EvidenceSnapshotIDs) != 0 {
+		t.Fatal("fixture revision already contains evidence")
+	}
+	original, err := records.NormalizeCompleteRevisionInput(persisted.Values)
+	if err != nil {
+		t.Fatalf("normalize original fixture revision: %v", err)
+	}
+	originalHash := original.CanonicalHash()
+	if fmt.Sprintf("%x", originalHash) != persisted.Hash {
+		t.Fatal("reconstructed fixture revision does not match its stored canonical hash")
+	}
+	persisted.Values.EvidenceSnapshotIDs = []string{"evs_recoverycopy", "evs_recoveryparent"}
+	updated, err := records.NormalizeCompleteRevisionInput(persisted.Values)
+	if err != nil {
+		t.Fatalf("normalize fixture revision with comparison evidence: %v", err)
+	}
+	return persisted.RevisionID, originalHash, updated.CanonicalHash()
+}
+
+func recoveryAssertReadableComparison(t *testing.T, fixture *ordinaryColdFixture, recordID, revisionID, body, attachmentID string) {
+	t.Helper()
+	var response struct {
+		RecordID string `json:"record_id"`
+		Current  struct {
+			RecordID            string   `json:"record_id"`
+			RevisionID          string   `json:"revision_id"`
+			BodyMarkdown        string   `json:"body_markdown"`
+			AttachmentIDs       []string `json:"attachment_ids"`
+			EvidenceSnapshotIDs []string `json:"evidence_snapshot_ids"`
+		} `json:"current"`
+	}
+	if err := json.Unmarshal(fixture.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil), &response); err != nil {
+		t.Fatalf("decode fixture record: %v", err)
+	}
+	if response.RecordID != recordID || response.Current.RecordID != recordID || response.Current.RevisionID != revisionID || response.Current.BodyMarkdown != body ||
+		!slices.Equal(response.Current.AttachmentIDs, []string{attachmentID}) || !slices.Equal(response.Current.EvidenceSnapshotIDs, []string{"evs_recoverycopy", "evs_recoveryparent"}) {
+		t.Fatalf("fixture record or its ordered evidence changed: %+v", response)
+	}
+}
+
+// The certified enclosing result identifies a copy and its certified source;
+// both enclosing result and copy belong to the same saved revision.
+func recoverySeedCertifiedComparison(t *testing.T, ctx context.Context, db, recordID string) string {
+	t.Helper()
+	revisionID, originalHash, updatedHash := recoveryComparisonRevisionHashes(t, ctx, db, recordID)
+	visibility, err := recordauth.NormalizeVisibilityScope(recordauth.VisibilityScope{
+		Version: recordauth.VisibilityScopeVersionV1, Kind: recordauth.VisibilityKindProject,
+		ProjectID: recordauth.ProjectIDDefault, PolicyVersion: recordauth.PolicyVersionV1, PolicyRevision: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization, err := recordauth.NormalizeSourceAuthorization(recordauth.SourceAuthorization{
+		Version: recordauth.SourceAuthorizationVersionV1, Kind: recordauth.SourceKindTarget,
+		SourceID: "tg_0123456789abcdef", State: recordauth.SourceStateLive,
+		CaptureScope: visibility, CurrentScope: &visibility,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 8, 14, 10, 0, 0, 0, time.UTC)
+	window := evidence.TimeWindow{Start: now.Add(-time.Hour), End: now}
+	identity := evidence.IdentitySnapshot{Type: "target", ID: authorization.SourceID, Fields: map[string]string{"display_name": "Evidence target"}}
+	envelope := evidence.SnapshotEnvelope{
+		Key: evidence.ComparisonResultV1Key(), Subject: identity, Source: identity,
+		Authorization: authorization, RequestedWindow: window, ActualWindow: window,
+		ObservedAt: now, CapturedAt: now.Add(time.Minute), ReferencedAt: now.Add(2 * time.Minute),
+		SourceRevision: "revision-1", SourceWatermark: "watermark-1", SourceDigest: sha256.Sum256([]byte("restore comparison source")),
+		ProducerVersion: "comparison-result/v1", CalculationVersion: evidence.ComparisonCalculationVersion,
+		Units:   evidence.UnitsSemantics{Status: evidence.UnitsNotApplicable, Reason: "comparison result metadata"},
+		Quality: evidence.Quality{Status: evidence.QualityComplete, SampleCount: 2}, Sensitivity: evidence.SensitivityNormal,
+		ActualPrecision: evidence.DurationSemantics{Applicable: false, Reason: "comparison result metadata"},
+		BucketWidth:     evidence.DurationSemantics{Applicable: false, Reason: "comparison result metadata"},
+		QuotaOutcome:    evidence.QuotaOutcome{Status: evidence.QuotaAllowed},
+		Retention:       evidence.RetentionSemantics{Immutable: true, Scope: evidence.RetentionScopeRecordRevision, SourceDeletion: evidence.SourceDeletionSnapshotRetained},
+	}
+	kind, err := evidence.NewComparisonResultKind()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		"version": "comparison_result/v1", "baseline_index": 0, "alignment": string(evidence.CoverageActual),
+		"requested_from": "2026-08-10T11:00:00Z", "requested_to": "2026-08-10T12:00:00Z",
+		"tolerance_seconds": int64(60), "digest": strings.Repeat("ab", 32), "registry_version": "evidence-kinds/v1",
+		"calculation_version": evidence.ComparisonCalculationVersion,
+		"items": []any{
+			map[string]any{"original_snapshot_id": "evs_recoverysourcea", "copied_snapshot_id": "evs_recoveryitema", "hash": strings.Repeat("11", 32), "kind": evidence.MonitoringProbeV2Key().String(), "revision_context": string(evidence.RevisionContextNotApplicable)},
+			map[string]any{"original_snapshot_id": "evs_recoverysourceb", "copied_snapshot_id": "evs_recoveryitemb", "hash": strings.Repeat("22", 32), "kind": evidence.MonitoringProbeV2Key().String(), "revision_context": string(evidence.RevisionContextNotApplicable)},
+		},
+		"warnings": []any{}, "system_differences": []any{}, "available_kinds": []any{evidence.MonitoringProbeV2Key().String()},
+	}
+	snapshot, _, err := evidence.NewCanonicalSnapshot(kind.Descriptor(), envelope, payload, evidence.RedactionNormalOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceDigest := snapshot.Hash()
+	parentPayload := map[string]any{
+		"version": "comparison_result/v1", "baseline_index": 0, "alignment": string(evidence.CoverageActual),
+		"requested_from": "2026-08-10T11:00:00Z", "requested_to": "2026-08-10T12:00:00Z",
+		"tolerance_seconds": int64(60), "digest": strings.Repeat("cd", 32), "registry_version": "evidence-kinds/v1",
+		"calculation_version": evidence.ComparisonCalculationVersion,
+		"items": []any{
+			map[string]any{"original_snapshot_id": "evs_recoverysource", "copied_snapshot_id": "evs_recoverycopy", "hash": fmt.Sprintf("%x", sourceDigest), "kind": evidence.ComparisonResultV1Key().String(), "revision_context": string(evidence.RevisionContextNotApplicable)},
+			map[string]any{"original_snapshot_id": "evs_recoverysourceb", "copied_snapshot_id": "evs_recoveryitemb", "hash": strings.Repeat("22", 32), "kind": evidence.MonitoringProbeV2Key().String(), "revision_context": string(evidence.RevisionContextNotApplicable)},
+		},
+		"warnings": []any{}, "system_differences": []any{}, "available_kinds": []any{evidence.ComparisonResultV1Key().String(), evidence.MonitoringProbeV2Key().String()},
+	}
+	parent, _, err := evidence.NewCanonicalSnapshot(kind.Descriptor(), envelope, parentPayload, evidence.RedactionNormalOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope = snapshot.Envelope()
+	compress := func(canonical []byte) []byte {
+		t.Helper()
+		var compressed bytes.Buffer
+		zip, err := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zip.Header.ModTime, zip.Header.OS = time.Unix(0, 0).UTC(), 255
+		if _, err = zip.Write(canonical); err != nil {
+			t.Fatal(err)
+		}
+		if err = zip.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return compressed.Bytes()
+	}
+	compressed, parentCompressed := compress(snapshot.Bytes()), compress(parent.Bytes())
+	jsonSQL := func(value any) string {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("convert_from(decode('%x','hex'),'UTF8')::jsonb", encoded)
+	}
+	parentDigest := parent.Hash()
+	sql := fmt.Sprintf(`begin; set local session_replication_role=replica;
+insert into public.evidence_payloads(payload_digest,canonical_size_bytes,compressed_size_bytes,compressed_payload) values
+ (decode('%x','hex'),%d,%d,decode('%x','hex')),(decode('%x','hex'),%d,%d,decode('%x','hex'));
+insert into public.evidence_snapshots(snapshot_id,record_id,kind,schema_version,source_kind,source_id,subject_identity_snapshot,source_identity_snapshot,capture_authorization,capture_authorization_digest,requested_started_at,requested_ended_at,actual_started_at,actual_ended_at,observed_at,captured_at,referenced_at,source_revision,source_watermark,source_digest,producer_version,calculation_version,actual_precision,bucket_width,unit_semantics,quality,quota_outcome,retention,sensitivity_level,redaction,canonical_hash,logical_size_bytes,payload_digest)
+select id,'%s','comparison.result',1,'target','tg_0123456789abcdef',%s,%s,%s,decode('%x','hex'),'%s','%s','%s','%s','%s','%s','%s','revision-1','watermark-1',decode('%x','hex'),'comparison-result/v1','%s',%s,%s,%s,%s,%s,%s,'normal',%s,decode(hash,'hex'),size,decode(hash,'hex') from (values ('evs_recoverysource','%x',%d),('evs_recoverycopy','%x',%d),('evs_recoveryparent','%x',%d)) as snapshots(id,hash,size);
+insert into public.comparison_result_dependencies(result_snapshot_id,source_record_id,source_snapshot_id) values
+ ('evs_recoverysource','rec_recoverysourcea','evs_recoverysourcea'),('evs_recoverysource','rec_recoverysourceb','evs_recoverysourceb'),
+ ('evs_recoveryparent','%s','evs_recoverysource'),('evs_recoveryparent','rec_recoverysourceb','evs_recoverysourceb');
+insert into public.comparison_result_dependency_index_completions(result_snapshot_id,payload_digest) values ('evs_recoverysource',decode('%x','hex')),('evs_recoveryparent',decode('%x','hex'));
+insert into public.evidence_copy_lineage(snapshot_id,copied_from_snapshot_id,copy_reason) values('evs_recoverycopy','evs_recoverysource','explicit comparison copy');
+with updated as (
+ update public.record_revisions rev set canonical_hash=decode('%x','hex') from public.records root
+ where root.record_id='%s' and root.current_revision_id='%s' and rev.record_id=root.record_id and rev.revision_id=root.current_revision_id and rev.canonical_hash=decode('%x','hex')
+ returning rev.record_id,rev.revision_id
+)
+insert into public.record_revision_evidence(record_id,revision_id,ordinal,snapshot_id)
+select updated.record_id,updated.revision_id,v.ord,v.snapshot_id from updated
+cross join (values (0,'evs_recoverycopy'),(1,'evs_recoveryparent')) v(ord,snapshot_id)
+returning snapshot_id; commit;`,
+		sourceDigest, snapshot.Size(), len(compressed), compressed, parentDigest, parent.Size(), len(parentCompressed), parentCompressed, recordID,
+		jsonSQL(envelope.Subject), jsonSQL(envelope.Source), jsonSQL(envelope.Authorization), envelope.Authorization.Digest,
+		window.Start.Format(time.RFC3339), window.End.Format(time.RFC3339), window.Start.Format(time.RFC3339), window.End.Format(time.RFC3339),
+		envelope.ObservedAt.Format(time.RFC3339), envelope.CapturedAt.Format(time.RFC3339), envelope.ReferencedAt.Format(time.RFC3339),
+		envelope.SourceDigest, envelope.CalculationVersion, jsonSQL(envelope.ActualPrecision), jsonSQL(envelope.BucketWidth),
+		jsonSQL(envelope.Units), jsonSQL(envelope.Quality), jsonSQL(envelope.QuotaOutcome), jsonSQL(envelope.Retention), jsonSQL(envelope.Redaction),
+		sourceDigest, snapshot.Size(), sourceDigest, snapshot.Size(), parentDigest, parent.Size(), recordID, sourceDigest, parentDigest,
+		updatedHash, recordID, revisionID, originalHash)
+	if got := strings.Fields(string(recoveryFixtureSQL(t, ctx, db, sql))); len(got) != 2 || !slices.Contains(got, "evs_recoverycopy") || !slices.Contains(got, "evs_recoveryparent") {
+		t.Fatalf("fixture revision changed before atomic evidence update: %v", got)
+	}
+	return revisionID
+}
+
+// Create ordinary authenticated archives from the same source with incomplete
+// provenance and with a damaged private payload. Each target is independent.
+func recoveryEvidenceBoundaryCases(t *testing.T, ctx context.Context, source *ordinaryColdFixture, db, parent, mode, backup, restore string, backupArgs []string, recipient, keyPath string, orphanDigest [32]byte, compressed []byte) {
+	t.Helper()
+	const payloadSetSQL = `select coalesce(string_agg(encode(payload_digest,'hex') || ':' || canonical_size_bytes || ':' || compressed_size_bytes || ':' || encode(compressed_payload,'hex') || ':' || extract(epoch from created_at)::text, ',' order by payload_digest),'') from public.evidence_payloads`
+	payloadSet := recoveryFixtureSQL(t, ctx, db, payloadSetSQL)
+	recoveryFixtureSQL(t, ctx, db, `begin; set local session_replication_role=replica;
+ delete from public.comparison_result_dependencies where result_snapshot_id in ('evs_recoverysource','evs_recoveryparent','evs_recoverycopy');
+ delete from public.comparison_result_dependency_index_completions where result_snapshot_id in ('evs_recoverysource','evs_recoveryparent','evs_recoverycopy'); commit;`)
+	defer recoveryFixtureSQL(t, ctx, db, fmt.Sprintf(`begin; set local session_replication_role=replica;
+ update public.evidence_payloads set compressed_payload=decode('%x','hex') where payload_digest=decode('%x','hex');
+ insert into public.comparison_result_dependencies(result_snapshot_id,source_record_id,source_snapshot_id) values
+ ('evs_recoverysource','rec_recoverysourcea','evs_recoverysourcea'),('evs_recoverysource','rec_recoverysourceb','evs_recoverysourceb'),
+ ('evs_recoveryparent',(select record_id from public.evidence_snapshots where snapshot_id='evs_recoverysource'),'evs_recoverysource'),('evs_recoveryparent','rec_recoverysourceb','evs_recoverysourceb');
+ insert into public.comparison_result_dependency_index_completions(result_snapshot_id,payload_digest) select snapshot_id,payload_digest from public.evidence_snapshots where snapshot_id in ('evs_recoverysource','evs_recoveryparent'); commit;`, compressed, orphanDigest))
+	create := func(label string) string {
+		t.Helper()
+		archive := filepath.Join(parent, label+".age")
+		args := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", recipient)
+		recoveryCLI(t, ctx, label+"-backup", true, backup, args...)
+		recoveryCLI(t, ctx, label+"-backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
+		return archive
+	}
+	t.Run("legacy incomplete preserves payloads", func(t *testing.T) {
+		archive := create("legacy-evidence")
+		id := coldRandom(t, 8)
+		target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "legacy-"+id), project: "hflegacy" + id, operation: "legacy" + id, overlay: source.overlay}
+		if mode == "network" {
+			target.proxyNetwork = target.project + "-proxy"
+			coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+		}
+		defer target.cleanup(t)
+		args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", keyPath}
+		recoveryCLI(t, ctx, "legacy-evidence-apply", true, restore, append([]string{"apply"}, args...)...)
+		operation := coldSuccessorRead(t, target.work+".houfeng-restore/operation.json")
+		recoveryCLI(t, ctx, "legacy-evidence-replay", true, restore, append([]string{"apply"}, args...)...)
+		if !bytes.Equal(operation, coldSuccessorRead(t, target.work+".houfeng-restore/operation.json")) {
+			t.Fatal("legacy replay changed its receipt")
+		}
+		for _, label := range []string{"legacy-evidence-apply", "legacy-evidence-replay"} {
+			var report struct {
+				EvidenceRecovery string `json:"evidence_recovery"`
+			}
+			if json.Unmarshal(coldSuccessorRead(t, filepath.Join("/root/fixture-evidence", label+".log")), &report) != nil || report.EvidenceRecovery != "legacy-incomplete" {
+				t.Fatalf("%s omitted legacy-incomplete outcome", label)
+			}
+		}
+		target.compose(t, "up", "--wait", "db")
+		targetDB := recoveryDatabase(t, target)
+		if !bytes.Equal(payloadSet, recoveryFixtureSQL(t, ctx, targetDB, payloadSetSQL)) {
+			t.Fatal("legacy restore changed the payload set")
+		}
+		proof := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select (select count(*) from public.evidence_payloads where payload_digest=decode('%x','hex'))::text || '|' || (select count(*) from public.comparison_result_dependency_index_completions where result_snapshot_id in ('evs_recoveryparent','evs_recoverycopy'))::text`, orphanDigest))))
+		if proof != "1|0" {
+			t.Fatalf("legacy restore did not preserve the orphan and incomplete comparison: %s", proof)
+		}
+	})
+	t.Run("corrupt authenticated archive refuses publication", func(t *testing.T) {
+		recoveryFixtureSQL(t, ctx, db, fmt.Sprintf(`begin; set local session_replication_role=replica; update public.evidence_payloads set compressed_payload=set_byte(compressed_payload,0,(get_byte(compressed_payload,0)+1)%%256) where payload_digest=decode('%x','hex'); commit;`, orphanDigest))
+		archive := create("corrupt-evidence")
+		id := coldRandom(t, 8)
+		target := filepath.Join(parent, "corrupt-"+id)
+		args := []string{"--project-directory", target, "--project-name", "hfcorrupt" + id, "--archive", archive, "--identity-file", keyPath}
+		recoveryCLIFailure(t, ctx, "corrupt-evidence-apply", "restore evidence recovery failed", restore, append([]string{"apply"}, args...)...)
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatal("corrupt authenticated archive published a target")
+		}
+	})
+}
+
+// These are all the source, canonical payload, lineage, shared revision and
+// certified index rows; the only rows allowed to change are the copy index.
+func recoveryComparisonBaseline(t *testing.T, ctx context.Context, db string) []byte {
+	t.Helper()
+	return recoveryFixtureSQL(t, ctx, db, `select jsonb_build_object(
+ 'snapshots',(select jsonb_agg(to_jsonb(s) order by s.snapshot_id) from public.evidence_snapshots s where s.snapshot_id in ('evs_recoverysource','evs_recoverycopy','evs_recoveryparent')),
+ 'payloads',(select jsonb_agg(to_jsonb(p) order by p.payload_digest) from public.evidence_payloads p where exists (select 1 from public.evidence_snapshots s where s.snapshot_id in ('evs_recoverysource','evs_recoverycopy','evs_recoveryparent') and s.payload_digest=p.payload_digest)),
+ 'lineage',(select jsonb_agg(to_jsonb(l) order by l.snapshot_id) from public.evidence_copy_lineage l where l.snapshot_id='evs_recoverycopy'),
+ 'references',(select jsonb_agg(to_jsonb(r) order by r.ordinal) from public.record_revision_evidence r where r.snapshot_id in ('evs_recoverycopy','evs_recoveryparent')),
+ 'dependencies',(select jsonb_agg(to_jsonb(d) order by d.result_snapshot_id,d.source_record_id) from public.comparison_result_dependencies d where d.result_snapshot_id in ('evs_recoverysource','evs_recoveryparent')),
+ 'completions',(select jsonb_agg(to_jsonb(c) order by c.result_snapshot_id) from public.comparison_result_dependency_index_completions c where c.result_snapshot_id in ('evs_recoverysource','evs_recoveryparent'))
+ )::text`)
+}
+
+func recoveryAssertCertifiedComparison(t *testing.T, ctx context.Context, db string, baseline []byte) {
+	t.Helper()
+	got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, `select (select count(*) from public.comparison_result_dependency_index_completions c join public.evidence_snapshots s on s.snapshot_id=c.result_snapshot_id and s.payload_digest=c.payload_digest and s.canonical_hash=c.payload_digest where c.result_snapshot_id='evs_recoverycopy')::text || '|' || coalesce((select string_agg(source_record_id || ':' || coalesce(source_revision_id,'') || ':' || coalesce(source_snapshot_id,''), ',' order by source_record_id,coalesce(source_revision_id,''),coalesce(source_snapshot_id,'')) from public.comparison_result_dependencies where result_snapshot_id='evs_recoverycopy'),'')`)))
+	if got != "1|rec_recoverysourcea::evs_recoverysourcea,rec_recoverysourceb::evs_recoverysourceb" {
+		t.Fatalf("restored comparison copy certificate and normalized dependencies = %s", got)
+	}
+	if len(baseline) == 0 || !bytes.Equal(baseline, recoveryComparisonBaseline(t, ctx, db)) {
+		t.Fatal("restore changed comparison source, canonical payload, lineage, revision references or parent certificates")
 	}
 }
 
