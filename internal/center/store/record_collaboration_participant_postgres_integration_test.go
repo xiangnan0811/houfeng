@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/attachments"
@@ -273,7 +274,13 @@ func TestPostgresIntegrationCollaborationRevisionParticipantFailureMatrixRollsBa
 		repository := newRevisionMutationAdmittedRepository(t, signed, participants...)
 		key := fmt.Sprintf("collaboration-rollback-%d", index)
 		command := revisionBirthBatchCommand(t, ctx, signed, tt.input, key)
-		if result, err := repository.CommitRevision(ctx, command); err == nil {
+		result, err := repository.CommitRevision(ctx, command)
+		if tt.cleanup != nil {
+			var pgErr *pgconn.PgError
+			if result != (records.RevisionCommitResult{}) || !errors.As(err, &pgErr) || pgErr.Code != "55000" || pgErr.Message != "collaboration stage failed" {
+				t.Fatalf("CommitRevision(%s) = (%#v, %v), want tagged trigger failure", tt.name, result, err)
+			}
+		} else if err == nil {
 			t.Fatalf("CommitRevision(%s) = %#v, want failure", tt.name, result)
 		}
 		if tt.cleanup != nil {
@@ -289,7 +296,6 @@ func TestPostgresIntegrationCollaborationRevisionRejectsLiveDeletionFence(t *tes
 	seedRevisionMutationDiscoveryUsers(t, ctx, signed)
 	fixture := signed.platform
 	seedCollaborationRevisionUsers(t, ctx, fixture)
-	runtimePool := signed.Runtime
 	repository := newRevisionMutationAdmittedRepository(t, signed,
 		NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()))
 	birthCommand := revisionBirthBatchCommand(t, ctx, signed,
@@ -298,11 +304,11 @@ func TestPostgresIntegrationCollaborationRevisionRejectsLiveDeletionFence(t *tes
 	if err != nil {
 		t.Fatalf("create collaboration record: %v", err)
 	}
-	platform := NewPostgresRecordPlatformRepository(runtimePool, signed.Gate)
-	if _, err := platform.AcquireDeletionFenceLease(ctx,
-		recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: created.RecordID},
-		recordplatform.LeaseClaimInputV1{OwnerID: "collaboration_fence", LeaseDuration: time.Minute}); err != nil {
-		t.Fatalf("acquire deletion fence: %v", err)
+	// Seed the lease through the fixture; revisions use the restricted runtime.
+	if _, err := fixture.db.Exec(ctx, `insert into public.deletion_fence_leases
+		(project_id,object_kind,object_id,owner_id,owner_generation,expires_at)
+		values ('default','record',$1,'collaboration_fence',1,clock_timestamp()+interval '1 minute')`, created.RecordID); err != nil {
+		t.Fatalf("seed live deletion fence: %v", err)
 	}
 	before := snapshotPostgresCollaborationRecordState(t, ctx, fixture, created.RecordID)
 	command := recordsPostgresRevisionCommand(t, recordplatform.OperationKindRecordUpdate, created.RecordID,
@@ -339,16 +345,69 @@ func TestPostgresIntegrationCollaborationRevisionParticipantFailureRollsBackRevi
 			key := fmt.Sprintf("collaboration-existing-rollback-%02d", index)
 			before, command := preparePostgresCollaborationCutPointFlow(t, ctx, signed, recordID, key, tt.flow)
 			cleanup := installCollaborationRevisionFailureTrigger(t, ctx, fixture, tt.trigger)
-			defer cleanup()
+			defer func() {
+				if cleanup != nil {
+					cleanup()
+				}
+			}()
 			repository := newRevisionMutationAdmittedRepository(t, signed,
 				NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()))
-			if result, err := repository.CommitRevision(ctx, command); err == nil || !strings.Contains(err.Error(), "collaboration stage failed") {
-				t.Fatalf("CommitRevision() = (%#v, %v), want trigger failure", result, err)
+			result, err := repository.CommitRevision(ctx, command)
+			var pgErr *pgconn.PgError
+			if result != (records.RevisionCommitResult{}) || !errors.As(err, &pgErr) || pgErr.Code != "55000" || pgErr.Message != "collaboration stage failed" {
+				t.Fatalf("CommitRevision() = (%#v, %v), want tagged trigger failure", result, err)
 			}
 			if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, before) {
 				t.Fatalf("record state changed across failed %s: before=%#v after=%#v", tt.flow, before, after)
 			}
 			assertPostgresCollaborationIdempotencyAbsent(t, ctx, fixture, key)
+
+			cleanup()
+			cleanup = nil
+			committed, err := repository.CommitRevision(ctx, command)
+			if err != nil || !committed.Created || committed.Replayed || committed.RecordID != command.RecordID ||
+				int64(committed.RevisionNo) != before.CurrentRevisionNo+1 {
+				t.Fatalf("retry after %s rollback = (%#v, %v), want one new revision", tt.flow, committed, err)
+			}
+			committedState := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID)
+			if committedState.RevisionCount != before.RevisionCount+1 || committedState.CurrentRevisionID != committed.RevisionID ||
+				committedState.CurrentRevisionID == before.CurrentRevisionID || committedState.CurrentRevisionNo != int64(committed.RevisionNo) {
+				t.Fatalf("retry did not publish exactly one revision: before=%#v after=%#v result=%#v", before, committedState, committed)
+			}
+			baseKind := "record_revised"
+			if tt.flow == collaborationCutPointRestore {
+				baseKind = "record_restored"
+			}
+			assertPostgresCollaborationRevisionFacts(t, ctx, fixture, committed, []string{
+				baseKind, "record_owner_changed", "record_participant_changed", "record_follow_up_changed",
+			})
+			wantOutbox := make([]string, 0, len(before.Outbox)+3)
+			for _, row := range before.Outbox {
+				wantOutbox = append(wantOutbox, row.EventKind)
+			}
+			wantOutbox = append(wantOutbox, recordplatform.OutboxEventKindRecordOwnerChanged,
+				recordplatform.OutboxEventKindRecordParticipantChanged, recordplatform.OutboxEventKindRecordUpdated)
+			assertPostgresCollaborationOutboxOrder(t, ctx, fixture, command.RecordID, wantOutbox)
+			if len(committedState.Outbox) != len(before.Outbox)+3 || !reflect.DeepEqual(committedState.Outbox[:len(before.Outbox)], before.Outbox) {
+				t.Fatalf("retry changed existing outbox facts or added unexpected facts: before=%#v after=%#v", before.Outbox, committedState.Outbox)
+			}
+			for _, row := range committedState.Outbox[len(before.Outbox) : len(before.Outbox)+2] {
+				if row.SourceVersion != int64(committed.RevisionNo) || row.AuthorizationEpoch != int64(committed.AuthorizationEpoch) {
+					t.Fatalf("collaboration outbox fact has wrong revision binding: row=%#v result=%#v", row, committed)
+				}
+			}
+			replayed, err := repository.CommitRevision(ctx, command)
+			if err != nil || !replayed.Replayed || !replayed.CommittedAt.Equal(committed.CommittedAt) {
+				t.Fatalf("replay after %s rollback = (%#v, %v), want replay of %#v", tt.flow, replayed, err, committed)
+			}
+			replayed.Replayed = false
+			replayed.CommittedAt = committed.CommittedAt
+			if replayed != committed {
+				t.Fatalf("replay result differs from committed revision: first=%#v replay=%#v", committed, replayed)
+			}
+			if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, committedState) {
+				t.Fatalf("replay changed committed state: before=%#v after=%#v", committedState, after)
+			}
 		})
 	}
 }
@@ -566,6 +625,7 @@ type postgresCollaborationActivityState struct {
 type postgresCollaborationOutboxState struct {
 	RowID              int64
 	EventKind          string
+	SourceVersion      int64
 	AuthorizationEpoch int64
 }
 
@@ -739,7 +799,7 @@ func snapshotPostgresCollaborationRecordState(
 	}
 	activityRows.Close()
 	outboxRows, err := fixture.db.Query(ctx, `
-		select outbox_row_id, event_kind, authorization_epoch
+		select outbox_row_id, event_kind, source_version, authorization_epoch
 		from public.record_outbox
 		where subject_kind = 'record' and subject_id = $1
 		order by outbox_row_id`, recordID)
@@ -748,7 +808,7 @@ func snapshotPostgresCollaborationRecordState(
 	}
 	for outboxRows.Next() {
 		var outbox postgresCollaborationOutboxState
-		if err := outboxRows.Scan(&outbox.RowID, &outbox.EventKind, &outbox.AuthorizationEpoch); err != nil {
+		if err := outboxRows.Scan(&outbox.RowID, &outbox.EventKind, &outbox.SourceVersion, &outbox.AuthorizationEpoch); err != nil {
 			outboxRows.Close()
 			t.Fatalf("scan collaboration outbox state: %v", err)
 		}
@@ -878,6 +938,11 @@ func installCollaborationRevisionFailureTrigger(
 	tableName := "record_followers"
 	condition := "true"
 	switch stage {
+	case "later_follower":
+		condition = `new.user_id = 'usr_cccccccccccccccccccccccc' and exists (
+			select 1 from public.record_followers where record_id = new.record_id
+			and user_id = 'usr_bbbbbbbbbbbbbbbbbbbbbbbb' and follower_version = 2
+			and not follows_owner and follows_participant)`
 	case "activity":
 		tableName = "record_domain_activities"
 		condition = "new.event_kind = 'record_owner_changed'"
@@ -889,7 +954,10 @@ func installCollaborationRevisionFailureTrigger(
 		condition = "new.event_kind = 'record_owner_changed'"
 	case "outbox_participant":
 		tableName = "record_outbox"
-		condition = "new.event_kind = 'record_participant_changed'"
+		condition = `new.event_kind = 'record_participant_changed' and exists (
+			select 1 from public.record_outbox where project_id = new.project_id
+			and subject_kind = new.subject_kind and subject_id = new.subject_id
+			and source_version = new.source_version and event_kind = 'record_owner_changed')`
 	}
 	definitions := []string{
 		`create function public.` + functionName + `()
@@ -943,5 +1011,470 @@ func assertPostgresCollaborationRevisionRolledBack(
 	if rootCount != 0 || revisionCount != 0 || followerCount != 0 || activityCount != 0 || outboxCount != 0 || idempotencyCount != 0 {
 		t.Fatalf("collaboration rollback counts = root:%d revision:%d follower:%d activity:%d outbox:%d idempotency:%d, want all zero",
 			rootCount, revisionCount, followerCount, activityCount, outboxCount, idempotencyCount)
+	}
+}
+
+func TestPostgresIntegrationCollaborationPreviousRevisionReadFailuresRollbackAndRetry(t *testing.T) {
+	ctx := context.Background()
+	signed := NewImportAttachmentGCBackendFixture(t, ctx, attachments.BackendKindLocal, false)
+	seedRevisionMutationDiscoveryUsers(t, ctx, signed)
+	fixture := signed.platform
+	seedCollaborationRevisionUsers(t, ctx, fixture)
+	tests := []struct {
+		name string
+		flow collaborationCutPointFlow
+		cut  collaborationPreviousReadCut
+	}{
+		{"previous revision fact scan", collaborationCutPointRevise, collaborationPreviousRevisionScan},
+		{"previous participant query", collaborationCutPointRevise, collaborationPreviousParticipantQuery},
+		{"previous participant scan", collaborationCutPointRestore, collaborationPreviousParticipantScan},
+		{"previous participant terminal rows error", collaborationCutPointRestore, collaborationPreviousParticipantErr},
+	}
+	for index, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := fmt.Sprintf("collaboration-previous-read-%02d", index)
+			before, command := preparePostgresCollaborationCutPointFlow(t, ctx, signed, fmt.Sprintf("rec_pgcollabprevious%02d", index), key, tt.flow)
+			cut := &collaborationPreviousReadFault{cut: tt.cut}
+			participant := &collaborationPreviousReadParticipant{
+				RevisionParticipant: NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()),
+				fault:               cut,
+			}
+			faulty := newRevisionMutationAdmittedRepository(t, signed, participant)
+			if result, err := faulty.CommitRevision(ctx, command); !errors.Is(err, errCollaborationPreviousRead) || result != (records.RevisionCommitResult{}) {
+				t.Fatalf("CommitRevision with injected %s = (%#v, %v), want injected failure", tt.name, result, err)
+			}
+			if !cut.triggered {
+				t.Fatalf("injected %s was not reached", tt.name)
+			}
+			if tt.cut == collaborationPreviousParticipantScan && cut.scanned == 0 {
+				t.Fatal("participant scan fault did not reach a real row")
+			}
+			if tt.cut == collaborationPreviousParticipantErr && (cut.scanned == 0 || !cut.exhausted) {
+				t.Fatalf("participant iteration did not scan and exhaust real rows: scanned=%d exhausted=%t", cut.scanned, cut.exhausted)
+			}
+			if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, before) {
+				t.Fatalf("failed %s changed record state: before=%#v after=%#v", tt.flow, before, after)
+			}
+			assertPostgresCollaborationIdempotencyAbsent(t, ctx, fixture, key)
+			good := newRevisionMutationAdmittedRepository(t, signed, NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()))
+			first, err := good.CommitRevision(ctx, command)
+			if err != nil || !first.Created || first.Replayed {
+				t.Fatalf("CommitRevision retry = (%#v, %v), want new revision", first, err)
+			}
+			committed := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID)
+			if committed.CurrentRevisionID != first.RevisionID || committed.CurrentRevisionID == before.CurrentRevisionID || committed.RevisionCount != before.RevisionCount+1 {
+				t.Fatalf("retry did not advance record: before=%#v after=%#v result=%#v", before, committed, first)
+			}
+			replay, err := good.CommitRevision(ctx, command)
+			if err != nil || !replay.Replayed || !replay.CommittedAt.Equal(first.CommittedAt) {
+				t.Fatalf("CommitRevision replay = (%#v, %v), want replay of %#v", replay, err, first)
+			}
+			replay.Replayed = false
+			replay.CommittedAt = first.CommittedAt
+			if replay != first {
+				t.Fatalf("replay result = %#v, want %#v", replay, first)
+			}
+			if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, committed) {
+				t.Fatalf("replay changed record state: committed=%#v after=%#v", committed, after)
+			}
+		})
+	}
+}
+
+type collaborationPreviousReadCut string
+
+const (
+	collaborationPreviousRevisionScan     collaborationPreviousReadCut = "revision_scan"
+	collaborationPreviousParticipantQuery collaborationPreviousReadCut = "participant_query"
+	collaborationPreviousParticipantScan  collaborationPreviousReadCut = "participant_scan"
+	collaborationPreviousParticipantErr   collaborationPreviousReadCut = "participant_err"
+)
+
+var errCollaborationPreviousRead = errors.New("injected previous collaboration read failure")
+
+type collaborationPreviousReadFault struct {
+	cut       collaborationPreviousReadCut
+	triggered bool
+	scanned   int
+	exhausted bool
+}
+
+type collaborationPreviousReadParticipant struct {
+	records.RevisionParticipant
+	fault *collaborationPreviousReadFault
+}
+
+func (participant *collaborationPreviousReadParticipant) ApplyRevision(ctx context.Context, tx pgx.Tx, committed records.RevisionCommitted) error {
+	return participant.RevisionParticipant.ApplyRevision(ctx, &collaborationPreviousReadTx{Tx: tx, fault: participant.fault}, committed)
+}
+
+type collaborationPreviousReadTx struct {
+	pgx.Tx
+	fault *collaborationPreviousReadFault
+}
+
+func (tx *collaborationPreviousReadTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := tx.Tx.QueryRow(ctx, sql, args...)
+	if tx.fault.cut == collaborationPreviousRevisionScan && strings.Contains(sql, "from public.record_revisions") {
+		return &collaborationPreviousReadRow{Row: row, fault: tx.fault}
+	}
+	return row
+}
+
+func (tx *collaborationPreviousReadTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := tx.Tx.Query(ctx, sql, args...)
+	if err != nil || !strings.Contains(sql, "from public.record_revision_participants") {
+		return rows, err
+	}
+	if tx.fault.cut == collaborationPreviousParticipantQuery {
+		rows.Close()
+		tx.fault.triggered = true
+		return nil, errCollaborationPreviousRead
+	}
+	if tx.fault.cut == collaborationPreviousParticipantScan || tx.fault.cut == collaborationPreviousParticipantErr {
+		return &collaborationPreviousReadRows{Rows: rows, fault: tx.fault}, nil
+	}
+	return rows, nil
+}
+
+type collaborationPreviousReadRow struct {
+	pgx.Row
+	fault *collaborationPreviousReadFault
+}
+
+func (row *collaborationPreviousReadRow) Scan(dest ...any) error {
+	if err := row.Row.Scan(dest...); err != nil {
+		return err
+	}
+	row.fault.triggered = true
+	return errCollaborationPreviousRead
+}
+
+type collaborationPreviousReadRows struct {
+	pgx.Rows
+	fault *collaborationPreviousReadFault
+}
+
+func (rows *collaborationPreviousReadRows) Next() bool {
+	next := rows.Rows.Next()
+	if !next {
+		rows.fault.exhausted = true
+	}
+	return next
+}
+
+func (rows *collaborationPreviousReadRows) Scan(dest ...any) error {
+	if err := rows.Rows.Scan(dest...); err != nil {
+		return err
+	}
+	rows.fault.scanned++
+	if rows.fault.cut == collaborationPreviousParticipantScan {
+		rows.fault.triggered = true
+		return errCollaborationPreviousRead
+	}
+	return nil
+}
+
+func (rows *collaborationPreviousReadRows) Err() error {
+	if err := rows.Rows.Err(); err != nil {
+		return err
+	}
+	if rows.fault.cut == collaborationPreviousParticipantErr && rows.fault.exhausted {
+		rows.fault.triggered = true
+		return errCollaborationPreviousRead
+	}
+	return nil
+}
+
+func TestPostgresIntegrationCollaborationLaterFollowerFailureRollsBackAndReplays(t *testing.T) {
+	ctx := context.Background()
+	signed := NewImportAttachmentGCBackendFixture(t, ctx, attachments.BackendKindLocal, false)
+	seedRevisionMutationDiscoveryUsers(t, ctx, signed)
+	fixture := signed.platform
+	seedCollaborationRevisionUsers(t, ctx, fixture)
+	repository := newRevisionMutationAdmittedRepository(t, signed, NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()))
+	before, command := preparePostgresCollaborationCutPointFlow(t, ctx, signed, "rec_pgcollablaterfollower", "collaboration-later-follower", collaborationCutPointRevise)
+	if !slices.ContainsFunc(before.Followers, func(follower postgresCollaborationFollowerState) bool {
+		return follower.UserID == "usr_bbbbbbbbbbbbbbbbbbbbbbbb" && follower.FollowerVersion == 1 && follower.Owner && !follower.Participant
+	}) {
+		t.Fatalf("seed owner follower missing or unexpected: %#v", before.Followers)
+	}
+	cleanup := installCollaborationRevisionFailureTrigger(t, ctx, fixture, "later_follower")
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+	result, err := repository.CommitRevision(ctx, command)
+	var pgErr *pgconn.PgError
+	if result != (records.RevisionCommitResult{}) || !errors.As(err, &pgErr) || pgErr.Code != "55000" || pgErr.Message != "collaboration stage failed" {
+		t.Fatalf("later follower failure = (%#v, %v), want tagged trigger failure", result, err)
+	}
+	if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("failed edit changed durable state: before=%#v after=%#v", before, after)
+	}
+	assertPostgresCollaborationIdempotencyAbsent(t, ctx, fixture, command.Idempotency.Key.Key)
+	cleanup()
+	cleanup = nil
+	committed, err := repository.CommitRevision(ctx, command)
+	if err != nil || !committed.Created || committed.Replayed || committed.RevisionNo != 2 {
+		t.Fatalf("retry after follower rollback = (%#v, %v)", committed, err)
+	}
+	assertPostgresCollaborationFollowers(t, ctx, fixture, command.RecordID, map[string][3]bool{
+		"usr_aaaaaaaaaaaaaaaaaaaaaaaa": {true, false, false},
+		"usr_bbbbbbbbbbbbbbbbbbbbbbbb": {false, false, true},
+		"usr_cccccccccccccccccccccccc": {false, false, true},
+		"usr_dddddddddddddddddddddddd": {false, true, false},
+		"usr_eeeeeeeeeeeeeeeeeeeeeeee": {false, false, false},
+	})
+	beforeReplay := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID)
+	if beforeReplay.RevisionCount != before.RevisionCount+1 || beforeReplay.CurrentRevisionID != committed.RevisionID ||
+		!slices.ContainsFunc(beforeReplay.Followers, func(follower postgresCollaborationFollowerState) bool {
+			return follower.UserID == "usr_bbbbbbbbbbbbbbbbbbbbbbbb" && follower.FollowerVersion == 2 && !follower.Owner && follower.Participant
+		}) || !slices.ContainsFunc(beforeReplay.Followers, func(follower postgresCollaborationFollowerState) bool {
+		return follower.UserID == "usr_eeeeeeeeeeeeeeeeeeeeeeee" && follower.Comment && !follower.Owner
+	}) {
+		t.Fatalf("retry did not publish expected head and followers: %#v", beforeReplay)
+	}
+	replayed, err := repository.CommitRevision(ctx, command)
+	if err != nil || !replayed.Replayed || !replayed.CommittedAt.Equal(committed.CommittedAt) {
+		t.Fatalf("replay after follower rollback = (%#v, %v)", replayed, err)
+	}
+	replayed.Replayed = false
+	replayed.CommittedAt = committed.CommittedAt
+	if replayed != committed {
+		t.Fatalf("replay result differs from committed edit: first=%#v replay=%#v", committed, replayed)
+	}
+	if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, beforeReplay) {
+		t.Fatalf("replay changed committed state: before=%#v after=%#v", beforeReplay, after)
+	}
+}
+
+func TestPostgresIntegrationCollaborationRevisionRemainingWriteCutsRollbackRetryReplay(t *testing.T) {
+	ctx := context.Background()
+	signed := NewImportAttachmentGCBackendFixture(t, ctx, attachments.BackendKindLocal, false)
+	seedRevisionMutationDiscoveryUsers(t, ctx, signed)
+	fixture := signed.platform
+	seedCollaborationRevisionUsers(t, ctx, fixture)
+	tests := []struct {
+		name string
+		flow collaborationCutPointFlow
+		cut  string
+	}{
+		{"acquired fence binding scan", collaborationCutPointRevise, "binding"},
+		{"prune stale follower delete", collaborationCutPointRestore, "prune"},
+		{"update retained stale follower", collaborationCutPointRevise, "retained"},
+		{"second collaboration activity", collaborationCutPointRevise, "second_activity"},
+		{"third collaboration activity", collaborationCutPointRestore, "third_activity"},
+	}
+	for index, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := fmt.Sprintf("collaboration-remaining-write-%02d", index)
+			before, command := preparePostgresCollaborationCutPointFlow(t, ctx, signed, fmt.Sprintf("rec_pgcollabremaining%02d", index), key, tt.flow)
+			if tt.cut == "prune" {
+				follower, ok := collaborationFindFollower(before, "usr_dddddddddddddddddddddddd")
+				if !ok || !follower.Owner || follower.ManualPreference != "default" || follower.Author || follower.Participant || follower.Comment || follower.Mention || follower.Action {
+					t.Fatalf("stale owner is not eligible for pruning: %#v, present=%t", follower, ok)
+				}
+				var eligible bool
+				if err := fixture.db.QueryRow(ctx, `select preference_result_fingerprint is null and record_fence_epoch = 0
+					from public.record_followers where record_id = $1 and user_id = 'usr_dddddddddddddddddddddddd'`, command.RecordID).Scan(&eligible); err != nil || !eligible {
+					t.Fatalf("stale owner fingerprint and epoch eligibility = %t, %v", eligible, err)
+				}
+			}
+			if tt.cut == "retained" {
+				if _, err := fixture.db.Exec(ctx, `update public.record_followers set follows_participant = true,
+					follower_version = follower_version + 1, updated_at = transaction_timestamp()
+					where record_id = $1 and user_id = 'usr_eeeeeeeeeeeeeeeeeeeeeeee'`, command.RecordID); err != nil {
+					t.Fatalf("seed retained participant source: %v", err)
+				}
+				before = snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID)
+				follower, ok := collaborationFindFollower(before, "usr_eeeeeeeeeeeeeeeeeeeeeeee")
+				if !ok || !follower.Owner || !follower.Participant || !follower.Comment {
+					t.Fatalf("retained stale follower missing expected sources: %#v, present=%t", follower, ok)
+				}
+			}
+			participant := records.RevisionParticipant(NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()))
+			var fault *collaborationFenceBindingFault
+			var cleanup func()
+			if tt.cut == "binding" {
+				fault = &collaborationFenceBindingFault{RevisionParticipant: participant}
+				participant = fault
+			} else {
+				cleanup = installCollaborationRemainingWriteTrigger(t, ctx, fixture, tt.cut, command.RecordID)
+				defer func() {
+					if cleanup != nil {
+						cleanup()
+					}
+				}()
+			}
+			faulty := newRevisionMutationAdmittedRepository(t, signed, participant)
+			result, err := faulty.CommitRevision(ctx, command)
+			if result != (records.RevisionCommitResult{}) {
+				t.Fatalf("failed commit returned result %#v", result)
+			}
+			if fault != nil {
+				if !errors.Is(err, errCollaborationFenceBindingRead) || !fault.triggered {
+					t.Fatalf("binding read failure = %v, reached=%t", err, fault.triggered)
+				}
+			} else {
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || pgErr.Message != "collaboration remaining write cut: "+tt.cut {
+					t.Fatalf("write cut error = %v, want tagged P0001 (P0002 indicates missing prior activity)", err)
+				}
+			}
+			if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, before) {
+				t.Fatalf("failed commit changed selected record state: before=%#v after=%#v", before, after)
+			}
+			assertPostgresCollaborationIdempotencyAbsent(t, ctx, fixture, key)
+			if cleanup != nil {
+				cleanup()
+				cleanup = nil
+			}
+			good := newRevisionMutationAdmittedRepository(t, signed, NewCollaborationRevisionParticipant(NewPostgresCollaborationMembershipReader()))
+			first, err := good.CommitRevision(ctx, command)
+			if err != nil || !first.Created || first.Replayed {
+				t.Fatalf("retry = (%#v, %v), want new revision", first, err)
+			}
+			committed := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID)
+			if committed.CurrentRevisionID != first.RevisionID || committed.CurrentRevisionID == before.CurrentRevisionID || committed.RevisionCount != before.RevisionCount+1 {
+				t.Fatalf("retry did not create exactly one revision: before=%#v after=%#v result=%#v", before, committed, first)
+			}
+			if tt.cut == "prune" {
+				if follower, ok := collaborationFindFollower(committed, "usr_dddddddddddddddddddddddd"); ok {
+					t.Fatalf("stale owner survived prune: %#v", follower)
+				}
+			}
+			if tt.cut == "retained" {
+				old, _ := collaborationFindFollower(before, "usr_eeeeeeeeeeeeeeeeeeeeeeee")
+				follower, ok := collaborationFindFollower(committed, "usr_eeeeeeeeeeeeeeeeeeeeeeee")
+				if !ok || follower.Owner || follower.Participant || follower.Author || !follower.Comment || follower.FollowerVersion != old.FollowerVersion+1 {
+					t.Fatalf("retained follower did not lose revision sources and retain comment: before=%#v after=%#v present=%t", old, follower, ok)
+				}
+			}
+			if tt.cut == "second_activity" || tt.cut == "third_activity" {
+				baseKind := "record_revised"
+				if tt.flow == collaborationCutPointRestore {
+					baseKind = "record_restored"
+				}
+				assertPostgresCollaborationRevisionFacts(t, ctx, fixture, first, []string{baseKind, "record_owner_changed", "record_participant_changed", "record_follow_up_changed"})
+			}
+			replay, err := good.CommitRevision(ctx, command)
+			if err != nil || !replay.Replayed || !replay.CommittedAt.Equal(first.CommittedAt) {
+				t.Fatalf("replay = (%#v, %v), want replay of %#v", replay, err, first)
+			}
+			replay.Replayed = false
+			replay.CommittedAt = first.CommittedAt
+			if replay != first {
+				t.Fatalf("replay result = %#v, want %#v", replay, first)
+			}
+			if after := snapshotPostgresCollaborationRecordState(t, ctx, fixture, command.RecordID); !reflect.DeepEqual(after, committed) {
+				t.Fatalf("replay changed selected record state: committed=%#v after=%#v", committed, after)
+			}
+		})
+	}
+}
+
+func collaborationFindFollower(state postgresCollaborationRecordState, userID string) (postgresCollaborationFollowerState, bool) {
+	for _, follower := range state.Followers {
+		if follower.UserID == userID {
+			return follower, true
+		}
+	}
+	return postgresCollaborationFollowerState{}, false
+}
+
+var errCollaborationFenceBindingRead = errors.New("injected acquired collaboration fence binding scan failure")
+
+type collaborationFenceBindingFault struct {
+	records.RevisionParticipant
+	triggered bool
+}
+
+func (participant *collaborationFenceBindingFault) ApplyRevision(ctx context.Context, tx pgx.Tx, committed records.RevisionCommitted) error {
+	return participant.RevisionParticipant.ApplyRevision(ctx, &collaborationFenceBindingTx{Tx: tx, fault: participant}, committed)
+}
+
+type collaborationFenceBindingTx struct {
+	pgx.Tx
+	fault *collaborationFenceBindingFault
+}
+
+func (tx *collaborationFenceBindingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := tx.Tx.QueryRow(ctx, sql, args...)
+	if strings.Contains(sql, "from public.content_delivery_epochs") {
+		return &collaborationFenceBindingRow{Row: row, fault: tx.fault}
+	}
+	return row
+}
+
+type collaborationFenceBindingRow struct {
+	pgx.Row
+	fault *collaborationFenceBindingFault
+}
+
+func (row *collaborationFenceBindingRow) Scan(dest ...any) error {
+	if err := row.Row.Scan(dest...); err != nil {
+		return err
+	}
+	row.fault.triggered = true
+	return errCollaborationFenceBindingRead
+}
+
+func installCollaborationRemainingWriteTrigger(t *testing.T, ctx context.Context, fixture recordPlatformPostgresFixture, cut, recordID string) func() {
+	t.Helper()
+	migrator := fixture.openDirectRolePool(t, ctx, fixture.migrator, "collaboration-remaining-"+cut, 1)
+	name := "collaboration_remaining_" + cut
+	table, operation, condition, prior, returnRow := "record_followers", "delete", "", "", "old"
+	switch cut {
+	case "prune":
+		condition = "old.user_id = 'usr_dddddddddddddddddddddddd'"
+	case "retained":
+		operation, returnRow = "update", "new"
+		condition = "old.user_id = 'usr_eeeeeeeeeeeeeeeeeeeeeeee' and old.follows_owner and old.follows_participant and old.follows_comment and not new.follows_owner and not new.follows_participant and new.follows_comment"
+	case "second_activity", "third_activity":
+		table, operation, returnRow = "record_domain_activities", "insert", "new"
+		if cut == "second_activity" {
+			condition = "new.event_kind = 'record_participant_changed'"
+			prior = "array['record_owner_changed']::text[]"
+		} else {
+			condition = "new.event_kind = 'record_follow_up_changed'"
+			prior = "array['record_owner_changed','record_participant_changed']::text[]"
+		}
+	default:
+		t.Fatalf("unknown collaboration write cut %q", cut)
+	}
+	priorCheck := ""
+	if prior != "" {
+		priorCheck = `if (select coalesce(array_agg(event_kind order by event_kind), array[]::text[])
+			from public.record_domain_activities where record_id = new.record_id and revision_id = new.revision_id
+			and event_kind in ('record_owner_changed','record_participant_changed','record_follow_up_changed')) <> ` + prior + ` then
+			raise exception using errcode = 'P0002', message = 'collaboration prior activity missing or unexpected';
+		end if;`
+	}
+	definition := fmt.Sprintf(`create function public.%s() returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+		begin
+			if %s.record_id = '%s' and %s then
+				%s
+				raise exception using errcode = 'P0001', message = 'collaboration remaining write cut: %s';
+			end if;
+			return %s;
+		end $$`, name, returnRow, recordID, condition, priorCheck, cut, returnRow)
+	for _, statement := range []string{
+		definition,
+		fmt.Sprintf("create trigger %s before %s on public.%s for each row execute function public.%s()", name, operation, table, name),
+		"grant execute on function public." + name + "() to " + pgx.Identifier{fixture.runtime}.Sanitize(),
+	} {
+		if _, err := migrator.Exec(ctx, statement); err != nil {
+			t.Fatalf("install %s trigger: %v", cut, err)
+		}
+	}
+	return func() {
+		if _, err := migrator.Exec(ctx, "drop trigger "+name+" on public."+table); err != nil {
+			t.Fatalf("drop %s trigger: %v", cut, err)
+		}
+		if _, err := migrator.Exec(ctx, "drop function public."+name+"()"); err != nil {
+			t.Fatalf("drop %s trigger function: %v", cut, err)
+		}
 	}
 }
