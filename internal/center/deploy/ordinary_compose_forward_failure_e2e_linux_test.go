@@ -24,7 +24,7 @@ import (
 // after rename and before the operation record was advanced to published.
 // The deployment, sealed inventory, selection, and all other receipt fields
 // are left in place. Call before any stopped-target fixture modifications.
-func recoveryForwardPostRenameReplay(t *testing.T, ctx context.Context, binary, target string, verifyArgs, applyArgs []string) {
+func recoveryForwardPostRenameReplay(t *testing.T, ctx context.Context, binary, target string, verifyArgs, applyArgs []string, assertIdentity func()) {
 	t.Helper()
 	path := target + ".houfeng-restore/operation.json"
 	published := coldSuccessorRead(t, path)
@@ -35,6 +35,9 @@ func recoveryForwardPostRenameReplay(t *testing.T, ctx context.Context, binary, 
 	}
 	if json.Unmarshal(published, &receipt) != nil || (receipt.Version != 3 && receipt.Version != 4) || receipt.Target != target || receipt.Stage != "published" {
 		t.Fatal("post-rename replay requires a published current operation")
+	}
+	if assertIdentity != nil {
+		assertIdentity()
 	}
 	before := []byte(`"stage":"published"`)
 	after := []byte(`"stage":"verified-private"`)
@@ -56,7 +59,13 @@ func recoveryForwardPostRenameReplay(t *testing.T, ctx context.Context, binary, 
 	if !bytes.Equal(coldSuccessorRead(t, path), published) {
 		t.Fatal("exact post-rename replay did not finish the original receipt")
 	}
+	if assertIdentity != nil {
+		assertIdentity()
+	}
 	recoveryCLI(t, ctx, "forward-post-rename-verify", true, binary, append([]string{"verify"}, verifyArgs...)...)
+	if assertIdentity != nil {
+		assertIdentity()
+	}
 }
 
 type recoveryForwardCutOperation struct {

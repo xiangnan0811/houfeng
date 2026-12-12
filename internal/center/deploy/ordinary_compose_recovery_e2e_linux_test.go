@@ -37,6 +37,7 @@ import (
 	"houfeng/agent/syncqueue"
 	"houfeng/internal/center/evidence"
 	"houfeng/internal/center/recordauth"
+	"houfeng/internal/center/recordbackup"
 	"houfeng/internal/center/records"
 	"houfeng/internal/contracts/agentapi"
 )
@@ -206,15 +207,34 @@ commit;`)))
 	if mixed {
 		recoveryMixedInvalidTargets(t, ctx, restore, parent, archive, keyPath, id, candidate)
 	}
+	// The planned target is the fresh target for the same archive after the
+	// genuinely interrupted target has refused reuse.
+	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath, mixed, candidate)
 	recoveryCLI(t, ctx, "restore-plan", true, restore, append([]string{"plan"}, selectedArgs...)...)
 	recoveryCLI(t, ctx, "restore-apply", true, restore, append([]string{"apply"}, selectedArgs...)...)
 	recoveryCLI(t, ctx, "restore-verify", true, restore, append([]string{"verify"}, args...)...)
 	beforeReplay := coldSuccessorRead(t, target.work+".houfeng-restore/operation.json")
+	var assertSameBuildIdentity func()
+	var assertSameBuildUnwritten func()
+	if !mixed {
+		assertSameBuildIdentity, assertSameBuildUnwritten = recoverySameBuildIdentity(t, ctx, target, archive, keyPath, candidate)
+	}
 	recoveryCLI(t, ctx, "restore-evidence-replay", true, restore, append([]string{"apply"}, selectedArgs...)...)
 	if !bytes.Equal(beforeReplay, coldSuccessorRead(t, target.work+".houfeng-restore/operation.json")) {
 		t.Fatal("exact restore replay changed the protected operation")
 	}
-	for _, label := range []string{"restore-apply", "restore-verify", "restore-evidence-replay"} {
+	if !mixed {
+		assertSameBuildUnwritten()
+		assertSameBuildIdentity()
+		recoveryCLI(t, ctx, "restore-same-build-replay-verify", true, restore, append([]string{"verify"}, args...)...)
+		assertSameBuildUnwritten()
+		assertSameBuildIdentity()
+	}
+	evidenceLabels := []string{"restore-apply", "restore-verify", "restore-evidence-replay"}
+	if !mixed {
+		evidenceLabels = append(evidenceLabels, "restore-same-build-replay-verify")
+	}
+	for _, label := range evidenceLabels {
 		var report struct {
 			EvidenceRecovery string `json:"evidence_recovery"`
 		}
@@ -234,12 +254,13 @@ commit;`)))
 		recoveryAssertReplay(t, ctx, restore, args, selectedArgs, sourceImage)
 		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
 		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
-		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs)
+		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs, nil)
 		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
 	} else {
-		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify")
-		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs)
-		retained.assertRedacted(t, []string{workerPassword, source.password, identity.String()}, "backup-plan", "backup-create", "backup-verify", "restore-plan", "restore-apply", "restore-verify")
+		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify", "restore-evidence-replay", "restore-same-build-replay-verify")
+		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs, assertSameBuildIdentity)
+		recoveryAssertSameBuildReports(t, candidate, "forward-post-rename-apply", "forward-post-rename-verify")
+		retained.assertRedacted(t, []string{workerPassword, source.password, identity.String(), wrong.String()}, "backup-plan", "backup-create", "backup-verify", "restore-plan", "restore-apply", "restore-verify", "restore-evidence-replay", "restore-same-build-replay-verify", "restore-evidence-wrong-archive-key", "forward-post-rename-apply", "forward-post-rename-verify", "restore-sigkill", "sigkill-refusal")
 	}
 	handoff := target.work + ".houfeng-restore/bundle/agents/" + agentSession
 	handoffToken, err := os.ReadFile(handoff + "/sync-token")
@@ -364,19 +385,8 @@ where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physica
 	if len(authority) != 1 {
 		t.Fatal("restored authority is not running")
 	}
-	recoveryKillRestore(t, ctx, restore, parent+"/killed", "hfkill"+id, archive, keyPath, mixed, candidate)
-	if mixed {
-		fresh := parent + "/after-killed"
-		freshProject := "hfafterkilled" + id
-		freshArgs := []string{"--project-directory", fresh, "--project-name", freshProject, "--archive", archive, "--identity-file", keyPath}
-		recoveryCLI(t, ctx, "restore-after-interruption", true, restore, append([]string{"apply"}, recoverySelectedArgs(freshArgs, true, candidate)...)...)
-		recoveryCLI(t, ctx, "restore-after-interruption-verify", true, restore, append([]string{"verify"}, freshArgs...)...)
-		if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+freshProject))); len(ids) != 0 {
-			t.Fatal("restore after interruption published a running deployment")
-		}
-		if mode == "network" {
-			recoveryForwardFailureCuts(t, ctx, restore, parent, archive, keyPath, candidate)
-		}
+	if mixed && mode == "network" {
+		recoveryForwardFailureCuts(t, ctx, restore, parent, archive, keyPath, candidate)
 	}
 }
 
@@ -1368,6 +1378,88 @@ func recoveryAssertReplay(t *testing.T, ctx context.Context, binary string, args
 	recoveryCLI(t, ctx, "restore-verify-after-refusals", true, binary, append([]string{"verify"}, args...)...)
 }
 
+// Capture the authenticated archive and the stopped target independently of
+// the replay commands, then compare them at each publication boundary.
+func recoverySameBuildIdentity(t *testing.T, ctx context.Context, target *ordinaryColdFixture, archive, key, image string) (func(), func()) {
+	t.Helper()
+	opdir := target.work + ".houfeng-restore"
+	paths := []string{filepath.Join(opdir, "operation.json"), filepath.Join(opdir, "inventory.jsonl"), filepath.Join(target.work, "data", "attachments", ".houfeng-local-namespace")}
+	contents := make([][]byte, len(paths))
+	infos := make([]os.FileInfo, len(paths))
+	for i, path := range paths {
+		contents[i] = coldSuccessorRead(t, path)
+		var err error
+		infos[i], err = os.Lstat(path)
+		if err != nil {
+			t.Fatalf("cannot inspect stopped restore file: %v", err)
+		}
+	}
+	var receipt struct {
+		Version          int                                `json:"version"`
+		Target           string                             `json:"target"`
+		Project          string                             `json:"project"`
+		Stage            string                             `json:"stage"`
+		ManifestSHA256   string                             `json:"manifest_sha256"`
+		InventorySHA256  string                             `json:"inventory_sha256"`
+		MarkerSHA256     string                             `json:"marker_sha256"`
+		SystemID         string                             `json:"system_id"`
+		DatabaseID       string                             `json:"database_id"`
+		EvidenceRecovery string                             `json:"evidence_recovery"`
+		Identity         recordbackup.ComposeBundleIdentity `json:"identity"`
+	}
+	if json.Unmarshal(contents[0], &receipt) != nil || receipt.Version != 3 || receipt.Target != target.work || receipt.Project != target.project || receipt.Stage != "published" || receipt.EvidenceRecovery != "verified" || receipt.Identity.Build != image || receipt.Identity.DatabaseImage == "" || receipt.SystemID == "" || !fenceID.MatchString(receipt.DatabaseID) {
+		t.Fatal("same-build restore did not persist its published v3 receipt")
+	}
+	summary, err := recordbackup.OpenComposeBundle(ctx, archive, "", key)
+	if err != nil || summary.Identity != receipt.Identity || summary.ManifestSHA256 != receipt.ManifestSHA256 {
+		t.Fatal("published receipt does not match the authenticated archive manifest")
+	}
+	inventoryDigest, markerDigest := sha256.Sum256(contents[1]), sha256.Sum256(contents[2])
+	if hex.EncodeToString(inventoryDigest[:]) != receipt.InventorySHA256 || hex.EncodeToString(markerDigest[:]) != receipt.MarkerSHA256 {
+		t.Fatal("published inventory or namespace does not match its receipt")
+	}
+	assertIdentity := func() {
+		t.Helper()
+		for _, filter := range []string{"label=com.docker.compose.project=" + target.project, "id=" + receipt.DatabaseID} {
+			if len(bytes.TrimSpace(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", filter))) != 0 {
+				t.Fatal("same-build replay target is running")
+			}
+		}
+		for i, path := range paths {
+			if !bytes.Equal(coldSuccessorRead(t, path), contents[i]) {
+				t.Fatal("same-build replay changed the receipt, inventory or namespace")
+			}
+		}
+		out := coldCommand(t, ctx, "/usr/bin/docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--user=999:999", "--mount", "type=bind,src="+filepath.Join(target.work, "data", "postgres")+",dst=/var/lib/postgresql/data,readonly", "--entrypoint", "pg_controldata", receipt.Identity.DatabaseImage, "/var/lib/postgresql/data")
+		for _, line := range strings.Split(string(out), "\n") {
+			key, value, found := strings.Cut(line, ":")
+			if found && strings.TrimSpace(key) == "Database system identifier" {
+				if strings.TrimSpace(value) != receipt.SystemID {
+					t.Fatal("stopped PostgreSQL identity does not match its receipt")
+				}
+				return
+			}
+		}
+		t.Fatal("could not read stopped PostgreSQL identity")
+	}
+	assertUnwritten := func() {
+		t.Helper()
+		for i, path := range paths {
+			after, err := os.Lstat(path)
+			if err != nil {
+				t.Fatalf("cannot inspect replayed restore file: %v", err)
+			}
+			beforeStat, beforeOK := infos[i].Sys().(*syscall.Stat_t)
+			afterStat, afterOK := after.Sys().(*syscall.Stat_t)
+			if !beforeOK || !afterOK || !os.SameFile(infos[i], after) || !infos[i].ModTime().Equal(after.ModTime()) || beforeStat.Ctim != afterStat.Ctim {
+				t.Fatal("exact same-build replay rewrote a stopped restore file")
+			}
+		}
+	}
+	assertIdentity()
+	return assertIdentity, assertUnwritten
+}
+
 func recoveryFixtureSQL(t *testing.T, ctx context.Context, db, query string) []byte {
 	t.Helper()
 	return coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", db, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", query)
@@ -1738,11 +1830,16 @@ func recoveryKillRestore(t *testing.T, ctx context.Context, binary, target, proj
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err == nil {
-		finished = true
-		t.Fatal("killed restore unexpectedly succeeded")
-	}
+	waitErr := <-done
 	finished = true
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) {
+		t.Fatal("restore did not exit from SIGKILL")
+	}
+	status, ok := exitErr.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatal("restore did not exit from SIGKILL")
+	}
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		t.Fatal("killed restore published its target")
 	}
