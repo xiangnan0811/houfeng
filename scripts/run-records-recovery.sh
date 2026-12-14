@@ -104,7 +104,8 @@ start_minio() {
     -e MINIO_ROOT_PASSWORD="$secret" \
     --mount "type=volume,source=$minio_volume,target=/data" \
     minio/minio:RELEASE.2024-12-18T13-15-44Z \
-    server /data --address "127.0.0.1:${port}" >/dev/null
+    server /data --address "127.0.0.1:${port}" \
+    --console-address "127.0.0.1:0" >/dev/null
 }
 
 wait_for_minio() {
@@ -148,16 +149,116 @@ then
     HOUFENG_MINIO_SECRET_KEY="$minio_secret"
     HOUFENG_MINIO_BUCKET="houfeng-records"
     HOUFENG_MINIO_SECURE=false
+    HOUFENG_RECORDS_MINIO_OWNER="$records_owner_id"
+    HOUFENG_RECORDS_MINIO_RUNNER="$records_runner_kind"
   )
 fi
 
-# The postgres fixture runner exports HOUFENG_POSTGRES_INTEGRATION=1 and
-# fails the child on any `--- SKIP:`. Recovery keeps permanent delete
-# disabled while markdown/comparison adapters remain missing.
+# The postgres fixture runner fails the child on any `--- SKIP:`.
 export HOUFENG_POSTGRES_INTEGRATION=1
 stdout_file="$workspace/child-stdout.log"
 stderr_file="$workspace/child-stderr.log"
 report_file="$workspace/profile-report.json"
+
+# Preserve the existing selector groups, and require evidence for every
+# current parent they select. Local recovery adds the restored-client proof.
+required_tests=(
+  TestLocalProfileCreatePublishesReadableArtifacts
+  TestLocalProfileBackupRestoreRoundTrip
+  TestRestoreBlocksResurrectionWhenReplayLeavesPurgedArtifact
+  TestRestoreBackupDeleteReplayLeavesZeroResurrection
+  TestRecoveryKeepsPermanentDeleteDisabledWhenExactRowsMissing
+  TestExternalCopyDisclosureIsContentSafe
+  TestExternalCopyDisclosureRejectsInvalidCountStatus
+  TestPostgresWitnessedRecordSubjectTombstoneSourceRejectsDigestOnlyLocalProjection
+  TestPostgresWitnessedRecordSubjectTombstoneSourcePreparedUnenrolledHistory
+  TestWitnessedRecordSubjectTombstoneReaderRequiresLocalHistory
+  TestWitnessedRecordSubjectTombstoneReaderUnenrolledEligibility
+  TestWitnessedRecordSubjectTombstoneReaderAcceptsExactW2Pin
+  TestWitnessedRecordSubjectTombstoneReaderRejectsW2Drift
+  TestWitnessedRecordSubjectTombstoneReaderPendingPrepareDoesNotRetire
+  TestWitnessedRecordSubjectTombstoneReaderMatchingLegacyDigestDoesNotReplacePin
+  TestRegistryEvaluateKeepsPermanentDeleteDisabledWhenIncompleteOrUnhealthy
+)
+required_subtests=()
+selector='Resurrection|PermanentDeleteDisabled|ExternalCopy|LocalProfile|WitnessedRecordSubject'
+packages=(./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/recordreadiness)
+if [ "$profile" = "local" ]
+then
+  required_tests+=(
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled
+    TestPostgresIntegrationComparisonDeletionContinuation
+    TestRestoreFailureRetryUsesFreshTargetAndBoundedWorkspace
+  )
+  required_subtests+=(
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/restored_populated_source
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/missing_wiring
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/wired_worker_offline
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/live_worker_ready
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/strict_comparison_blocks_continuation_only
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/v2_effects_and_replay
+    TestPostgresIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission
+    TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge
+    TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation
+  )
+  selector="${selector}|^($(IFS='|'; printf '%s' "${required_tests[*]}"))$"
+  packages=(./cmd/houfeng-center "${packages[@]}")
+else
+  required_tests+=(
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical
+    TestPostgresMinIOIntegrationRecordDeletionV2UnresolvedUpload
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery
+    TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff
+    TestS3WorkerRequiresBoundConfiguration
+    TestPostgresMinIOIntegrationProductionS3Worker
+    TestDeletionWorkerWiredOnlyForOrdinaryLaunch
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled
+    TestPostgresIntegrationComparisonDeletionContinuation
+    TestRestoreFailureRetryUsesFreshTargetAndBoundedWorkspace
+  )
+  required_subtests+=(
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_populated_source
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_populated_source/minio_version_readback
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical/wrong_role_and_route
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical/post_delete_rollback
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical/takeover_and_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/concurrent_same_body_process_publish_delete_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/concurrent_different_body_process_publish_delete_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/preflight_failure_retry_process_publish_delete_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/shared_digest_preflight_failure_has_no_publication
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/already_issued_legacy_refuses_worker
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/slow_body_crosses_expiry
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/slow_body_crosses_record_fence
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/overlap_after_empty_part_read
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_lost_response_restart
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_live_retry_after_recovery
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_live_retry_after_recovery/draft_before_blob_fence
+    TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff/source_first
+    TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff/copy_first
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/missing_wiring
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/wired_worker_offline
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/live_worker_ready
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/strict_comparison_blocks_continuation_only
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/v2_effects_and_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection/minio_version_readback
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection/historical_version_preserved
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection/stale_version_rejected
+    TestPostgresMinIOIntegrationProductionS3Worker/invalid_s3_credentials
+    TestDeletionWorkerWiredOnlyForOrdinaryLaunch/s3
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission
+    TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge
+    TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation
+  )
+  selector="${selector}|^($(IFS='|'; printf '%s' "${required_tests[*]}"))$"
+  packages=(./cmd/houfeng-center ./cmd/houfeng-record-deletion-worker "${packages[@]}")
+fi
 
 set +e
 (
@@ -170,8 +271,8 @@ set +e
       HOUFENG_RECORDS_KEEP_WORKSPACE=0 \
       "$root/scripts/test-record-platform-integration.sh" postgres -- \
       "${minio_args[@]}" \
-      go test ./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/recordreadiness \
-      -run 'Resurrection|PermanentDeleteDisabled|ExternalCopy|LocalProfile|WitnessedRecordSubject' \
+      go test -v -p 1 -timeout=60m "${packages[@]}" \
+      -run "$selector" \
       -count=1
   else
     exec setsid env \
@@ -179,8 +280,8 @@ set +e
       --default-signal=TERM \
       HOUFENG_RECORDS_KEEP_WORKSPACE=0 \
       "$root/scripts/test-record-platform-integration.sh" postgres -- \
-      go test ./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/recordreadiness \
-      -run 'Resurrection|PermanentDeleteDisabled|ExternalCopy|LocalProfile|WitnessedRecordSubject' \
+      go test -v -p 1 -timeout=60m "${packages[@]}" \
+      -run "$selector" \
       -count=1
   fi
 ) >"$stdout_file" 2>"$stderr_file" &
@@ -202,11 +303,8 @@ else
   final_status=$?
 fi
 
-if [ "$command_status" -ne 0 ]
-then
-  cat "$stdout_file"
-  cat "$stderr_file" >&2
-fi
+cat "$stdout_file" >&2
+cat "$stderr_file" >&2
 if [ "$final_status" -ne 0 ]
 then
   exit "$final_status"
@@ -220,13 +318,23 @@ then
 else
   config_material="${config_material};object=local"
 fi
+config_material="${config_material};selector=${selector};required=${required_tests[*]};subtests=${required_subtests[*]}"
 config_digest=$(printf '%s' "$config_material" | sha256sum | awk '{print $1}')
 
-python3 - "$report_file" "$profile" "$commit" "$config_digest" <<'PY'
+python3 - "$report_file" "$profile" "$commit" "$config_digest" "$stdout_file" "${required_tests[@]}" "${required_subtests[@]}" <<'PY'
 import json
+import re
 import sys
 
-path, profile, commit, digest = sys.argv[1:5]
+path, profile, commit, digest, stdout_path = sys.argv[1:6]
+required = sorted(set(sys.argv[6:]))
+with open(stdout_path, encoding="utf-8") as handle:
+    evidence = handle.read()
+runs = set(re.findall(r"^=== RUN\s+(\S+)\s*$", evidence, re.MULTILINE))
+passes = set(re.findall(r"^\s*--- PASS: (\S+) \(", evidence, re.MULTILINE))
+missing = [name for name in required if name not in runs or name not in passes]
+if missing:
+    raise SystemExit("required recovery RUN/PASS evidence missing: " + ", ".join(missing))
 payload = {
     "format": "houfeng-record-profile-report/v1",
     "profile": profile,
@@ -238,16 +346,20 @@ payload = {
         "recordrestore.ExternalCopy",
         "recordbackup.local",
         "store.WitnessedRecordSubject",
-    ],
+    ] + required,
     "permanent_delete": "disabled",
-    "missing": [
-        "deletion.record_markdown_client",
-        "deletion.record_comparison",
-    ],
+    "missing": [],
 }
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, separators=(",", ":"), sort_keys=False)
     handle.write("\n")
 PY
 
-cat "$report_file"
+# Publish the report only after every owned resource has been cleaned up.
+exec {report_fd}<"$report_file"
+records_runner_arm_cleanup_signals
+trap - EXIT
+(records_runner_cleanup 0)
+if [ "${HOUFENG_RECORDS_KEEP_WORKSPACE-}" != 1 ]; then
+  cat <&"$report_fd"
+fi

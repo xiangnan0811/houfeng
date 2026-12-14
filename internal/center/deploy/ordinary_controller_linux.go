@@ -222,7 +222,7 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 				}
 				workerSelected = pending.Target.WorkerSHA256 != ""
 			}
-			expectedOverride, err := ordinaryComposeOverride(renderRequest, continuitySelected, workerSelected, image.Contract.SchemaVersion == 85)
+			expectedOverride, err := ordinaryComposeOverride(renderRequest, continuitySelected, workerSelected, image.Contract.SchemaVersion == 85, image.Contract.SchemaVersion == 87)
 			if err != nil {
 				return ordinaryUpgradePhase("compose-recipe", err)
 			}
@@ -519,8 +519,8 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 	if err := ordinaryObserverRequireIntentSourceAbsent(ctx, observer, intent); err != nil {
 		return ordinaryUpgradePhase("predecessor-catalog", err)
 	}
-	if intent.Predecessor.CatalogClass == ordinaryPredecessorC81Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC82Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC83Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC84Exact {
-		if err := ordinaryVerifyC81Predecessor(ctx, observer, intent.Request.WorkingDirectory, intent.Predecessor, intent.Target.ActivationCommand, intent.Target.RotationCommand, true); err != nil {
+	if ordinaryPinnedPredecessor(intent.Predecessor.CatalogClass) {
+		if err := ordinaryVerifyC81Predecessor(ctx, observer, intent.Request.WorkingDirectory, intent.Predecessor, intent.Target.ActivationCommand, intent.Target.RotationCommand, true, ordinaryIntentC87(intent)); err != nil {
 			return ordinaryUpgradePhase("c81-predecessor-recheck", err)
 		}
 	}
@@ -578,6 +578,13 @@ func ordinaryRunFencedTransition(ctx context.Context, dirs *ordinaryOperationDir
 // predecessor identities authenticated before its handoff.
 func ordinaryManagedFenceRestarters(intent ordinaryUpgradeIntent) map[string]string {
 	if intent.Previous == nil {
+		if ordinaryIntentC87(intent) && (intent.Predecessor.CatalogClass == ordinaryPredecessorC81 || intent.Predecessor.CatalogClass == ordinaryPredecessorC84Exact || intent.Predecessor.CatalogClass == ordinaryPredecessorC85Exact) {
+			for _, container := range intent.Fence.Containers {
+				if container.Service == "houfeng-record-deletion-worker" {
+					return map[string]string{container.Service: container.ID}
+				}
+			}
+		}
 		return nil
 	}
 	managedPrevious, err := ordinaryLinkedPredecessor(intent)

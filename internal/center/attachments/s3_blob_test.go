@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -1628,6 +1629,113 @@ func TestS3BlobStorePublicationResolverUsesExactCurrentVersion(t *testing.T) {
 		old.VersionID = first.VersionID
 		if _, err := store.Stat(ctx, old); !errors.Is(err, ErrBlobVersionMismatch) {
 			t.Fatalf("Stat(noncurrent publication version) error = %v, want ErrBlobVersionMismatch", err)
+		}
+	})
+}
+
+func TestS3BlobStoreAuthorizedGCStopsWhenGuardCancels(t *testing.T) {
+	content := []byte("exact version inspected before cancellation")
+	digest := sha256.Sum256(content)
+	version := ObjectVersion{Key: "sha256/" + hexDigest(digest), VersionID: "version-one", SHA256: digest, SizeBytes: int64(len(content))}
+	var inspections, removals int
+	client, err := minio.New("s3.example.test", &minio.Options{
+		Creds: credentials.NewStaticV4("test-access", "test-secret", ""), Secure: true,
+		Region: "us-east-1", BucketLookup: minio.BucketLookupPath, MaxRetries: 1,
+		Transport: s3BlobRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			switch {
+			case request.Method == http.MethodGet && request.URL.Query().Has("versioning"):
+				return s3BlobTestXMLResponse(request, http.StatusOK, `<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`), nil
+			case request.Method == http.MethodGet && request.URL.Query().Has("object-lock"):
+				return s3BlobTestErrorResponse(request, http.StatusNotFound, "ObjectLockConfigurationNotFoundError"), nil
+			case (request.Method == http.MethodHead || request.Method == http.MethodGet) && request.URL.Query().Get("versionId") == version.VersionID:
+				inspections++
+				var body io.ReadCloser = http.NoBody
+				if request.Method == http.MethodGet {
+					body = io.NopCloser(bytes.NewReader(content))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+					"Content-Length": {strconv.Itoa(len(content))}, "ETag": {`"etag"`},
+					"Last-Modified": {"Tue, 04 Aug 2026 00:00:00 GMT"}, "X-Amz-Version-Id": {version.VersionID},
+				}, ContentLength: int64(len(content)), Body: body, Request: request}, nil
+			case request.Method == http.MethodDelete:
+				removals++
+				return s3BlobTestErrorResponse(request, http.StatusInternalServerError, "UnexpectedDelete"), nil
+			default:
+				return nil, fmt.Errorf("unexpected S3 request: %s %s", request.Method, request.URL.Redacted())
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewS3BlobStore(client, "houfeng-blobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guardCalled := false
+	receipt, err := store.DeleteGCVersionAuthorized(ctx, version, func(context.Context) (time.Time, error) {
+		guardCalled = true
+		if inspections != 2 {
+			t.Errorf("guard observed %d exact inspections, want HEAD and GET", inspections)
+		}
+		cancel()
+		return time.Now().Add(time.Minute), nil
+	})
+	if !guardCalled || !errors.Is(err, context.Canceled) || receipt.Deleted || removals != 0 {
+		t.Fatalf("authorized GC = %#v, %v; guard=%v removals=%d", receipt, err, guardCalled, removals)
+	}
+}
+
+func TestS3BlobStoreAuthorizedGCRetryStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		content := []byte("retry must not outlive authorization")
+		digest := sha256.Sum256(content)
+		version := ObjectVersion{Key: "sha256/" + hexDigest(digest), VersionID: "version-one", SHA256: digest, SizeBytes: int64(len(content))}
+		var removals int
+		client, err := minio.New("s3.example.test", &minio.Options{
+			Creds: credentials.NewStaticV4("test-access", "test-secret", ""), Secure: true,
+			Region: "us-east-1", BucketLookup: minio.BucketLookupPath, MaxRetries: 3,
+			Transport: s3BlobRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
+				switch {
+				case request.Method == http.MethodGet && request.URL.Query().Has("versioning"):
+					return s3BlobTestXMLResponse(request, http.StatusOK, `<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>`), nil
+				case request.Method == http.MethodGet && request.URL.Query().Has("object-lock"):
+					return s3BlobTestErrorResponse(request, http.StatusNotFound, "ObjectLockConfigurationNotFoundError"), nil
+				case (request.Method == http.MethodHead || request.Method == http.MethodGet) && request.URL.Query().Get("versionId") == version.VersionID:
+					var body io.ReadCloser = http.NoBody
+					if request.Method == http.MethodGet {
+						body = io.NopCloser(bytes.NewReader(content))
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+						"Content-Length": {strconv.Itoa(len(content))}, "ETag": {`"etag"`},
+						"Last-Modified": {"Tue, 04 Aug 2026 00:00:00 GMT"}, "X-Amz-Version-Id": {version.VersionID},
+					}, ContentLength: int64(len(content)), Body: body, Request: request}, nil
+				case request.Method == http.MethodDelete:
+					removals++
+					// Simulate a provider's retryable response arriving after the
+					// original authorization has expired.
+					time.Sleep(2 * time.Second)
+					return s3BlobTestErrorResponse(request, http.StatusServiceUnavailable, "SlowDown"), nil
+				default:
+					return nil, fmt.Errorf("unexpected S3 request: %s %s", request.Method, request.URL.Redacted())
+				}
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := NewS3BlobStore(client, "houfeng-blobs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := store.DeleteGCVersionAuthorized(context.Background(), version, func(context.Context) (time.Time, error) {
+			return time.Now().Add(time.Second), nil
+		})
+		synctest.Wait()
+		if err == nil || receipt.Deleted || removals != 1 {
+			t.Fatalf("authorized GC = %#v, %v; removals=%d, want one attempt and an error", receipt, err, removals)
 		}
 	})
 }

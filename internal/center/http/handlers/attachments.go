@@ -9,7 +9,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -24,8 +23,10 @@ import (
 )
 
 const (
-	attachmentUploadLifetime    = 15 * time.Minute
-	maxAttachmentUploadLifetime = time.Hour
+	attachmentUploadLifetime       = 15 * time.Minute
+	maxAttachmentUploadLifetime    = time.Hour
+	attachmentUploadBackendBudget  = 2 * time.Minute
+	attachmentUploadResponseBudget = 30 * time.Second
 
 	attachmentDraftHeader = "X-Houfeng-Draft-ID"
 	attachmentSHAHeader   = "X-Content-SHA256"
@@ -214,8 +215,23 @@ func (handler *attachmentUploadHandler) putContent(
 		writeAttachmentTooLarge(w)
 		return
 	}
+	// The ordinary server timeouts are shorter than a valid attachment relay.
+	// Bound the incoming body separately from backend publication and the reply.
+	now := time.Now()
+	operationDeadline := now.Add(handler.uploadLifetime + attachmentUploadBackendBudget)
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(now.Add(handler.uploadLifetime)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeAttachmentUnavailable(w)
+		return
+	}
+	if err := controller.SetWriteDeadline(operationDeadline.Add(attachmentUploadResponseBudget)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeAttachmentUnavailable(w)
+		return
+	}
+	ctx, cancel := context.WithDeadline(request.Context(), operationDeadline)
+	defer cancel()
 	request.Body = http.MaxBytesReader(w, request.Body, handler.maxFileBytes)
-	result, err := handler.service.PutContent(request.Context(), attachments.PutUploadContentRequest{
+	result, err := handler.service.PutContent(ctx, attachments.PutUploadContentRequest{
 		Actor: actor, DraftID: draftID, UploadID: uploadID, ExpectedSHA256: digest, Content: request.Body,
 	})
 	if err != nil {
@@ -606,11 +622,10 @@ type attachmentUploadCreateResponse struct {
 }
 
 type attachmentUploadTargetResponse struct {
-	Transport          attachments.TransportKind `json:"transport"`
-	UploadURL          string                    `json:"upload_url,omitempty"`
-	Method             string                    `json:"method,omitempty"`
-	RequiredHeaders    []string                  `json:"required_headers"`
-	TemporaryObjectKey string                    `json:"temporary_object_key,omitempty"`
+	Transport       attachments.TransportKind `json:"transport"`
+	UploadURL       string                    `json:"upload_url"`
+	Method          string                    `json:"method"`
+	RequiredHeaders []string                  `json:"required_headers"`
 }
 
 type attachmentQuotaResponse struct {
@@ -642,66 +657,22 @@ func newAttachmentUploadCreateResponse(
 	if attachments.ValidateUploadID(result.UploadID) != nil ||
 		attachments.ValidateAttachmentID(result.AttachmentID) != nil ||
 		result.Target.UploadID != result.UploadID ||
+		result.Target.TransportKind != attachments.TransportKindLocal || result.State != attachments.UploadStateCreated ||
+		result.Target.TemporaryObjectKey != "" || result.Target.UploadURL != "" ||
+		result.Target.Method != "" || result.Target.RequiredHeaders != nil ||
 		!validAttachmentQuota(result.Quota) {
 		return attachmentUploadCreateResponse{}, false
 	}
 	target := attachmentUploadTargetResponse{
 		Transport:       result.Target.TransportKind,
-		RequiredHeaders: make([]string, 0),
-	}
-	switch result.Target.TransportKind {
-	case attachments.TransportKindLocal:
-		if result.State != attachments.UploadStateCreated || result.Target.TemporaryObjectKey != "" ||
-			result.Target.UploadURL != "" || result.Target.Method != "" || result.Target.RequiredHeaders != nil {
-			return attachmentUploadCreateResponse{}, false
-		}
-		target.UploadURL = "/api/attachment-uploads/" + result.UploadID + "/content"
-		target.Method = http.MethodPut
-		target.RequiredHeaders = []string{attachmentDraftHeader, attachmentSHAHeader}
-	case attachments.TransportKindS3:
-		if result.State != attachments.UploadStateUploading ||
-			!validAttachmentS3TemporaryObjectKey(result.Target.TemporaryObjectKey) ||
-			!validAttachmentS3UploadInstruction(result.Target) {
-			return attachmentUploadCreateResponse{}, false
-		}
-		target.UploadURL = result.Target.UploadURL
-		target.Method = result.Target.Method
-		target.RequiredHeaders = make([]string, len(result.Target.RequiredHeaders))
-		copy(target.RequiredHeaders, result.Target.RequiredHeaders)
-		target.TemporaryObjectKey = result.Target.TemporaryObjectKey
-	default:
-		return attachmentUploadCreateResponse{}, false
+		UploadURL:       "/api/attachment-uploads/" + result.UploadID + "/content",
+		Method:          http.MethodPut,
+		RequiredHeaders: []string{attachmentDraftHeader, attachmentSHAHeader},
 	}
 	return attachmentUploadCreateResponse{
 		UploadID: result.UploadID, AttachmentID: result.AttachmentID, State: result.State,
 		ExpiresAt: expiresAt.UTC(), Quota: newAttachmentQuotaResponse(result.Quota), Target: target,
 	}, true
-}
-
-func validAttachmentS3UploadInstruction(target attachments.UploadTarget) bool {
-	if target.Method != http.MethodPut || target.RequiredHeaders == nil || len(target.RequiredHeaders) > 16 ||
-		len(target.UploadURL) == 0 || len(target.UploadURL) > 8192 || strings.ContainsAny(target.UploadURL, "\r\n") {
-		return false
-	}
-	parsed, err := url.Parse(target.UploadURL)
-	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return false
-	}
-	seen := make(map[string]struct{}, len(target.RequiredHeaders))
-	for _, header := range target.RequiredHeaders {
-		canonical := http.CanonicalHeaderKey(header)
-		if header == "" || header != strings.TrimSpace(header) || len(header) > 256 ||
-			strings.ContainsAny(header, "\r\n") || canonical == "" ||
-			strings.EqualFold(canonical, "Authorization") {
-			return false
-		}
-		if _, exists := seen[canonical]; exists {
-			return false
-		}
-		seen[canonical] = struct{}{}
-	}
-	return true
 }
 
 func newAttachmentQuotaResponse(quota attachments.QuotaSnapshot) attachmentQuotaResponse {
@@ -724,19 +695,6 @@ func validAttachmentJSONTime(value time.Time) bool {
 	}
 	_, err := value.MarshalJSON()
 	return err == nil
-}
-
-func validAttachmentS3TemporaryObjectKey(key string) bool {
-	const prefix = "temporary/"
-	if len(key) != len(prefix)+sha256.Size*2 || !strings.HasPrefix(key, prefix) {
-		return false
-	}
-	for _, character := range key[len(prefix):] {
-		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func validAttachmentDraftID(value string) bool {

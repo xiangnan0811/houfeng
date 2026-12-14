@@ -41,6 +41,7 @@ const (
 )
 
 var errUnavailable = errors.New("record deletion worker unavailable")
+var errS3BucketUnavailable = errors.New("record deletion worker unavailable")
 
 func main() {
 	if len(os.Args) != 1 {
@@ -57,16 +58,21 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	switch os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND") {
-	case "s3":
-		slog.Info("record deletion worker disabled for s3")
-		<-ctx.Done()
-		return nil
-	case "local":
-	default:
+	return runWorker(ctx, workerDatabase{role: workerRole, host: "db:5432", name: "houfeng"})
+}
+
+type workerDatabase struct {
+	role string
+	host string
+	name string
+}
+
+func runWorker(ctx context.Context, database workerDatabase) error {
+	backend := os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND")
+	if os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED") != "true" || (backend != "local" && backend != "s3") || os.Getenv(backupfence.RequiredEnv) != "true" {
 		return errUnavailable
 	}
-	if os.Getenv(backupfence.RequiredEnv) != "true" {
+	if backend == "local" && requireEmptyLocalSecretMount(s3SecretsDir) != nil {
 		return errUnavailable
 	}
 	fence, releaseStartup, err := backupfence.Join(ctx, backupfence.RuntimeDir, "deletion-worker")
@@ -80,7 +86,7 @@ func run(ctx context.Context) error {
 		}
 	}()
 
-	service, closeService, err := bootstrap(ctx)
+	service, closeService, err := bootstrap(ctx, database)
 	if err != nil {
 		return err
 	}
@@ -92,6 +98,7 @@ func run(ctx context.Context) error {
 
 type workerService struct {
 	pool       *pgxpool.Pool
+	database   workerDatabase
 	gate       *store.DeploymentMembershipAdmissionGate
 	binding    deletionworker.Binding
 	markdown   *recorddeletion.MarkdownClientAdapter
@@ -99,7 +106,7 @@ type workerService struct {
 	worker     *recorddeletion.V2DeletionWorker
 }
 
-func bootstrap(ctx context.Context) (*workerService, func(), error) {
+func bootstrap(ctx context.Context, database workerDatabase) (*workerService, func(), error) {
 	launch, digest, err := recordbirth.ReadPublishedLaunchBinding(launchFile, "center")
 	if err != nil || launch.SourceGeneration != 0 || launch.BirthInstalled {
 		return nil, nil, errUnavailable
@@ -122,7 +129,7 @@ func bootstrap(ctx context.Context) (*workerService, func(), error) {
 	if readErr != nil || closeErr != nil || len(password) == 0 || len(password) > 65536 || strings.ContainsRune(string(password), '\x00') {
 		return nil, nil, errUnavailable
 	}
-	dsn := (&url.URL{Scheme: "postgres", User: url.UserPassword(workerRole, string(password)), Host: "db:5432", Path: "/houfeng", RawQuery: "sslmode=disable"}).String()
+	dsn := (&url.URL{Scheme: "postgres", User: url.UserPassword(database.role, string(password)), Host: database.host, Path: "/" + database.name, RawQuery: "sslmode=disable"}).String()
 	dsn, err = recordbirth.WithRuntimeLaunch(dsn, digest)
 	if err != nil {
 		return nil, nil, errUnavailable
@@ -137,7 +144,7 @@ func bootstrap(ctx context.Context) (*workerService, func(), error) {
 			pool.Close()
 		}
 	}()
-	if err = storemigrate.AdmitOrdinaryComposeC85DeletionWorker(ctx, pool); err != nil {
+	if err = storemigrate.AdmitOrdinaryComposeC87DeletionWorker(ctx, pool); err != nil {
 		return nil, nil, err
 	}
 	gate, err := store.NewDeploymentMembershipAdmissionGate(store.DeploymentMembershipIdentity{
@@ -147,41 +154,62 @@ func bootstrap(ctx context.Context) (*workerService, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	service := &workerService{pool: pool, gate: gate, binding: deletionworker.Binding{DeploymentID: launch.DeploymentID, LaunchSHA256: digest}}
+	service := &workerService{pool: pool, database: database, gate: gate, binding: deletionworker.Binding{DeploymentID: launch.DeploymentID, LaunchSHA256: digest}}
 	if err = service.checkAdmissionWithLaunchProof(ctx, true); err != nil {
 		return nil, nil, err
 	}
-	localRepository := store.NewPostgresLocalBlobRepository(pool, nil, nil)
-	if err = localRepository.ConfigureDeletionWorkerAdmission(gate); err != nil {
-		return nil, nil, err
-	}
-	blob, err := attachments.NewComposeLocalBlobStore(ctx, blobRoot, localRepository, launch.DeploymentID)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() {
-		if !ok {
-			_ = blob.Close()
-		}
-	}()
-	cleanup, err := attachments.NewLocalCleanupCoordinator(blob, localRepository)
-	if err != nil {
-		return nil, nil, err
-	}
-	cleanup, err = cleanup.WithWorkerEffectAdmission(localRepository.AdmitLocalCleanupEffect)
-	if err != nil {
-		return nil, nil, err
-	}
 	workerRepo := store.NewPostgresRecordDeletionRepository(pool, gate)
-	if err = workerRepo.ConfigurePortabilityDeletionLocalCleanup(cleanup); err != nil {
-		return nil, nil, err
-	}
 	attachmentRepo := store.NewPostgresAttachmentRepository(pool)
 	if err = attachmentRepo.ConfigureDeletionWorkerAdmission(gate); err != nil {
 		return nil, nil, err
 	}
-	if err = attachmentRepo.ConfigureAttachmentDeletionLocalCleanup(cleanup); err != nil {
-		return nil, nil, err
+	closeBackend := func() {}
+	defer func() {
+		if !ok {
+			closeBackend()
+		}
+	}()
+	switch os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND") {
+	case "local":
+		localRepository := store.NewPostgresLocalBlobRepository(pool, nil, nil)
+		if err = localRepository.ConfigureDeletionWorkerAdmission(gate); err != nil {
+			return nil, nil, err
+		}
+		blob, err := attachments.NewComposeLocalBlobStore(ctx, blobRoot, localRepository, launch.DeploymentID)
+		if err != nil {
+			return nil, nil, err
+		}
+		closeBackend = func() { _ = blob.Close() }
+		cleanup, err := attachments.NewLocalCleanupCoordinator(blob, localRepository)
+		if err != nil {
+			return nil, nil, err
+		}
+		cleanup, err = cleanup.WithWorkerEffectAdmission(localRepository.AdmitLocalCleanupEffect)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err = workerRepo.ConfigurePortabilityDeletionLocalCleanup(cleanup); err != nil {
+			return nil, nil, err
+		}
+		if err = attachmentRepo.ConfigureAttachmentDeletionLocalCleanup(cleanup); err != nil {
+			return nil, nil, err
+		}
+	case "s3":
+		blob, err := newWorkerS3BlobStore(s3SecretsDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = blob.VerifyBucketContract(checkCtx)
+		cancel()
+		if err != nil {
+			return nil, nil, errS3BucketUnavailable
+		}
+		if err = store.ConfigureS3DeletionV2(attachmentRepo, workerRepo, blob); err != nil {
+			return nil, nil, err
+		}
+	default:
+		return nil, nil, errUnavailable
 	}
 	workerEvidence := store.NewPostgresEvidenceRepository(pool, gate, nil)
 	markdown, err := recorddeletion.NewMarkdownClientAdapter(workerRepo)
@@ -230,7 +258,7 @@ func bootstrap(ctx context.Context) (*workerService, func(), error) {
 	}
 	service.worker = recorddeletion.NewV2DeletionWorker(workerRepo, recorddeletion.NewRegistryPurger(registry), recorddeletion.DeletionWorkerOptions{OwnerID: "compose_deletion_worker", OwnerLeaseDuration: 5 * time.Minute})
 	ok = true
-	return service, func() { _ = blob.Close(); pool.Close() }, nil
+	return service, func() { closeBackend(); pool.Close() }, nil
 }
 
 // checkAdmission observes the existing processor membership without renewing it.
@@ -253,7 +281,7 @@ func (s *workerService) checkAdmissionWithLaunchProof(ctx context.Context, prove
 	var session, current, database, role, sessionDigest string
 	var sourceEnrolled bool
 	expectedDigest := hex.EncodeToString(s.binding.LaunchSHA256[:])
-	if err = tx.QueryRow(ctx, `select session_user,current_user,current_database(),current_setting('role'),current_setting('houfeng.birth_launch_digest',true),exists(select 1 from public.source_authority_admission)`).Scan(&session, &current, &database, &role, &sessionDigest, &sourceEnrolled); err != nil || session != workerRole || current != workerRole || database != "houfeng" || role != "none" || sessionDigest != expectedDigest || sourceEnrolled {
+	if err = tx.QueryRow(ctx, `select session_user,current_user,current_database(),current_setting('role'),current_setting('houfeng.birth_launch_digest',true),exists(select 1 from public.source_authority_admission)`).Scan(&session, &current, &database, &role, &sessionDigest, &sourceEnrolled); err != nil || session != s.database.role || current != s.database.role || database != s.database.name || role != "none" || sessionDigest != expectedDigest || sourceEnrolled {
 		return errUnavailable
 	}
 	if err = s.gate.Admit(ctx, tx); err != nil {
@@ -293,13 +321,37 @@ func (s *workerService) probe(adapter recorddeletion.Adapter) deletionworker.Pro
 	}
 }
 
+// Wait before the first claim so a starting Center cannot strand a work lease.
+// PurgeOnline continues to check every adapter's health for each pass.
+func (s *workerService) waitForComparison(ctx context.Context) error {
+	for {
+		health, err := deletionworker.ReadComparison(ctx, s.binding)
+		if err == nil && health.Validate() == nil && health.Healthy() {
+			return nil
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 // The fence owns both goroutines: on freeze or shutdown it cancels and joins
 // them before releasing the shared effect lease and closing local resources.
 func (s *workerService) run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 2)
-	go func() { done <- s.worker.Run(runCtx) }()
+	go func() {
+		if err := s.waitForComparison(runCtx); err != nil {
+			done <- err
+			return
+		}
+		done <- s.worker.Run(runCtx)
+	}()
 	go func() {
 		done <- deletionworker.ServeWorker(runCtx, s.binding, s.probe(s.markdown), s.probe(s.comparison))
 	}()

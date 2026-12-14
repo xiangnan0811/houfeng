@@ -42,20 +42,36 @@ func TestPostgresIntegrationAttachmentUploadPreparationPersistsAndReusesTemporar
 		MediaType: "text/plain", TransportKind: attachments.TransportKindS3, DeclaredSizeBytes: 17,
 		ExpiresAt: time.Now().UTC().Add(time.Hour),
 		Limits: attachments.Limits{
-			MaxFileBytes: 17, MaxRecordBytes: 17, MaxProjectBytes: 17,
+			MaxFileBytes: 17, MaxRecordBytes: 34, MaxProjectBytes: 34,
 			WarningPercent: 80, MaxInlineTextPreviewBytes: 1,
 		},
 	}
 	if _, err := repository.ReserveUpload(ctx, reserve); err != nil {
 		t.Fatalf("ReserveUpload() error = %v", err)
 	}
-	if _, err := repository.StartUpload(ctx, attachments.UploadMutationCommand{
-		ProjectID: "default", UploadID: reserve.UploadID, AuthorID: reserve.AuthorID,
-	}); !errors.Is(err, attachments.ErrAttachmentConflict) {
-		t.Fatalf("StartUpload(S3 without persisted key) error = %v, want ErrAttachmentConflict", err)
+	keyless := reserve
+	keyless.UploadID, keyless.AttachmentID = "aup_uploadkeyless", "att_uploadkeyless"
+	if _, err := repository.ReserveUpload(ctx, keyless); err != nil {
+		t.Fatalf("ReserveUpload(keyless) error = %v", err)
+	}
+	started, err := repository.StartUpload(ctx, attachments.UploadMutationCommand{
+		ProjectID: "default", UploadID: keyless.UploadID, AuthorID: keyless.AuthorID,
+	})
+	if err != nil || started.State != attachments.UploadStateUploading {
+		t.Fatalf("StartUpload(keyless) = (%#v, %v)", started, err)
 	}
 	firstKey := "temporary/1111111111111111111111111111111111111111111111111111111111111111"
 	secondKey := "temporary/2222222222222222222222222222222222222222222222222222222222222222"
+	if _, err := repository.PrepareUpload(ctx, attachments.PrepareUploadCommand{
+		ProjectID: "default", UploadID: keyless.UploadID, AuthorID: keyless.AuthorID,
+		CandidateTemporaryObjectKey: firstKey,
+	}); !errors.Is(err, attachments.ErrAttachmentConflict) {
+		t.Fatalf("PrepareUpload(keyless to legacy) error = %v, want conflict", err)
+	}
+	var keylessKey, keylessVersion *string
+	if err := fixture.db.QueryRow(ctx, `select temporary_object_key, temporary_object_version from public.attachment_uploads where upload_id=$1`, keyless.UploadID).Scan(&keylessKey, &keylessVersion); err != nil || keylessKey != nil || keylessVersion != nil {
+		t.Fatalf("keyless identity = %v/%v, error %v", keylessKey, keylessVersion, err)
+	}
 	prepared, err := repository.PrepareUpload(ctx, attachments.PrepareUploadCommand{
 		ProjectID: "default", UploadID: reserve.UploadID, AuthorID: reserve.AuthorID,
 		CandidateTemporaryObjectKey: firstKey,
@@ -421,200 +437,230 @@ func TestPostgresIntegrationAttachmentUploadServiceLocalWorkflow(t *testing.T) {
 	)
 }
 
-func TestPostgresIntegrationAttachmentUploadServiceS3DirectWorkflow(t *testing.T) {
+type attachmentUploadLostResponseRepository struct {
+	*PostgresAttachmentRepository
+	lostResponse error
+}
+
+func (repository *attachmentUploadLostResponseRepository) RecordUploadedContent(ctx context.Context, command attachments.RecordUploadedContentCommand) (attachments.UploadedContent, error) {
+	content, err := repository.PostgresAttachmentRepository.RecordUploadedContent(ctx, command)
+	if err != nil {
+		return content, err
+	}
+	if repository.lostResponse != nil {
+		lost := repository.lostResponse
+		repository.lostResponse = nil
+		return attachments.UploadedContent{}, lost
+	}
+	return content, nil
+}
+
+func TestPostgresIntegrationAttachmentUploadServiceLocalLostPutResponse(t *testing.T) {
 	ctx := context.Background()
 	fixture := newRecordsPostgresFixture(t, ctx)
 	actor := attachmentUploadWorkflowActor(t)
-	const draftID = "rdf_s3directworkflow"
+	const draftID = "rdf_locallostput"
 	seedAttachmentDraft(t, ctx, fixture, draftID, actor.UserID)
-	postgresRepository := NewPostgresAttachmentRepository(
-		fixture.openDirectRuntimePool(t, ctx, "attachment-s3-direct-workflow", 2),
-	)
-	repository := &attachmentUploadWorkflowRepository{PostgresAttachmentRepository: postgresRepository}
-	client, bucket := newAttachmentUploadWorkflowMinIO(t)
-	s3Blob, err := attachments.NewS3BlobStore(client, bucket)
+	postgres := NewPostgresAttachmentRepository(fixture.openDirectRuntimePool(t, ctx, "attachment-local-lost-put", 2))
+	lost := errors.New("injected lost PUT response after part commit")
+	repository := &attachmentUploadLostResponseRepository{PostgresAttachmentRepository: postgres, lostResponse: lost}
+	blob, err := newPostgresLocalBlobStore(t, ctx, fixture, filepath.Join(t.TempDir(), "blob-root"))
 	if err != nil {
-		t.Fatalf("NewS3BlobStore() error = %v", err)
+		t.Fatalf("NewLocalBlobStore() error = %v", err)
 	}
-	blob := &attachmentUploadWorkflowBlob{S3BlobStore: s3Blob}
-	currentTime := time.Now().UTC()
-	service := newAttachmentUploadWorkflowService(
-		t, fixture, repository, blob, attachments.TransportKindS3, actor, draftID,
-		func() time.Time { return currentTime },
-	)
-	content := []byte("cross-layer direct S3 upload bytes")
-	expiresAt := currentTime.Add(time.Hour)
+	now := time.Now().UTC()
+	service := newAttachmentUploadWorkflowService(t, fixture, repository, blob, attachments.TransportKindLocal, actor, draftID, func() time.Time { return now })
+	content := []byte("committed local PUT with lost response")
+	digest := sha256.Sum256(content)
 	created, err := service.CreateUpload(ctx, attachments.CreateUploadRequest{
-		Actor: actor, UploadID: "aup_s3directworkflow", AttachmentID: "att_s3directworkflow",
-		DraftID: draftID, DisplayName: "direct.txt", MediaType: "text/plain",
-		DeclaredSizeBytes: int64(len(content)), ExpiresAt: expiresAt,
+		Actor: actor, UploadID: "aup_locallostput", AttachmentID: "att_locallostput", DraftID: draftID,
+		DisplayName: "lost.txt", MediaType: "text/plain", DeclaredSizeBytes: int64(len(content)), ExpiresAt: now.Add(time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("CreateUpload() error = %v", err)
 	}
-	if created.State != attachments.UploadStateUploading || created.Target.TransportKind != attachments.TransportKindS3 ||
-		created.Target.TemporaryObjectKey == "" {
-		t.Fatalf("CreateUpload() = %#v", created)
+	put := func(body []byte, expected [sha256.Size]byte) (attachments.PutUploadContentResult, error) {
+		return service.PutContent(ctx, attachments.PutUploadContentRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID, ExpectedSHA256: expected, Content: bytes.NewReader(body)})
 	}
-	var persistedKey string
-	var persistedVersion *string
-	if err := fixture.db.QueryRow(ctx, `
-		select temporary_object_key, temporary_object_version
-		from public.attachment_uploads where upload_id = $1`, created.UploadID).Scan(
-		&persistedKey, &persistedVersion,
-	); err != nil {
-		t.Fatalf("read persisted direct S3 target: %v", err)
+	if _, err := put(content, digest); !errors.Is(err, lost) {
+		t.Fatalf("PutContent(lost response) error = %v", err)
 	}
-	if persistedKey != created.Target.TemporaryObjectKey || persistedVersion != nil {
-		t.Fatalf("persisted direct S3 target = %q/%v", persistedKey, persistedVersion)
+	assertAttachmentUploadWorkflowRowCounts(t, ctx, fixture, created.UploadID, 1, 0)
+	counts := func() (int, int) {
+		t.Helper()
+		var publications, obligations int
+		if err := fixture.db.QueryRow(ctx, `select (select count(*) from public.blob_publication_intents where project_id='default' and owner_kind='upload' and owner_id=$1), (select count(*) from public.record_write_obligations where project_id='default' and origin_kind='upload' and origin_id=$1)`, created.UploadID).Scan(&publications, &obligations); err != nil {
+			t.Fatal(err)
+		}
+		return publications, obligations
 	}
-	if _, err := blob.ResolveTemporaryVersion(ctx, persistedKey); !errors.Is(err, attachments.ErrBlobNotFound) {
-		t.Fatalf("ResolveTemporaryVersion(before client upload) error = %v, want ErrBlobNotFound", err)
+	beforePublications, beforeObligations := counts()
+	if beforePublications != 1 || beforeObligations != 1 {
+		t.Fatalf("initial publications/obligations = %d/%d", beforePublications, beforeObligations)
 	}
-	upload, err := client.PutObject(
-		ctx, bucket, persistedKey, bytes.NewReader(content), int64(len(content)),
-		minio.PutObjectOptions{ContentType: "application/octet-stream"},
-	)
+	other := bytes.Repeat([]byte{'x'}, len(content))
+	if _, err := put(other, digest); !errors.Is(err, attachments.ErrBlobHashMismatch) {
+		t.Fatalf("PutContent(changed body) error = %v", err)
+	}
+	if _, err := put(other, sha256.Sum256(other)); !errors.Is(err, attachments.ErrAttachmentConflict) {
+		t.Fatalf("PutContent(changed digest) error = %v", err)
+	}
+	replayed, err := put(content, digest)
+	if err != nil || replayed.Object.SHA256 != digest || replayed.Object.SizeBytes != int64(len(content)) {
+		t.Fatalf("PutContent(matching retry) = (%#v, %v)", replayed, err)
+	}
+	afterPublications, afterObligations := counts()
+	if afterPublications != beforePublications || afterObligations != beforeObligations {
+		t.Fatalf("retry publications/obligations = %d/%d, want %d/%d", afterPublications, afterObligations, beforePublications, beforeObligations)
+	}
+	completed, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID})
+	if err != nil || completed.State != attachments.UploadStateQuarantined {
+		t.Fatalf("CompleteUpload() = (%#v, %v)", completed, err)
+	}
+	assertAttachmentUploadWorkflowRows(t, ctx, fixture, created.UploadID, replayed.Object, 1)
+}
+
+func TestPostgresIntegrationAttachmentUploadServiceS3CenterWorkflow(t *testing.T) {
+	ctx := context.Background()
+	fixture := newRecordsPostgresFixture(t, ctx)
+	actor := attachmentUploadWorkflowActor(t)
+	const draftID = "rdf_s3centerworkflow"
+	seedAttachmentDraft(t, ctx, fixture, draftID, actor.UserID)
+	repository := NewPostgresAttachmentRepository(fixture.openDirectRuntimePool(t, ctx, "attachment-s3-center-workflow", 2))
+	client, bucket := newAttachmentUploadWorkflowMinIO(t)
+	blob, err := attachments.NewS3BlobStore(client, bucket)
 	if err != nil {
-		t.Fatalf("PutObject(direct temporary) error = %v", err)
+		t.Fatalf("NewS3BlobStore() error = %v", err)
 	}
-	const collisionUploadID = "aup_s3collision"
-	const collisionJobID = "apj_s3directworkflow"
-	if _, err := postgresRepository.ReserveUpload(ctx, attachments.ReserveUploadCommand{
-		ProjectID: "default", UploadID: collisionUploadID, AttachmentID: "att_s3collision",
-		DraftID: draftID, AuthorID: actor.UserID, DisplayName: "collision.txt", MediaType: "text/plain",
-		TransportKind: attachments.TransportKindLocal, DeclaredSizeBytes: 1,
-		ExpiresAt: expiresAt, Limits: attachments.DefaultLimits(),
-	}); err != nil {
-		t.Fatalf("ReserveUpload(processor job collision fixture) error = %v", err)
+	currentTime := time.Now().UTC()
+	service := newAttachmentUploadWorkflowService(t, fixture, repository, blob, attachments.TransportKindS3, actor, draftID, func() time.Time { return currentTime })
+	content := []byte("cross-layer Center-mediated S3 upload bytes")
+	expiresAt := currentTime.Add(time.Hour)
+	created, err := service.CreateUpload(ctx, attachments.CreateUploadRequest{
+		Actor: actor, UploadID: "aup_s3centerworkflow", AttachmentID: "att_s3centerworkflow",
+		DraftID: draftID, DisplayName: "center.txt", MediaType: "text/plain",
+		DeclaredSizeBytes: int64(len(content)), ExpiresAt: expiresAt,
+	})
+	if err != nil || created.State != attachments.UploadStateCreated || created.Target.TransportKind != attachments.TransportKindLocal || created.Target.TemporaryObjectKey != "" {
+		t.Fatalf("CreateUpload() = (%#v, %v)", created, err)
 	}
-	if _, err := fixture.db.Exec(ctx, `
-		insert into public.attachment_processor_jobs (
-			processor_job_id, upload_id, attachment_id, processor_profile, max_attempts, expires_at
-		) values ($1, $2, $3, 'text', 3, $4)`,
-		collisionJobID, collisionUploadID, "att_s3collision", expiresAt,
-	); err != nil {
-		t.Fatalf("seed processor job collision fixture: %v", err)
+	assertRoute := func() {
+		t.Helper()
+		var transport string
+		var key, version *string
+		if err := fixture.db.QueryRow(ctx, `select transport_kind, temporary_object_key, temporary_object_version from public.attachment_uploads where upload_id = $1`, created.UploadID).Scan(&transport, &key, &version); err != nil {
+			t.Fatalf("read stored upload route: %v", err)
+		}
+		if transport != "s3" || key != nil || version != nil {
+			t.Fatalf("stored upload route = %q/%v/%v", transport, key, version)
+		}
 	}
-	if _, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{
+	assertRoute()
+	put, err := service.PutContent(ctx, attachments.PutUploadContentRequest{
 		Actor: actor, DraftID: draftID, UploadID: created.UploadID,
+		ExpectedSHA256: sha256.Sum256(content), Content: bytes.NewReader(content),
+	})
+	if err != nil {
+		t.Fatalf("PutContent() error = %v", err)
+	}
+	assertRoute()
+	completed, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID})
+	if err != nil || completed.State != attachments.UploadStateQuarantined {
+		t.Fatalf("CompleteUpload() = (%#v, %v)", completed, err)
+	}
+	assertRoute()
+	assertAttachmentUploadWorkflowRows(t, ctx, fixture, created.UploadID, put.Object, 1)
+	currentTime = expiresAt.Add(time.Second)
+	replay, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID})
+	if err != nil || replay != completed {
+		t.Fatalf("CompleteUpload(replay) = (%#v, %v), want %#v", replay, err, completed)
+	}
+	assertAttachmentUploadWorkflowReplayConflict(t, ctx, repository, created.UploadID, actor.UserID, put.Object, "", "", expiresAt)
+}
+
+func TestPostgresMinIOIntegrationAttachmentUploadC84PublishedRecoveryRequiresMatchingPut(t *testing.T) {
+	ctx := context.Background()
+	fixture := newRecordsPostgresFixture(t, ctx)
+	actor := attachmentUploadWorkflowActor(t)
+	const draftID = "rdf_s3recoverput"
+	seedAttachmentDraft(t, ctx, fixture, draftID, actor.UserID)
+	repository := NewPostgresAttachmentRepository(fixture.openDirectRuntimePool(t, ctx, "attachment-s3-recover-put", 2))
+	client, bucket := newAttachmentUploadWorkflowMinIO(t)
+	blob, err := attachments.NewS3BlobStore(client, bucket)
+	if err != nil {
+		t.Fatalf("NewS3BlobStore() error = %v", err)
+	}
+	now := time.Now().UTC()
+	service := newAttachmentUploadWorkflowService(t, fixture, repository, blob, attachments.TransportKindS3, actor, draftID, func() time.Time { return now })
+	content := []byte("published but not recorded attachment")
+	created, err := service.CreateUpload(ctx, attachments.CreateUploadRequest{
+		Actor: actor, UploadID: "aup_s3recoverput", AttachmentID: "att_s3recoverput", DraftID: draftID,
+		DisplayName: "recovery.txt", MediaType: "text/plain", DeclaredSizeBytes: int64(len(content)), ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateUpload() error = %v", err)
+	}
+	prepared, err := repository.PrepareUpload(ctx, attachments.PrepareUploadCommand{ProjectID: "default", UploadID: created.UploadID, AuthorID: actor.UserID})
+	if err != nil {
+		t.Fatalf("PrepareUpload() error = %v", err)
+	}
+	writer := newAttachmentPublicationCrashWriter(t, ctx, fixture, blob, attachments.BackendKindS3)
+	digest := sha256.Sum256(content)
+	request := attachments.BlobPublicationPrepareRequest{
+		ProjectID: "default", OwnerKind: attachments.BlobPublicationOwnerUpload, OwnerID: created.UploadID, OwnerGeneration: 1,
+		NamespaceID: writer.NamespaceID(), PublishExpiresAt: prepared.ExpiresAt,
+		Target: attachments.BlobPublicationTarget{Key: fmt.Sprintf("sha256/%x", digest), SHA256: digest, SizeBytes: int64(len(content)), BackendKind: attachments.BackendKindS3},
+	}
+	intent, err := repository.PrepareBlobPublication(ctx, request)
+	if err != nil {
+		t.Fatalf("PrepareBlobPublication() error = %v", err)
+	}
+	written, err := writer.Put(ctx, attachments.WriteRequest{
+		ProjectID: "default", Origin: attachments.WriteOrigin{Kind: "upload", ID: created.UploadID, Generation: 1, DraftID: &prepared.DraftID, PublicationID: &intent.PublicationID},
+		Content: attachments.PutRequest{ExpectedSHA256: digest, ExpectedSizeBytes: int64(len(content))},
+	}, bytes.NewReader(content))
+	if err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	published, err := repository.RecordBlobPublicationVersion(ctx, attachments.BlobPublicationVersionRequest{Intent: intent, Object: written.Version, ObligationID: written.ObligationID})
+	if err != nil {
+		t.Fatalf("RecordBlobPublicationVersion() error = %v", err)
+	}
+	completeRequest := attachments.CompleteUploadRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID}
+	if _, err := service.CompleteUpload(ctx, completeRequest); !errors.Is(err, attachments.ErrAttachmentConflict) {
+		t.Fatalf("CompleteUpload(unrecorded publication) = %v, want conflict", err)
+	}
+	if _, err := repository.CompleteUploadAndEnqueue(ctx, attachments.CompleteUploadAndEnqueueCommand{
+		ProjectID: "default", UploadID: created.UploadID, AuthorID: actor.UserID,
+		ActualSizeBytes: written.Version.SizeBytes, ActualSHA256: digest, Object: written.Version, PublicationIntent: published,
+		CompletionFingerprint: digest, ProcessorJobID: "apj_s3recoverput", ProcessorProfile: attachments.ProcessorProfileText,
+		ProcessorMaxAttempts: 3, ProcessorExpiresAt: prepared.ExpiresAt,
 	}); !errors.Is(err, attachments.ErrAttachmentConflict) {
-		t.Fatalf("CompleteUpload(processor job collision) error = %v, want ErrAttachmentConflict", err)
-	}
-	if repository.realCompleteCalls != 1 {
-		t.Fatalf("CompleteUpload(processor job collision) real repository calls = %d, want 1", repository.realCompleteCalls)
-	}
-	resolved, err := blob.ResolveTemporaryVersion(ctx, persistedKey)
-	if err != nil || resolved.VersionID != upload.VersionID {
-		t.Fatalf("ResolveTemporaryVersion(after transaction rollback) = (%#v, %v)", resolved, err)
+		t.Fatalf("CompleteUploadAndEnqueue(unrecorded publication) = %v, want conflict", err)
 	}
 	assertAttachmentUploadWorkflowRowCounts(t, ctx, fixture, created.UploadID, 0, 0)
-	var rolledBackState attachments.UploadState
-	var rolledBackSize *int64
-	var rolledBackFingerprint []byte
-	if err := fixture.db.QueryRow(ctx, `
-		select upload_state, actual_size_bytes, completion_fingerprint
-		from public.attachment_uploads where upload_id = $1`, created.UploadID,
-	).Scan(&rolledBackState, &rolledBackSize, &rolledBackFingerprint); err != nil {
-		t.Fatalf("read target upload after transaction rollback: %v", err)
+	other := bytes.Repeat([]byte{'x'}, len(content))
+	if _, err := service.PutContent(ctx, attachments.PutUploadContentRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID, ExpectedSHA256: sha256.Sum256(other), Content: bytes.NewReader(other)}); err == nil {
+		t.Fatal("PutContent(different digest) succeeded against a published attempt")
 	}
-	if rolledBackState != attachments.UploadStateUploading || rolledBackSize != nil || rolledBackFingerprint != nil {
-		t.Fatalf("target upload after transaction rollback = state %q size %v fingerprint %x",
-			rolledBackState, rolledBackSize, rolledBackFingerprint)
+	assertAttachmentUploadWorkflowRowCounts(t, ctx, fixture, created.UploadID, 0, 0)
+	var intents, obligations int
+	if err := fixture.db.QueryRow(ctx, `select (select count(*) from public.blob_publication_intents where project_id='default' and owner_kind='upload' and owner_id=$1), (select count(*) from public.record_write_obligations where project_id='default' and origin_kind='upload' and origin_id=$1)`, created.UploadID).Scan(&intents, &obligations); err != nil || intents != 1 || obligations != 1 {
+		t.Fatalf("conflicting PUT intents/obligations = %d/%d, error %v", intents, obligations, err)
 	}
-	deleted, err := fixture.db.Exec(ctx, `
-		delete from public.attachment_processor_jobs
-		where processor_job_id = $1 and upload_id = $2`, collisionJobID, collisionUploadID)
-	if err != nil {
-		t.Fatalf("remove processor job collision fixture: %v", err)
+	replayed, err := service.PutContent(ctx, attachments.PutUploadContentRequest{Actor: actor, DraftID: draftID, UploadID: created.UploadID, ExpectedSHA256: digest, Content: bytes.NewReader(content)})
+	if err != nil || replayed.Object != written.Version {
+		t.Fatalf("PutContent(matching retry) = (%#v, %v), want %#v", replayed, err, written.Version)
 	}
-	if deleted.RowsAffected() != 1 {
-		t.Fatalf("remove processor job collision fixture rows = %d, want 1", deleted.RowsAffected())
+	assertAttachmentUploadWorkflowRows(t, ctx, fixture, created.UploadID, written.Version, 0)
+	completed, err := service.CompleteUpload(ctx, completeRequest)
+	if err != nil || completed.State != attachments.UploadStateQuarantined {
+		t.Fatalf("CompleteUpload(after retry) = (%#v, %v)", completed, err)
 	}
-	repository.completeErr = errors.New("injected committed result ambiguity")
-	if _, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{
-		Actor: actor, DraftID: draftID, UploadID: created.UploadID,
-	}); !errors.Is(err, repository.completeErr) {
-		t.Fatalf("CompleteUpload(committed result ambiguity) error = %v", err)
+	var key, version *string
+	if err := fixture.db.QueryRow(ctx, `select temporary_object_key, temporary_object_version from public.attachment_uploads where upload_id=$1`, created.UploadID).Scan(&key, &version); err != nil || key != nil || version != nil {
+		t.Fatalf("recovered S3 temporary identity = %v/%v, error %v", key, version, err)
 	}
-	if repository.realCompleteCalls != 2 {
-		t.Fatalf("CompleteUpload(committed result ambiguity) real repository calls = %d, want 2",
-			repository.realCompleteCalls)
-	}
-	digest := sha256.Sum256(content)
-	var partDigest []byte
-	var partSize int64
-	var finalVersion string
-	if err := fixture.db.QueryRow(ctx, `
-		select size_bytes, sha256_digest, object_version
-		from public.attachment_upload_parts where upload_id = $1 and part_number = 1`,
-		created.UploadID,
-	).Scan(&partSize, &partDigest, &finalVersion); err != nil {
-		t.Fatalf("read direct S3 part: %v", err)
-	}
-	var storedDigest [sha256.Size]byte
-	copy(storedDigest[:], partDigest)
-	object := attachments.ObjectVersion{
-		Key: fmt.Sprintf("sha256/%x", storedDigest), VersionID: finalVersion,
-		SHA256: storedDigest, SizeBytes: partSize,
-	}
-	if storedDigest != digest || partSize != int64(len(content)) {
-		t.Fatalf("direct S3 part = %#v", object)
-	}
-	assertAttachmentUploadWorkflowRows(t, ctx, fixture, created.UploadID, object, 1)
-	var durableState attachments.UploadState
-	if err := fixture.db.QueryRow(ctx, `
-		select upload_state from public.attachment_uploads where upload_id = $1`, created.UploadID,
-	).Scan(&durableState); err != nil {
-		t.Fatalf("read target upload after committed result ambiguity: %v", err)
-	}
-	if durableState != attachments.UploadStateQuarantined {
-		t.Fatalf("target upload after committed result ambiguity state = %q, want quarantined", durableState)
-	}
-	resolved, err = blob.ResolveTemporaryVersion(ctx, persistedKey)
-	if err != nil || resolved.VersionID != upload.VersionID {
-		t.Fatalf("ResolveTemporaryVersion(after committed result ambiguity) = (%#v, %v)", resolved, err)
-	}
-	resolveCallsBeforeReplay := blob.resolveTemporaryCalls
-	openCallsBeforeReplay := blob.openTemporaryCalls
-	publishCallsBeforeReplay := blob.publishTemporaryCalls
-	deleteCallsBeforeReplay := blob.deleteTemporaryCalls
-	repository.completeErr = nil
-	completed, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{
-		Actor: actor, DraftID: draftID, UploadID: created.UploadID,
-	})
-	wantCompleted := attachments.UploadMutationResult{
-		UploadID: created.UploadID, AttachmentID: created.AttachmentID, State: attachments.UploadStateQuarantined,
-	}
-	if err != nil || completed != wantCompleted {
-		t.Fatalf("CompleteUpload(committed replay) = (%#v, %v), want %#v", completed, err, wantCompleted)
-	}
-	if blob.resolveTemporaryCalls != resolveCallsBeforeReplay || blob.openTemporaryCalls != openCallsBeforeReplay ||
-		blob.publishTemporaryCalls != publishCallsBeforeReplay {
-		t.Fatalf("CompleteUpload(committed replay) repeated direct verification/publication: resolve/open/publish %d/%d/%d -> %d/%d/%d",
-			resolveCallsBeforeReplay, openCallsBeforeReplay, publishCallsBeforeReplay,
-			blob.resolveTemporaryCalls, blob.openTemporaryCalls, blob.publishTemporaryCalls)
-	}
-	if blob.deleteTemporaryCalls != deleteCallsBeforeReplay+1 {
-		t.Fatalf("CompleteUpload(committed replay) temporary delete calls = %d, want %d",
-			blob.deleteTemporaryCalls, deleteCallsBeforeReplay+1)
-	}
-	if _, err := client.StatObject(ctx, bucket, persistedKey, minio.StatObjectOptions{
-		VersionID: upload.VersionID,
-	}); err == nil {
-		t.Fatal("exact direct temporary version still exists after committed replay cleanup")
-	}
-	currentTime = expiresAt.Add(time.Second)
-	replay, err := service.CompleteUpload(ctx, attachments.CompleteUploadRequest{
-		Actor: actor, DraftID: draftID, UploadID: created.UploadID,
-	})
-	if err != nil || replay != completed {
-		t.Fatalf("CompleteUpload(expired replay) = (%#v, %v), want %#v", replay, err, completed)
-	}
-	assertAttachmentUploadWorkflowReplayConflict(
-		t, ctx, postgresRepository, created.UploadID, actor.UserID, object,
-		persistedKey, upload.VersionID, expiresAt,
-	)
 }
 
 func TestPostgresIntegrationAttachmentExpiredPreparationIsReconciledAndReleasesReservation(t *testing.T) {

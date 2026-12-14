@@ -26,7 +26,7 @@ function uploadRoutes(state: 'quarantined' | 'available') {
       body: {
         ...UPLOAD,
         state: 'created',
-        expires_at: '2026-08-20T10:15:00Z',
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
         quota: { logical_bytes: 0, reserved_bytes: ZIP_BYTES.length, physical_bytes: 0, effective_record_bytes: ZIP_BYTES.length, project_warning: false },
         target: {
           transport: 'local',
@@ -53,6 +53,51 @@ function uploadRoutes(state: 'quarantined' | 'available') {
     },
   }
 }
+
+test('retrying a failed Center PUT reuses the live reservation', async ({ api, page }) => {
+  const base = recordDetailProfile({ populated: true, revisionSave: { evidenceSnapshotIds: ['evs_e2ethirdnight'] } })
+  const content = `/api/attachment-uploads/${UPLOAD.upload_id}/content`
+  const routes = { ...base, ...uploadRoutes('available') }
+  api.useProfile({
+    ...routes,
+    [apiRouteKey('PUT', content)]: {
+      status: 503,
+      body: { code: 'attachment_service_unavailable', message: '上传结果暂时不可用' },
+      expectRawBodyBytes: ZIP_BYTES.length,
+    },
+  })
+  const calls: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/attachment-uploads')) calls.push(`${request.method()} ${path}`)
+  })
+  await page.goto('/records/rec_e2e001/edit')
+  await page.getByRole('button', { name: '管理材料' }).click()
+  const dialog = page.getByRole('dialog', { name: '材料与引用' })
+  await dialog.locator('input[type=file]').setInputFiles({ name: UPLOADED_METADATA.display_name, mimeType: '', buffer: ZIP_BYTES })
+  const retry = dialog.getByRole('button', { name: `重试上传${UPLOADED_METADATA.display_name}` })
+  await expect(retry).toBeEnabled()
+  const metadata = `/api/attachments/${UPLOAD.attachment_id}`
+  api.useProfile({
+    ...routes,
+    [apiRouteKey('GET', metadata)]: {
+      status: 503,
+      body: { code: 'attachment_service_unavailable', message: '附件状态暂时不可用' },
+    },
+  })
+  const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === metadata && response.status() === 503)
+  await retry.click()
+  await unavailable
+  await expect(dialog.getByText('安全检查中')).toBeVisible()
+  await expect(page.getByRole('button', { name: '发布修订' })).toBeDisabled()
+  api.useProfile(routes)
+  await expect(dialog.getByRole('button', { name: `插入${UPLOADED_METADATA.display_name}` })).toBeEnabled({ timeout: 15_000 })
+  await expect(page.getByRole('button', { name: '发布修订' })).toBeEnabled()
+  expect(calls).toEqual([
+    'POST /api/attachment-uploads', `PUT ${content}`, `PUT ${content}`,
+    `POST /api/attachment-uploads/${UPLOAD.upload_id}/complete`,
+  ])
+})
 
 test('uploaded attachments pass the safety check before joining the draft', async ({ api, page }) => {
   const base = recordDetailProfile({ populated: true, revisionSave: { evidenceSnapshotIds: ['evs_e2ethirdnight'] } })

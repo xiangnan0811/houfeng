@@ -1511,6 +1511,80 @@ func TestPostgresIntegrationRecordDeletionV1KnownLocalShared(t *testing.T) {
 	}
 }
 
+// V1 drain effects must roll back if its deferred owner assertion fires at COMMIT.
+func TestPostgresIntegrationCollaborationDrainV1RejectsOwnerExpiryAtCommit(t *testing.T) {
+	harness := newPostgresExternalDeliveryHarness(t)
+	ctx, cancel := context.WithTimeout(harness.ctx, 30*time.Second)
+	defer cancel()
+	fixture, record := harness.fixture, harness.created
+	op := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV1,
+		OperationID: "rpo_v1draincommitexpiry", ReservationID: "drs_v1draincommitexpiry",
+		Object:     recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: record.RecordID},
+		ReasonCode: recorddeletion.DeletionReasonUserConfirmed, State: recorddeletion.DeletionStateOnlinePurging, FenceEpoch: 12}
+	target := seedVerifiedS3AttachmentDeletionOperation(t, ctx, fixture, record, op)
+	var beforeQueue, beforeDelivery, queueStatus, deliveryState string
+	var beforeHandoffs int
+	if err := fixture.db.QueryRow(ctx, `select
+		(select to_jsonb(o)::text from public.record_outbox o where o.outbox_row_id=$1),
+		(select to_jsonb(d)::text from public.record_notification_deliveries d where d.delivery_id=$2),
+		(select status from public.record_outbox where outbox_row_id=$1),
+		(select delivery_state from public.record_notification_deliveries where delivery_id=$2),
+		(select count(*) from public.record_notification_delivery_handoffs where operation_id=$3)`,
+		harness.claim.Event.RowID, harness.claim.Event.SubjectID, target.Operation.OperationID).
+		Scan(&beforeQueue, &beforeDelivery, &queueStatus, &deliveryState, &beforeHandoffs); err != nil || queueStatus != "processing" || deliveryState != "pending" || beforeHandoffs != 0 {
+		t.Fatalf("initial queue=%q delivery=%q handoffs=%d err=%v", queueStatus, deliveryState, beforeHandoffs, err)
+	}
+
+	pool := fixture.openDirectRolePool(t, ctx, fixture.deletionWorker, "v1-drain-commit-expiry", 1)
+	if err := storemigrate.AdmitAppACLCurrentDeletionWorker(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewPostgresRecordDeletionRepository(pool, allowRecordPlatformAdmissionGate)
+	var expiry time.Time
+	if err := fixture.db.QueryRow(ctx, `update public.record_purge_operations set owner_expires_at=clock_timestamp()+interval '8 seconds'
+		where operation_id=$1 and owner_id=$2 and owner_generation=$3 and owner_expires_at=$4 returning owner_expires_at`,
+		target.Operation.OperationID, target.OwnerClaim.Owner.OwnerID, target.OwnerClaim.Owner.Generation, target.OwnerClaim.Owner.ExpiresAt).Scan(&expiry); err != nil {
+		t.Fatal(err)
+	}
+	target.OwnerClaim.Owner.ExpiresAt = expiry
+	var drained int64
+	var remaining, live, callbackCompleted bool
+	err := worker.platform.RunRecordPlatformTransaction(ctx, func(ctx context.Context, tx *RecordPlatformTransaction) error {
+		body, err := legacyAdapterPurgeEnvelope(ctx, tx.tx, target, recorddeletion.RecordCollaborationSurfaceDigest())
+		if err != nil {
+			return err
+		}
+		if err := tx.tx.QueryRow(ctx, `select drained_count,remaining from public.record_outbox_drain_v1($1)`, body).Scan(&drained, &remaining); err != nil {
+			return err
+		}
+		if err := tx.tx.QueryRow(ctx, `select clock_timestamp() < $1::timestamptz`, expiry).Scan(&live); err != nil {
+			return err
+		}
+		if drained < 2 || remaining || !live {
+			t.Fatalf("live V1 drain effects=%d remaining=%v owner live=%v", drained, remaining, live)
+		}
+		// Keep the ordinary deferred constraint pending until the database deadline.
+		waitV2DeadlineInTransaction(t, ctx, fixture, tx.tx, expiry)
+		callbackCompleted = true
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if !callbackCompleted || !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("V1 drain COMMIT after expiry: callback completed=%v err=%v, want 42501", callbackCompleted, err)
+	}
+	var afterQueue, afterDelivery string
+	var afterHandoffs int
+	if err := fixture.db.QueryRow(ctx, `select
+		(select to_jsonb(o)::text from public.record_outbox o where o.outbox_row_id=$1),
+		(select to_jsonb(d)::text from public.record_notification_deliveries d where d.delivery_id=$2),
+		(select count(*) from public.record_notification_delivery_handoffs where operation_id=$3)`,
+		harness.claim.Event.RowID, harness.claim.Event.SubjectID, target.Operation.OperationID).
+		Scan(&afterQueue, &afterDelivery, &afterHandoffs); err != nil || afterQueue != beforeQueue || afterDelivery != beforeDelivery || afterHandoffs != beforeHandoffs {
+		t.Fatalf("expired V1 drain rollback queue unchanged=%v delivery unchanged=%v handoffs=%d err=%v",
+			afterQueue == beforeQueue, afterDelivery == beforeDelivery, afterHandoffs, err)
+	}
+}
+
 func TestPostgresIntegrationRecordDeletionV1OutboxBatchHandoff(t *testing.T) {
 	harness := newPostgresExternalDeliveryHarness(t)
 	ctx, fixture, record := harness.ctx, harness.fixture, harness.created

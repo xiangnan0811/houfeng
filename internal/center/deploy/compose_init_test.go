@@ -237,6 +237,55 @@ func TestNewComposeInitConfigRejectsReusedOperatorPasswords(t *testing.T) {
 	}
 }
 
+func TestInitializeComposeSelectsOrdinaryC87ForLocalAndS3(t *testing.T) {
+	for _, backend := range []string{"local", "s3"} {
+		t.Run(backend, func(t *testing.T) {
+			t.Setenv("HOUFENG_ATTACHMENT_BLOB_BACKEND", backend)
+			config := composeInitConfigFixture(t)
+			state, err := recordauthority.CreateComposeState(config.AuthorityStateRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := &pgxpool.Pool{}
+			ordinary, general := 0, 0
+			err = initializeComposeWithDependencies(t.Context(), config, composeInitDependencies{
+				withMaintenance:   testComposeMaintenance,
+				verifyCredentials: testComposeCredentials,
+				openPostgres:      func(context.Context, composePostgresEndpoint) (*pgxpool.Pool, error) { return pool, nil },
+				closePostgres:     func(*pgxpool.Pool) {},
+				prepareAuthority: func(context.Context, *pgxpool.Pool, string, *SourceMaintenanceConfig) (recordauthority.VerifiedComposeState, error) {
+					return state, nil
+				},
+				provisionBootstrap: func(context.Context, *pgxpool.Pool, platformmigrate.ComposeBootstrapConfig) error { return nil },
+				convergeCurrent: func(context.Context, *pgxpool.Pool, string, string, string) error {
+					general++
+					return errors.New("unexpected")
+				},
+				convergeOrdinaryC87: func(context.Context, *pgxpool.Pool, string, string, string) error {
+					ordinary++
+					return errors.New("stop")
+				},
+				activateOrdinaryC87: func(context.Context, *pgxpool.Pool, string, recordauthority.VerifiedComposeState, platformmigrate.AppRoleSetV2) error {
+					return nil
+				},
+				admitOrdinaryC87: func(context.Context, *pgxpool.Pool) error { return nil },
+				activateAuthority: func(context.Context, *pgxpool.Pool, string, recordauthority.VerifiedComposeState, platformmigrate.AppRoleSetV2) error {
+					return nil
+				},
+				publishAuthority:   func(string, recordauthority.VerifiedComposeState, string) error { return nil },
+				prepareBirthLaunch: testComposePrepareBirthLaunch,
+				inspectBirthLaunch: testComposeInspectBirthLaunch,
+				probeRuntime:       testComposeProbeBirthLaunch,
+				heartbeatAuthority: func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState) error { return nil },
+				admitRuntime:       func(context.Context, *pgxpool.Pool) error { return nil },
+			})
+			if !errors.Is(err, ErrComposeInitConvergeCurrent) || ordinary != 1 || general != 0 {
+				t.Fatalf("selection error=%v ordinary=%d general=%d", err, ordinary, general)
+			}
+		})
+	}
+}
+
 func TestInitializeComposeRejectsAuthorityCredentialReuseBeforeBootstrapMutation(t *testing.T) {
 	t.Parallel()
 

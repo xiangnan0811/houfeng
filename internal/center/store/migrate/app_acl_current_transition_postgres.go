@@ -316,7 +316,10 @@ func appACLCurrentTransitionContainsMigration(transition appACLCurrentTransition
 }
 
 func appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition appACLCurrentTransition) (bool, error) {
-	if transition.profile == appACLCurrentProfileP84 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration}) {
+	if transition.profile == appACLCurrentProfileP84 && (equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration}) || equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration, ordinaryComposeC87Migration})) {
+		return false, nil
+	}
+	if transition.profile == appACLCurrentProfileP85 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC87Migration}) {
 		return false, nil
 	}
 	// Classify only an exact suffix for a registered endpoint. C83 is a

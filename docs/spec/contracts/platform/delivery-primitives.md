@@ -184,6 +184,36 @@ type BlobGCDeleter interface {
 - 该观察合同与本地 managed obligation/fence 共同执行；不能单独证明远端已发出
   DELETE/temporary PUT/presigned capability 的终态，也不代表全局 G2 已闭合。
 
+## Scenario: 同源附件上传的重试
+
+- Center 的本地和 S3 上传均允许在原上传有效期内重放同一 PUT。若分片已提交但响应丢失，
+  或另一个请求在发布准备前提交了分片，重试必须核对当前授权、草稿、上传状态、长度、正文 SHA-256 和原对象版本。
+  匹配后返回原结果，不新增发布意图、写入责任或分片。原内容不能由不同正文替换。
+- 首次本地写入仍按流处理。完成请求重放依赖持久化的完成指纹，不能因客户端时钟越过上传期限而重新创建附件。
+
+## Scenario: Center 代收 S3 附件上传
+
+- 新建上传返回同源 `PUT /api/attachment-uploads/{upload_id}/content`。响应中 `target.transport=local`
+  表示浏览器使用现有 Center 鉴权通道。数据库仍保存 `transport_kind=s3`，不分配临时对象键，
+  创建和重放均不向浏览器发放 S3 写入地址。新上传的完成接口只消费已登记的分片，禁止从未绑定的候选对象中选取内容。
+  仅通过鉴权并校验请求头的内容 PUT 使用上传时限接收正文，另给后端处理两分钟、响应写回 30 秒。
+  不延长上传本身的有效期或其他路由的超时。
+- Center 按声明大小和现有配额限制读取正文，核对精确长度及 `X-Content-SHA256`。
+  慢请求期间不持有数据库事务。收到完整内容后重新检查上传资格和到期时间，
+  必须先持久登记发布意图、原写入责任及派发身份才能写入版本桶。
+- 同一上传只允许一份内容承诺。发布准备前完成桶和目标键检查，再复核授权及到期时间。登记与派发在同一事务中提交。
+  提交响应丢失时，只有仍在执行且尚未发出 PUT 的原调用能凭原登记命令及未改变的完整派发记录继续一次写入。
+  读回失败、身份冲突或进程重启后均不得据此发出 PUT。
+  相同内容并发重试不得遗留未派发的重复责任，不同内容拒绝。此约束也适用于直连部署。
+- 每次受管上传的派发至多向 `sha256/<digest>` 发出一次条件 PUT，不写远端临时对象。
+  命中其他写入已保留的相同内容时，必须校验完整版本身份和字节后才能复用。
+  请求取消、进程退出、响应丢失或一次查询缺失均不能证明已派发的写入结束。
+- 恢复只允许把匹配原存储路由、责任和派发标识且长度、摘要及精确版本均核对成功的对象，
+  登记为原派发的物化事实。不得补发未知 PUT 或将其他写入的相同内容认作该次成功。
+  删除围栏生效后不重新发布引用或创建处理作业。未决责任继续阻止相关物理清理。
+  上传仍有效时，客户端可通过相同正文的鉴权 PUT 继续绑定已核实的原版本，无需再次写入 S3。
+  上传根已删除、权限失效或围栏关闭时只能补记原写入事实。
+
 ## Scenario: 本地持久写入、跨进程锁与清理
 
 - `0081`/C81 共同拥有 `local_blob_namespaces`、历史 incarnation、不可变 key anchor、
@@ -196,8 +226,7 @@ type BlobGCDeleter interface {
   上的 flock 覆盖完整同步 I/O；取消等待不影响 holder，callback 结束即撤销 guard 能力。
   descriptor-relative temp/create/fsync/link/verify/unlink 与目录 fsync 都必须在同一 guard 内。
 - `ManagedBlobWriter.Put(ctx, WriteRequest, reader)` 是上传、preview、导入附件及
-  export/PDF/import archive staging 的唯一写入口。S3 direct-upload promotion 使用同一
-  持久 attempt 协议的 `TemporaryBlobWriter.PublishTemporaryVersion`，不伪称关闭全部远端能力。
+  export/PDF/import archive staging 的唯一写入口。新建 S3 附件上传遵循上述受管上传协议。
 - 每次实际 I/O 有新的 obligation、writer-instance/严格递增 request sequence；注册重试
   复用原 ID。local temp 名固定为 `sha256/.blob-tmp-<obligation_id>`；先用 `O_TMPFILE`
   创建匿名 inode，设置并 fsync materialization xattr，持久登记 dev/inode 后，才从已验证

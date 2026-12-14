@@ -181,8 +181,25 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 		if item.anchor.Service == "houfeng" && ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services["houfeng"], config.Networks) != nil {
 			return errOrdinaryUpgrade
 		}
-		if item.anchor.Service == "houfeng-record-deletion-worker" && (ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services[item.anchor.Service], config.Networks) != nil || !ordinaryWorkerMountsMatch(intent, item.mounts, config.Services[item.anchor.Service].Volumes)) {
-			return errOrdinaryUpgrade
+		if item.anchor.Service == "houfeng-record-deletion-worker" {
+			if ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services[item.anchor.Service], config.Networks) != nil || !ordinaryWorkerMountsMatch(intent, item.mounts, config.Services[item.anchor.Service].Volumes) {
+				return errOrdinaryUpgrade
+			}
+			if ordinaryIntentC87(intent) {
+				observed, observeErr := ordinaryReadAttachmentRecipe(ctx, id)
+				actualStorage, storageErr := ordinaryWorkerAttachmentStorage(observed)
+				center := config.Services["houfeng"]
+				expectedStorage, expectedErr := ordinaryAttachmentStorageFromRecipe(ordinaryNamespaceRecipe{Environment: center.Environment, Volumes: center.Volumes})
+				if observeErr != nil || storageErr != nil || expectedErr != nil || actualStorage != expectedStorage {
+					return errOrdinaryUpgrade
+				}
+				for _, key := range []string{"HOUFENG_RECORD_DELETION_WORKER_WIRED", "HOUFENG_ATTACHMENT_BLOB_BACKEND", "HOUFENG_ATTACHMENT_S3_ENDPOINT", "HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE", "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE", "HOUFENG_ATTACHMENT_S3_BUCKET", "HOUFENG_ATTACHMENT_S3_SECURE"} {
+					a, b := observed.Environment[key], config.Services[item.anchor.Service].Environment[key]
+					if a == nil || b == nil || *a != *b {
+						return errOrdinaryUpgrade
+					}
+				}
+			}
 		}
 		if isOneShot[item.anchor.Service] {
 			started, restarts, code, err := ordinaryOneShotState(ctx, id)
@@ -220,7 +237,7 @@ type ordinaryWorkerMount struct {
 
 // The worker receives only its declared private channels, local storage,
 // launch evidence and fence; compare both the recipe and Docker's live binds.
-func ordinaryWorkerMounts(work, operation string, managed, continuity bool) map[string]ordinaryWorkerMount {
+func ordinaryWorkerMounts(work, operation string, managed, continuity bool, backend string) map[string]ordinaryWorkerMount {
 	want := map[string]ordinaryWorkerMount{
 		"/var/lib/houfeng/attachments":   {filepath.Join(work, "data", "attachments"), false},
 		"/run/houfeng-backup":            {filepath.Join(work, "maintenance", "backup"), true},
@@ -228,6 +245,9 @@ func ordinaryWorkerMounts(work, operation string, managed, continuity bool) map[
 		"/run/secrets":                   {filepath.Join(work, "data", "secrets", "deletion-worker"), true},
 		"/run/houfeng-deletion/center":   {filepath.Join(work, "maintenance", "record-deletion", "center"), true},
 		"/run/houfeng-deletion/worker":   {filepath.Join(work, "maintenance", "record-deletion", "worker"), false},
+	}
+	if backend == "local" || backend == "s3" {
+		want[ordinaryS3SecretMount] = ordinaryWorkerMount{filepath.Join(work, "optional-secrets", backend), true}
 	}
 	if managed {
 		want[attachments.ManagedLocalBootMountPath] = ordinaryWorkerMount{ordinaryManagedBootDirectory(work), true}
@@ -237,8 +257,12 @@ func ordinaryWorkerMounts(work, operation string, managed, continuity bool) map[
 	return want
 }
 
-func ordinaryWorkerRecipeMountsMatch(work, operation string, managed, continuity bool, recipe []ordinaryRecipeVolume) bool {
-	want := ordinaryWorkerMounts(work, operation, managed, continuity)
+func ordinaryWorkerRecipeMountsMatch(work, operation string, managed, continuity bool, recipe []ordinaryRecipeVolume, current bool, backend *string) bool {
+	selected := ""
+	if current && backend != nil {
+		selected = *backend
+	}
+	want := ordinaryWorkerMounts(work, operation, managed, continuity, selected)
 	return ordinaryWorkerRecipeVolumesMatch(want, recipe)
 }
 
@@ -260,7 +284,22 @@ func ordinaryWorkerRecipeVolumesMatch(want map[string]ordinaryWorkerMount, recip
 func ordinaryWorkerMountsMatch(intent ordinaryUpgradeIntent, actual []fenceRuntimeMount, recipe []ordinaryRecipeVolume) bool {
 	work := intent.Request.WorkingDirectory
 	managed, continuity := intent.ManagedBoot != nil, intent.LocalBootContinuity.Valid()
-	want := ordinaryWorkerMounts(work, intent.Request.OperationID, managed, continuity)
+	backend := ""
+	if ordinaryIntentC87(intent) {
+		for _, volume := range recipe {
+			if volume.Target == ordinaryS3SecretMount {
+				for _, candidate := range []string{"local", "s3"} {
+					if volume.Source == filepath.Join(work, "optional-secrets", candidate) {
+						backend = candidate
+					}
+				}
+			}
+		}
+		if backend == "" {
+			return false
+		}
+	}
+	want := ordinaryWorkerMounts(work, intent.Request.OperationID, managed, continuity, backend)
 	if !ordinaryWorkerRecipeVolumesMatch(want, recipe) {
 		return false
 	}

@@ -287,6 +287,7 @@ const (
 	appACLCurrentProfileP82
 	appACLCurrentProfileP83
 	appACLCurrentProfileP84
+	appACLCurrentProfileP85
 )
 
 type appACLCurrentTransitionDefinition struct {
@@ -851,6 +852,13 @@ func compileAppACLCurrentTransitions(
 			return nil, err
 		}
 		return compileAppACLCurrentTransitions(root, definitions)
+	}
+	if isOrdinaryComposeC87(current) {
+		c85, err := ordinaryComposeC87Base(current)
+		if err != nil {
+			return nil, err
+		}
+		return compileAppACLCurrentTransitions(c85, definitions)
 	}
 	if len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == ordinaryComposeC85Migration {
 		c84, _, err := ordinaryComposeC85Predecessor(current)

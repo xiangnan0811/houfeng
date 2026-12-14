@@ -19,9 +19,15 @@ func TestRestoreHistoricalCompilerContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c85, err := ordinaryCurrentTargetContract()
+	c85, err := migrate.CompileOrdinaryComposeC85SourceIdentity(composeDatabaseName, roles)
 	if err != nil {
 		t.Fatal(err)
+	}
+	c85Contract := ordinaryTargetContract{
+		Version: 1, NativeProtocolVersion: ordinaryNativeProtocolVersion,
+		SchemaVersion: c85.SchemaVersion, CanonicalMigrationSet: c85.CanonicalMigrationSet,
+		CanonicalPrivilegeSet: c85.CanonicalPrivilegeSet,
+		SourceIdentitySHA256:  ordinaryContractDigest(c85.CanonicalMigrationSet, c85.CanonicalPrivilegeSet),
 	}
 	c84Contract := ordinaryTargetContract{
 		Version: 1, NativeProtocolVersion: ordinaryNativeProtocolVersion,
@@ -34,7 +40,7 @@ func TestRestoreHistoricalCompilerContracts(t *testing.T) {
 		contract ordinaryTargetContract
 		version  uint64
 	}{
-		{"C84", c84Contract, 84}, {"C85", c85, 85},
+		{"C84", c84Contract, 84}, {"C85", c85Contract, 85},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wire, err := json.Marshal(tc.contract)

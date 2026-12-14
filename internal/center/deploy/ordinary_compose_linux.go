@@ -33,6 +33,10 @@ func ordinaryComposeOverride(request ordinaryUpgradeRequest, continuity ...bool)
 		raw, _ := json.Marshal(strings.ReplaceAll(value, "$", "$$"))
 		return string(raw)
 	}
+	current := len(continuity) > 3 && continuity[3]
+	if current && (len(continuity) < 2 || !continuity[1]) {
+		return nil, errOrdinaryUpgrade
+	}
 	var body strings.Builder
 	body.WriteString("services:\n")
 	services := []string{"houfeng-storage-init", "houfeng-secrets-init", "houfeng-db-init", "houfeng-local-namespace-init", "houfeng-record-authority", "houfeng", "houfeng-content-processor"}
@@ -45,19 +49,44 @@ func ordinaryComposeOverride(request ordinaryUpgradeRequest, continuity ...bool)
 		body.WriteString(":\n    image: ")
 		body.WriteString(quote(request.TargetImageID))
 		body.WriteByte('\n')
-		if service == "houfeng-db-init" && len(continuity) > 2 && continuity[2] {
-			body.WriteString("    environment:\n      HOUFENG_ATTACHMENT_BLOB_BACKEND: \"${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}\"\n")
-		}
 		managedService := request.ManagedLocalBoot && (service == "houfeng-local-namespace-init" || service == "houfeng-record-authority" || service == "houfeng" || service == "houfeng-content-processor" || service == "houfeng-record-deletion-worker")
 		continuityService := !request.ManagedLocalBoot && len(continuity) >= 1 && continuity[0] && (service == "houfeng-local-namespace-init" || service == "houfeng" || service == "houfeng-content-processor" || service == "houfeng-record-deletion-worker")
+		backendEnv := service == "houfeng-db-init" && ((len(continuity) > 2 && continuity[2]) || current)
+		wiredEnv := current && (service == "houfeng-storage-init" || service == "houfeng-secrets-init" || service == "houfeng" || service == "houfeng-content-processor" || service == "houfeng-record-deletion-worker")
+		worker := current && service == "houfeng-record-deletion-worker"
+		if worker {
+			body.WriteString("    logging:\n      driver: local\n      options: {max-size: \"10m\", max-file: \"3\", compress: \"true\"}\n    entrypoint: [\"/usr/local/bin/houfeng-record-deletion-worker\"]\n    user: \"10001:10001\"\n    restart: unless-stopped\n    stop_grace_period: 2m\n    read_only: true\n    cap_drop: [ALL]\n    security_opt: [\"no-new-privileges:true\"]\n    ulimits:\n      core: {soft: 0, hard: 0}\n    depends_on:\n      houfeng-storage-init: {condition: service_completed_successfully}\n      houfeng-secrets-init: {condition: service_completed_successfully}\n      houfeng-db-init: {condition: service_completed_successfully}\n      houfeng-local-namespace-init: {condition: service_completed_successfully}\n      houfeng-record-authority: {condition: service_healthy}\n      db: {condition: service_healthy}\n")
+		}
+		if backendEnv || wiredEnv || managedService || worker || (current && service == "houfeng-secrets-init") {
+			body.WriteString("    environment:\n")
+		}
+		if backendEnv || worker || (current && service == "houfeng-secrets-init") {
+			body.WriteString("      HOUFENG_ATTACHMENT_BLOB_BACKEND: \"${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}\"\n")
+		}
+		if wiredEnv {
+			body.WriteString("      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n")
+		}
+		if worker {
+			body.WriteString("      HOUFENG_BACKUP_FENCE_REQUIRED: \"true\"\n      HOUFENG_ATTACHMENT_S3_ENDPOINT: \"${HOUFENG_ATTACHMENT_S3_ENDPOINT:-}\"\n      HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE: \"${HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE:-}\"\n      HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE: \"${HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE:-}\"\n      HOUFENG_ATTACHMENT_S3_BUCKET: \"${HOUFENG_ATTACHMENT_S3_BUCKET:-}\"\n      HOUFENG_ATTACHMENT_S3_SECURE: \"${HOUFENG_ATTACHMENT_S3_SECURE:-true}\"\n")
+		}
 		if managedService {
-			body.WriteString("    environment:\n      HOUFENG_MANAGED_LOCAL_BOOT: \"true\"\n")
+			body.WriteString("      HOUFENG_MANAGED_LOCAL_BOOT: \"true\"\n")
 			body.WriteString("      HOUFENG_MANAGED_LOCAL_BOOT_OPERATION: ")
 			body.WriteString(quote(request.OperationID))
 			body.WriteByte('\n')
 		}
-		if managedService || continuityService {
+		if current && service == "houfeng-secrets-init" {
+			body.WriteString("    secrets:\n      - houfeng_record_deletion_worker_password\n")
+		}
+		centerMounts := current && service == "houfeng"
+		if managedService || continuityService || worker || centerMounts {
 			body.WriteString("    volumes:\n")
+		}
+		if centerMounts {
+			body.WriteString("      - ./maintenance/record-deletion/center:/run/houfeng-deletion/center\n      - ./maintenance/record-deletion/worker:/run/houfeng-deletion/worker:ro\n")
+		}
+		if worker {
+			body.WriteString("      - ./data/attachments:/var/lib/houfeng/attachments\n      - ./maintenance/backup:/run/houfeng-backup:ro\n      - ./data/center-config:/run/houfeng/records-authority:ro\n      - ./data/secrets/deletion-worker:/run/secrets:ro\n      - ./maintenance/record-deletion/center:/run/houfeng-deletion/center:ro\n      - ./maintenance/record-deletion/worker:/run/houfeng-deletion/worker\n      - ./optional-secrets/${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}:/run/houfeng/optional-secrets/s3:ro\n")
 		}
 		if continuityService {
 			body.WriteString("      - type: bind\n        source: ")
@@ -89,7 +118,7 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	if ctx == nil || ordinaryValidateIntent(intent) != nil {
 		return "", errOrdinaryUpgrade
 	}
-	if err := ordinaryStageComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent)); err != nil {
+	if err := ordinaryStageComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent)); err != nil {
 		return "", errOrdinaryUpgrade
 	}
 	version, err := fenceDocker(ctx, "compose", "version", "--short")
@@ -201,6 +230,6 @@ func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...
 	if len(continuity) >= 1 {
 		selected = continuity[0]
 	}
-	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent))
+	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent))
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }

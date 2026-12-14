@@ -38,6 +38,7 @@ type PostgresRecordDeletionRepository struct {
 	portabilityBlobMu       sync.Mutex
 	portabilityBlob         attachments.BlobGCDeleter
 	portabilityBlobIdentity [sha256.Size]byte
+	portabilityS3V2         *s3DeletionV2
 	newReservationID        func() (string, error)
 	newOperationID          func() (string, error)
 	newAuditID              func() (string, error)

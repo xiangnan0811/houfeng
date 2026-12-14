@@ -80,12 +80,18 @@ func TestPostgresIntegrationRevisionMutationDiscoveryDraftAndStaleSets(t *testin
 		values ('cpw_discovery',$1,1,'purged',decode(repeat('cd',32),'hex'),transaction_timestamp()+interval '1 hour',transaction_timestamp())`, jobID); err != nil {
 		t.Fatal(err)
 	}
-	// The stored part already consumed its publication; a later in-flight PUT
-	// has a different target and remains independently discoverable.
-	publication, err := attachmentRepository.PrepareBlobPublication(ctx, attachments.BlobPublicationPrepareRequest{
+	// A committed part fixes the upload's content. A second in-flight upload
+	// on the same draft must still be discovered alongside that part.
+	request := attachments.BlobPublicationPrepareRequest{
 		ProjectID: "default", NamespaceID: writer.NamespaceID(), OwnerKind: attachments.BlobPublicationOwnerUpload,
 		OwnerID: "aup_discovery2", OwnerGeneration: 1, Target: draftReleaseTarget(draft.DraftID, 3), PublishExpiresAt: time.Now().UTC().Add(15 * time.Minute),
-	})
+	}
+	if _, err := attachmentRepository.PrepareBlobPublication(ctx, request); !errors.Is(err, attachments.ErrBlobPublicationConflict) {
+		t.Fatalf("replacement content on committed upload: %v", err)
+	}
+	inFlight := seedDraftReleaseUpload(t, ctx, attachmentRepository, writer, draft.DraftID, 3, draftReleaseUploading)
+	request.OwnerID = "aup_discovery3"
+	publication, err := attachmentRepository.PrepareBlobPublication(ctx, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,14 +142,14 @@ func TestPostgresIntegrationRevisionMutationDiscoveryDraftAndStaleSets(t *testin
 	if err != nil || !reflect.DeepEqual(resources, again) {
 		t.Fatalf("unstable discovery: %v", err)
 	}
-	for _, id := range []string{keep, unused, pending} {
+	for _, id := range []string{keep, unused, pending, inFlight} {
 		if !slices.ContainsFunc(resources.Attachments, func(v records.RevisionMutationAttachment) bool {
 			return v.AttachmentID == id && v.DraftID == draft.DraftID
 		}) {
 			t.Fatalf("missing draft attachment %s: %#v", id, resources.Attachments)
 		}
 	}
-	if len(resources.Uploads) != 3 || len(resources.Jobs) != 2 || len(resources.Workspaces) != 1 || len(resources.Publications) != 1 || resources.Publications[0].PublicationID != publication.PublicationID {
+	if len(resources.Uploads) != 4 || len(resources.Jobs) != 2 || len(resources.Workspaces) != 1 || len(resources.Publications) != 1 || resources.Publications[0].PublicationID != publication.PublicationID {
 		t.Fatalf("incomplete release footprint: %#v", resources)
 	}
 	var observedUpload, observedOwner string

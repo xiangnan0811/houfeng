@@ -844,7 +844,7 @@ func prepareAttachmentPublicationCrashUpload(
 	if _, err := repository.ReserveUpload(ctx, reserve); err != nil {
 		t.Fatalf("ReserveUpload() error = %v", err)
 	}
-	temporaryKey := attachmentPublicationCrashTemporaryKey(t, harness.backendKind, uploadID)
+	temporaryKey := ""
 	switch harness.transportKind {
 	case attachments.TransportKindLocal:
 		if harness.backendKind != attachments.BackendKindLocal || temporaryKey != "" {
@@ -880,24 +880,6 @@ func prepareAttachmentPublicationCrashUpload(
 	return attachmentPublicationCrashUpload{reserve: reserve, temporaryKey: temporaryKey}
 }
 
-func attachmentPublicationCrashTemporaryKey(
-	t *testing.T,
-	backendKind attachments.BackendKind,
-	ownerID string,
-) string {
-	t.Helper()
-	switch backendKind {
-	case attachments.BackendKindLocal:
-		return ""
-	case attachments.BackendKindS3:
-		digest := sha256.Sum256([]byte(t.Name() + "\x00" + ownerID))
-		return "temporary/" + fmt.Sprintf("%x", digest)
-	default:
-		t.Fatalf("unsupported publication crash backend %q", backendKind)
-		return ""
-	}
-}
-
 func assertAttachmentPublicationCrashPersistedTemporaryIdentity(
 	t *testing.T,
 	ctx context.Context,
@@ -925,7 +907,7 @@ func assertAttachmentPublicationCrashPersistedTemporaryIdentity(
 		t.Fatalf("read persisted S3 publication crash temporary identity for %q: %v", uploadID, err)
 	}
 	if state != attachments.UploadStateUploading || transport != harness.transportKind ||
-		key == nil || *key != wantKey || version != nil {
+		wantKey != "" || key != nil || version != nil {
 		t.Fatalf("persisted S3 publication crash temporary identity for %q = %q/%q/%v@%v, want uploading/%q/%q@null",
 			uploadID, state, transport, key, version, harness.transportKind, wantKey)
 	}

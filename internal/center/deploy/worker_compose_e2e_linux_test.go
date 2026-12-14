@@ -71,7 +71,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC85Runtime(ctx, pool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC87Runtime(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordbirth.VerifyRuntimeLaunch(ctx, pool, nil, binding); err != nil {
@@ -120,7 +120,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer workerPool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC85DeletionWorker(ctx, workerPool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC87DeletionWorker(ctx, workerPool); err != nil {
 		t.Fatal(err)
 	}
 	_, err = workerPool.Exec(ctx, `select * from public.evidence_snapshots limit 1`)
@@ -567,12 +567,13 @@ func workerAssertIsolation(t *testing.T, ctx context.Context, id, work, image st
 		source string
 		rw     bool
 	}{
-		"/var/lib/houfeng/attachments":   {"data/attachments", true},
-		"/run/houfeng-backup":            {"maintenance/backup", false},
-		"/run/houfeng/records-authority": {"data/center-config", false},
-		"/run/secrets":                   {"data/secrets/deletion-worker", false},
-		"/run/houfeng-deletion/center":   {"maintenance/record-deletion/center", false},
-		"/run/houfeng-deletion/worker":   {"maintenance/record-deletion/worker", true},
+		"/var/lib/houfeng/attachments":     {"data/attachments", true},
+		"/run/houfeng-backup":              {"maintenance/backup", false},
+		"/run/houfeng/records-authority":   {"data/center-config", false},
+		"/run/secrets":                     {"data/secrets/deletion-worker", false},
+		"/run/houfeng-deletion/center":     {"maintenance/record-deletion/center", false},
+		"/run/houfeng-deletion/worker":     {"maintenance/record-deletion/worker", true},
+		"/run/houfeng/optional-secrets/s3": {"optional-secrets/local", false},
 	}
 	if len(c.Mounts) != len(want) {
 		t.Fatal("unexpected worker mounts")
@@ -586,6 +587,15 @@ func workerAssertIsolation(t *testing.T, ctx context.Context, id, work, image st
 	}
 	if len(want) != 0 || !containsWorkerString(c.HostConfig.CapDrop, "ALL") || !containsWorkerString(c.HostConfig.SecurityOpt, "no-new-privileges:true") {
 		t.Fatal("worker isolation settings missing")
+	}
+	emptyPath := filepath.Join(work, "optional-secrets", "local")
+	info, err := os.Lstat(emptyPath)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("worker local optional-secret source is not a directory")
+	}
+	entries, err := os.ReadDir(emptyPath)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("worker local optional-secret source is not empty")
 	}
 }
 

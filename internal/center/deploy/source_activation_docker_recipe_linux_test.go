@@ -28,6 +28,8 @@ func TestSourceActivationWorkerBase(t *testing.T) {
 	long := strings.Replace(string(stock), "HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"", "HOUFENG_RECORD_DELETION_WORKER_WIRED: true", 3)
 	long = strings.Replace(long, "      - ./maintenance/record-deletion/center:/run/houfeng-deletion/center\n      - ./maintenance/record-deletion/worker:/run/houfeng-deletion/worker:ro", "      - type: bind\n        source: ./maintenance/record-deletion/center\n        target: /run/houfeng-deletion/center\n        read_only: false\n      - type: bind\n        source: ./maintenance/record-deletion/worker\n        target: /run/houfeng-deletion/worker\n        read_only: true", 1)
 	list := strings.Replace(string(stock), "    environment:\n      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n    volumes:", "    environment:\n      - HOUFENG_RECORD_DELETION_WORKER_WIRED=true\n    volumes:", 1)
+	prefix, processor, _ := strings.Cut(string(stock), "  houfeng-content-processor:\n")
+	historical := prefix + "  houfeng-content-processor:\n" + strings.Replace(processor, "      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n", "", 1)
 	for _, tc := range []struct {
 		name, input string
 		valid       bool
@@ -35,6 +37,7 @@ func TestSourceActivationWorkerBase(t *testing.T) {
 		{"stock short syntax", string(stock), true},
 		{"long syntax", long, true},
 		{"list environment", list, true},
+		{"historical processor", historical, true},
 		{"missing worker", strings.Replace(string(stock), "  houfeng-record-deletion-worker:", "  renamed-worker:", 1), false},
 		{"missing wiring", strings.Replace(string(stock), "      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n", "", 1), false},
 		{"duplicate wiring", strings.Replace(string(stock), "      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n", "      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n      HOUFENG_RECORD_DELETION_WORKER_WIRED: \"true\"\n", 1), false},
@@ -63,7 +66,7 @@ func TestSourceActivationWorkerBase(t *testing.T) {
 			if _, ok := doc.Services["houfeng-record-deletion-worker"]; ok {
 				t.Fatal("worker retained")
 			}
-			for _, service := range []string{"houfeng", "houfeng-secrets-init", "houfeng-storage-init"} {
+			for _, service := range []string{"houfeng", "houfeng-secrets-init", "houfeng-storage-init", "houfeng-content-processor"} {
 				encoded, _ := yaml.Marshal(doc.Services[service].Environment)
 				if bytes.Contains(encoded, []byte("HOUFENG_RECORD_DELETION_WORKER_WIRED")) {
 					t.Fatal("worker wiring retained")
@@ -159,7 +162,7 @@ func TestSourceActivationWorkerRenderedFixture(t *testing.T) {
 			if _, ok := rendered.Services["houfeng-record-deletion-worker"]; ok {
 				t.Fatal("rendered worker")
 			}
-			for _, service := range []string{"houfeng", "houfeng-secrets-init", "houfeng-storage-init"} {
+			for _, service := range []string{"houfeng", "houfeng-secrets-init", "houfeng-storage-init", "houfeng-content-processor"} {
 				if _, ok := rendered.Services[service].Environment["HOUFENG_RECORD_DELETION_WORKER_WIRED"]; ok {
 					t.Fatal("rendered worker wiring")
 				}

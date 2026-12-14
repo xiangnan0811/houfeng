@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	centerapp "houfeng/internal/center/app"
 	"houfeng/internal/center/attachments"
+	"houfeng/internal/center/auth"
+	centerhttp "houfeng/internal/center/http"
 	"houfeng/internal/center/http/handlers"
 	"houfeng/internal/center/http/sessionctx"
 	"houfeng/internal/center/recordauth"
@@ -72,21 +76,16 @@ func TestAttachmentUploadsCreateLocalReturnsAllowlistedTarget(t *testing.T) {
 	}
 }
 
-func TestAttachmentUploadsCreateS3ReturnsExecutableUploadInstructions(t *testing.T) {
-	service := &fakeAttachmentUploadService{
-		createResult: attachments.CreateUploadResult{
-			UploadID: testUploadID, AttachmentID: testAttachmentID, State: attachments.UploadStateUploading,
-			Quota: attachments.QuotaSnapshot{},
-			Target: attachments.UploadTarget{
-				TransportKind: attachments.TransportKindS3, UploadID: testUploadID,
-				TemporaryObjectKey: testS3TemporaryObjectKey, UploadURL: testS3UploadURL,
-				Method: http.MethodPut, RequiredHeaders: []string{},
-			},
+func TestAttachmentUploadsCreateRejectsDirectS3InstructionsWithoutLeakingThem(t *testing.T) {
+	service := &fakeAttachmentUploadService{createResult: attachments.CreateUploadResult{
+		UploadID: testUploadID, AttachmentID: testAttachmentID, State: attachments.UploadStateUploading,
+		Target: attachments.UploadTarget{
+			TransportKind: attachments.TransportKindS3, UploadID: testUploadID,
+			TemporaryObjectKey: testS3TemporaryObjectKey, UploadURL: testS3UploadURL,
+			Method: http.MethodPut, RequiredHeaders: []string{"X-Amz-Security-Token"},
 		},
-	}
+	}}
 	handler := handlers.AttachmentUploadsWithOptions(service, handlers.AttachmentUploadHandlerOptions{
-		Now:             func() time.Time { return time.Date(2026, time.August, 4, 9, 0, 0, 0, time.UTC) },
-		UploadLifetime:  10 * time.Minute,
 		NewUploadID:     func() (string, error) { return testUploadID, nil },
 		NewAttachmentID: func() (string, error) { return testAttachmentID, nil },
 	})
@@ -97,16 +96,10 @@ func TestAttachmentUploadsCreateS3ReturnsExecutableUploadInstructions(t *testing
 
 	handler.ServeHTTP(recorder, request)
 
-	if recorder.Code != http.StatusCreated {
-		t.Fatalf("status = %d body=%s, want 201", recorder.Code, recorder.Body.String())
-	}
-	wantBody := `{"upload_id":"aup_httpcontract","attachment_id":"att_httpcontract","state":"uploading","expires_at":"2026-08-04T09:10:00Z","quota":{"logical_bytes":0,"reserved_bytes":0,"physical_bytes":0,"effective_record_bytes":0,"project_warning":false},"target":{"transport":"s3","upload_url":"` + testS3UploadURL + `","method":"PUT","required_headers":[],"temporary_object_key":"` + testS3TemporaryObjectKey + `"}}` + "\n"
-	if got := recorder.Body.String(); got != wantBody {
-		t.Fatalf("body = %s, want exact %s", got, wantBody)
-	}
-	for _, forbidden := range []string{"authorization", "secret", "version_id"} {
-		if strings.Contains(strings.ToLower(recorder.Body.String()), forbidden) {
-			t.Fatalf("S3 target leaked unsupported instruction %q: %s", forbidden, recorder.Body.String())
+	assertAttachmentError(t, recorder, http.StatusServiceUnavailable, "attachment_service_unavailable")
+	for _, forbidden := range []string{testS3UploadURL, testS3TemporaryObjectKey, "X-Amz-Security-Token", "objects.example.test", "runtime"} {
+		if strings.Contains(recorder.Body.String(), forbidden) {
+			t.Fatalf("response leaked direct S3 instruction %q: %s", forbidden, recorder.Body.String())
 		}
 	}
 }
@@ -117,18 +110,25 @@ func TestAttachmentUploadsCreateRejectsImpossibleServiceResults(t *testing.T) {
 		transport     attachments.TransportKind
 		state         attachments.UploadState
 		temporaryKey  string
+		uploadURL     string
+		method        string
+		headers       []string
 		rejectedValue string
 	}{
 		{name: "local uploading", transport: attachments.TransportKindLocal, state: attachments.UploadStateUploading, rejectedValue: "uploading"},
 		{name: "local quarantined", transport: attachments.TransportKindLocal, state: attachments.UploadStateQuarantined, rejectedValue: "quarantined"},
 		{name: "local temporary key", transport: attachments.TransportKindLocal, state: attachments.UploadStateCreated, temporaryKey: testS3TemporaryObjectKey, rejectedValue: testS3TemporaryObjectKey},
-		{name: "S3 created", transport: attachments.TransportKindS3, state: attachments.UploadStateCreated, temporaryKey: testS3TemporaryObjectKey, rejectedValue: "created"},
+		{name: "local outbound URL", transport: attachments.TransportKindLocal, state: attachments.UploadStateCreated, uploadURL: testS3UploadURL, rejectedValue: testS3UploadURL},
+		{name: "local method", transport: attachments.TransportKindLocal, state: attachments.UploadStateCreated, method: http.MethodPut},
+		{name: "local headers", transport: attachments.TransportKindLocal, state: attachments.UploadStateCreated, headers: []string{"Authorization"}, rejectedValue: "Authorization"},
+		{name: "S3 created", transport: attachments.TransportKindS3, state: attachments.UploadStateCreated},
 		{name: "S3 quarantined", transport: attachments.TransportKindS3, state: attachments.UploadStateQuarantined, temporaryKey: testS3TemporaryObjectKey, rejectedValue: "quarantined"},
 		{name: "S3 missing key", transport: attachments.TransportKindS3, state: attachments.UploadStateUploading},
 		{name: "S3 short key", transport: attachments.TransportKindS3, state: attachments.UploadStateUploading, temporaryKey: "temporary/deadbeef", rejectedValue: "temporary/deadbeef"},
 		{name: "S3 uppercase key", transport: attachments.TransportKindS3, state: attachments.UploadStateUploading, temporaryKey: "temporary/" + strings.Repeat("A", sha256.Size*2), rejectedValue: "temporary/AAAA"},
 		{name: "S3 URL key", transport: attachments.TransportKindS3, state: attachments.UploadStateUploading, temporaryKey: "https://storage.invalid/private-object", rejectedValue: "https://storage.invalid"},
 		{name: "S3 credential-like key", transport: attachments.TransportKindS3, state: attachments.UploadStateUploading, temporaryKey: "temporary/aws_secret_access_key=private", rejectedValue: "aws_secret_access_key"},
+		{name: "unknown transport", transport: attachments.TransportKind("unknown"), state: attachments.UploadStateCreated},
 	}
 
 	for _, tt := range tests {
@@ -139,6 +139,7 @@ func TestAttachmentUploadsCreateRejectsImpossibleServiceResults(t *testing.T) {
 					Quota: attachments.QuotaSnapshot{},
 					Target: attachments.UploadTarget{
 						TransportKind: tt.transport, UploadID: testUploadID, TemporaryObjectKey: tt.temporaryKey,
+						UploadURL: tt.uploadURL, Method: tt.method, RequiredHeaders: tt.headers,
 					},
 				},
 			}
@@ -224,6 +225,118 @@ func TestAttachmentUploadsCreateRejectsUnencodableTimeAndInvalidGeneratorsBefore
 			}
 		})
 	}
+}
+
+func TestAttachmentUploadsSlowRelayUsesRouteDeadlines(t *testing.T) {
+	content := "slow upload through Center"
+	digest := sha256.Sum256([]byte(content))
+	service := &slowRelayUploadService{received: make(chan string, 1)}
+	router := centerhttp.New(centerhttp.RouterOptions{
+		RecordsEnabled:           true,
+		AttachmentUploadsHandler: handlers.AttachmentUploads(service),
+		AuthMiddleware:           centerhttp.RequireSession(uploadRelayAuth{}, uploadRelayScopes{}),
+		DashboardHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(350 * time.Millisecond)
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "http://" + listener.Addr().String()
+	application := centerapp.New("", centerhttp.SecurityHeaders(false)(centerhttp.RequireSameOrigin(origin)(router)))
+	server := application.ServerForTest()
+	server.ReadTimeout = 120 * time.Millisecond
+	server.WriteTimeout = 120 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	defer func() {
+		_ = server.Close()
+		<-done
+	}()
+
+	reader, writer := io.Pipe()
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(writer, content[:4])
+		if err == nil {
+			time.Sleep(350 * time.Millisecond)
+			_, err = io.WriteString(writer, content[4:])
+		}
+		_ = writer.CloseWithError(err)
+		writeDone <- err
+	}()
+	request, err := http.NewRequest(http.MethodPut, origin+"/api/attachment-uploads/"+testUploadID+"/content", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = int64(len(content))
+	request.Header.Set("Origin", origin)
+	request.Header.Set("X-Houfeng-Draft-ID", testDraftID)
+	request.Header.Set("X-Content-SHA256", hex.EncodeToString(digest[:]))
+	request.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "fixture"})
+	client := &http.Client{Timeout: 4 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("slow upload failed: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("slow upload status = %d, body = %s, error = %v", response.StatusCode, body, err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatalf("slow upload body failed: %v", err)
+	}
+	if got := <-service.received; got != content {
+		t.Fatalf("service received %q, want %q", got, content)
+	}
+
+	other, err := http.NewRequest(http.MethodGet, origin+"/api/dashboard", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "fixture"})
+	if response, err := client.Do(other); err == nil {
+		_ = response.Body.Close()
+		t.Fatalf("unrelated route unexpectedly outlived the server write timeout: %d", response.StatusCode)
+	}
+}
+
+type uploadRelayAuth struct{ handlers.AuthService }
+
+func (uploadRelayAuth) UserBySession(context.Context, string) (auth.User, error) {
+	return auth.User{UserID: "usr_0123456789abcdef01234567", Role: auth.RoleAdmin}, nil
+}
+
+type uploadRelayScopes struct{}
+
+func (uploadRelayScopes) ListActorGroupIDs(context.Context, recordauth.ProjectID, string) ([]string, error) {
+	return []string{}, nil
+}
+
+type slowRelayUploadService struct {
+	*fakeAttachmentUploadService
+	received chan string
+}
+
+func (service *slowRelayUploadService) PutContent(ctx context.Context, request attachments.PutUploadContentRequest) (attachments.PutUploadContentResult, error) {
+	content, err := io.ReadAll(request.Content)
+	if err != nil {
+		return attachments.PutUploadContentResult{}, err
+	}
+	service.received <- string(content)
+	select {
+	case <-ctx.Done():
+		return attachments.PutUploadContentResult{}, ctx.Err()
+	case <-time.After(350 * time.Millisecond):
+	}
+	digest := sha256.Sum256(content)
+	return attachments.PutUploadContentResult{
+		UploadID: request.UploadID, AttachmentID: testAttachmentID,
+		Object: attachments.ObjectVersion{Key: "sha256/" + hex.EncodeToString(digest[:]), VersionID: "local-v1", SHA256: digest, SizeBytes: int64(len(content))},
+	}, nil
 }
 
 func TestAttachmentUploadsPutStreamsRawBodyBeyondJSONLimit(t *testing.T) {

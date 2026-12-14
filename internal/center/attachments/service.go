@@ -1,14 +1,14 @@
 package attachments
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
+	"math"
 	"path"
 	"strings"
 	"time"
@@ -240,13 +240,16 @@ type UploadServiceRepository interface {
 
 type ArchiveScannerReadiness func(context.Context) (ScannerStatus, error)
 
+type uploadPreflighter interface {
+	PreflightUpload(context.Context, PutRequest, io.Reader) (io.Reader, error)
+}
+
 type UploadServiceOptions struct {
 	Writer                  BlobWriter
 	TransportKind           TransportKind
 	Limits                  Limits
 	Now                     func() time.Time
 	ArchiveScannerReadiness ArchiveScannerReadiness
-	NewTemporaryObjectKey   func() (string, error)
 	ResolveProcessorProfile func(string) (ProcessorProfile, error)
 	ProcessorMaxAttempts    int64
 }
@@ -256,14 +259,12 @@ type UploadService struct {
 	repository              UploadServiceRepository
 	blob                    BlobStore
 	writer                  BlobWriter
-	promoter                TemporaryBlobWriter
 	temporary               TemporaryObjectStore
-	presigner               TemporaryUploadPresigner
+	preflight               uploadPreflighter
 	transport               TransportKind
 	limits                  Limits
 	now                     func() time.Time
 	archiveScannerReadiness ArchiveScannerReadiness
-	newTemporaryObjectKey   func() (string, error)
 	resolveProcessorProfile func(string) (ProcessorProfile, error)
 	processorMaxAttempts    int64
 }
@@ -283,39 +284,30 @@ func NewUploadService(
 	if options.Now == nil {
 		options.Now = time.Now
 	}
-	if options.NewTemporaryObjectKey == nil {
-		options.NewTemporaryObjectKey = newS3BlobTemporaryKey
-	}
 	if options.ResolveProcessorProfile == nil {
 		options.ResolveProcessorProfile = processorProfileForMediaTypeHint
 	}
 	var temporary TemporaryObjectStore
-	var presigner TemporaryUploadPresigner
-	var promoter TemporaryBlobWriter
+	var preflight uploadPreflighter
 	if options.TransportKind == TransportKindS3 {
-		var temporaryOK, presignerOK, promoterOK bool
-		temporary, temporaryOK = blob.(TemporaryObjectStore)
-		presigner, presignerOK = blob.(TemporaryUploadPresigner)
-		promoter, promoterOK = options.Writer.(TemporaryBlobWriter)
-		if !promoterOK || nilUploadServiceDependency(promoter) {
-			return nil, fmt.Errorf("%w: managed S3 temporary publisher", ErrInvalidUploadServiceRequest)
+		if managed, ok := options.Writer.(*ManagedBlobWriter); ok && managed.backend != BackendKindS3 {
+			return nil, fmt.Errorf("%w: managed S3 writer", ErrInvalidUploadServiceRequest)
 		}
-		if managed, ok := options.Writer.(*ManagedBlobWriter); ok && (managed.backend != BackendKindS3 || nilUploadServiceDependency(managed.temporary)) {
-			return nil, fmt.Errorf("%w: managed S3 temporary object store", ErrInvalidUploadServiceRequest)
-		}
-		if !temporaryOK || nilUploadServiceDependency(temporary) {
+		var ok bool
+		temporary, ok = blob.(TemporaryObjectStore)
+		if !ok || nilUploadServiceDependency(temporary) {
 			return nil, fmt.Errorf("%w: S3 temporary object store", ErrInvalidUploadServiceRequest)
 		}
-		if !presignerOK || nilUploadServiceDependency(presigner) {
-			return nil, fmt.Errorf("%w: S3 temporary upload presigner", ErrInvalidUploadServiceRequest)
+		preflight, ok = blob.(uploadPreflighter)
+		if !ok || nilUploadServiceDependency(preflight) {
+			return nil, fmt.Errorf("%w: S3 upload preflight", ErrInvalidUploadServiceRequest)
 		}
 	}
 	return &UploadService{
-		authorizer: authorizer, repository: repository, blob: blob, temporary: temporary, presigner: presigner,
-		writer: options.Writer, promoter: promoter,
+		authorizer: authorizer, repository: repository, blob: blob, temporary: temporary, preflight: preflight,
+		writer:    options.Writer,
 		transport: options.TransportKind, limits: options.Limits, now: options.Now,
 		archiveScannerReadiness: options.ArchiveScannerReadiness,
-		newTemporaryObjectKey:   options.NewTemporaryObjectKey,
 		resolveProcessorProfile: options.ResolveProcessorProfile,
 		processorMaxAttempts:    options.ProcessorMaxAttempts,
 	}, nil
@@ -358,76 +350,9 @@ func (service *UploadService) CreateUpload(
 	result := CreateUploadResult{
 		UploadID: reservation.UploadID, AttachmentID: reservation.AttachmentID,
 		State: reservation.State, Quota: reservation.Quota,
-		Target: UploadTarget{TransportKind: service.transport, UploadID: reservation.UploadID},
+		Target: UploadTarget{TransportKind: TransportKindLocal, UploadID: reservation.UploadID},
 	}
-	if service.transport != TransportKindS3 {
-		return result, nil
-	}
-	candidateKey, err := service.newS3TemporaryObjectKey()
-	if err != nil {
-		return CreateUploadResult{}, err
-	}
-	preparation, err := service.repository.PrepareUpload(ctx, PrepareUploadCommand{
-		ProjectID: command.ProjectID, UploadID: command.UploadID, AuthorID: command.AuthorID,
-		CandidateTemporaryObjectKey: candidateKey,
-	})
-	if err != nil {
-		return CreateUploadResult{}, err
-	}
-	if err := validateUploadPreparation(preparation, request.Actor, request.DraftID, service.transport); err != nil ||
-		preparation.AttachmentID != request.AttachmentID || preparation.TemporaryObjectKey == "" {
-		return CreateUploadResult{}, ErrAttachmentConflict
-	}
-	result.State = preparation.State
-	result.Target.TemporaryObjectKey = preparation.TemporaryObjectKey
-	remaining := preparation.ExpiresAt.Sub(service.now())
-	if remaining < time.Second {
-		return CreateUploadResult{}, ErrUploadExpired
-	}
-	presignTTL := 15 * time.Minute
-	if remaining < presignTTL {
-		presignTTL = remaining
-	}
-	uploadURL, method, requiredHeaders, err := service.presigner.PresignTemporaryUpload(
-		ctx, preparation.TemporaryObjectKey, presignTTL,
-	)
-	if err != nil {
-		return CreateUploadResult{}, fmt.Errorf("presign attachment temporary upload: %w", err)
-	}
-	if !validTemporaryUploadInstruction(uploadURL, method, requiredHeaders) {
-		return CreateUploadResult{}, ErrAttachmentConflict
-	}
-	result.Target.UploadURL = uploadURL
-	result.Target.Method = method
-	result.Target.RequiredHeaders = make([]string, len(requiredHeaders))
-	copy(result.Target.RequiredHeaders, requiredHeaders)
 	return result, nil
-}
-
-func validTemporaryUploadInstruction(uploadURL, method string, requiredHeaders []string) bool {
-	if method != http.MethodPut || requiredHeaders == nil || len(requiredHeaders) > 16 ||
-		len(uploadURL) == 0 || len(uploadURL) > 8192 || strings.ContainsAny(uploadURL, "\r\n") {
-		return false
-	}
-	parsed, err := url.Parse(uploadURL)
-	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return false
-	}
-	seen := make(map[string]struct{}, len(requiredHeaders))
-	for _, header := range requiredHeaders {
-		canonical := http.CanonicalHeaderKey(header)
-		if header == "" || header != strings.TrimSpace(header) || len(header) > 256 ||
-			strings.ContainsAny(header, "\r\n") || canonical == "" ||
-			strings.EqualFold(canonical, "Authorization") {
-			return false
-		}
-		if _, exists := seen[canonical]; exists {
-			return false
-		}
-		seen[canonical] = struct{}{}
-	}
-	return true
 }
 
 func (service *UploadService) requireArchiveScanner(ctx context.Context) error {
@@ -468,18 +393,10 @@ func (service *UploadService) PutContent(
 	if err := service.authorizer.AuthorizeDraftAttachmentUpload(ctx, request.Actor.Clone(), request.DraftID); err != nil {
 		return PutUploadContentResult{}, err
 	}
-	candidateKey := ""
-	if service.transport == TransportKindS3 {
-		var err error
-		candidateKey, err = service.newS3TemporaryObjectKey()
-		if err != nil {
-			return PutUploadContentResult{}, err
-		}
-	}
-	preparation, err := service.repository.PrepareUpload(ctx, PrepareUploadCommand{
+	prepareCommand := PrepareUploadCommand{
 		ProjectID: string(request.Actor.ProjectID), UploadID: request.UploadID, AuthorID: request.Actor.UserID,
-		CandidateTemporaryObjectKey: candidateKey,
-	})
+	}
+	preparation, err := service.repository.PrepareUpload(ctx, prepareCommand)
 	if err != nil {
 		return PutUploadContentResult{}, err
 	}
@@ -489,29 +406,73 @@ func (service *UploadService) PutContent(
 	if !preparation.ExpiresAt.After(service.now()) {
 		return PutUploadContentResult{}, ErrUploadExpired
 	}
+	recheckAdmission := func() error {
+		if err := service.authorizer.AuthorizeDraftAttachmentUpload(ctx, request.Actor.Clone(), request.DraftID); err != nil {
+			return err
+		}
+		current, err := service.repository.PrepareUpload(ctx, prepareCommand)
+		if err != nil {
+			return err
+		}
+		if current != preparation {
+			return ErrAttachmentConflict
+		}
+		if !current.ExpiresAt.After(service.now()) {
+			return ErrUploadExpired
+		}
+		return nil
+	}
+	contentReader := request.Content
+	putRequest := PutRequest{ExpectedSHA256: request.ExpectedSHA256, ExpectedSizeBytes: preparation.DeclaredSizeBytes, TemporaryKey: preparation.TemporaryObjectKey}
 	if service.transport == TransportKindS3 {
-		if preparation.TemporaryObjectVersion != "" {
+		if preparation.TemporaryObjectKey != "" || preparation.TemporaryObjectVersion != "" ||
+			preparation.DeclaredSizeBytes > service.limits.MaxFileBytes || preparation.DeclaredSizeBytes == math.MaxInt64 {
 			return PutUploadContentResult{}, ErrAttachmentConflict
 		}
-		surviving, err := service.temporary.ResolveTemporaryVersion(ctx, preparation.TemporaryObjectKey)
-		if err == nil {
-			if surviving.Validate() != nil || surviving.Key != preparation.TemporaryObjectKey {
-				return PutUploadContentResult{}, ErrAttachmentConflict
-			}
-			versioned, recordErr := service.repository.RecordTemporaryObjectVersion(ctx, RecordTemporaryObjectVersionCommand{
-				ProjectID: preparation.ProjectID, UploadID: preparation.UploadID, AuthorID: preparation.AuthorID,
-				TemporaryObjectKey: surviving.Key, TemporaryObjectVersion: surviving.VersionID,
-			})
-			if recordErr != nil {
-				return PutUploadContentResult{}, recordErr
-			}
-			if versioned.TemporaryObjectKey != surviving.Key || versioned.TemporaryObjectVersion != surviving.VersionID ||
-				versioned.State != UploadStateUploading {
-				return PutUploadContentResult{}, ErrAttachmentConflict
-			}
+		content, err := io.ReadAll(io.LimitReader(request.Content, preparation.DeclaredSizeBytes+1))
+		if err != nil {
+			return PutUploadContentResult{}, err
+		}
+		if int64(len(content)) != preparation.DeclaredSizeBytes {
+			return PutUploadContentResult{}, ErrBlobSizeMismatch
+		}
+		if sha256.Sum256(content) != request.ExpectedSHA256 {
+			return PutUploadContentResult{}, ErrBlobHashMismatch
+		}
+		if err := recheckAdmission(); err != nil {
+			return PutUploadContentResult{}, err
+		}
+		completed, err := service.repository.GetUploadCompletionPreparation(ctx, UploadMutationCommand{
+			ProjectID: preparation.ProjectID, UploadID: preparation.UploadID, AuthorID: preparation.AuthorID,
+		})
+		if err != nil {
+			return PutUploadContentResult{}, err
+		}
+		if err := validateUploadCompletionPreparation(completed, request.Actor, request.DraftID, service.transport); err != nil ||
+			completed.UploadPreparation != preparation || completed.PublicationIntent != (BlobPublicationIntent{}) {
 			return PutUploadContentResult{}, ErrAttachmentConflict
 		}
-		if !errors.Is(err, ErrBlobNotFound) {
+		if completed.HasObject {
+			if completed.Object.SizeBytes != preparation.DeclaredSizeBytes || completed.Object.SHA256 != request.ExpectedSHA256 {
+				return PutUploadContentResult{}, ErrAttachmentConflict
+			}
+			info, err := service.blob.Stat(ctx, completed.Object)
+			if err != nil {
+				return PutUploadContentResult{}, err
+			}
+			if info.Version != completed.Object {
+				return PutUploadContentResult{}, ErrAttachmentConflict
+			}
+			return PutUploadContentResult{UploadID: preparation.UploadID, AttachmentID: preparation.AttachmentID, Object: completed.Object}, nil
+		}
+		contentReader, err = service.preflight.PreflightUpload(ctx, putRequest, bytes.NewReader(content))
+		if err != nil {
+			return PutUploadContentResult{}, err
+		}
+		if nilUploadServiceDependency(contentReader) {
+			return PutUploadContentResult{}, ErrInvalidBlobRequest
+		}
+		if err := recheckAdmission(); err != nil {
 			return PutUploadContentResult{}, err
 		}
 	}
@@ -519,7 +480,54 @@ func (service *UploadService) PutContent(
 		ctx, preparation, request.ExpectedSHA256, preparation.DeclaredSizeBytes,
 	)
 	if err != nil {
-		return PutUploadContentResult{}, err
+		if !errors.Is(err, ErrBlobPublicationConflict) {
+			return PutUploadContentResult{}, err
+		}
+		completed, lookupErr := service.repository.GetUploadCompletionPreparation(ctx, UploadMutationCommand{
+			ProjectID: preparation.ProjectID, UploadID: preparation.UploadID, AuthorID: preparation.AuthorID,
+		})
+		if lookupErr != nil {
+			return PutUploadContentResult{}, lookupErr
+		}
+		if validateUploadCompletionPreparation(completed, request.Actor, request.DraftID, service.transport) != nil ||
+			completed.UploadPreparation != preparation || completed.PublicationIntent != (BlobPublicationIntent{}) {
+			return PutUploadContentResult{}, ErrAttachmentConflict
+		}
+		if !completed.HasObject {
+			return PutUploadContentResult{}, err
+		}
+		if completed.Object.SizeBytes != preparation.DeclaredSizeBytes || completed.Object.SHA256 != request.ExpectedSHA256 {
+			return PutUploadContentResult{}, ErrAttachmentConflict
+		}
+		if service.transport == TransportKindLocal {
+			if preparation.DeclaredSizeBytes > service.limits.MaxFileBytes || preparation.DeclaredSizeBytes == math.MaxInt64 {
+				return PutUploadContentResult{}, ErrAttachmentConflict
+			}
+			hasher := sha256.New()
+			size, readErr := io.Copy(hasher, io.LimitReader(request.Content, preparation.DeclaredSizeBytes+1))
+			if readErr != nil {
+				return PutUploadContentResult{}, readErr
+			}
+			if size != preparation.DeclaredSizeBytes {
+				return PutUploadContentResult{}, ErrBlobSizeMismatch
+			}
+			var digest [sha256.Size]byte
+			copy(digest[:], hasher.Sum(nil))
+			if digest != request.ExpectedSHA256 {
+				return PutUploadContentResult{}, ErrBlobHashMismatch
+			}
+		}
+		if err := recheckAdmission(); err != nil {
+			return PutUploadContentResult{}, err
+		}
+		info, statErr := service.blob.Stat(ctx, completed.Object)
+		if statErr != nil {
+			return PutUploadContentResult{}, statErr
+		}
+		if info.Version != completed.Object {
+			return PutUploadContentResult{}, ErrAttachmentConflict
+		}
+		return PutUploadContentResult{UploadID: preparation.UploadID, AttachmentID: preparation.AttachmentID, Object: completed.Object}, nil
 	}
 	var written WrittenBlob
 	if publicationIntent.State == BlobPublicationStatePublished {
@@ -528,14 +536,18 @@ func (service *UploadService) PutContent(
 			return PutUploadContentResult{}, ErrAttachmentConflict
 		}
 		written = WrittenBlob{Version: objectVersionFromPublicationObject(object), NamespaceID: publicationIntent.NamespaceID, ObligationID: publicationIntent.ObligationID}
-		if _, err := service.blob.Stat(ctx, written.Version); err != nil {
+		info, err := service.blob.Stat(ctx, written.Version)
+		if err != nil {
 			return PutUploadContentResult{}, err
+		}
+		if info.Version != written.Version {
+			return PutUploadContentResult{}, ErrAttachmentConflict
 		}
 	} else {
 		written, err = service.writer.Put(ctx, WriteRequest{
-			Content:   PutRequest{ExpectedSHA256: request.ExpectedSHA256, ExpectedSizeBytes: preparation.DeclaredSizeBytes, TemporaryKey: preparation.TemporaryObjectKey},
+			Content:   putRequest,
 			ProjectID: preparation.ProjectID, Origin: WriteOrigin{Kind: "upload", ID: preparation.UploadID, Generation: 1, DraftID: &preparation.DraftID, PublicationID: &publicationIntent.PublicationID},
-		}, request.Content)
+		}, contentReader)
 		if err != nil {
 			return PutUploadContentResult{}, err
 		}
@@ -588,6 +600,9 @@ func (service *UploadService) CompleteUpload(
 	object := completion.Object
 	actualSize, actualDigest := object.SizeBytes, object.SHA256
 	if completion.State == UploadStateUploading {
+		if completion.PublicationIntent != (BlobPublicationIntent{}) || completion.TemporaryObjectKey != "" || completion.TemporaryObjectVersion != "" {
+			return UploadMutationResult{}, ErrAttachmentConflict
+		}
 		if !completion.ExpiresAt.After(service.now()) {
 			return UploadMutationResult{}, ErrUploadExpired
 		}
@@ -604,13 +619,7 @@ func (service *UploadService) CompleteUpload(
 				return UploadMutationResult{}, err
 			}
 		} else {
-			if service.transport != TransportKindS3 {
-				return UploadMutationResult{}, ErrAttachmentConflict
-			}
-			completion, object, actualSize, actualDigest, err = service.publishDirectS3Upload(ctx, completion)
-			if err != nil {
-				return UploadMutationResult{}, err
-			}
+			return UploadMutationResult{}, ErrAttachmentConflict
 		}
 	} else if !completion.HasObject {
 		return UploadMutationResult{}, ErrAttachmentConflict
@@ -642,82 +651,6 @@ func (service *UploadService) CompleteUpload(
 		}
 	}
 	return result, nil
-}
-
-func (service *UploadService) publishDirectS3Upload(
-	ctx context.Context,
-	completion UploadCompletionPreparation,
-) (UploadCompletionPreparation, ObjectVersion, int64, [sha256.Size]byte, error) {
-	resolved, err := service.temporary.ResolveTemporaryVersion(ctx, completion.TemporaryObjectKey)
-	if err != nil {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-	}
-	if resolved.Validate() != nil || resolved.Key != completion.TemporaryObjectKey ||
-		(completion.TemporaryObjectVersion != "" && completion.TemporaryObjectVersion != resolved.VersionID) {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, ErrAttachmentConflict
-	}
-	versioned, err := service.repository.RecordTemporaryObjectVersion(ctx, RecordTemporaryObjectVersionCommand{
-		ProjectID: completion.ProjectID, UploadID: completion.UploadID, AuthorID: completion.AuthorID,
-		TemporaryObjectKey: resolved.Key, TemporaryObjectVersion: resolved.VersionID,
-	})
-	if err != nil {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-	}
-	if err := validateUploadPreparation(versioned, recordauth.ActorScope{
-		UserID: completion.AuthorID, ProjectID: recordauth.ProjectID(completion.ProjectID),
-	}, completion.DraftID, TransportKindS3); err != nil ||
-		versioned.AttachmentID != completion.AttachmentID || versioned.DeclaredSizeBytes != completion.DeclaredSizeBytes ||
-		versioned.MediaType != completion.MediaType || versioned.TemporaryObjectKey != resolved.Key ||
-		versioned.TemporaryObjectVersion != resolved.VersionID {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, ErrAttachmentConflict
-	}
-	completion.UploadPreparation = versioned
-	reader, err := service.temporary.OpenTemporaryVersion(ctx, TemporaryObjectReadRequest{
-		Version: resolved, ExpectedSizeBytes: completion.DeclaredSizeBytes,
-	})
-	if err != nil {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-	}
-	actualSize, digest, err := verifyAttachmentBytes(reader, completion.DeclaredSizeBytes)
-	if err != nil {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-	}
-	publicationIntent, err := service.prepareUploadPublication(ctx, completion.UploadPreparation, digest, actualSize)
-	if err != nil {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-	}
-	var written WrittenBlob
-	if publicationIntent.State == BlobPublicationStatePublished {
-		object, ok := publicationIntent.Object()
-		if !ok {
-			return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, ErrAttachmentConflict
-		}
-		written = WrittenBlob{Version: objectVersionFromPublicationObject(object), ObligationID: publicationIntent.ObligationID}
-		if _, err := service.blob.Stat(ctx, written.Version); err != nil {
-			return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-		}
-	} else {
-		written, err = service.promoter.PublishTemporaryVersion(ctx, WriteRequest{
-			ProjectID: completion.ProjectID,
-			Origin:    WriteOrigin{Kind: "upload", ID: completion.UploadID, Generation: 1, DraftID: &completion.DraftID, PublicationID: &publicationIntent.PublicationID},
-			Content:   PutRequest{ExpectedSHA256: digest, ExpectedSizeBytes: actualSize, TemporaryKey: resolved.Key},
-		}, resolved)
-		if err != nil {
-			return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-		}
-	}
-	published := written.Version
-	if published.Validate() != nil || published.SHA256 != digest || published.SizeBytes != actualSize {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, ErrAttachmentConflict
-	}
-	publicationIntent, err = service.recordUploadPublicationVersion(ctx, publicationIntent, published, written.ObligationID)
-	if err != nil {
-		return UploadCompletionPreparation{}, ObjectVersion{}, 0, [sha256.Size]byte{}, err
-	}
-	completion.Object = published
-	completion.HasObject = true
-	completion.PublicationIntent = publicationIntent
-	return completion, published, actualSize, digest, nil
 }
 
 func (service *UploadService) prepareUploadPublication(
@@ -813,17 +746,6 @@ func (service *UploadService) validateActorRequest(
 	return nil
 }
 
-func (service *UploadService) newS3TemporaryObjectKey() (string, error) {
-	key, err := service.newTemporaryObjectKey()
-	if err != nil {
-		return "", fmt.Errorf("generate attachment upload temporary key: %w", err)
-	}
-	if !validS3BlobTemporaryKey(key) {
-		return "", ErrInvalidUploadServiceRequest
-	}
-	return key, nil
-}
-
 func (service *UploadService) verifyObjectBytes(
 	ctx context.Context,
 	object ObjectVersion,
@@ -869,7 +791,8 @@ func validateUploadPreparation(
 		preparation.State != UploadStateUploading || preparation.DeclaredSizeBytes <= 0 ||
 		!validAttachmentText(preparation.MediaType) || preparation.ExpiresAt.IsZero() ||
 		(transport == TransportKindLocal && (preparation.TemporaryObjectKey != "" || preparation.TemporaryObjectVersion != "")) ||
-		(transport == TransportKindS3 && !validS3BlobTemporaryKey(preparation.TemporaryObjectKey)) {
+		(transport == TransportKindS3 && preparation.TemporaryObjectKey != "" && !validS3BlobTemporaryKey(preparation.TemporaryObjectKey)) ||
+		(preparation.TemporaryObjectKey == "" && preparation.TemporaryObjectVersion != "") {
 		return ErrAttachmentConflict
 	}
 	return nil
@@ -918,7 +841,8 @@ func validateUploadCompletionPreparation(
 			preparation.State != UploadStateAvailable) ||
 		(transport == TransportKindLocal && (preparation.TemporaryObjectKey != "" ||
 			preparation.TemporaryObjectVersion != "")) ||
-		(transport == TransportKindS3 && !validS3BlobTemporaryKey(preparation.TemporaryObjectKey)) ||
+		(transport == TransportKindS3 && preparation.TemporaryObjectKey != "" && !validS3BlobTemporaryKey(preparation.TemporaryObjectKey)) ||
+		(preparation.TemporaryObjectKey == "" && preparation.TemporaryObjectVersion != "") ||
 		(completion.HasObject && completion.Object.Validate() != nil) ||
 		(!completion.HasObject && completion.Object != (ObjectVersion{})) {
 		return ErrAttachmentConflict
@@ -952,7 +876,8 @@ func validateUploadedContentIdentity(
 		content.TransportKind != transport ||
 		!validAttachmentText(content.MediaType) || content.ExpiresAt.IsZero() || content.Object.Validate() != nil ||
 		(transport == TransportKindLocal && (content.TemporaryObjectKey != "" || content.TemporaryObjectVersion != "")) ||
-		(transport == TransportKindS3 && !validS3BlobTemporaryKey(content.TemporaryObjectKey)) {
+		(transport == TransportKindS3 && content.TemporaryObjectKey != "" && !validS3BlobTemporaryKey(content.TemporaryObjectKey)) ||
+		(content.TemporaryObjectKey == "" && content.TemporaryObjectVersion != "") {
 		return ErrAttachmentConflict
 	}
 	return nil

@@ -138,6 +138,8 @@ then
     HOUFENG_MINIO_SECRET_KEY="$minio_secret"
     HOUFENG_MINIO_BUCKET="houfeng-records"
     HOUFENG_MINIO_SECURE=false
+    HOUFENG_RECORDS_MINIO_OWNER="$records_owner_id"
+    HOUFENG_RECORDS_MINIO_RUNNER="$records_runner_kind"
   )
 fi
 
@@ -246,6 +248,12 @@ required_subtests=(
 )
 if [ "$profile" = "local" ]; then
   required_tests+=(
+    TestDeletionWorkerWiredOnlyForOrdinaryLaunch
+    TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade
+    TestWorkerReadinessReflectsLiveStatusAndStrictComparison
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled
+    TestPostgresIntegrationRecordDeletionV2ClientCapabilities
+    TestPostgresIntegrationComparisonDeletionContinuation
     TestLocalBlobStorePutRejectsTypedNilReaderBeforeFilesystemSideEffects
     TestLocalBlobStoreUsesPrivateModesAndSingleConditionalPublish
     TestLocalBlobStoreFailureCutpointsPreserveOwnedRecoveryTargets
@@ -261,12 +269,38 @@ if [ "$profile" = "local" ]; then
     TestPostgresIntegrationLocalPreviewTakeoverRetainsExactPublishedVersion
     TestPostgresIntegrationAttachmentBlobPublicationPrepareReplayUsesCurrentActiveIntent
     TestPostgresIntegrationAttachmentUploadServiceLocalWorkflow
+    TestPostgresIntegrationAttachmentLifecycleContract
+    TestPostgresIntegrationLocalUploadReturnAfterRecordFence
+    TestPostgresIntegrationExportRankedWriterFence
+    TestPostgresIntegrationExportConsumerWorkflow
+    TestPostgresIntegrationCollaborationStartAndDrainLockOrder
+    TestPostgresIntegrationCollaborationDrainRollsBackWhenOwnerExpiresAfterLockWait
+    TestPostgresIntegrationCollaborationDrainV1RejectsOwnerExpiryAtCommit
+    TestPostgresIntegrationCollaborationDrainV2CommitsAfterExpiryWithLocksHeld
     TestPostgresIntegrationAttachmentBlobGCLocalWorkerWorkflow
     TestPostgresIntegrationAttachmentDeletionPreservesSharedAndPurgesExclusiveBlob
     TestPostgresIntegrationRevisionBatchPreservesSequentialSemantics
     TestPostgresIntegrationRevisionBatchAcquiresRootsBeforeBlobParticipants
   )
   required_subtests+=(
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission
+    TestPostgresIntegrationRecordDeletionV2ClientCapabilities/missing_wiring
+    TestPostgresIntegrationRecordDeletionV2ClientCapabilities/wired_worker_offline
+    TestPostgresIntegrationRecordDeletionV2ClientCapabilities/live_worker_ready
+    TestPostgresIntegrationRecordDeletionV2ClientCapabilities/strict_comparison_blocks_continuation_only
+    TestPostgresIntegrationRecordDeletionV2ClientCapabilities/v2_effects_and_replay
+    TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge
+    TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation
+    TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade/C85_genesis
+    TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade/C84_to_C85
+    TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade/direct_C84
+    TestPostgresIntegrationAttachmentLifecycleContract/opposite_record_copies_preserve_managed_bytes/source_deletion_fence
+    TestPostgresIntegrationAttachmentLifecycleContract/opposite_record_copies_preserve_managed_bytes/target_deletion_fence
+    TestPostgresIntegrationExportRankedWriterFence/direct_runtime_writes_are_denied
+    TestPostgresIntegrationExportRankedWriterFence/lease_after_material_preparation_blocks_claim_and_staging
+    TestPostgresIntegrationCollaborationStartAndDrainLockOrder/start_commits_before_gate
+    TestPostgresIntegrationCollaborationStartAndDrainLockOrder/drain_commits_before_start
     TestLocalBlobStoreFailureCutpointsPreserveOwnedRecoveryTargets/after-temp-create
     TestLocalBlobStoreFailureCutpointsPreserveOwnedRecoveryTargets/after-copy
     TestLocalBlobStoreFailureCutpointsPreserveOwnedRecoveryTargets/after-file-sync
@@ -292,11 +326,66 @@ if [ "$profile" = "local" ]; then
   )
 else
   required_tests+=(
+    TestS3UploadDispatchSinglePutAndRecovery
+    TestS3UploadDispatchIdentityAndDedup
+    TestS3UploadPreflightReaderDoesNotReprobe
+    TestPostgresMinIOIntegrationS3UploadDispatchCommitLoss
+    TestPostgresMinIOIntegrationAttachmentUploadC84PublishedRecoveryRequiresMatchingPut
     TestPostgresMinIOIntegrationPublicationCleanupContract
     TestPostgresMinIOIntegrationManagedWriteSourceBinding
     TestPostgresMinIOIntegrationRecordDeletionV1Portability
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical
+    TestPostgresMinIOIntegrationRecordDeletionV2UnresolvedUpload
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery
+    TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff
+    TestS3WorkerRequiresBoundConfiguration
+    TestPostgresMinIOIntegrationProductionS3Worker
+    TestDeletionWorkerWiredOnlyForOrdinaryLaunch
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled
+    TestPostgresIntegrationComparisonDeletionContinuation
   )
   required_subtests+=(
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_populated_source
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_populated_source/minio_version_readback
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical/wrong_role_and_route
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical/post_delete_rollback
+    TestPostgresMinIOIntegrationRecordDeletionV2Physical/takeover_and_replay
+    TestPostgresMinIOIntegrationS3UploadDispatchCommitLoss/exact_readback_sends_one_put
+    TestPostgresMinIOIntegrationS3UploadDispatchCommitLoss/unavailable_readback_sends_no_put
+    TestS3UploadDispatchSinglePutAndRecovery/success
+    TestS3UploadDispatchSinglePutAndRecovery/lost_response
+    TestS3UploadDispatchSinglePutAndRecovery/lost_then_restart
+    TestS3UploadDispatchSinglePutAndRecovery/retriable_response
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/concurrent_same_body_process_publish_delete_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/concurrent_different_body_process_publish_delete_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/preflight_failure_retry_process_publish_delete_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/shared_digest_preflight_failure_has_no_publication
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/already_issued_legacy_refuses_worker
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/slow_body_crosses_expiry
+    TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/slow_body_crosses_record_fence
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/overlap_after_empty_part_read
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_lost_response_restart
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_live_retry_after_recovery
+    TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_live_retry_after_recovery/draft_before_blob_fence
+    TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff/source_first
+    TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff/copy_first
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/missing_wiring
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/wired_worker_offline
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/live_worker_ready
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/strict_comparison_blocks_continuation_only
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/v2_effects_and_replay
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection/minio_version_readback
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection/historical_version_preserved
+    TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection/stale_version_rejected
+    TestPostgresMinIOIntegrationProductionS3Worker/invalid_s3_credentials
+    TestDeletionWorkerWiredOnlyForOrdinaryLaunch/s3
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission
+    TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission
+    TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge
+    TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation
     TestPostgresMinIOIntegrationManagedWriteSourceBinding/artifact
     TestPostgresMinIOIntegrationManagedWriteSourceBinding/obligation
     TestPostgresMinIOIntegrationRecordDeletionV1Portability/historical_version_preserves_current
@@ -341,8 +430,8 @@ set +e
       HOUFENG_RECORDS_KEEP_WORKSPACE=0 \
       "$root/scripts/test-record-platform-integration.sh" postgres -- \
       "${minio_args[@]}" \
-      go test -v -p 1 -timeout=30m ./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/portability ./internal/center/attachments \
-      -run "LocalProfile|WitnessedRecordSubject|RecordPortabilityDeletion|RecordWatchVersionedDefaultAnchor|MinIO|AttachmentDeletionPurgesExclusiveS3BlobExactlyOnce|AttachmentUploadServiceS3DirectWorkflow|S3BlobStore|PostgresIntegrationAttachmentBlobGC|PostgresIntegrationAttachmentDeletion|PostgresIntegrationImportAttachmentGCFence|PostgresIntegrationRecordDeletionClientAndComparison|PostgresIntegrationRevisionMutationDiscovery|TestPostgresIntegrationAttachmentBlobPublicationCrashRestartLocal|^TestPostgresIntegrationSourceRetirementAuthority$|${extra_test_regex}" \
+      go test -v -p 1 -timeout=60m ./cmd/houfeng-center ./cmd/houfeng-record-deletion-worker ./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/portability ./internal/center/attachments \
+      -run "LocalProfile|WitnessedRecordSubject|RecordPortabilityDeletion|RecordWatchVersionedDefaultAnchor|MinIO|AttachmentDeletionPurgesExclusiveS3BlobExactlyOnce|AttachmentUploadServiceS3CenterWorkflow|S3BlobStore|PostgresIntegrationAttachmentBlobGC|PostgresIntegrationAttachmentDeletion|PostgresIntegrationImportAttachmentGCFence|PostgresIntegrationRecordDeletionClientAndComparison|PostgresIntegrationRevisionMutationDiscovery|TestPostgresIntegrationAttachmentBlobPublicationCrashRestartLocal|^TestPostgresIntegrationSourceRetirementAuthority$|${extra_test_regex}" \
       -count=1
   else
     exec setsid env \
@@ -350,7 +439,7 @@ set +e
       --default-signal=TERM \
       HOUFENG_RECORDS_KEEP_WORKSPACE=0 \
       "$root/scripts/test-record-platform-integration.sh" postgres -- \
-      go test -v -p 1 -timeout=30m ./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/attachments ./internal/center/store/migrate \
+      go test -v -p 1 -timeout=60m ./cmd/houfeng-center ./internal/center/recordbackup ./internal/center/recordrestore ./internal/center/store ./internal/center/attachments ./internal/center/store/migrate \
       -run "LocalProfile|WitnessedRecordSubject|RecordPortabilityDeletion|RecordWatchVersionedDefaultAnchor|PostgresIntegrationImportAttachmentGCFence|PostgresIntegrationRecordDeletionClientAndComparison|PostgresIntegrationRevisionMutationDiscovery|TestPostgresIntegrationAttachmentBlobPublicationCrashRestartLocal|^TestPostgresIntegrationSourceRetirementAuthority$|${extra_test_regex}" \
       -count=1
   fi
@@ -387,7 +476,7 @@ config_material="profile=${profile};postgres=postgres:16-alpine;suites=LocalProf
 if [ "$profile" = "s3" ]
 then
   config_material="${config_material},TestPostgresMinIOIntegrationImportAttachmentGCFence"
-  config_material="${config_material},MinIO,TestPostgresIntegrationAttachmentDeletionPurgesExclusiveS3BlobExactlyOnce,TestPostgresIntegrationAttachmentUploadServiceS3DirectWorkflow,TestPostgresMinIOIntegrationAttachmentDeletionPurgesExclusiveExactVersion,TestPostgresMinIOIntegrationAttachmentBlobGCExactVersionWorkflow,TestPostgresMinIOIntegrationAttachmentProcessorS3WorkspaceWorkflow,TestPostgresMinIOIntegrationAttachmentBlobPublicationCrashRestartS3,TestPostgresMinIOIntegrationAttachmentBlobGCHistoricalVersionWorkflow,TestPostgresMinIOIntegrationAttachmentDeletionPurgesHistoricalExactVersion,TestS3BlobStoreDeleteGCVersionExactVersion,TestS3BlobStoreDeleteGCVersionFailsClosed,store.PostgresIntegrationAttachmentBlobGC,store.PostgresIntegrationAttachmentDeletion;object=s3"
+  config_material="${config_material},MinIO,TestPostgresIntegrationAttachmentDeletionPurgesExclusiveS3BlobExactlyOnce,TestPostgresIntegrationAttachmentUploadServiceS3CenterWorkflow,TestPostgresMinIOIntegrationAttachmentDeletionPurgesExclusiveExactVersion,TestPostgresMinIOIntegrationAttachmentBlobGCExactVersionWorkflow,TestPostgresMinIOIntegrationAttachmentProcessorS3WorkspaceWorkflow,TestPostgresMinIOIntegrationAttachmentBlobPublicationCrashRestartS3,TestPostgresMinIOIntegrationAttachmentBlobGCHistoricalVersionWorkflow,TestPostgresMinIOIntegrationAttachmentDeletionPurgesHistoricalExactVersion,TestS3BlobStoreDeleteGCVersionExactVersion,TestS3BlobStoreDeleteGCVersionFailsClosed,store.PostgresIntegrationAttachmentBlobGC,store.PostgresIntegrationAttachmentDeletion;object=s3"
 else
   config_material="${config_material};object=local"
 fi
@@ -420,7 +509,7 @@ if profile == "s3":
     suites.append("store.TestPostgresMinIOIntegrationImportAttachmentGCFence")
     suites.extend([
         "store.TestPostgresIntegrationAttachmentDeletionPurgesExclusiveS3BlobExactlyOnce",
-        "store.TestPostgresIntegrationAttachmentUploadServiceS3DirectWorkflow",
+        "store.TestPostgresIntegrationAttachmentUploadServiceS3CenterWorkflow",
         "store.TestPostgresMinIOIntegrationAttachmentDeletionPurgesExclusiveExactVersion",
         "store.TestPostgresMinIOIntegrationAttachmentBlobGCExactVersionWorkflow",
         "store.TestPostgresMinIOIntegrationAttachmentProcessorS3WorkspaceWorkflow",
@@ -449,14 +538,19 @@ payload = {
     "config_digest": digest,
     "suites": suites,
     "permanent_delete": "disabled",
-    "missing": [
-        "deletion.record_markdown_client",
-        "deletion.record_comparison",
-    ],
+    "missing": [],
 }
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, separators=(",", ":"), sort_keys=False)
     handle.write("\n")
 PY
 
-cat "$report_file"
+# Keep the validated report readable after the workspace is removed. Cleanup
+# owns the exit status, so publish only once it has completed successfully.
+exec {report_fd}<"$report_file"
+records_runner_arm_cleanup_signals
+trap - EXIT
+(records_runner_cleanup 0)
+if [ "${HOUFENG_RECORDS_KEEP_WORKSPACE-}" != 1 ]; then
+  cat <&"$report_fd"
+fi

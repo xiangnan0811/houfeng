@@ -11,10 +11,10 @@ import (
 	"houfeng/internal/center/recorddeletion"
 )
 
-// Only the new ordinary local Compose graph supplies this fixed signal. A
-// protected source or birth launch must never expose the continuation service.
+// Only the ordinary Compose graph supplies this fixed signal. A protected
+// source or birth launch must never expose the continuation service.
 func deletionWorkerWired(signal string, backend attachments.BackendKind, launch recordbirth.LaunchBinding) bool {
-	return signal == "true" && backend == attachments.BackendKindLocal &&
+	return signal == "true" && (backend == attachments.BackendKindLocal || backend == attachments.BackendKindS3) &&
 		launch.ProcessKind == "center" && launch.DeploymentID != "" &&
 		launch.SourceGeneration == 0 && !launch.BirthInstalled
 }

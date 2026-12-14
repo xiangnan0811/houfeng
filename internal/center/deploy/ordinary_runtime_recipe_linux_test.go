@@ -167,6 +167,33 @@ func TestOrdinaryWorkerRecipePreflight(t *testing.T) {
 	if !ordinaryWorkerRecipeMatches(worker, center, request, false) {
 		t.Fatal("valid unmanaged worker recipe rejected")
 	}
+	currentWorker := worker
+	currentWorker.Environment = make(map[string]*string, len(worker.Environment)+5)
+	for key, v := range worker.Environment {
+		currentWorker.Environment[key] = v
+	}
+	for _, key := range []string{"HOUFENG_ATTACHMENT_S3_ENDPOINT", "HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE", "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE", "HOUFENG_ATTACHMENT_S3_BUCKET", "HOUFENG_ATTACHMENT_S3_SECURE"} {
+		center.Environment[key] = value("")
+		currentWorker.Environment[key] = value("")
+	}
+	currentWorker.Volumes = append(append([]ordinaryRecipeVolume(nil), worker.Volumes...), ordinaryRecipeVolume{Type: "bind", Source: "/srv/houfeng/optional-secrets/local", Target: ordinaryS3SecretMount, ReadOnly: true})
+	if !ordinaryWorkerRecipeMatches(currentWorker, center, request, false, true) {
+		t.Fatal("valid current local worker rejected")
+	}
+	currentWorker.Volumes[len(currentWorker.Volumes)-1].Source = "/srv/houfeng/optional-secrets/s3"
+	if ordinaryWorkerRecipeMatches(currentWorker, center, request, false, true) {
+		t.Fatal("local worker accepted S3 secret directory")
+	}
+	center.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"] = value("s3")
+	currentWorker.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"] = value("s3")
+	if !ordinaryWorkerRecipeMatches(currentWorker, center, request, false, true) {
+		t.Fatal("valid current S3 worker rejected")
+	}
+	currentWorker.Environment["HOUFENG_ATTACHMENT_S3_BUCKET"] = value("other")
+	if ordinaryWorkerRecipeMatches(currentWorker, center, request, false, true) {
+		t.Fatal("worker accepted differing S3 bucket")
+	}
+	center.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"] = value("local")
 	for _, tc := range []struct {
 		name   string
 		mutate func(*ordinaryNamespaceRecipe)

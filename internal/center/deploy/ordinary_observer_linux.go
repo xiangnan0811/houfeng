@@ -72,6 +72,7 @@ const (
 	ordinaryPredecessorC82Exact = "c82-exact"
 	ordinaryPredecessorC83Exact = "c83-exact"
 	ordinaryPredecessorC84Exact = "c84-exact"
+	ordinaryPredecessorC85Exact = "c85-exact"
 )
 
 // A missing source table is acceptable only for the registered exact C80
@@ -87,6 +88,8 @@ type ordinaryObservedCatalog struct {
 	previous   [32]byte
 	legacyC84  bool
 	currentC85 bool
+	legacyC85  bool
+	currentC87 bool
 }
 
 func ordinaryObservePredecessorCatalog(ctx context.Context, conn *pgx.Conn) (ordinaryObservedCatalog, error) {
@@ -127,15 +130,19 @@ func ordinaryObservePredecessorCatalog(ctx context.Context, conn *pgx.Conn) (ord
 			return catalog, errOrdinaryUpgrade
 		}
 	}
-	var currentEndpoint bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from public.schema_migrations where name >= '0084' collate "C")`).Scan(&currentEndpoint); err != nil {
+	var currentEndpoint, c87Endpoint bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from public.schema_migrations where name >= '0084' collate "C"), exists(select 1 from public.schema_migrations where name >= '0087' collate "C")`).Scan(&currentEndpoint, &c87Endpoint); err != nil {
 		return catalog, errOrdinaryUpgrade
 	}
 	var snapshot migrate.OrdinaryComposeAppACLSnapshot
-	if currentEndpoint {
+	if c87Endpoint {
+		snapshot, err = migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
+		catalog.currentC87 = err == nil && !snapshot.LegacyC84 && !snapshot.LegacyC85
+	} else if currentEndpoint {
 		snapshot, err = migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
 		catalog.legacyC84 = snapshot.LegacyC84
 		catalog.currentC85 = err == nil && !snapshot.LegacyC84
+		catalog.legacyC85 = catalog.currentC85
 	} else {
 		snapshot, err = migrate.ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
 	}
@@ -180,7 +187,10 @@ func ordinaryObserverRequireIntentSourceAbsent(ctx context.Context, conn *pgx.Co
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
-	if catalog.currentC85 && intent.Predecessor.CatalogClass != ordinaryPredecessorC84Exact && !(intent.Predecessor.CatalogClass == ordinaryPredecessorC81 && ordinaryIntentC85(intent)) {
+	if catalog.currentC85 && intent.Predecessor.CatalogClass != ordinaryPredecessorC84Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC85Exact && !(intent.Predecessor.CatalogClass == ordinaryPredecessorC81 && ordinaryIntentC85(intent)) {
+		return errOrdinaryUpgrade
+	}
+	if catalog.currentC87 && intent.Predecessor.CatalogClass != ordinaryPredecessorC84Exact && intent.Predecessor.CatalogClass != ordinaryPredecessorC85Exact && !(intent.Predecessor.CatalogClass == ordinaryPredecessorC81 && ordinaryIntentC87(intent)) {
 		return errOrdinaryUpgrade
 	}
 	switch intent.Predecessor.CatalogClass {
@@ -189,7 +199,7 @@ func ordinaryObserverRequireIntentSourceAbsent(ctx context.Context, conn *pgx.Co
 			return errOrdinaryUpgrade
 		}
 	case ordinaryPredecessorC81:
-		if catalog.class != ordinaryPredecessorC81 || (ordinaryIntentC85(intent) && !catalog.currentC85) || (!ordinaryIntentC85(intent) && catalog.currentC85) {
+		if catalog.class != ordinaryPredecessorC81 || ordinaryIntentC85(intent) != catalog.currentC85 || ordinaryIntentC87(intent) != catalog.currentC87 {
 			return errOrdinaryUpgrade
 		}
 	case ordinaryPredecessorC81Exact:
@@ -209,9 +219,16 @@ func ordinaryObserverRequireIntentSourceAbsent(ctx context.Context, conn *pgx.Co
 		}
 	case ordinaryPredecessorC84Exact:
 		pinned, err := hex.DecodeString(intent.Predecessor.CatalogManifestSHA256)
-		if err != nil || len(pinned) != 32 || !((catalog.legacyC84 && bytes.Equal(catalog.head[:], pinned)) || (catalog.currentC85 && bytes.Equal(catalog.previous[:], pinned))) {
+		if err != nil || len(pinned) != 32 || !((catalog.legacyC84 && bytes.Equal(catalog.head[:], pinned)) || (((ordinaryIntentC85(intent) && catalog.currentC85) || (ordinaryIntentC87(intent) && catalog.currentC87)) && bytes.Equal(catalog.previous[:], pinned))) {
 			return errOrdinaryUpgrade
 		}
+	case ordinaryPredecessorC85Exact:
+		pinned, err := hex.DecodeString(intent.Predecessor.CatalogManifestSHA256)
+		if err != nil || len(pinned) != 32 || !ordinaryIntentC87(intent) || !((catalog.legacyC85 && bytes.Equal(catalog.head[:], pinned)) || (catalog.currentC87 && bytes.Equal(catalog.previous[:], pinned))) {
+			return errOrdinaryUpgrade
+		}
+	default:
+		return errOrdinaryUpgrade
 	}
 	return nil
 }

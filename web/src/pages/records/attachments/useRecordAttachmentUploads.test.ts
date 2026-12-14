@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RecordDraft } from '../../../lib/types'
 import { emptyRecordDraftPayload } from '../testFixtures'
@@ -23,6 +23,49 @@ const draft: RecordDraft = {
 describe('useRecordAttachmentUploads', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps a long safety check busy for publish and polls it at a bounded rate', async () => {
+    vi.useFakeTimers()
+    api.createAttachmentUpload.mockResolvedValue({
+      upload_id: 'aup_1', attachment_id: 'att_1', state: 'created', expires_at: '2099-01-01T00:00:00Z', quota: {},
+      target: { transport: 'local', upload_url: '/api/attachment-uploads/aup_1/content', method: 'PUT', required_headers: [] },
+    })
+    api.uploadAttachmentContent.mockResolvedValue(undefined)
+    api.completeAttachmentUpload.mockResolvedValue({ upload_id: 'aup_1', attachment_id: 'att_1', state: 'quarantined', quota: {} })
+    api.getAttachmentMetadata.mockResolvedValue({
+      attachment_id: 'att_1', state: 'quarantined', display_name: 'trace.log', media_type: 'text/plain', size_bytes: 5, preview_available: false,
+    })
+    const onAvailable = vi.fn()
+    const { result } = renderHook(() => useRecordAttachmentUploads({ ensureDraft: vi.fn().mockResolvedValue(draft), isPublishing: () => false, onAvailable }))
+    await act(async () => {
+      await result.current.addFiles([new File(['hello'], 'trace.log')])
+    })
+    await vi.waitFor(() => expect(api.getAttachmentMetadata).toHaveBeenCalled())
+
+    // 十分钟远超两分钟的快轮询窗口：仍在安全检查中、发布仍被挡住，轮询按慢频率继续而不空转。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+    })
+    expect(result.current.rows).toEqual([expect.objectContaining({ status: 'processing' })])
+    expect(result.current.active).toBe(true)
+    expect(result.current.isBusy()).toBe(true)
+    const polls = api.getAttachmentMetadata.mock.calls.length
+    expect(polls).toBeGreaterThan(120)
+    expect(polls).toBeLessThanOrEqual(120 + 8 * 6 + 2)
+
+    api.getAttachmentMetadata.mockResolvedValue({
+      attachment_id: 'att_1', state: 'available', display_name: 'trace.log', media_type: 'text/plain', size_bytes: 5, preview_available: true,
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(onAvailable).toHaveBeenCalledWith('att_1')
+    expect(result.current.isBusy()).toBe(false)
   })
 
   it('refuses unsupported files locally without creating a draft or reserving quota', async () => {
@@ -101,6 +144,68 @@ describe('useRecordAttachmentUploads', () => {
     // 建队列后要先算摘要才发请求：多等一会儿，确认确实没有启动上传。
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(api.createAttachmentUpload).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed Center PUT on the same draft queue through the same upload session', async () => {
+    const liveSession = {
+      upload_id: 'aup_1', attachment_id: 'att_1', state: 'created', expires_at: '2099-01-01T00:00:00Z',
+      quota: { logical_bytes: 0, reserved_bytes: 0, physical_bytes: 0, effective_record_bytes: 0, project_warning: false },
+      target: { transport: 'local', upload_url: '/api/attachment-uploads/aup_1/content', method: 'PUT', required_headers: ['X-Houfeng-Draft-ID', 'X-Content-SHA256'] },
+    }
+    api.createAttachmentUpload.mockResolvedValue(liveSession)
+    api.uploadAttachmentContent.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)
+    api.completeAttachmentUpload.mockResolvedValue({ upload_id: 'aup_1', attachment_id: 'att_1', state: 'available', quota: {} })
+    const onAvailable = vi.fn()
+    const { result } = renderHook(() => useRecordAttachmentUploads({ ensureDraft: vi.fn().mockResolvedValue(draft), isPublishing: () => false, onAvailable }))
+    const file = new File(['hello'], 'trace.log')
+    await act(async () => {
+      await result.current.addFiles([file])
+    })
+    await waitFor(() => expect(result.current.rows).toEqual([expect.objectContaining({ status: 'failed' })]))
+
+    act(() => result.current.retry(result.current.rows[0]!.client_id))
+    await waitFor(() => expect(onAvailable).toHaveBeenCalledWith('att_1'))
+    expect(api.createAttachmentUpload).toHaveBeenCalledTimes(1)
+    expect(api.uploadAttachmentContent).toHaveBeenCalledTimes(2)
+    expect(api.uploadAttachmentContent.mock.calls[1]?.slice(0, 4)).toEqual(api.uploadAttachmentContent.mock.calls[0]?.slice(0, 4))
+    expect(api.uploadAttachmentContent.mock.calls[1]?.[1]).toBe('rdf_up')
+    expect(api.uploadAttachmentContent.mock.calls[1]?.[3]).toBe(file)
+    expect(api.completeAttachmentUpload).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(result.current.rows).toEqual([]))
+  })
+
+  it('never carries an upload session from a consumed draft into the next draft', async () => {
+    api.createAttachmentUpload
+      .mockResolvedValueOnce({
+        upload_id: 'aup_old', attachment_id: 'att_old', state: 'created', expires_at: '2099-01-01T00:00:00Z', quota: {},
+        target: { transport: 'local', upload_url: '/api/attachment-uploads/aup_old/content', method: 'PUT', required_headers: [] },
+      })
+      .mockResolvedValueOnce({
+        upload_id: 'aup_new', attachment_id: 'att_new', state: 'created', expires_at: '2099-01-01T00:00:00Z', quota: {},
+        target: { transport: 'local', upload_url: '/api/attachment-uploads/aup_new/content', method: 'PUT', required_headers: [] },
+      })
+    api.uploadAttachmentContent.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)
+    api.completeAttachmentUpload.mockResolvedValue({ upload_id: 'aup_new', attachment_id: 'att_new', state: 'available', quota: {} })
+    const ensureDraft = vi.fn()
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce({ ...draft, draft_id: 'rdf_next', etag: 'etag-next' })
+    const onAvailable = vi.fn()
+    const { result } = renderHook(() => useRecordAttachmentUploads({ ensureDraft, isPublishing: () => false, onAvailable }))
+    const file = new File(['hello'], 'trace.log')
+    await act(async () => {
+      await result.current.addFiles([file])
+    })
+    await waitFor(() => expect(result.current.rows).toEqual([expect.objectContaining({ status: 'failed' })]))
+
+    act(() => result.current.reset())
+    await act(async () => {
+      await result.current.addFiles([file])
+    })
+    await waitFor(() => expect(onAvailable).toHaveBeenCalledWith('att_new'))
+    expect(api.createAttachmentUpload).toHaveBeenLastCalledWith(expect.objectContaining({ draft_id: 'rdf_next' }), expect.any(AbortSignal))
+    expect(api.uploadAttachmentContent.mock.calls[1]?.[0]).toMatchObject({ upload_id: 'aup_new' })
+    expect(api.uploadAttachmentContent.mock.calls[1]?.[1]).toBe('rdf_next')
+    expect(api.completeAttachmentUpload).toHaveBeenCalledWith('aup_new', 'rdf_next', expect.any(AbortSignal))
   })
 
   it('drops a consumed draft queue on reset so failed rows cannot retry against it', async () => {

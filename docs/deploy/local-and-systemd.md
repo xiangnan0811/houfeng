@@ -536,13 +536,23 @@ The stack contains these services:
   tmpfs. It reads its launch and deployment ID through the read-only public
   `center-config` mount. Worker claim, renewal and completion require its own
   live membership at effect time; heartbeat renewal alone does not prove liveness;
-- `houfeng-record-deletion-worker` runs as UID/GID 10001 on the admitted ordinary
-  local C85 path, with a read-only root and dropped capabilities. Historical C84
-  deployments and archives use their matching image. The worker consumes
-  already-issued V2 work using its existing restricted credential. Its private
-  health channels do not expose deletion APIs. On direct S3 Compose the fixed
-  topology retains this container, but its process stays dormant before database
-  or credential reads or claims; its read-only credential directory is empty.
+- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C87
+  Compose with a read-only root and dropped capabilities. It consumes already-issued
+  V2 operations using its existing restricted database login. Its private health
+  channels do not expose deletion APIs. S3 cleanup requires the original storage
+  binding, exact object version and proof that writes have finished. An unresolved
+  presigned upload blocks cleanup even if its temporary version has been removed.
+
+New S3 attachment uploads go through the authenticated Center content endpoint.
+The browser uses the same upload flow as local storage. The bytes count toward
+Center bandwidth and are subject to the reverse proxy's request size and timeout
+limits. Center verifies the declared length and SHA-256 before sending the object
+to S3. No new credentials or bucket permissions are required. Upgrading does not
+revoke previously issued S3 upload URLs. Older versions could discard the last
+trace of an upload with an edit draft. On an S3 upgrade with incomplete history,
+records already present at cutover and records published from pre-upgrade drafts
+remain ineligible for permanent deletion. They can still be read and edited.
+New records created from new drafts use the managed upload protocol.
 
 Storage, secret-staging, database and namespace initialization are one-shot
 gates. Center and processor wait for the namespace initializer, and Center also
@@ -574,10 +584,8 @@ delete, replace, or reset the guard, marker, or operation journal to recover.
 C81 requires an independent `HOUFENG_RECORD_DELETION_WORKER_PASSWORD`. Generate
 it separately with `openssl rand -hex 32`; do not reuse another database password.
 Initialization binds the constrained `houfeng_record_deletion_worker` login and
-automatically stages its existing secret for db-init. For local Compose it also
-stages a derived copy in the worker's read-only directory. For S3 the stager
-removes any previous derived copy and leaves that directory empty. No additional
-secret or manual staging step is required.
+automatically stages its existing secret for db-init and the worker on both
+backends. No additional secret or manual staging step is required.
 Both permanent-deletion HTTP routes remain `503 deletion_safety_unavailable`;
 G2/J remains NOT_READY.
 
@@ -626,12 +634,15 @@ remain owned by UID/GID `10001` and mode `0700` so the non-root containers can
 traverse their scoped bind mounts. Install an optional key file with
 `sudo install -o 10001 -g 10001 -m 0400 SOURCE DEST`; do not loosen permissions
 to make a host-side copy succeed. `optional-secrets/comparison-keyring/` is
-mounted only into Center. `optional-secrets/s3/` is mounted into Center and the
-processor because both access the same Blob backend; the processor cannot read
-comparison keys.
-Local attachments are the default. If S3 is selected, Center and processor must
-use the same endpoint, bucket, TLS mode, and credential-file paths below the S3
-directory; S3 data is no longer part of the local `./data` migration unit.
+mounted only into Center. Center and processor share `optional-secrets/s3/`.
+For S3, the deletion worker reads the same two files from a read-only mount.
+All three use the same endpoint, bucket and TLS mode. This shares the existing
+provider identity. S3 data remains outside the local `./data` migration unit.
+The worker checks versioning and Object Lock before taking work. If those
+reads fail, check access to the configured bucket and its existing credentials.
+No objects are deleted during the startup check.
+For local storage, Compose creates an empty `optional-secrets/local/` for the
+worker's mount. Keep it empty.
 The namespace initializer exits without creating a local namespace when the selected
 backend is S3; it does not switch the deployment to local storage.
 
@@ -1068,6 +1079,12 @@ handoff records. A transition that still needs to resume requires its original
 PostgreSQL postmaster and any applicable same-boot proof. A sealed managed READY
 operation has a separate [runtime verification path](#cold-operation-recovery).
 Do not rerun request creation, reset the guard, or restart old writers while ACTIVE.
+
+Ordinary C85 and C84 installations use the existing cold-upgrade command to
+reach C87. This includes direct S3 installations at C84. Retain the current
+backend and its storage identity. The controller verifies the signed predecessor,
+closes the previous launch and appends one successor. After interruption, resume
+the same request. Do not convert storage or replace credentials during upgrade.
 
 ### Opt-in managed local Compose boot
 

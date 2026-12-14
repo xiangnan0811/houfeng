@@ -105,6 +105,12 @@ func TestPostgresIntegrationExportRankedWriterFence(t *testing.T) {
 		}
 		assertExportJobState(t, ctx, fixture.db, job.ExportJobID, RecordExportJobStatePreviewed, job.LockVersion)
 		assertExportJobCount(t, ctx, fixture.db, "export-direct-bypass", 0)
+		object := recordplatform.ObjectRef{ProjectID: string(recordplatform.ProjectIDDefault), ObjectKind: "record", ObjectID: second.RecordID}
+		err := seedExportFixtureFence(ctx, runtime, object, "export_direct_fence_bypass")
+		var postgresError *pgconn.PgError
+		if !errors.As(err, &postgresError) || postgresError.Code != "42501" {
+			t.Fatalf("direct runtime deletion fence insert = %v, want insufficient privilege", err)
+		}
 	})
 
 	t.Run("lease after material preparation blocks claim and staging", func(t *testing.T) {
@@ -126,18 +132,29 @@ func TestPostgresIntegrationExportRankedWriterFence(t *testing.T) {
 			err error
 		}
 		finished := make(chan result, 1)
+		claimCtx, cancelClaim := context.WithCancel(ctx)
+		claimDone := make(chan struct{})
+		defer func() {
+			cancelClaim()
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = holder.Rollback(cleanupCtx)
+			select {
+			case <-claimDone:
+			case <-cleanupCtx.Done():
+				t.Errorf("fenced claim cleanup: %v", cleanupCtx.Err())
+			}
+		}()
 		go func() {
-			job, err := repository.ClaimExportJob(ctx, input)
+			defer close(claimDone)
+			job, err := repository.ClaimExportJob(claimCtx, input)
 			finished <- result{job: job, err: err}
 		}()
-		waitForPostgresBlockingPID(t, ctx, fixture.db, workerPID, holderPID)
+		waitForMutationTestBlocker(t, ctx, fixture.db, workerPID, holderPID, finished)
 		object := recordplatform.ObjectRef{ProjectID: string(recordplatform.ProjectIDDefault), ObjectKind: "record", ObjectID: first.RecordID}
-		fences := NewPostgresRecordPlatformRepository(runtime, admission)
-		lease, err := fences.AcquireDeletionFenceLease(ctx, object, recordplatform.LeaseClaimInputV1{
-			OwnerID: "export_deletion_fence", LeaseDuration: time.Minute,
-		})
-		if err != nil {
-			t.Fatalf("acquire real deletion fence: %v", err)
+		cleanupExportFixtureFence(t, fixture.db, object, "export_deletion_fence")
+		if err := seedExportFixtureFence(ctx, fixture.db, object, "export_deletion_fence"); err != nil {
+			t.Fatalf("seed committed deletion fence: %v", err)
 		}
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -183,6 +200,13 @@ func TestPostgresIntegrationExportRankedWriterFence(t *testing.T) {
 		// Report a failed stage using its original job identity after fencing
 		// and actor disablement; the stale job version cannot report it twice.
 		// The service test separately exercises a simulated writer error.
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := fixture.db.Exec(cleanupCtx, `update public.users set disabled_at=null where user_id=$1`, actor.UserID); err != nil {
+				t.Errorf("restore fixture actor: %v", err)
+			}
+		})
 		if _, err := fixture.db.Exec(ctx, `update public.users set disabled_at=clock_timestamp() where user_id=$1`, actor.UserID); err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +221,7 @@ func TestPostgresIntegrationExportRankedWriterFence(t *testing.T) {
 		if _, err := fixture.db.Exec(ctx, `update public.users set disabled_at=null where user_id=$1`, actor.UserID); err != nil {
 			t.Fatal(err)
 		}
-		if err := fences.ReleaseDeletionFenceLease(ctx, object, lease.Owner); err != nil {
+		if err := deleteExportFixtureFence(ctx, fixture.db, object, "export_deletion_fence"); err != nil {
 			t.Fatalf("release test deletion lease: %v", err)
 		}
 	})
@@ -245,40 +269,75 @@ func TestPostgresIntegrationExportRankedWriterFence(t *testing.T) {
 		if _, err := holder.Exec(ctx, `select id from public.test_export_claim_latch where id=1 for update`); err != nil {
 			t.Fatal(err)
 		}
-		fencerPool := fixture.openDirectRuntimePool(t, ctx, "export-fencer-after-writer", 1)
-		workerPID, fencerPID := exportWorkerPID(t, ctx, worker), exportWorkerPID(t, ctx, fencerPool)
+		fencerConn, err := fixture.db.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(fencerConn.Release)
+		var fencerPID int
+		if err := fencerConn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&fencerPID); err != nil {
+			t.Fatal(err)
+		}
+		workerPID := exportWorkerPID(t, ctx, worker)
+		object := recordplatform.ObjectRef{ProjectID: string(recordplatform.ProjectIDDefault), ObjectKind: "record", ObjectID: second.RecordID}
+		cleanupExportFixtureFence(t, fixture.db, object, "export_fence_second")
+		workCtx, cancelWork := context.WithCancel(ctx)
+		writerDone, fencerDone := make(chan struct{}), make(chan struct{})
+		fencerStarted := false
+		t.Cleanup(func() {
+			cancelWork()
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = holder.Rollback(cleanupCtx)
+			select {
+			case <-writerDone:
+			case <-cleanupCtx.Done():
+				t.Errorf("writer cleanup: %v", cleanupCtx.Err())
+			}
+			if fencerStarted {
+				select {
+				case <-fencerDone:
+				case <-cleanupCtx.Done():
+					t.Errorf("fencer cleanup: %v", cleanupCtx.Err())
+				}
+			}
+		})
 		writerResult := make(chan error, 1)
 		go func() {
-			_, err := repository.ClaimExportJob(ctx, newInput(second, "export-writer-first"))
+			defer close(writerDone)
+			_, err := repository.ClaimExportJob(workCtx, newInput(second, "export-writer-first"))
 			writerResult <- err
 		}()
-		waitForPostgresBlockingPID(t, ctx, fixture.db, workerPID, holderPID)
-		object := recordplatform.ObjectRef{ProjectID: string(recordplatform.ProjectIDDefault), ObjectKind: "record", ObjectID: second.RecordID}
-		type fenceResult struct {
-			lease recordplatform.DeletionFenceLeaseV1
-			err   error
-		}
-		fencer := NewPostgresRecordPlatformRepository(fencerPool, admission)
-		fenceResults := make(chan fenceResult, 1)
+		waitForMutationTestBlocker(t, ctx, fixture.db, workerPID, holderPID, writerResult)
+		fenceResults := make(chan error, 1)
+		fencerStarted = true
 		go func() {
-			lease, err := fencer.AcquireDeletionFenceLease(ctx, object, recordplatform.LeaseClaimInputV1{
-				OwnerID: "export_fence_second", LeaseDuration: time.Minute,
-			})
-			fenceResults <- fenceResult{lease: lease, err: err}
+			defer close(fencerDone)
+			tx, err := fencerConn.BeginTx(workCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			if err == nil {
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				_, err = lockContentDeliveryEpochForFence(workCtx, tx, object)
+				if err == nil {
+					err = seedExportFixtureFence(workCtx, tx, object, "export_fence_second")
+				}
+				if err == nil {
+					err = tx.Commit(workCtx)
+				}
+			}
+			fenceResults <- err
 		}()
-		waitForPostgresBlockingPID(t, ctx, fixture.db, fencerPID, workerPID)
+		waitForMutationTestBlocker(t, ctx, fixture.db, fencerPID, workerPID, fenceResults)
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := waitForRecordPlatformResult(t, writerResult, "writer-first export claim"); err != nil {
 			t.Fatalf("claim before deletion fence: %v", err)
 		}
-		fenced := waitForRecordPlatformResult(t, fenceResults, "deletion fence after export")
-		if fenced.err != nil {
-			t.Fatalf("fence after export commit: %v", fenced.err)
+		if err := waitForRecordPlatformResult(t, fenceResults, "deletion fence after export"); err != nil {
+			t.Fatalf("fence after export commit: %v", err)
 		}
 		assertExportJobCount(t, ctx, fixture.db, "export-writer-first", 1)
-		if err := fencer.ReleaseDeletionFenceLease(ctx, object, fenced.lease.Owner); err != nil {
+		if err := deleteExportFixtureFence(ctx, fixture.db, object, "export_fence_second"); err != nil {
 			t.Fatalf("release writer-first test fence: %v", err)
 		}
 	})
@@ -468,6 +527,15 @@ func isExportFenceDenial(err error) bool {
 // SeedExportWorkflowRecord creates an ordinary record through the real birth
 // and revision commands for the external-package portability workflow test.
 func SeedExportWorkflowRecord(t *testing.T, ctx context.Context, fixture ImportAttachmentGCFixture) (records.RevisionCommitResult, recordauth.ActorScope) {
+	return seedExportWorkflowRecord(t, ctx, fixture, "Export workflow", "export-workflow-record")
+}
+
+// SeedFencedExportWorkflowRecord creates a distinct record for the fenced export.
+func SeedFencedExportWorkflowRecord(t *testing.T, ctx context.Context, fixture ImportAttachmentGCFixture) (records.RevisionCommitResult, recordauth.ActorScope) {
+	return seedExportWorkflowRecord(t, ctx, fixture, "Export workflow fenced", "export-workflow-fenced-record")
+}
+
+func seedExportWorkflowRecord(t *testing.T, ctx context.Context, fixture ImportAttachmentGCFixture, title, key string) (records.RevisionCommitResult, recordauth.ActorScope) {
 	t.Helper()
 	actor, err := recordauth.NormalizeActorScope(recordauth.ActorScope{
 		UserID: "usr_aaaaaaaaaaaaaaaaaaaaaaaa", Role: recordauth.RoleProjectAdmin, ProjectID: recordauth.ProjectIDDefault,
@@ -475,10 +543,43 @@ func SeedExportWorkflowRecord(t *testing.T, ctx context.Context, fixture ImportA
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := revisionBirthBatchCommandForActor(t, ctx, fixture, recordsPostgresCompleteRevisionInput(t, "Export workflow"), "export-workflow-record", actor)
+	command := revisionBirthBatchCommandForActor(t, ctx, fixture, recordsPostgresCompleteRevisionInput(t, title), key, actor)
 	result, err := newRevisionMutationAdmittedRepository(t, fixture).CommitRevision(ctx, command)
 	if err != nil {
 		t.Fatalf("create export workflow record: %v", err)
 	}
 	return result, actor
+}
+
+type exportFenceExecer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func seedExportFixtureFence(ctx context.Context, db exportFenceExecer, object recordplatform.ObjectRef, owner string) error {
+	_, err := db.Exec(ctx, `insert into public.deletion_fence_leases
+		(project_id,object_kind,object_id,owner_id,owner_generation,created_at,expires_at)
+		values ($1,$2,$3,$4,3,clock_timestamp()-interval '1 second',clock_timestamp()+interval '10 minutes')`, object.ProjectID, object.ObjectKind, object.ObjectID, owner)
+	return err
+}
+
+func deleteExportFixtureFence(ctx context.Context, db exportFenceExecer, object recordplatform.ObjectRef, owner string) error {
+	_, err := db.Exec(ctx, `delete from public.deletion_fence_leases where project_id=$1 and object_kind=$2 and object_id=$3 and owner_id=$4 and owner_generation=3`, object.ProjectID, object.ObjectKind, object.ObjectID, owner)
+	return err
+}
+
+func cleanupExportFixtureFence(t *testing.T, db *pgxpool.Pool, object recordplatform.ObjectRef, owner string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := deleteExportFixtureFence(ctx, db, object, owner); err != nil {
+			t.Errorf("clean up export fence: %v", err)
+		}
+	})
+}
+
+// SeedExportWorkflowFence installs a committed test lease using fixture setup authority.
+func SeedExportWorkflowFence(ctx context.Context, fixture ImportAttachmentGCFixture, recordID string) error {
+	object := recordplatform.ObjectRef{ProjectID: string(recordplatform.ProjectIDDefault), ObjectKind: "record", ObjectID: recordID}
+	return seedExportFixtureFence(ctx, fixture.platform.db, object, "export_consumer_fence")
 }

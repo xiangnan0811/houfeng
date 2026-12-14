@@ -64,15 +64,15 @@ func ordinaryAttachmentStorageFromRecipe(recipe ordinaryNamespaceRecipe) (ordina
 
 // Read only the selected storage configuration. Never request the full
 // environment or read the credential files through Docker.
-func ordinaryReadAttachmentStorage(ctx context.Context, containerID string) (ordinaryAttachmentStorage, error) {
-	const env = `{{range .Config.Env}}{{$key := index (split . "=") 0}}{{if or (eq $key "HOUFENG_ATTACHMENT_BLOB_BACKEND" "HOUFENG_ATTACHMENT_BLOB_ROOT") (eq $key "HOUFENG_ATTACHMENT_S3_ENDPOINT" "HOUFENG_ATTACHMENT_S3_BUCKET" "HOUFENG_ATTACHMENT_S3_SECURE") (eq $key "HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE" "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE")}}{{json .}}{{println}}{{end}}{{end}}`
+func ordinaryReadAttachmentRecipe(ctx context.Context, containerID string) (ordinaryNamespaceRecipe, error) {
+	const env = `{{range .Config.Env}}{{$key := index (split . "=") 0}}{{if or (eq $key "HOUFENG_ATTACHMENT_BLOB_BACKEND" "HOUFENG_ATTACHMENT_BLOB_ROOT" "HOUFENG_RECORD_DELETION_WORKER_WIRED") (eq $key "HOUFENG_ATTACHMENT_S3_ENDPOINT" "HOUFENG_ATTACHMENT_S3_BUCKET" "HOUFENG_ATTACHMENT_S3_SECURE") (eq $key "HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE" "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE")}}{{json .}}{{println}}{{end}}{{end}}`
 	const mounts = `{{range .Mounts}}{{if eq .Destination "/var/lib/houfeng/attachments" "/run/houfeng/optional-secrets/s3"}}{{json .}}{{println}}{{end}}{{end}}`
 	if !fenceID.MatchString(containerID) {
-		return ordinaryAttachmentStorage{}, errOrdinaryUpgrade
+		return ordinaryNamespaceRecipe{}, errOrdinaryUpgrade
 	}
 	body, err := fenceDocker(ctx, "inspect", "--format", env+mounts, containerID)
 	if err != nil {
-		return ordinaryAttachmentStorage{}, err
+		return ordinaryNamespaceRecipe{}, err
 	}
 	recipe := ordinaryNamespaceRecipe{Environment: map[string]*string{}}
 	for _, line := range bytes.Split(bytes.TrimSpace(body), []byte{'\n'}) {
@@ -82,11 +82,11 @@ func ordinaryReadAttachmentStorage(ctx context.Context, containerID string) (ord
 		if line[0] == '"' {
 			var setting string
 			if json.Unmarshal(line, &setting) != nil {
-				return ordinaryAttachmentStorage{}, errOrdinaryUpgrade
+				return ordinaryNamespaceRecipe{}, errOrdinaryUpgrade
 			}
 			key, value, ok := strings.Cut(setting, "=")
 			if !ok || recipe.Environment[key] != nil {
-				return ordinaryAttachmentStorage{}, errOrdinaryUpgrade
+				return ordinaryNamespaceRecipe{}, errOrdinaryUpgrade
 			}
 			recipe.Environment[key] = &value
 		} else {
@@ -95,20 +95,48 @@ func ordinaryReadAttachmentStorage(ctx context.Context, containerID string) (ord
 				RW                        bool
 			}
 			if json.Unmarshal(line, &mount) != nil {
-				return ordinaryAttachmentStorage{}, errOrdinaryUpgrade
+				return ordinaryNamespaceRecipe{}, errOrdinaryUpgrade
 			}
 			recipe.Volumes = append(recipe.Volumes, ordinaryRecipeVolume{Type: mount.Type, Source: mount.Source, Target: mount.Destination, ReadOnly: !mount.RW})
 		}
 	}
+	return recipe, nil
+}
+
+func ordinaryReadAttachmentStorage(ctx context.Context, containerID string) (ordinaryAttachmentStorage, error) {
+	recipe, err := ordinaryReadAttachmentRecipe(ctx, containerID)
+	if err != nil {
+		return ordinaryAttachmentStorage{}, err
+	}
 	return ordinaryAttachmentStorageFromRecipe(recipe)
 }
 
-func ordinaryVerifySuccessorStorage(ctx context.Context, inventory fenceJournal, services ordinaryUpgradeServiceRecipes) error {
+func ordinaryWorkerAttachmentStorage(recipe ordinaryNamespaceRecipe) (ordinaryAttachmentStorage, error) {
+	// The worker's local namespace root is fixed by its executable and bind.
+	if backend := recipe.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"]; backend != nil && *backend == "local" {
+		copyEnv := make(map[string]*string, len(recipe.Environment)+1)
+		for key, value := range recipe.Environment {
+			copyEnv[key] = value
+		}
+		root := composeNamespaceRoot
+		copyEnv["HOUFENG_ATTACHMENT_BLOB_ROOT"] = &root
+		recipe.Environment = copyEnv
+	}
+	return ordinaryAttachmentStorageFromRecipe(recipe)
+}
+
+func ordinaryVerifySuccessorStorage(ctx context.Context, inventory fenceJournal, services ordinaryUpgradeServiceRecipes, current ...bool) error {
 	center, err := ordinaryAttachmentStorageFromRecipe(services.Center)
 	processor, processorErr := ordinaryAttachmentStorageFromRecipe(services.Processor)
 	namespace, namespaceErr := ordinaryNamespaceMountsFromRecipe(services.Namespace)
 	if err != nil || processorErr != nil || namespaceErr != nil || center != processor || namespace.backend != center.backend || (center.backend == "local" && namespace.blobRoot != center.mountSource) {
 		return errOrdinaryUpgrade
+	}
+	if len(current) > 0 && current[0] {
+		worker, workerErr := ordinaryWorkerAttachmentStorage(services.Worker)
+		if workerErr != nil || worker != center {
+			return errOrdinaryUpgrade
+		}
 	}
 	for _, service := range []string{"houfeng", "houfeng-content-processor"} {
 		var id string
@@ -123,6 +151,42 @@ func ordinaryVerifySuccessorStorage(ctx context.Context, inventory fenceJournal,
 		observed, err := ordinaryReadAttachmentStorage(ctx, id)
 		if err != nil || observed != center {
 			return errOrdinaryUpgrade
+		}
+	}
+	if len(current) > 0 && current[0] {
+		var workerID string
+		for _, container := range inventory.Containers {
+			if container.Service == "houfeng-record-deletion-worker" {
+				if workerID != "" {
+					return errOrdinaryUpgrade
+				}
+				workerID = container.ID
+			}
+		}
+		if workerID != "" {
+			recipe, readErr := ordinaryReadAttachmentRecipe(ctx, workerID)
+			if readErr != nil {
+				return errOrdinaryUpgrade
+			}
+			worker, workerErr := ordinaryWorkerAttachmentStorage(recipe)
+			if workerErr != nil || worker != center {
+				legacyC84 := len(current) > 1 && current[1]
+				wired := recipe.Environment["HOUFENG_RECORD_DELETION_WORKER_WIRED"]
+				backend := recipe.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"]
+				if !legacyC84 || center.backend != "s3" || wired == nil || *wired != "true" || backend == nil || *backend != "s3" {
+					return errOrdinaryUpgrade
+				}
+				for _, key := range []string{"HOUFENG_ATTACHMENT_S3_ENDPOINT", "HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE", "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE", "HOUFENG_ATTACHMENT_S3_BUCKET", "HOUFENG_ATTACHMENT_S3_SECURE"} {
+					if recipe.Environment[key] != nil {
+						return errOrdinaryUpgrade
+					}
+				}
+				for _, mount := range recipe.Volumes {
+					if mount.Target == ordinaryS3SecretMount {
+						return errOrdinaryUpgrade
+					}
+				}
+			}
 		}
 	}
 	return nil

@@ -10,6 +10,49 @@ import (
 	"testing"
 )
 
+func TestCaptureOptionalSecretsOmitsOnlyEmptyLocalMount(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "optional")
+	if err := os.MkdirAll(filepath.Join(source, "local"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(source, "s3"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "s3", "access-key"), []byte("secret"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "copy")
+	if err := captureCopyOptionalSecrets(context.Background(), source, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(target, "local")); !os.IsNotExist(err) {
+		t.Fatalf("local directory archived: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(target, "s3", "access-key"))
+	if err != nil || string(body) != "secret" {
+		t.Fatalf("portable secret missing: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "local", "unexpected"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := captureCopyOptionalSecrets(context.Background(), source, filepath.Join(root, "nonempty")); err == nil {
+		t.Fatal("nonempty local mount accepted")
+	}
+	if err := os.Remove(filepath.Join(source, "local", "unexpected")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(source, "local")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(source, "s3"), filepath.Join(source, "local")); err != nil {
+		t.Fatal(err)
+	}
+	if err := captureCopyOptionalSecrets(context.Background(), source, filepath.Join(root, "symlink")); err == nil {
+		t.Fatal("symlink local mount accepted")
+	}
+}
+
 func TestCapturePortableSecretsExcludesWorkerCopy(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "source")

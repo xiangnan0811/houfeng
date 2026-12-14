@@ -10,13 +10,14 @@ import (
 // The installed authority must remain immutable, and recovery must defer only
 // its receipt's operation FK while rebuilding a missing terminal projection.
 func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
-	requiresC82, requiresC83, requiresC84, requiresC85 := false, false, false, false
+	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87 := false, false, false, false, false
 	for _, object := range input.Contract.ManagedObjects {
 		if object.ObjectClass == AppACLObjectClassTable && object.SchemaName == appACLManagedInternalSchemaR1 {
 			requiresC82 = requiresC82 || object.ObjectIdentity == "compose_membership_c82_binding"
 			requiresC83 = requiresC83 || object.ObjectIdentity == "compose_membership_c83_binding"
 			requiresC84 = requiresC84 || object.ObjectIdentity == "compose_source_membership_c84"
 			requiresC85 = requiresC85 || object.ObjectIdentity == "compose_membership_c85_binding"
+			requiresC87 = requiresC87 || object.ObjectIdentity == "s3_purge_preparations"
 		}
 	}
 	matcherHash, heartbeatHash := "", ""
@@ -34,6 +35,17 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		if err != nil {
 			return err
 		}
+	}
+	if requiresC87 {
+		migration, err := ordinaryComposeC87Bytes()
+		if err != nil {
+			return err
+		}
+		body, err := composeMembershipSQLBody(string(migration), "record_platform_internal.compose_membership_matches_manifest")
+		if err != nil {
+			return err
+		}
+		c85.membershipMatcher = composeMembershipBodyHash(body)
 	}
 	var valid bool
 	err := tx.QueryRow(ctx, `select exists (
@@ -321,7 +333,12 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		}
 	}
 	if requiresC85 {
-		return verifyOrdinaryComposeC85Catalog(ctx, tx, input.MigratorRole, c85)
+		if err := verifyOrdinaryComposeC85Catalog(ctx, tx, input.MigratorRole, c85); err != nil {
+			return err
+		}
+	}
+	if requiresC87 {
+		return verifyOrdinaryComposeC87Catalog(ctx, tx, input.MigratorRole)
 	}
 	return nil
 }

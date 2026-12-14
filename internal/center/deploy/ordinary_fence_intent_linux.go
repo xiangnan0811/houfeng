@@ -11,6 +11,41 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Select at most one ordinary worker by its actual Compose identity. The
+// subsequent fence inventory seals the full anchor and checks it again.
+func ordinaryDirectWorkerID(ctx context.Context, request ComposeOfflineFenceRequest) (string, error) {
+	ids, err := fenceListContainers(ctx)
+	if err != nil {
+		return "", errOrdinaryUpgrade
+	}
+	var worker, center fenceContainer
+	for _, id := range ids {
+		observed, err := fenceInspect(ctx, id)
+		if err != nil {
+			return "", errOrdinaryUpgrade
+		}
+		if observed.anchor.Project != request.Project || observed.oneOff {
+			continue
+		}
+		switch observed.anchor.Service {
+		case "houfeng":
+			if center.ID != "" || observed.anchor.WorkingDirectory != request.WorkingDirectory {
+				return "", errOrdinaryUpgrade
+			}
+			center = observed.anchor
+		case "houfeng-record-deletion-worker":
+			if worker.ID != "" || observed.anchor.WorkingDirectory != request.WorkingDirectory {
+				return "", errOrdinaryUpgrade
+			}
+			worker = observed.anchor
+		}
+	}
+	if center.ID == "" || (worker.ID != "" && worker.Image != center.Image) {
+		return "", errOrdinaryUpgrade
+	}
+	return worker.ID, nil
+}
+
 // Capture the same Docker anchors consumed by fencePerform before ACTIVE is
 // published, so the immutable intent binds the original restart and networks.
 func ordinaryCaptureFenceIntent(ctx context.Context, request ComposeOfflineFenceRequest, allowedRestarting ...map[string]string) (fenceJournal, error) {

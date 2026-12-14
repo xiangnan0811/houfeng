@@ -1046,6 +1046,59 @@ func TestContentProcessorDefaultLaunchLoaderRejectsMissingFile(t *testing.T) {
 	}
 }
 
+func TestContentProcessorAdmitsOrdinaryC87BeforeRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		backend       attachments.BackendKind
+		signal        string
+		source        uint64
+		wantAdmission bool
+	}{
+		{name: "local", backend: attachments.BackendKindLocal, signal: "true", wantAdmission: true},
+		{name: "s3", backend: attachments.BackendKindS3, signal: "true", wantAdmission: true},
+		{name: "nonwired", backend: attachments.BackendKindS3},
+		{name: "source", backend: attachments.BackendKindS3, signal: "true", source: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOUFENG_RECORD_DELETION_WORKER_WIRED", tc.signal)
+			cfg := testProcessorConfig()
+			cfg.BlobBackend = tc.backend
+			if tc.backend == attachments.BackendKindLocal {
+				cfg.BlobRoot = "/var/lib/houfeng-test/attachments"
+			}
+			db := &processorTestDB{}
+			stop := errors.New("stop at admission or repository")
+			verified, admitted, repository := false, false, false
+			_, _, err := bootstrapContentProcessor(context.Background(), cfg, processorBootstrapDeps{
+				loadRuntimeLaunch: func(path, kind string) (recordbirth.LaunchBinding, [32]byte, error) {
+					launch, digest, err := processorTestLaunch(path, kind)
+					launch.SourceGeneration = tc.source
+					return launch, digest, err
+				},
+				openPostgres: func(context.Context, string) (processorPostgresDB, error) { return db, nil },
+				verifyRuntimeLaunch: func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error {
+					verified = true
+					return nil
+				},
+				admitOrdinaryC87: func(context.Context, *pgxpool.Pool) error {
+					if !verified {
+						t.Fatal("admitted before launch verification")
+					}
+					admitted = true
+					return stop
+				},
+				newAttachmentRepository: func(context.Context, contentProcessorConfig, *pgxpool.Pool) (attachments.ProcessorRepository, func(), error) {
+					repository = true
+					return nil, nil, stop
+				},
+			})
+			if !errors.Is(err, stop) || !verified || admitted != tc.wantAdmission || repository == tc.wantAdmission || db.closeCalls != 1 {
+				t.Fatalf("error=%v verified=%t admitted=%t repository=%t closes=%d", err, verified, admitted, repository, db.closeCalls)
+			}
+		})
+	}
+}
+
 func TestContentProcessorClosesAPPWhenLaunchContinuityFails(t *testing.T) {
 	database := &processorTestDB{}
 	wantErr := errors.New("checkpoint ancestry unavailable")

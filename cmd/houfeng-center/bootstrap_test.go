@@ -156,6 +156,9 @@ func TestBootstrapCenterRetainsMigrationPathWhenRecordPlatformIsLegacy(t *testin
 }
 
 func TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled(t *testing.T) {
+	// This ordinary deployment has no source witness. The integration runner
+	// also provisions one for other tests in the same profile.
+	t.Setenv("HOUFENG_DELETION_WITNESS_DATABASE_URL", "")
 	cfg := config.CenterConfig{
 		RecordPlatformMode: config.RecordPlatformModeRuntimeAdmission,
 		HTTPAddr:           ":8080",
@@ -359,6 +362,46 @@ func TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled(t *testing
 	cleanup()
 	if !db.closed || db.closeCalls != 1 {
 		t.Fatalf("cleanup closed DB %d times, want exactly once", db.closeCalls)
+	}
+}
+
+func TestBootstrapCenterSelectsOrdinaryC87Admission(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		backend      attachments.BackendKind
+		signal       string
+		source       uint64
+		wantOrdinary bool
+	}{
+		{name: "local", backend: attachments.BackendKindLocal, signal: "true", wantOrdinary: true},
+		{name: "s3", backend: attachments.BackendKindS3, signal: "true", wantOrdinary: true},
+		{name: "nonwired", backend: attachments.BackendKindS3},
+		{name: "source", backend: attachments.BackendKindS3, signal: "true", source: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOUFENG_RECORD_DELETION_WORKER_WIRED", tc.signal)
+			t.Setenv("HOUFENG_DELETION_WITNESS_DATABASE_URL", "")
+			db := &fakePostgresDB{}
+			stop := errors.New("stop after admission")
+			ordinary, general := 0, 0
+			_, _, err := bootstrapCenter(context.Background(), config.CenterConfig{
+				RecordPlatformMode: config.RecordPlatformModeRuntimeAdmission,
+				DatabaseURL:        "postgres://center", RecordDeploymentID: centerTestDeployment,
+				Attachment: config.AttachmentConfig{BlobBackend: tc.backend},
+			}, "dev", bootstrapDeps{
+				loadRuntimeLaunch: func(path, kind string) (recordbirth.LaunchBinding, [32]byte, error) {
+					launch, digest, err := centerTestLaunch(path, kind)
+					launch.SourceGeneration = tc.source
+					return launch, digest, err
+				},
+				openPostgres:     func(context.Context, string) (postgresDB, error) { return db, nil },
+				admitRuntime:     func(context.Context, postgresDB) error { general++; return stop },
+				admitOrdinaryC87: func(context.Context, postgresDB) error { ordinary++; return stop },
+			})
+			if !errors.Is(err, stop) || !db.closed || (ordinary == 1) != tc.wantOrdinary || ordinary+general != 1 {
+				t.Fatalf("admission error=%v ordinary=%d general=%d closed=%t", err, ordinary, general, db.closed)
+			}
+		})
 	}
 }
 

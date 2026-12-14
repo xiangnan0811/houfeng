@@ -83,6 +83,15 @@ func ordinaryNamespaceNoLocalReferences(ctx context.Context, db ordinaryNamespac
 	return nil
 }
 
+// An S3 cold successor cannot leave a live local namespace or local work behind.
+func ordinaryS3NoLocalResponsibility(ctx context.Context, observer ordinaryNamespaceQueryer) error {
+	var bound bool
+	if observer.QueryRow(ctx, `select exists(select 1 from public.local_blob_namespaces where admission_state='active')`).Scan(&bound) != nil || bound {
+		return errOrdinaryUpgrade
+	}
+	return ordinaryNamespaceNoLocalReferences(ctx, observer, true)
+}
+
 // The DB stores the container path; physical checks must use the selected
 // initializer's bind source on the host. No data or identity is modified.
 func ordinaryNamespacePreflight(ctx context.Context, recipe ordinaryNamespaceRecipe, observer *pgx.Conn, physical ordinaryPhysicalDatabase, class string, continuity ...attachments.LocalBootContinuity) error {

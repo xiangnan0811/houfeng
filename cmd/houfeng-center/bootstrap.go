@@ -70,7 +70,7 @@ type bootstrapDeps struct {
 	openPostgres                func(context.Context, string) (postgresDB, error)
 	applyMigrations             func(context.Context, postgresDB) error
 	admitRuntime                func(context.Context, postgresDB) error
-	admitOrdinaryC85            func(context.Context, postgresDB) error
+	admitOrdinaryC87            func(context.Context, postgresDB) error
 	loadRuntimeLaunch           func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch         func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
 	newRecordAdmissionGate      func(config.CenterConfig) (store.AdmissionGate, error)
@@ -216,7 +216,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	case config.RecordPlatformModeRuntimeAdmission:
 		admit := deps.admitRuntime
 		if deletionWorkerWired(os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED"), cfg.Attachment.BlobBackend, launch) {
-			admit = deps.admitOrdinaryC85
+			admit = deps.admitOrdinaryC87
 		}
 		if err := admit(ctx, db); err != nil {
 			return nil, nil, fmt.Errorf("admit app runtime: %w", err)
@@ -1493,9 +1493,9 @@ func (d bootstrapDeps) withDefaults() bootstrapDeps {
 			return migrate.AdmitAppACLCurrentRuntime(ctx, db.Pool())
 		}
 	}
-	if d.admitOrdinaryC85 == nil {
-		d.admitOrdinaryC85 = func(ctx context.Context, db postgresDB) error {
-			return migrate.AdmitOrdinaryComposeC85Runtime(ctx, db.Pool())
+	if d.admitOrdinaryC87 == nil {
+		d.admitOrdinaryC87 = func(ctx context.Context, db postgresDB) error {
+			return migrate.AdmitOrdinaryComposeC87Runtime(ctx, db.Pool())
 		}
 	}
 	if d.ensureSearchGeneration == nil {

@@ -92,6 +92,26 @@ func (repository *PostgresAttachmentRepository) PrepareBlobPublication(
 		(intent.State != attachments.BlobPublicationStatePrepared && intent.State != attachments.BlobPublicationStatePublished) {
 		return attachments.BlobPublicationIntent{}, attachments.ErrBlobPublicationConflict
 	}
+	if request.OwnerKind == attachments.BlobPublicationOwnerUpload {
+		// The preparation command holds the draft, Blob fence, and upload locks
+		// in writer order. A fresh READ COMMITTED statement sees earlier winners;
+		// a conflicting speculative intent rolls back with this transaction.
+		var conflict bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from public.attachment_uploads u
+			where u.project_id=$1 and u.upload_id=$2
+			  and (u.transport_kind='local' or (u.transport_kind='s3' and u.temporary_object_key is null))
+			  and (exists (select 1 from public.attachment_upload_parts part where part.upload_id=u.upload_id)
+			    or exists (select 1 from public.blob_publication_intents p
+			      where p.project_id=u.project_id and p.owner_kind='upload' and p.owner_id=u.upload_id
+			        and p.owner_generation=$3 and p.blob_key<>$4))
+		)`, request.ProjectID, request.OwnerID, request.OwnerGeneration, request.Target.Key).Scan(&conflict); err != nil {
+			return attachments.BlobPublicationIntent{}, fmt.Errorf("check upload publication selection: %w", err)
+		}
+		if conflict {
+			return attachments.BlobPublicationIntent{}, attachments.ErrBlobPublicationConflict
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return attachments.BlobPublicationIntent{}, fmt.Errorf("commit Blob publication preparation: %w", err)
 	}
@@ -244,11 +264,17 @@ func (repository *PostgresAttachmentRepository) ClaimBlobPublicationCleanup(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `lock table public.blob_objects in share row exclusive mode`); err != nil {
-		return nil, fmt.Errorf("lock Blob metadata for publication cleanup claim: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `lock table public.attachment_upload_parts in share row exclusive mode`); err != nil {
-		return nil, fmt.Errorf("lock attachment upload parts for publication cleanup claim: %w", err)
+	if request.BackendKind == attachments.BackendKindS3 {
+		if _, err := tx.Exec(ctx, `select public.record_revision_blob_fence()`); err != nil {
+			return nil, fmt.Errorf("fence S3 publication cleanup claim: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `lock table public.blob_objects in share row exclusive mode`); err != nil {
+			return nil, fmt.Errorf("lock Blob metadata for publication cleanup claim: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `lock table public.attachment_upload_parts in share row exclusive mode`); err != nil {
+			return nil, fmt.Errorf("lock attachment upload parts for publication cleanup claim: %w", err)
+		}
 	}
 	reconciled, err := tx.Exec(ctx, `
 		with candidate as (
@@ -311,6 +337,14 @@ func (repository *PostgresAttachmentRepository) ClaimBlobPublicationCleanup(
 			      and publication.retry_at <= transaction_timestamp())
 			    or (publication.publication_state = 'cleanup_claimed'
 			      and publication.cleanup_lease_expires_at <= transaction_timestamp()))
+			  and (publication.backend_kind <> 's3' or not exists (
+			    select 1 from public.record_write_obligations as obligation
+			    where obligation.backend_kind = 's3' and obligation.origin_kind = 'upload'
+			      and obligation.project_id = publication.project_id
+			      and obligation.canonical_key = publication.blob_key
+			      and obligation.dispatched_at is not null
+			      and obligation.outcome = 'registered' and obligation.returned_at is null
+			  ))
 			  and not exists (
 			    select 1 from public.attachment_upload_parts as part
 			    where part.sha256_digest = publication.sha256_digest
