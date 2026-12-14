@@ -18,9 +18,10 @@ import (
 
 // Validate the C81 state in a single catalog and membership snapshot. After
 // convergence the existing pinned C82 recovery path owns validation instead.
-func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work string, p ordinaryPredecessorIntent, activationBytes, rotationBytes []byte, fenced bool, c87 ...bool) error {
-	targetC87 := len(c87) == 1 && c87[0]
-	if len(c87) > 1 {
+func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work string, p ordinaryPredecessorIntent, activationBytes, rotationBytes []byte, fenced bool, targets ...bool) error {
+	targetC87 := len(targets) > 0 && targets[0]
+	targetC88 := len(targets) > 1 && targets[1]
+	if len(targets) > 2 || (targetC87 && targetC88) {
 		return errOrdinaryUpgrade
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -29,7 +30,9 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	}
 	defer tx.Rollback(context.Background())
 	var snapshot migrate.OrdinaryComposeAppACLSnapshot
-	if targetC87 && (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact) {
+	if targetC88 && (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact || p.CatalogClass == ordinaryPredecessorC87Exact) {
+		snapshot, err = migrate.ReadOrdinaryComposeC88SnapshotInTransaction(ctx, tx)
+	} else if targetC87 && (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact) {
 		snapshot, err = migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
 	} else if p.CatalogClass == ordinaryPredecessorC84Exact {
 		snapshot, err = migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
@@ -43,10 +46,10 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	if err != nil || len(pinned) != 32 {
 		return errOrdinaryUpgrade
 	}
-	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact || snapshot.LegacyC84 && p.CatalogClass == ordinaryPredecessorC84Exact || snapshot.LegacyC85 && p.CatalogClass == ordinaryPredecessorC85Exact
+	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact || snapshot.LegacyC84 && p.CatalogClass == ordinaryPredecessorC84Exact || snapshot.LegacyC85 && p.CatalogClass == ordinaryPredecessorC85Exact || snapshot.LegacyC87 && p.CatalogClass == ordinaryPredecessorC87Exact
 	if !legacy {
 		latest := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1]
-		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || (targetC87 && (snapshot.LegacyC84 || snapshot.LegacyC85)) || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
+		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || ((targetC87 || targetC88) && (snapshot.LegacyC84 || snapshot.LegacyC85)) || (targetC88 && snapshot.LegacyC87) || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
 			return errOrdinaryUpgrade
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -99,6 +102,9 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 		if snapshot.LegacyC85 {
 			version = 85
 		}
+		if snapshot.LegacyC87 {
+			version = 87
+		}
 		contract := ordinaryTargetContract{SchemaVersion: version, CanonicalMigrationSet: latest.CanonicalMigrationSet, CanonicalPrivilegeSet: latest.CanonicalPrivilegeSet}
 		var proof ordinaryUpgradeIntent
 		proof.Predecessor.RegistryRevision = p.RegistryRevision
@@ -124,7 +130,7 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	default:
 		return errOrdinaryUpgrade
 	}
-	if (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact) && epoch != 2 {
+	if (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact || p.CatalogClass == ordinaryPredecessorC87Exact) && epoch != 2 {
 		return errOrdinaryUpgrade
 	}
 	if err := tx.Commit(ctx); err != nil {

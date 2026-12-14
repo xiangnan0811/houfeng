@@ -592,7 +592,8 @@ func validFunctionIdentity(identity string) bool {
 // Keep the historical V1 grammar unchanged and reject unlisted overloads.
 func validSuccessorFunctionIdentityV2(identity string) bool {
 	switch identity {
-	case "public.source_application_admit()",
+	case "public.record_trash_policy(command jsonb)",
+		"public.source_application_admit()",
 		"public.record_birth_current_binding()",
 		"public.record_birth_continuity_binding()",
 		"public.source_maintenance_status()",

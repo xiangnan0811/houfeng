@@ -5,7 +5,7 @@ import { Modal } from '../components/atoms/Modal'
 import { Button, TabPanel, Tabs } from '../components/atoms'
 import { PageState } from '../components/PageState'
 import { ApiError, getSettings, updateSettings } from '../lib/api'
-import { managementAccessForSession } from '../lib/auth-client'
+import { capabilityFlagsForSession, managementAccessForSession } from '../lib/auth-client'
 import { useAuth } from '../lib/auth-context'
 import { AccessManagementSection } from './settings/AccessManagementSection'
 import { DeploymentSettingsSection } from './settings/DeploymentSettingsSection'
@@ -23,6 +23,7 @@ import { FrequencyDefaultsSection } from './settings/FrequencyDefaultsSection'
 import { IncidentDefaultsSection } from './settings/IncidentDefaultsSection'
 import { IPQualitySettingsSection } from './settings/IPQualitySettingsSection'
 import { OverrideRulesSection } from './settings/OverrideRulesSection'
+import { RecordTrashSettingsSection } from './settings/RecordTrashSettingsSection'
 import { RetentionPolicySection } from './settings/RetentionPolicySection'
 import { SubscriptionSettingsSection } from './settings/SubscriptionSettingsSection'
 import { TelegramSettingsSection } from './settings/TelegramSettingsSection'
@@ -44,7 +45,11 @@ const SETTINGS_TABS = [
   { value: 'advanced', label: '高级' },
   { value: 'deployment', label: '部署配置' },
   { value: 'access', label: '用户与权限' },
+  { value: 'record-trash', label: '回收站' },
 ] as const
+
+type RestrictedSettingsTab = 'access' | 'deployment' | 'record-trash'
+const RESTRICTED_TABS: Record<RestrictedSettingsTab, true> = { access: true, deployment: true, 'record-trash': true }
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]['value']
 const SETTINGS_TAB_VALUES = new Set<string>(SETTINGS_TABS.map((tab) => tab.value))
@@ -403,6 +408,7 @@ function rebaseSettingsForm(submitted: SettingsFormState, live: SettingsFormStat
 export function SettingsPage() {
   const auth = useAuth()
   const canManage = managementAccessForSession(auth)
+  const recordsEnabled = capabilityFlagsForSession(auth).records
   const capabilityPending = auth.loading || auth.status === 'loading'
   const [searchParams, setSearchParams] = useSearchParams()
   const [state, setState] = useState<State>({
@@ -410,9 +416,10 @@ export function SettingsPage() {
   })
   const rawTab = searchParams.get('tab')
   const activeTab: SettingsTab = rawTab && SETTINGS_TAB_VALUES.has(rawTab) ? (rawTab as SettingsTab) : 'appearance'
-  const visibleTabs = canManage
-    ? SETTINGS_TABS
-    : SETTINGS_TABS.filter((tab) => tab.value !== 'access' && tab.value !== 'deployment')
+  // 回收站策略只给可管理账号，并随记录功能开关一起隐藏。
+  const visibleTabs = SETTINGS_TABS.filter((tab) => (
+    tab.value === 'record-trash' ? canManage && recordsEnabled : canManage || !Object.hasOwn(RESTRICTED_TABS, tab.value)
+  ))
   const [modalState, setModalState] = useState<'closed' | 'select' | 'configure-telegram' | 'configure-feishu'>('closed')
   const [channelDraft, setChannelDraft] = useState<SettingsFormState | null>(null)
   const [activeChannels, setActiveChannels] = useState<Set<NotificationChannel>>(new Set())
@@ -428,7 +435,7 @@ export function SettingsPage() {
   const formRef = useRef<SettingsFormState | null>(null)
   formRef.current = state.form
   const systemSettingsLoaded = state.settings !== null
-  const systemTabActive = activeTab !== 'subscriptions' && activeTab !== 'access' && activeTab !== 'deployment'
+  const systemTabActive = activeTab !== 'subscriptions' && !Object.hasOwn(RESTRICTED_TABS, activeTab)
 
   const isDirty =
     !!state.settings &&
@@ -459,7 +466,7 @@ export function SettingsPage() {
 
   const systemSettings = state.settings
   const systemForm = state.form
-  const restrictedTab = activeTab === 'access' || activeTab === 'deployment' ? activeTab : null
+  const restrictedTab = Object.hasOwn(RESTRICTED_TABS, activeTab) ? activeTab as RestrictedSettingsTab : null
 
   function retrySettings() {
     setReloadSeq((seq) => seq + 1)
@@ -616,11 +623,18 @@ export function SettingsPage() {
             title="能力读取失败"
             description={restrictedTab === 'deployment'
               ? '暂时无法确认管理能力，不会打开部署配置。'
-              : '暂时无法确认管理能力，不会打开用户与权限目录。'}
+              : restrictedTab === 'record-trash'
+                ? '暂时无法确认管理能力，不会打开回收站策略。'
+                : '暂时无法确认管理能力，不会打开用户与权限目录。'}
             action={<button type="button" className="btn sm secondary" onClick={() => void auth.retry()}>重试</button>}
             surface="empty"
             compact
           />
+        ) : restrictedTab === 'record-trash' ? (
+          <section className="settings-section" aria-labelledby="record-trash-forbidden-title">
+            <h2 className="ss-title" id="record-trash-forbidden-title">无权管理回收站策略</h2>
+            <p className="ss-desc">只有当前有效的主管理员可以查看和修改回收站保留规则。</p>
+          </section>
         ) : restrictedTab === 'deployment' ? (
           <section className="settings-section" aria-labelledby="deployment-forbidden-title">
             <h2 className="ss-title" id="deployment-forbidden-title">无权查看部署配置</h2>
@@ -636,6 +650,13 @@ export function SettingsPage() {
       <TabPanel idBase="settings-sections" value={activeTab}>
         {activeTab === 'access' ? (
           <AccessManagementSection />
+        ) : activeTab === 'record-trash' ? (
+          recordsEnabled ? <RecordTrashSettingsSection /> : (
+            <section className="settings-section" aria-labelledby="record-trash-off-title">
+              <h2 className="ss-title" id="record-trash-off-title">记录功能未启用</h2>
+              <p className="ss-desc">当前部署未启用运维记录，回收站策略不会打开。</p>
+            </section>
+          )
         ) : activeTab === 'deployment' ? (
           <DeploymentSettingsSection />
         ) : activeTab === 'subscriptions' ? (

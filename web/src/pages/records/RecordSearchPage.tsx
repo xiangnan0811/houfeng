@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 
 import { Button, Modal } from '../../components/atoms'
 import { PageState } from '../../components/PageState'
-import { capabilityFlagsForSession } from '../../lib/auth-client'
+import { capabilityFlagsForSession, managementAccessForSession } from '../../lib/auth-client'
 import { useAuth } from '../../lib/auth-context'
 import { ApiError } from '../../lib/apiRequest'
 import { searchRecords } from '../../lib/recordsApi'
@@ -11,6 +11,7 @@ import type { RecordDetail } from '../../lib/types'
 import { RecordSearchFilterDrawer } from './RecordSearchFilterDrawer'
 import { RecordSearchFilterPanel } from './RecordSearchFilterPanel'
 import { RecordSearchResultsTable } from './RecordSearchResultsTable'
+import { RecordTrashPolicySummary } from './trash/RecordTrashPolicySummary'
 import {
   comparisonEntryHref,
   comparisonSubjectsFromRecords,
@@ -78,6 +79,7 @@ function dedupeRecords(current: RecordDetail[], incoming: RecordDetail[]): Recor
 export function RecordSearchPage() {
   const auth = useAuth()
   const { comparison, portability } = capabilityFlagsForSession(auth)
+  const canManage = managementAccessForSession(auth)
   const [searchParams, setSearchParams] = useSearchParams()
   const rawSearchKey = searchParams.toString()
   const parsedFilters = useMemo(
@@ -252,6 +254,7 @@ export function RecordSearchPage() {
   const initialLoading = loading || !resultsMatchFilters
   const exportRecord = visibleRecords.find((record) => record.record_id === exportRecordId)
     ?? visibleRecords[0]
+  const trashFilterApplied = appliedFilters.lifecycle?.includes('trashed') ?? false
 
   return (
     <div className="page record-search-page">
@@ -300,6 +303,8 @@ export function RecordSearchPage() {
         </Modal>
       ) : null}
 
+
+      {canManage && trashFilterApplied ? <RecordTrashPolicySummary /> : null}
 
       <section className="page-stack record-search-results" aria-label="记录搜索结果">
         {republished ? (

@@ -45,9 +45,9 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 ## 生命周期、自动策略与容量
 
-对应 **D7/Q1**；下列已定产品条件尚未全部进入 spec，实施时须同步合同及验证。归档记录先恢复 active 才能移入 trash；trash 可恢复 active；active 或 trashed 经二次确认可立即 purge，archived 不可直接 purge。验证首次请求、同 key 同 body 重放、异 body 拒绝、新 key 同状态冲突、丢响应及 restore 后旧 purge；旧请求重放不撤销后续状态、不刷新 `trashed_at`，保留既有 archive 语义。
+对应 **D7/Q1**；归档记录先恢复 active 才能移入 trash；trash 可恢复 active；active 或 trashed 的手动 purge 须二次确认，archived 不可直接 purge。验证首次请求、同 key 同 body 重放、异 body 拒绝、新 key 同状态冲突、丢响应及 restore 后旧 purge；旧请求重放不撤销后续状态、不刷新 `trashed_at`，保留既有 archive 语义。
 
-完成生命周期 UI、可信 policy issuer 和自动过期/容量淘汰。issuer 绑定规则与候选，selection→gate 时重核权限、最老顺序和引用；默认 30 天/1 GB，可配置，每次重新计算并淘汰最老整记录。独立 oracle 复算全部保留正式 revision 正文、附件及预览、canonical evidence；trash 内共享对象去重，逻辑占用与物理释放分开报告。覆盖并发、零释放、共享和权限变化。
+回收站策略的规则、宽限、容量统计和可信 issuer 边界见[删除合同](../spec/contracts/records/deletion-recovery.md#回收站自动策略)；HTTP 和界面分别见[传输合同](../spec/contracts/records/transport-errors.md)及 [Web 合同](../spec/contracts/records/web-surfaces.md)。自动清理依赖实际准入和内部 readiness；生产在 G2 开放前保持禁用，永久删除 HTTP 继续 503。局部实现或测试不构成 G2、部署或生产接受。联合接受仍须覆盖并发、零释放、共享、权限变化，以及独立 oracle 对逻辑占用和实际物理释放的分别复算。
 
 ## K：正向物理恢复
 

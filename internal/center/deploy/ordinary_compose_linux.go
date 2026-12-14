@@ -118,7 +118,7 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	if ctx == nil || ordinaryValidateIntent(intent) != nil {
 		return "", errOrdinaryUpgrade
 	}
-	if err := ordinaryStageComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent.Recipe.OverrideSHA256, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent)); err != nil {
+	if err := ordinaryStageIntentComposeOverride(operationDir, ordinaryManagedRenderRequest(intent), intent, intent.LocalBootContinuity.Valid()); err != nil {
 		return "", errOrdinaryUpgrade
 	}
 	version, err := fenceDocker(ctx, "compose", "version", "--short")
@@ -130,6 +130,10 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 		return "", errOrdinaryUpgrade
 	}
 	return override, nil
+}
+
+func ordinaryStageIntentComposeOverride(operationDir int, request ordinaryUpgradeRequest, intent ordinaryUpgradeIntent, continuity bool) error {
+	return ordinaryStageComposeOverride(operationDir, request, intent.Recipe.OverrideSHA256, continuity, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent))
 }
 
 func ordinaryStageComposeOverride(operationDir int, request ordinaryUpgradeRequest, digest string, continuity ...bool) error {
@@ -230,6 +234,6 @@ func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...
 	if len(continuity) >= 1 {
 		selected = continuity[0]
 	}
-	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent))
+	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent))
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }

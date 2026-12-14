@@ -348,7 +348,7 @@ type ordinaryColdFixture struct {
 	overlay, proxyNetwork                                                             string
 	previousOperation                                                                 string
 	targetWorker                                                                      bool
-	targetC85, targetC87                                                              bool
+	targetC85, targetC87, targetC88                                                   bool
 }
 
 func coldCommand(t *testing.T, ctx context.Context, args ...string) []byte {
@@ -717,7 +717,8 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	}
 	f.targetWorker = contract.RecordDeletionWorker
 	f.targetC85 = contract.SchemaVersion == 85
-	f.targetC87 = contract.SchemaVersion == 87
+	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88
+	f.targetC88 = contract.SchemaVersion == 88
 	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
 		if contract.SchemaVersion != 81 {
 			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
@@ -937,6 +938,27 @@ func coldString(t *testing.T, m map[string]any, key string) string {
 		t.Fatalf("missing HTTP field %s", key)
 	}
 	return value
+}
+
+// Exercise the real supervisor endpoint after the target Center has started.
+func (f *ordinaryColdFixture) assertDisabledTrashPolicy(t *testing.T) {
+	t.Helper()
+	const path = "/api/settings/record-trash"
+	initial := coldJSON(t, f.requestHTTP(t, 200, "GET", path, nil, nil))
+	version, ok := initial["version"].(float64)
+	if !ok || version < 1 || initial["retention_days"] != float64(30) || initial["capacity_bytes"] != float64(1000000000) || initial["status"] != "disabled" || initial["first_enabled_at"] != nil || initial["next_expiry_at"] != nil {
+		t.Fatalf("unexpected initial trash policy: %#v", initial)
+	}
+	update := map[string]any{"version": version, "retention_days": 31, "capacity_bytes": 1100000000}
+	updated := coldJSON(t, f.requestHTTP(t, 200, "PUT", path, update, nil))
+	if updated["version"] != version+1 || updated["retention_days"] != float64(31) || updated["capacity_bytes"] != float64(1100000000) || updated["status"] != "disabled" || updated["first_enabled_at"] != nil || updated["next_expiry_at"] != nil {
+		t.Fatalf("unexpected saved trash policy: %#v", updated)
+	}
+	f.requestHTTP(t, 409, "PUT", path, update, nil)
+	readback := coldJSON(t, f.requestHTTP(t, 200, "GET", path, nil, nil))
+	if readback["version"] != updated["version"] || readback["retention_days"] != updated["retention_days"] || readback["capacity_bytes"] != updated["capacity_bytes"] || readback["status"] != "disabled" || readback["first_enabled_at"] != nil || readback["next_expiry_at"] != nil {
+		t.Fatalf("stale update changed trash policy: %#v", readback)
+	}
 }
 
 func (f *ordinaryColdFixture) login(t *testing.T) {
@@ -2177,7 +2199,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	if stage == "intent" || stage == "override" {
 		request, err := ordinaryReadRequestFile(f.request)
 		intent := f.coldIntent(t)
-		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent))
+		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent))
 		actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 		if err != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 			t.Fatal("exact retry did not preserve the canonical Compose override")

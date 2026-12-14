@@ -37,3 +37,9 @@ func TestPostgresIntegrationRecordDeletionV2Issuer(t *testing.T) {
 		return portability.NewDeletionAdapter(repository)
 	})
 }
+
+func TestPostgresIntegrationRecordTrashPolicyIssuer(t *testing.T) {
+	store.RunV2TrashPolicyIssuer(t, func(repository *store.PostgresRecordDeletionRepository) (recorddeletion.Adapter, error) {
+		return portability.NewDeletionAdapter(repository)
+	})
+}

@@ -91,6 +91,10 @@ func ordinaryComposeC87Fragments() []AppACLCurrentMigrationFragment {
 }
 
 func verifyOrdinaryComposeC87Catalog(ctx context.Context, tx pgx.Tx, owner string) error {
+	return verifyOrdinaryComposeC87CatalogWithPolicy(ctx, tx, owner, false)
+}
+
+func verifyOrdinaryComposeC87CatalogWithPolicy(ctx context.Context, tx pgx.Tx, owner string, policy bool) error {
 	sqlBytes, err := ordinaryComposeC87Bytes()
 	if err != nil {
 		return err
@@ -138,5 +142,5 @@ func verifyOrdinaryComposeC87Catalog(ctx context.Context, tx pgx.Tx, owner strin
 	if err := verifyOrdinaryComposeC87Triggers(ctx, tx, owner); err != nil {
 		return err
 	}
-	return verifyOrdinaryComposeC87TerminalBodies(ctx, tx, string(sqlBytes), owner)
+	return verifyOrdinaryComposeC87TerminalBodiesWithPolicy(ctx, tx, string(sqlBytes), owner, policy)
 }

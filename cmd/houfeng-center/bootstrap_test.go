@@ -365,7 +365,7 @@ func TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled(t *testing
 	}
 }
 
-func TestBootstrapCenterSelectsOrdinaryC87Admission(t *testing.T) {
+func TestBootstrapCenterSelectsOrdinaryC88Admission(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		backend      attachments.BackendKind
@@ -396,7 +396,7 @@ func TestBootstrapCenterSelectsOrdinaryC87Admission(t *testing.T) {
 				},
 				openPostgres:     func(context.Context, string) (postgresDB, error) { return db, nil },
 				admitRuntime:     func(context.Context, postgresDB) error { general++; return stop },
-				admitOrdinaryC87: func(context.Context, postgresDB) error { ordinary++; return stop },
+				admitOrdinaryC88: func(context.Context, postgresDB) error { ordinary++; return stop },
 			})
 			if !errors.Is(err, stop) || !db.closed || (ordinary == 1) != tc.wantOrdinary || ordinary+general != 1 {
 				t.Fatalf("admission error=%v ordinary=%d general=%d closed=%t", err, ordinary, general, db.closed)

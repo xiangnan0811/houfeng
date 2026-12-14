@@ -70,7 +70,7 @@ type bootstrapDeps struct {
 	openPostgres                func(context.Context, string) (postgresDB, error)
 	applyMigrations             func(context.Context, postgresDB) error
 	admitRuntime                func(context.Context, postgresDB) error
-	admitOrdinaryC87            func(context.Context, postgresDB) error
+	admitOrdinaryC88            func(context.Context, postgresDB) error
 	loadRuntimeLaunch           func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch         func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
 	newRecordAdmissionGate      func(config.CenterConfig) (store.AdmissionGate, error)
@@ -123,6 +123,8 @@ type recordCollaborationRuntime struct {
 	portabilityDeletionAdapter recorddeletion.Adapter
 	readiness                  *recordreadiness.Registry
 	comparisonHealthWorker     centerapp.Worker
+	trashReader                handlers.RecordTrashReader
+	trashPolicy                recordTrashRuntime
 	closeBlob                  func()
 }
 
@@ -216,7 +218,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	case config.RecordPlatformModeRuntimeAdmission:
 		admit := deps.admitRuntime
 		if deletionWorkerWired(os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED"), cfg.Attachment.BlobBackend, launch) {
-			admit = deps.admitOrdinaryC87
+			admit = deps.admitOrdinaryC88
 		}
 		if err := admit(ctx, db); err != nil {
 			return nil, nil, fmt.Errorf("admit app runtime: %w", err)
@@ -471,6 +473,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		IncidentsHandler:                          handlers.Incidents(incidentRepo),
 		SettingsHandler:                           handlers.Settings(settingsRepo, exchangeRateWorker, deploymentDefaults),
 		DeploymentSettingsHandler:                 handlers.DeploymentSettings(accessAdminSvc, cfg.DeploymentSettings),
+		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, store.NewPostgresRecordTrashPolicyWithReadiness(db.Pool(), collaborationRuntime.trashPolicy.readiness), collaborationRuntime.trashReader),
 		AgentUpgradesHandler:                      handlers.AgentUpgrades(upgradeSvc, cfg.PublicBaseURL, version, os.Getenv("HOUFENG_AGENT_RELEASE_REPO")),
 		AgentUpgradeSetupHandler:                  handlers.AgentUpgradeSetup(upgradeSvc, cfg.PublicBaseURL),
 		RecordsEnabled:                            runtimeCapabilities.Records,
@@ -597,6 +600,9 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		intelligenceWorker,
 	}
 	if recordsEnabled {
+		if collaborationRuntime.trashPolicy.worker != nil {
+			workers = append(workers, collaborationRuntime.trashPolicy.worker)
+		}
 		if collaborationRuntime.projectionWorker != nil {
 			workers = append(workers, collaborationRuntime.projectionWorker)
 		}
@@ -1135,6 +1141,7 @@ func newRecordsHTTPHandlers(
 	collaborationRuntime := recordCollaborationRuntime{
 		watchesHandler: handlers.RecordWatches(watchApplication),
 		inboxHandler:   handlers.RecordInbox(notificationRepository),
+		trashReader:    application,
 	}
 	if effectiveGate != nil {
 		collaborationRuntime.projectionWorker, err = recordcollaboration.NewNotificationProjectionWorker(
@@ -1226,6 +1233,16 @@ func newRecordsHTTPHandlers(
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create record readiness registry: %w", err)
 	}
 	collaborationRuntime.readiness = readiness
+	deletionAdapters, err := newProductionRecordDeletionAdapters(deletionRepository, attachmentRepository, evidenceComposition, activityDeletionAdapter, portabilityDeletionAdapter, workerBinding)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create trash deletion adapters: %w", err)
+	}
+	// G2 is closed in production. Opening this internal admission is a source
+	// change, and must use the same issuer, worker health and backup authority.
+	collaborationRuntime.trashPolicy, err = newRecordTrashRuntime(false, deletionRepository, recordplatform.DeploymentID(cfg.RecordDeploymentID), birthCoordinator, recorddeletion.UnavailableDeletionBackupInventorySource{}, nil, deletionAdapters)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create trash policy runtime: %w", err)
+	}
 	if workerBinding != nil && evidenceComposition != nil {
 		collaborationRuntime.comparisonHealthWorker = comparisonHealthServer{
 			binding: *workerBinding,
@@ -1321,41 +1338,9 @@ func newProductionRecordReadinessRegistry(
 	pool *pgxpool.Pool,
 	workerBinding *deletionworker.Binding,
 ) (*recordreadiness.Registry, error) {
-	deletions := make([]recorddeletion.Adapter, 0, 7)
-	core, err := recorddeletion.NewCoreAdapter(deletionRepository)
+	deletions, err := newProductionRecordDeletionAdapters(deletionRepository, attachmentRepository, evidenceComposition, activityDeletion, portabilityDeletion, workerBinding)
 	if err != nil {
-		return nil, fmt.Errorf("core deletion adapter: %w", err)
-	}
-	deletions = append(deletions, core)
-	attachmentDeletion, err := attachments.NewDeletionAdapter(attachmentRepository)
-	if err != nil {
-		return nil, fmt.Errorf("attachment deletion adapter: %w", err)
-	}
-	deletions = append(deletions, attachmentDeletion)
-	if evidenceComposition != nil && evidenceComposition.deletion != nil {
-		deletions = append(deletions, evidenceComposition.deletion)
-	}
-	searchDeletion, err := recordsearch.NewDeletionAdapter(deletionRepository)
-	if err != nil {
-		return nil, fmt.Errorf("search deletion adapter: %w", err)
-	}
-	deletions = append(deletions, searchDeletion)
-	deletions = append(deletions, activityDeletion, portabilityDeletion)
-	collaborationDeletion, err := recordcollaboration.NewDeletionAdapter(deletionRepository)
-	if err != nil {
-		return nil, fmt.Errorf("collaboration deletion adapter: %w", err)
-	}
-	deletions = append(deletions, collaborationDeletion)
-	if workerBinding != nil && evidenceComposition != nil {
-		markdown, err := newWorkerReadinessAdapter(*workerBinding, recorddeletion.AdapterNameRecordMarkdownClient, nil)
-		if err != nil {
-			return nil, err
-		}
-		comparison, err := newWorkerReadinessAdapter(*workerBinding, recorddeletion.AdapterNameRecordComparison, evidenceComposition.repository.RecordComparisonHealth)
-		if err != nil {
-			return nil, err
-		}
-		deletions = append(deletions, markdown, comparison)
+		return nil, err
 	}
 
 	recoveries := make([]recordreadiness.RecoveryAdapter, 0, 4)
@@ -1391,6 +1376,53 @@ func newProductionRecordReadinessRegistry(
 		input.Witness = recordreadiness.WitnessAuthority(witness)
 	}
 	return recordreadiness.NewRegistry(input)
+}
+
+func newProductionRecordDeletionAdapters(
+	deletionRepository *store.PostgresRecordDeletionRepository,
+	attachmentRepository *store.PostgresAttachmentRepository,
+	evidenceComposition *productionEvidenceComposition,
+	activityDeletion recorddeletion.Adapter,
+	portabilityDeletion recorddeletion.Adapter,
+	workerBinding *deletionworker.Binding,
+) ([]recorddeletion.Adapter, error) {
+	deletions := make([]recorddeletion.Adapter, 0, 9)
+	core, err := recorddeletion.NewCoreAdapter(deletionRepository)
+	if err != nil {
+		return nil, fmt.Errorf("core deletion adapter: %w", err)
+	}
+	deletions = append(deletions, core)
+	attachmentDeletion, err := attachments.NewDeletionAdapter(attachmentRepository)
+	if err != nil {
+		return nil, fmt.Errorf("attachment deletion adapter: %w", err)
+	}
+	deletions = append(deletions, attachmentDeletion)
+	if evidenceComposition != nil && evidenceComposition.deletion != nil {
+		deletions = append(deletions, evidenceComposition.deletion)
+	}
+	searchDeletion, err := recordsearch.NewDeletionAdapter(deletionRepository)
+	if err != nil {
+		return nil, fmt.Errorf("search deletion adapter: %w", err)
+	}
+	deletions = append(deletions, searchDeletion)
+	deletions = append(deletions, activityDeletion, portabilityDeletion)
+	collaborationDeletion, err := recordcollaboration.NewDeletionAdapter(deletionRepository)
+	if err != nil {
+		return nil, fmt.Errorf("collaboration deletion adapter: %w", err)
+	}
+	deletions = append(deletions, collaborationDeletion)
+	if workerBinding != nil && evidenceComposition != nil {
+		markdown, err := newWorkerReadinessAdapter(*workerBinding, recorddeletion.AdapterNameRecordMarkdownClient, nil)
+		if err != nil {
+			return nil, err
+		}
+		comparison, err := newWorkerReadinessAdapter(*workerBinding, recorddeletion.AdapterNameRecordComparison, evidenceComposition.repository.RecordComparisonHealth)
+		if err != nil {
+			return nil, err
+		}
+		deletions = append(deletions, markdown, comparison)
+	}
+	return deletions, nil
 }
 
 func contentProcessorPDFBinary() string {
@@ -1493,9 +1525,9 @@ func (d bootstrapDeps) withDefaults() bootstrapDeps {
 			return migrate.AdmitAppACLCurrentRuntime(ctx, db.Pool())
 		}
 	}
-	if d.admitOrdinaryC87 == nil {
-		d.admitOrdinaryC87 = func(ctx context.Context, db postgresDB) error {
-			return migrate.AdmitOrdinaryComposeC87Runtime(ctx, db.Pool())
+	if d.admitOrdinaryC88 == nil {
+		d.admitOrdinaryC88 = func(ctx context.Context, db postgresDB) error {
+			return migrate.AdmitOrdinaryComposeC88Runtime(ctx, db.Pool())
 		}
 	}
 	if d.ensureSearchGeneration == nil {

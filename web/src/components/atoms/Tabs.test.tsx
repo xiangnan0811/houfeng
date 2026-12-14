@@ -132,6 +132,27 @@ describe('Tabs', () => {
     expect(requestFrame).not.toHaveBeenCalled()
   })
 
+  it('scrolls only the overflowing strip to an externally selected tab', () => {
+    const { rerender } = render(
+      <Tabs label="监控视图" idBase="monitoring-view" items={items} value="a" onChange={vi.fn()} variant="pill" />,
+    )
+    const list = screen.getByRole('tablist')
+    const anomalies = screen.getByRole('tab', { name: /活跃异常/ })
+    Object.defineProperty(list, 'scrollWidth', { configurable: true, value: 300 })
+    Object.defineProperty(list, 'clientWidth', { configurable: true, value: 120 })
+    let scrollLeft = 0
+    Object.defineProperty(list, 'scrollLeft', { configurable: true, get: () => scrollLeft, set: (next: number) => { scrollLeft = next } })
+    list.getBoundingClientRect = () => ({ left: 0, right: 120 }) as DOMRect
+    anomalies.getBoundingClientRect = () => ({ left: 200, right: 280 }) as DOMRect
+    const scrollIntoView = vi.fn()
+    anomalies.scrollIntoView = scrollIntoView
+
+    rerender(<Tabs label="监控视图" idBase="monitoring-view" items={items} value="c" onChange={vi.fn()} variant="pill" />)
+
+    expect(scrollLeft).toBe(160)
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
   it('uses the first item as the only tab stop when the controlled value is absent', () => {
     const onChange = renderTabs('missing')
     const tabs = screen.getAllByRole('tab')

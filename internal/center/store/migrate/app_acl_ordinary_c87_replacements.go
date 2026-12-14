@@ -183,6 +183,10 @@ func verifyOrdinaryComposeC87BarrierBodies(ctx context.Context, tx pgx.Tx, migra
 }
 
 func verifyOrdinaryComposeC87TerminalBodies(ctx context.Context, tx pgx.Tx, migration, owner string) error {
+	return verifyOrdinaryComposeC87TerminalBodiesWithPolicy(ctx, tx, migration, owner, false)
+}
+
+func verifyOrdinaryComposeC87TerminalBodiesWithPolicy(ctx context.Context, tx pgx.Tx, migration, owner string, policy bool) error {
 	predecessor, err := composeMembershipMigrationText(recordDeletionSuccessorMigration)
 	if err != nil {
 		return err
@@ -203,6 +207,12 @@ func verifyOrdinaryComposeC87TerminalBodies(ctx context.Context, tx pgx.Tx, migr
 		body, err = ordinaryC87ReplacedBody(migration, body, entry.signature)
 		if err != nil {
 			return err
+		}
+		if policy && entry.signature == "public.record_deletion_issue(bytea)" {
+			body, err = ordinaryC88ManualIssuerBody(body)
+			if err != nil {
+				return err
+			}
 		}
 		if err := verifyOrdinaryC87ReplacementBody(ctx, tx, entry.signature, owner, body); err != nil {
 			return err

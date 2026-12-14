@@ -35,6 +35,7 @@ export function Tabs<V extends string = string>({
   variant = 'underline',
   activation = 'automatic',
 }: TabsProps<V>) {
+  const listRef = useRef<HTMLDivElement>(null)
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([])
   const pendingScrollTargetRef = useRef<{ button: HTMLButtonElement | null; value: V } | null>(null)
   const selectedIndex = items.findIndex((item) => item.value === value)
@@ -45,6 +46,17 @@ export function Tabs<V extends string = string>({
   }
   const roverIndex = activation === 'manual' && manualRover.index >= 0 ? manualRover.index : tabStopIndex
   const cls = ['tabs', `tabs--${variant}`].join(' ')
+
+  // 选中项可能由 URL 等外部来源决定：只横向滚动标签条自身，把溢出的选中项带入视野，不滚动页面。
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const button = selectedIndex >= 0 ? buttonRefs.current[selectedIndex] : null
+    if (!list || !button || list.scrollWidth <= list.clientWidth) return
+    const listBox = list.getBoundingClientRect()
+    const box = button.getBoundingClientRect()
+    if (box.left < listBox.left) list.scrollLeft -= listBox.left - box.left
+    else if (box.right > listBox.right) list.scrollLeft += box.right - listBox.right
+  }, [selectedIndex])
 
   useLayoutEffect(() => {
     const pending = pendingScrollTargetRef.current
@@ -90,6 +102,7 @@ export function Tabs<V extends string = string>({
 
   return (
     <div
+      ref={listRef}
       className={cls}
       role="tablist"
       aria-label={label}
