@@ -157,6 +157,8 @@ required_tests=(
   TestLocalBlobManagedNamespaceAndGuard
   TestPostgresIntegrationLocalBlobObligationLifecycle
   TestPostgresIntegrationRecordDeletionV2WorkerLifecycle
+  TestPostgresIntegrationRecordTrashPolicy
+  TestPostgresIntegrationRecordTrashPolicyIssuer
   TestPostgresIntegrationRecordDeletionV2FinishResponsibilities
   TestPostgresIntegrationRecordDeletionV2LocalAuthority
   TestPostgresIntegrationRecordDeletionV2TransactionLocks
@@ -250,6 +252,8 @@ if [ "$profile" = "local" ]; then
   required_tests+=(
     TestDeletionWorkerWiredOnlyForOrdinaryLaunch
     TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade
+    TestPostgresIntegrationOrdinaryComposeC88ColdUpgrade
+    TestPostgresIntegrationOrdinaryComposeC88Genesis
     TestWorkerReadinessReflectsLiveStatusAndStrictComparison
     TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled
     TestPostgresIntegrationRecordDeletionV2ClientCapabilities

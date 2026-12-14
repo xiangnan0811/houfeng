@@ -13,3 +13,6 @@ var SourceRecoveryFS embed.FS
 
 //go:embed s3_v2/*.sql
 var S3V2FS embed.FS
+
+//go:embed trash_v2/*.sql
+var TrashV2FS embed.FS

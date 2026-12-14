@@ -166,6 +166,28 @@ func TestOrdinaryS3ColdUpgradeE2E(t *testing.T) {
 		t.Fatal("predecessor upload did not retain its temporary S3 key")
 	}
 	beforeSystemID := recoverySystemID(t, ctx, db)
+	if f.targetC88 {
+		envPath := filepath.Join(f.work, ".env")
+		originalEnv := coldSuccessorRead(t, envPath)
+		originalRequest := coldSuccessorRead(t, f.request)
+		originalOperation := f.operation
+		var changedRequest ordinaryUpgradeRequest
+		if json.Unmarshal(originalRequest, &changedRequest) != nil {
+			t.Fatal("invalid S3 cold-upgrade request")
+		}
+		f.operation = "wrongstorage" + coldRandom(t, 8)
+		changedRequest.OperationID = f.operation
+		changedBody, err := json.Marshal(changedRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		coldWrite(t, f.request, append(changedBody, '\n'), 0o600)
+		coldWrite(t, envPath, append(bytes.Clone(originalEnv), []byte("\nHOUFENG_ATTACHMENT_S3_BUCKET=wrong-storage\n")...), 0o600)
+		f.coldAssertPreflightRefusal(t, "predecessor-storage", f.coldStackSnapshot(t))
+		f.operation = originalOperation
+		coldWrite(t, envPath, originalEnv, 0o600)
+		coldWrite(t, f.request, originalRequest, 0o600)
+	}
 	f.coldRunUpgradeWithSuccess(t, ctx, "s3-c84-c87")
 	f.waitHTTP(t)
 	intent := f.coldIntent(t)
@@ -182,8 +204,12 @@ func TestOrdinaryS3ColdUpgradeE2E(t *testing.T) {
 	}
 	var oldLedger, newLedger, oldManifests, newManifests []json.RawMessage
 	newLedgerText, newManifestText := query(ledgerSQL), query(manifestsSQL)
-	if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(newLedgerText), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(newManifestText), &newManifests) != nil || len(newLedger) != len(oldLedger)+2 || len(newManifests) != len(oldManifests)+1 {
-		t.Fatal("C84 to C87 did not append exactly two migrations and one manifest")
+	addedMigrations := 2
+	if f.targetC88 {
+		addedMigrations++
+	}
+	if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(newLedgerText), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(newManifestText), &newManifests) != nil || len(newLedger) != len(oldLedger)+addedMigrations || len(newManifests) != len(oldManifests)+1 {
+		t.Fatal("C84 transition did not append the expected migrations and manifest")
 	}
 	for i := range oldLedger {
 		if !bytes.Equal(oldLedger[i], newLedger[i]) {
@@ -195,10 +221,14 @@ func TestOrdinaryS3ColdUpgradeE2E(t *testing.T) {
 			t.Fatal("upgrade changed predecessor manifest history")
 		}
 	}
-	if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c87_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
-		t.Fatal("C87 binding does not retain the signed C84 predecessor")
+	binding := "compose_membership_c87_binding"
+	if f.targetC88 {
+		binding = "compose_membership_c88_binding"
 	}
-	recoveryAssertC87Ledger(t, ctx, db)
+	if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.`+binding+` b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
+		t.Fatal("binding does not retain the signed C84 predecessor")
+	}
+	recoveryAssertC87Ledger(t, ctx, db, f.targetC88)
 	info, err := os.Lstat(workerSecret)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o040 {
 		t.Fatal("C87 S3 worker password was not privately staged")
@@ -213,6 +243,9 @@ func TestOrdinaryS3ColdUpgradeE2E(t *testing.T) {
 	}
 	if got := coldString(t, coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)), "user_id"); got != actor {
 		t.Fatal("existing authenticated session changed user")
+	}
+	if f.targetC88 {
+		f.assertDisabledTrashPolicy(t)
 	}
 	got := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+record, nil, nil))
 	current, ok := got["current"].(map[string]any)

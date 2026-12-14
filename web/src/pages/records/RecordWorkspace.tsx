@@ -7,6 +7,7 @@ import { RecordActionPanel } from '../../components/RecordActionPanel'
 import { RecordCommentThread } from '../../components/RecordCommentThread'
 import { RecordWatchControl } from '../../components/RecordWatchControl'
 import { PageState } from '../../components/PageState'
+import { managementAccessForSession } from '../../lib/auth-client'
 import { useAuth } from '../../lib/auth-context'
 import { decodeRenderModelStatusV1, insertMaterialToken } from '../../lib/documentMarkdown'
 import { AttachmentPreviewDialog } from './attachments/AttachmentPreview'
@@ -37,6 +38,7 @@ import { RecordEditorAside } from './workspace/RecordEditorAside'
 import { RecordEditorPanel, type RecordEditorLayout } from './workspace/RecordEditorPanel'
 import { RecordReadingAside } from './workspace/RecordReadingAside'
 import { RecordToolDialogs, type RecordTool } from './workspace/RecordToolDialogs'
+import { RecordTrashRetentionSection } from './trash/RecordTrashRetentionSection'
 import { RecordWorkspaceHeader } from './workspace/RecordWorkspaceHeader'
 import { useRecordCollaboration } from './workspace/useRecordCollaboration'
 import './RecordWorkspace.css'
@@ -122,7 +124,9 @@ export function RecordWorkspace(props: RecordWorkspaceProps) {
 }
 
 function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceProps) {
-  const { user } = useAuth()
+  const auth = useAuth()
+  const { user } = auth
+  const canManageTrash = managementAccessForSession(auth)
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
@@ -753,6 +757,12 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
               watch={collaboration.watch}
               busy={collaboration.busy}
               onChange={collaboration.setWatchPreference}
+            />
+          ) : null}
+          {mode === 'read' && recordId && canManageTrash && state.record?.lifecycle === 'trashed' && !lifecycleUnsettled ? (
+            <RecordTrashRetentionSection
+              recordId={recordId}
+              refreshKey={`${state.record.trashed_at ?? ''}|${state.record.lock_version}`}
             />
           ) : null}
           {editable ? null : (

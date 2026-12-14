@@ -71,7 +71,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC87Runtime(ctx, pool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC88Runtime(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordbirth.VerifyRuntimeLaunch(ctx, pool, nil, binding); err != nil {
@@ -120,7 +120,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer workerPool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC87DeletionWorker(ctx, workerPool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC88DeletionWorker(ctx, workerPool); err != nil {
 		t.Fatal(err)
 	}
 	_, err = workerPool.Exec(ctx, `select * from public.evidence_snapshots limit 1`)

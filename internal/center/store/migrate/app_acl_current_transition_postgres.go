@@ -316,6 +316,11 @@ func appACLCurrentTransitionContainsMigration(transition appACLCurrentTransition
 }
 
 func appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition appACLCurrentTransition) (bool, error) {
+	if (transition.profile == appACLCurrentProfileP87 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC88Migration})) ||
+		(transition.profile == appACLCurrentProfileP85 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC87Migration, ordinaryComposeC88Migration})) ||
+		(transition.profile == appACLCurrentProfileP84 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration, ordinaryComposeC87Migration, ordinaryComposeC88Migration})) {
+		return false, nil
+	}
 	if transition.profile == appACLCurrentProfileP84 && (equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration}) || equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC85Migration, ordinaryComposeC87Migration})) {
 		return false, nil
 	}

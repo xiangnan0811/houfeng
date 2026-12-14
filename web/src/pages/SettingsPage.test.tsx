@@ -1504,6 +1504,44 @@ describe('SettingsPage', () => {
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings' || url === '/api/settings/deployment' || url === '/api/record-access-groups/mine')).toBe(false)
   })
 
+  it('keeps the record trash policy closed for sessions that cannot manage', async () => {
+    const fetchMock = vi.fn(() => Promise.reject(new Error('a forbidden trash tab must not fetch')))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderSettingsPage('/settings?tab=record-trash')
+
+    expect(await screen.findByRole('heading', { name: '无权管理回收站策略' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '回收站' })).not.toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('opens the record trash policy for a supervisor without loading system settings', async () => {
+    const fetchMock = vi.fn((url: string) => url === '/api/settings/record-trash'
+      ? Promise.resolve(mockJSONResponse({
+        version: 1,
+        retention_days: 30,
+        capacity_bytes: 1_000_000_000,
+        status: 'disabled',
+        first_enabled_at: null,
+        managed_bytes: 0,
+        protected_bytes: 0,
+        total_bytes: 0,
+        protected_count: 0,
+        pending_count: 0,
+        physical_released_bytes: null,
+        next_expiry_at: null,
+      }))
+      : Promise.resolve(mockJSONResponse({ error: `unexpected ${url}` }, 500)))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderSettingsPage('/settings?tab=record-trash', { user: sessionUser(true) })
+
+    expect(await screen.findByRole('heading', { name: '保留规则' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '回收站' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/settings'))).toEqual(['/api/settings/record-trash'])
+  })
+
   it('confirms a dirty system form before opening user management', async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === '/api/settings') return Promise.resolve(mockJSONResponse(settingsResponseBody))

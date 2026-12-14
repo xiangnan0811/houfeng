@@ -3,6 +3,9 @@
 package deploy
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +13,45 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestOrdinaryCurrentIntentStagesWorkerOverride(t *testing.T) {
+	work := ordinaryBootstrapFixture(t)
+	for _, version := range []uint64{87, 88} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			op := filepath.Join(work, fmt.Sprintf("operation-%d", version))
+			if err := os.Mkdir(op, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			fd, err := unix.Open(op, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(fd)
+			request := ordinaryUpgradeRequest{OperationID: "override-current", WorkingDirectory: work, TargetImageID: "sha256:" + strings.Repeat("a", 64)}
+			contract := ordinaryTargetContract{Version: 1, NativeProtocolVersion: ordinaryNativeProtocolVersion, SchemaVersion: version, CanonicalMigrationSet: []byte("migration"), CanonicalPrivilegeSet: []byte("privilege"), RecordDeletionWorker: true}
+			contract.SourceIdentitySHA256 = ordinaryContractDigest(contract.CanonicalMigrationSet, contract.CanonicalPrivilegeSet)
+			wire, err := json.Marshal(contract)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := ordinaryComposeOverride(request, false, true, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent := ordinaryUpgradeIntent{Recipe: ordinaryComposeRecipe{OverrideSHA256: ordinaryDigestHex(body)}, Target: ordinaryTargetIntent{WorkerSHA256: strings.Repeat("b", 64), ContractWire: append(wire, '\n')}}
+			if err := ordinaryStageIntentComposeOverride(fd, request, intent, false); err != nil {
+				t.Fatal("current worker override could not be staged", err)
+			}
+			actual, err := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
+			if err != nil || !bytes.Equal(actual, body) {
+				t.Fatal("staged override differs from the captured worker recipe")
+			}
+			if err := ordinaryStageIntentComposeOverride(fd, request, intent, false); err != nil {
+				t.Fatal("current worker override could not be replayed", err)
+			}
+		})
+	}
+}
 
 func TestOrdinaryComposeOverrideExactReplayAndForeignRefusal(t *testing.T) {
 	work := ordinaryBootstrapFixture(t)

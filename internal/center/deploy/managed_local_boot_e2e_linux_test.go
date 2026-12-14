@@ -206,6 +206,9 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	}
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	if fixtureMode == "managed-c87" && f.targetC88 {
+		f.assertDisabledTrashPolicy(t)
+	}
 	if fixtureMode == "managed-c87" {
 		root := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+predecessorRecord, nil, nil))
 		current, ok := root["current"].(map[string]any)
@@ -238,8 +241,12 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 				}
 			}
 			var oldLedger, newLedger, oldManifests, newManifests []json.RawMessage
-			if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(query(ledgerSQL)), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(query(manifestsSQL)), &newManifests) != nil || len(newLedger) != len(oldLedger)+1 || len(newManifests) != len(oldManifests)+1 {
-				t.Fatal("C85 to C87 did not append exactly one migration and manifest")
+			addedMigrations := 1
+			if f.targetC88 {
+				addedMigrations++
+			}
+			if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(query(ledgerSQL)), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(query(manifestsSQL)), &newManifests) != nil || len(newLedger) != len(oldLedger)+addedMigrations || len(newManifests) != len(oldManifests)+1 {
+				t.Fatal("C85 transition did not append the expected migrations and manifest")
 			}
 			for i := range oldLedger {
 				if !bytes.Equal(oldLedger[i], newLedger[i]) {
@@ -251,10 +258,14 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 					t.Fatal("C87 changed predecessor manifest history")
 				}
 			}
-			if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c87_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
-				t.Fatal("C87 carry did not bind the pinned C85 predecessor")
+			binding := "compose_membership_c87_binding"
+			if f.targetC88 {
+				binding = "compose_membership_c88_binding"
 			}
-			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f))
+			if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.`+binding+` b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
+				t.Fatal("carry did not bind the pinned C85 predecessor")
+			}
+			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), f.targetC88)
 		}
 	}
 	info, err := os.Lstat(admissionPath)

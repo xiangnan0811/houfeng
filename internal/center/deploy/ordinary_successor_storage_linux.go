@@ -126,6 +126,10 @@ func ordinaryWorkerAttachmentStorage(recipe ordinaryNamespaceRecipe) (ordinaryAt
 }
 
 func ordinaryVerifySuccessorStorage(ctx context.Context, inventory fenceJournal, services ordinaryUpgradeServiceRecipes, current ...bool) error {
+	return ordinaryVerifySuccessorStorageWithReader(ctx, inventory, services, ordinaryReadAttachmentRecipe, current...)
+}
+
+func ordinaryVerifySuccessorStorageWithReader(ctx context.Context, inventory fenceJournal, services ordinaryUpgradeServiceRecipes, readRecipe func(context.Context, string) (ordinaryNamespaceRecipe, error), current ...bool) error {
 	center, err := ordinaryAttachmentStorageFromRecipe(services.Center)
 	processor, processorErr := ordinaryAttachmentStorageFromRecipe(services.Processor)
 	namespace, namespaceErr := ordinaryNamespaceMountsFromRecipe(services.Namespace)
@@ -148,8 +152,9 @@ func ordinaryVerifySuccessorStorage(ctx context.Context, inventory fenceJournal,
 				id = container.ID
 			}
 		}
-		observed, err := ordinaryReadAttachmentStorage(ctx, id)
-		if err != nil || observed != center {
+		recipe, readErr := readRecipe(ctx, id)
+		observed, err := ordinaryAttachmentStorageFromRecipe(recipe)
+		if readErr != nil || err != nil || observed != center {
 			return errOrdinaryUpgrade
 		}
 	}
@@ -164,7 +169,7 @@ func ordinaryVerifySuccessorStorage(ctx context.Context, inventory fenceJournal,
 			}
 		}
 		if workerID != "" {
-			recipe, readErr := ordinaryReadAttachmentRecipe(ctx, workerID)
+			recipe, readErr := readRecipe(ctx, workerID)
 			if readErr != nil {
 				return errOrdinaryUpgrade
 			}

@@ -82,11 +82,24 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	case "c87":
 		admitRuntime = migrate.AdmitOrdinaryComposeC87Runtime
 		admitWorkerACL = migrate.AdmitOrdinaryComposeC87DeletionWorker
+	case "c88":
+		admitRuntime = migrate.AdmitOrdinaryComposeC88Runtime
+		admitWorkerACL = migrate.AdmitOrdinaryComposeC88DeletionWorker
 	default:
 		t.Fatal("capability probe contract")
 	}
 	if err := admitRuntime(ctx, runtime); err != nil {
 		t.Fatal("capability probe runtime admission")
+	}
+	// Exercise the actual production default against each immutable catalog.
+	// It must admit the current C88 catalog and reject older generations.
+	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC88
+	defaultErr := defaultAdmission(ctx, pgxPostgresDB{pool: runtime})
+	if input.Contract == "c88" && defaultErr != nil {
+		t.Fatalf("production C88 runtime admission failed: %v", defaultErr)
+	}
+	if input.Contract != "c88" && defaultErr == nil {
+		t.Fatalf("production C88 runtime admission accepted %s catalog", input.Contract)
 	}
 	if err := admitWorkerACL(ctx, worker); err != nil {
 		t.Fatal("capability probe worker admission")

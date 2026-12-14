@@ -536,12 +536,19 @@ The stack contains these services:
   tmpfs. It reads its launch and deployment ID through the read-only public
   `center-config` mount. Worker claim, renewal and completion require its own
   live membership at effect time; heartbeat renewal alone does not prove liveness;
-- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C87
+- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C88
   Compose with a read-only root and dropped capabilities. It consumes already-issued
   V2 operations using its existing restricted database login. Its private health
   channels do not expose deletion APIs. S3 cleanup requires the original storage
   binding, exact object version and proof that writes have finished. An unresolved
   presigned upload blocks cleanup even if its temporary version has been removed.
+
+The trash retention and capacity settings can be saved without enabling automatic
+permanent deletion. Production automatic deletion stays disabled until G2 opens;
+the permanent-delete HTTP endpoints continue to return 503. The policy adds no
+operator setting, credential or setup step. See the
+[trash policy contract](../spec/contracts/records/deletion-recovery.md#回收站自动策略)
+for protected historical data and accounting.
 
 New S3 attachment uploads go through the authenticated Center content endpoint.
 The browser uses the same upload flow as local storage. The bytes count toward

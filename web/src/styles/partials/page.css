@@ -332,6 +332,37 @@
 .record-search-tools>summary{cursor:pointer;font-weight:600}
 .record-tool{display:flex;flex-direction:column;gap:var(--space-3);min-width:0}
 .record-search-tools>.record-tool{margin-top:var(--space-3)}
+/* 回收站策略：摘要卡与规则统计共用一套事实列表；数值等宽，未知值如实显示。 */
+.record-trash-summary{display:flex;flex-direction:column;gap:var(--space-2);min-width:0;padding:var(--space-3) var(--space-4);border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-trash-summary__head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);min-width:0}
+.record-trash-summary__title,.record-trash-settings__title{margin:0;color:var(--text-primary);font-size:14px;font-weight:600;line-height:1.35}
+.record-trash-summary__link{margin-left:auto;font-size:var(--type-small-size)}
+.record-trash-summary__desc{margin:0;color:var(--text-secondary);font-size:var(--type-small-size);line-height:1.5}
+.record-trash-summary__error{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
+.record-trash-settings .record-trash-summary__head{margin-bottom:4px}
+.record-trash-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3) var(--space-4);margin:0;min-width:0}
+.record-trash-facts__item{display:flex;flex-direction:column;gap:2px;min-width:0}
+.record-trash-facts dt{color:var(--text-muted);font-size:12px}
+.record-trash-facts dd{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0;color:var(--text-primary);font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.record-trash-facts dd .timestamp{color:var(--text-primary)}
+.record-trash-facts dd .timestamp__abs{color:var(--text-secondary)}
+.record-trash-facts.record-trash-facts--stacked{grid-template-columns:minmax(0,1fr);gap:var(--space-2)}
+.record-trash-facts__note{color:var(--text-muted);font-size:12px}
+.record-trash-meter{flex:1 1 100%;order:3;width:100%;height:4px;border:0;border-radius:var(--radius-pill);background:var(--panel-bg-muted);appearance:none;-webkit-appearance:none;overflow:hidden}
+.record-trash-meter::-webkit-progress-bar{background:var(--panel-bg-muted);border-radius:var(--radius-pill)}
+.record-trash-meter::-webkit-progress-value{background:var(--accent);border-radius:var(--radius-pill)}
+.record-trash-meter::-moz-progress-bar{background:var(--accent);border-radius:var(--radius-pill)}
+.record-trash-meter--over::-webkit-progress-value{background:var(--color-state-alert)}
+.record-trash-meter--over::-moz-progress-bar{background:var(--color-state-alert)}
+.settings-row-group .settings-row .input--compact.record-trash-settings__capacity{width:16ch}
+@media (max-width:1080px){
+.record-trash-facts{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2) var(--space-3)}
+.record-trash-facts__item--wide{grid-column:1 / -1}
+}
+@media (max-width:640px){
+.record-trash-summary{padding:var(--space-3)}
+.record-trash-summary__link{margin-left:0}
+}
 .record-tool__fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px 12px;min-width:0}
 .record-tool__actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .record-tool__list{margin:0;padding-left:1.2em;color:var(--text-secondary);font-size:13px;overflow-wrap:anywhere}

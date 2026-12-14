@@ -3366,6 +3366,39 @@ export type RecordDetail = {
   trashed_at?: string | null
 }
 
+/** 回收站自动策略状态；只有 active 会按规则自动清理。 */
+export type RecordTrashPolicyState = 'disabled' | 'active' | 'blocked' | 'unavailable'
+
+/** 单条回收站记录的保留详情，只在当前账号可读取该记录时返回。 */
+export type RecordTrashRecordRetention = {
+  trashed_at: string
+  protected: boolean
+  expected_expiry_at: string | null
+}
+
+/** GET/PUT /api/settings/record-trash 的扁平响应。字节为逻辑占用（十进制），不等于物理释放。 */
+export type RecordTrashPolicyStatus = {
+  version: number
+  retention_days: number
+  capacity_bytes: number
+  status: RecordTrashPolicyState
+  first_enabled_at: string | null
+  managed_bytes: number | null
+  protected_bytes: number | null
+  total_bytes: number | null
+  protected_count: number | null
+  pending_count: number | null
+  physical_released_bytes: number | null
+  next_expiry_at: string | null
+  record?: RecordTrashRecordRetention
+}
+
+export type RecordTrashPolicyUpdateInput = {
+  version: number
+  retention_days: number
+  capacity_bytes: number
+}
+
 export type RecordListResponse = {
   items: RecordDetail[]
   next_cursor?: string

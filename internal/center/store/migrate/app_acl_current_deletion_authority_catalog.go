@@ -10,7 +10,7 @@ import (
 // The installed authority must remain immutable, and recovery must defer only
 // its receipt's operation FK while rebuilding a missing terminal projection.
 func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
-	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87 := false, false, false, false, false
+	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88 := false, false, false, false, false, false
 	for _, object := range input.Contract.ManagedObjects {
 		if object.ObjectClass == AppACLObjectClassTable && object.SchemaName == appACLManagedInternalSchemaR1 {
 			requiresC82 = requiresC82 || object.ObjectIdentity == "compose_membership_c82_binding"
@@ -18,6 +18,7 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 			requiresC84 = requiresC84 || object.ObjectIdentity == "compose_source_membership_c84"
 			requiresC85 = requiresC85 || object.ObjectIdentity == "compose_membership_c85_binding"
 			requiresC87 = requiresC87 || object.ObjectIdentity == "s3_purge_preparations"
+			requiresC88 = requiresC88 || object.ObjectIdentity == "compose_membership_c88_binding"
 		}
 	}
 	matcherHash, heartbeatHash := "", ""
@@ -38,6 +39,17 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 	}
 	if requiresC87 {
 		migration, err := ordinaryComposeC87Bytes()
+		if err != nil {
+			return err
+		}
+		body, err := composeMembershipSQLBody(string(migration), "record_platform_internal.compose_membership_matches_manifest")
+		if err != nil {
+			return err
+		}
+		c85.membershipMatcher = composeMembershipBodyHash(body)
+	}
+	if requiresC88 {
+		migration, err := ordinaryComposeC88Bytes()
 		if err != nil {
 			return err
 		}
@@ -338,7 +350,12 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		}
 	}
 	if requiresC87 {
-		return verifyOrdinaryComposeC87Catalog(ctx, tx, input.MigratorRole)
+		if err := verifyOrdinaryComposeC87CatalogWithPolicy(ctx, tx, input.MigratorRole, requiresC88); err != nil {
+			return err
+		}
+	}
+	if requiresC88 {
+		return verifyOrdinaryComposeC88Catalog(ctx, tx, input.MigratorRole)
 	}
 	return nil
 }

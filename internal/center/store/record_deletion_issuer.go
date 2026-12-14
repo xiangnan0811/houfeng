@@ -619,22 +619,33 @@ func validateIssuerStoredPreview(issuer *PostgresRecordDeletionIssuer, actor rec
 }
 
 func (issuer *PostgresRecordDeletionIssuer) issueLocked(ctx context.Context, tx pgx.Tx, actor recordauth.ActorScope, object recordplatform.ObjectRef, reservationID, operationID string, stored issuerStoredPreview) (recorddeletion.DeletionOperation, error) {
+	return issuer.issueWithPolicyLocked(ctx, tx, actor, object, reservationID, operationID, stored, false)
+}
+
+func (issuer *PostgresRecordDeletionIssuer) issueWithPolicyLocked(ctx context.Context, tx pgx.Tx, actor recordauth.ActorScope, object recordplatform.ObjectRef, reservationID, operationID string, stored issuerStoredPreview, policy bool) (recorddeletion.DeletionOperation, error) {
 	var operation recorddeletion.DeletionOperation
-	body, err := json.Marshal(map[string]any{
+	command := map[string]any{
 		"token_commitment": hex.EncodeToString(stored.commitment[:]), "actor_id": actor.UserID,
 		"actor_scope_digest": hex.EncodeToString(stored.actorDigest[:]), "record_id": object.ObjectID,
 		"binding_digest": hex.EncodeToString(stored.binding[:]), "authorization_evidence": hex.EncodeToString(stored.authorization),
 		"request_fingerprint": hex.EncodeToString(stored.fingerprint[:]), "reservation_id": reservationID,
-		"operation_id": operationID, "owner_id": issuer.options.OwnerID, "confirmed": true,
-	})
+		"operation_id": operationID, "owner_id": issuer.options.OwnerID,
+	}
+	statement := `select operation_id,reservation_id,project_id,operation_state,reason_code,deletion_contract_version,
+		coalesce(receipt_digest,''::bytea) from public.record_deletion_policy_issue($1::bytea)`
+	if !policy {
+		command["confirmed"] = true
+		statement = `select operation_id,reservation_id,project_id,operation_state,reason_code,deletion_contract_version,
+			coalesce(receipt_digest,''::bytea) from public.record_deletion_issue($1::bytea)`
+	}
+	body, err := json.Marshal(command)
 	if err != nil {
 		return operation, err
 	}
 	var id, reservation, project, state, reason string
 	var version int64
 	var receipt []byte
-	if err := tx.QueryRow(ctx, `select operation_id,reservation_id,project_id,operation_state,reason_code,deletion_contract_version,
-		coalesce(receipt_digest,''::bytea) from public.record_deletion_issue($1::bytea)`, body).Scan(&id, &reservation, &project, &state, &reason, &version, &receipt); err != nil {
+	if err := tx.QueryRow(ctx, statement, body).Scan(&id, &reservation, &project, &state, &reason, &version, &receipt); err != nil {
 		return operation, err
 	}
 	var epoch int64
@@ -647,7 +658,7 @@ func (issuer *PostgresRecordDeletionIssuer) issueLocked(ctx context.Context, tx 
 	operation = recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV2, OperationID: id, ReservationID: reservation,
 		Object: object, ReasonCode: recorddeletion.DeletionReasonCode(reason), State: recorddeletion.DeletionState(state), FenceEpoch: recordplatform.ContentEpoch(epoch)}
 	copy(operation.ReceiptDigest[:], receipt)
-	if operation.Validate() != nil {
+	if operation.Validate() != nil || (policy && operation.ReasonCode != recorddeletion.DeletionReasonRetentionReplay) || (!policy && operation.ReasonCode != recorddeletion.DeletionReasonUserConfirmed) {
 		return recorddeletion.DeletionOperation{}, recorddeletion.ErrDeletionSafetyUnavailable
 	}
 	return operation, nil
