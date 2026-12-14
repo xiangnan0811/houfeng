@@ -72,6 +72,7 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	t.Setenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE", "")
 	// Start the predecessor with a nine-service recipe, then stage the stock
 	// target recipe just as the release-asset upgrade path does.
+	fixtureMode := os.Getenv("HOUFENG_MANAGED_C85_FIXTURE")
 	stock := coldSuccessorRead(t, "/root/fixture-input/compose.yaml")
 	workerStart := bytes.Index(stock, []byte("\n  houfeng-record-deletion-worker:\n"))
 	secretsStart := bytes.Index(stock, []byte("\nsecrets:\n"))
@@ -84,7 +85,7 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		for _, overlay := range []string{"compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
 			coldCopy(t, filepath.Join("/root/fixture-input", overlay), filepath.Join(baseDir, overlay), 0o644)
 		}
-		if os.Getenv("HOUFENG_MANAGED_C85_FIXTURE") != "managed-c85" {
+		if fixtureMode != "managed-c85" && fixtureMode != "managed-c87" {
 			t.Setenv("HOUFENG_ORDINARY_COLD_BASE_RECIPE", baseRecipe)
 		}
 	}
@@ -93,16 +94,61 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	f := newOrdinaryColdFixtureMode(t, ctx, old, target, "host")
 	defer f.proxy.Close()
 	var originalRotation []byte
-	if os.Getenv("HOUFENG_MANAGED_C85_FIXTURE") == "managed-c85" {
+	var originalLedger, originalManifests, originalHead, originalTransition string
+	var authorityFiles map[string][]byte
+	query := func(sql string) string {
+		t.Helper()
+		db := recoveryDatabase(t, f)
+		return strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, sql)))
+	}
+	const ledgerSQL = `select coalesce(jsonb_agg(to_jsonb(m) order by m.name collate "C"),'[]'::jsonb)::text from public.schema_migrations m`
+	const manifestsSQL = `select coalesce(jsonb_agg(to_jsonb(m) order by m.manifest_revision),'[]'::jsonb)::text from public.app_acl_manifest_revisions m`
+	const transitionSQL = `select coalesce((select to_jsonb(t)::text from record_platform_internal.compose_membership_transition t where t.singleton),'null')`
+	if fixtureMode == "managed-c85" || fixtureMode == "managed-c87" {
 		var predecessor ordinaryTargetContract
-		if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !f.targetC85 {
-			t.Fatal("fixture requires the exact C84 release and C85 target contracts")
+		if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil {
+			t.Fatalf("decode signed predecessor contract: %v", err)
+		}
+		if fixtureMode == "managed-c85" && (predecessor.SchemaVersion != 84 || (!f.targetC85 && !f.targetC87)) {
+			t.Fatal("fixture requires the exact C84 release and C85 or C87 target contract")
+		}
+		if fixtureMode == "managed-c87" {
+			if old != "sha256:b045625bb3ad5e6819877105e5390f27120f56284b07d2f9a8eef1c95bb7a235" || predecessor.SchemaVersion != 85 || predecessor.SourceIdentitySHA256 != restoreHistoricalC85Contract || !f.targetC87 || !f.targetWorker {
+				t.Fatal("fixture requires the pinned C85 release and worker-capable C87 target")
+			}
+			originalLedger, originalManifests, originalTransition = query(ledgerSQL), query(manifestsSQL), query(transitionSQL)
+			originalHead = query(`select encode(manifest_digest,'hex') from public.app_acl_manifest_head where singleton`)
+			if len(originalHead) != 64 || originalTransition == "null" || query(`select count(*) filter(where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' || count(*) filter(where name='0087_record_deletion_s3_v2.sql')::text from public.schema_migrations`) != "1|0" {
+				t.Fatal("predecessor is not the signed C85 ledger and manifest")
+			}
+			authorityFiles = make(map[string][]byte)
+			for _, name := range []string{"activation-ledger.jsonl", "activation-receipt.json", "membership-successor.json", "membership-rotation-receipt.json"} {
+				path := filepath.Join(f.work, "data", "records-authority", "private", name)
+				authorityFiles[path] = coldSuccessorRead(t, path)
+			}
 		}
 		originalRotation = coldSuccessorRead(t, filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json"))
 	}
 	f.login(t)
+	var predecessorRecord, predecessorAttachment, predecessorBody, predecessorQuota, predecessorDatabase string
+	var predecessorContent, predecessorNamespace []byte
+	if fixtureMode == "managed-c87" {
+		subject := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "C85 carry source", "lifecycle_status": "active"}, nil)), "vps_id")
+		predecessorBody = "# Signed C85 carry\n" + coldRandom(t, 16)
+		predecessorRecord, predecessorAttachment, predecessorContent = recoveryCreateRecord(t, f, subject, predecessorBody, "c85-carry", true)
+		predecessorQuota = query(`select logical_bytes::text || '|' || reserved_bytes::text || '|' || physical_bytes::text from public.attachment_quota_accounts where project_id='default'`)
+		predecessorDatabase = recoverySystemID(t, ctx, recoveryDatabase(t, f))
+		predecessorNamespace = coldSuccessorRead(t, filepath.Join(f.work, "data", "attachments", ".houfeng-local-namespace"))
+		if predecessorQuota == "" || predecessorDatabase == "" || len(predecessorNamespace) == 0 {
+			t.Fatal("C85 predecessor data, quota or namespace is missing")
+		}
+	}
 	policies := make(map[string]string)
-	for _, service := range []string{"houfeng-record-authority", "houfeng", "houfeng-content-processor"} {
+	services := []string{"houfeng-record-authority", "houfeng", "houfeng-content-processor"}
+	if fixtureMode == "managed-c87" {
+		services = append(services, "houfeng-record-deletion-worker")
+	}
+	for _, service := range services {
 		_, _, policies[service] = managedBootServiceState(t, f, service)
 	}
 
@@ -120,7 +166,15 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		}
 		composePath := filepath.Join(f.work, "compose.yaml")
 		targetRecipe := coldSuccessorRead(t, composePath)
-		coldWrite(t, composePath, legacy, 0o644)
+		negativeRecipe := legacy
+		if f.targetC87 {
+			workerMount := []byte("      - ./data/secrets/deletion-worker:/run/secrets:ro\n")
+			if bytes.Count(targetRecipe, workerMount) != 1 {
+				t.Fatal("target recipe does not contain exactly one worker secret mount")
+			}
+			negativeRecipe = bytes.Replace(targetRecipe, workerMount, append(append([]byte(nil), workerMount...), []byte("      - ./data/attachments:/run/houfeng-unexpected:ro\n")...), 1)
+		}
+		coldWrite(t, composePath, negativeRecipe, 0o644)
 		before := f.coldStackSnapshot(t)
 		originalOperation := f.operation
 		for _, managed := range []bool{false, true} {
@@ -137,7 +191,7 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 			body = append(body, '\n')
 			coldWrite(t, f.request, body, 0o600)
 			f.coldAssertPreflightRefusal(t, "database-restart-recipe", before)
-			if !bytes.Equal(legacy, coldSuccessorRead(t, composePath)) || !bytes.Equal(body, coldSuccessorRead(t, f.request)) || coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "admission.json")) || coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json")) {
+			if !bytes.Equal(negativeRecipe, coldSuccessorRead(t, composePath)) || !bytes.Equal(body, coldSuccessorRead(t, f.request)) || coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "admission.json")) || coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json")) {
 				t.Fatal("worker recipe refusal changed source evidence or published managed boot state")
 			}
 		}
@@ -145,20 +199,62 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		coldWrite(t, composePath, targetRecipe, 0o644)
 		coldWrite(t, f.request, request, 0o600)
 	}
-	if os.Getenv("HOUFENG_MANAGED_C85_FIXTURE") == "managed-c85" {
+	if fixtureMode == "managed-c85" || fixtureMode == "managed-c87" {
 		f.coldCut(t, "staged")
 	} else {
 		f.coldRunUpgrade(t, ctx, "managed-enrollment")
 	}
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	if fixtureMode == "managed-c87" {
+		root := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+predecessorRecord, nil, nil))
+		current, ok := root["current"].(map[string]any)
+		if !ok || coldString(t, current, "body_markdown") != predecessorBody || !bytes.Equal(f.requestHTTP(t, 200, "GET", "/api/attachments/"+predecessorAttachment+"/content", nil, nil), predecessorContent) {
+			t.Fatal("C87 transition changed C85 record or attachment bytes")
+		}
+		if query(`select logical_bytes::text || '|' || reserved_bytes::text || '|' || physical_bytes::text from public.attachment_quota_accounts where project_id='default'`) != predecessorQuota || recoverySystemID(t, ctx, recoveryDatabase(t, f)) != predecessorDatabase || !bytes.Equal(predecessorNamespace, coldSuccessorRead(t, filepath.Join(f.work, "data", "attachments", ".houfeng-local-namespace"))) {
+			t.Fatal("C87 transition changed C85 quota, physical database or namespace")
+		}
+	}
 
 	admissionPath := filepath.Join(f.work, "maintenance", "ordinary-boot", "admission.json")
 	admission := coldSuccessorRead(t, admissionPath)
 	if originalRotation != nil {
 		intent := f.coldIntent(t)
-		if intent.Predecessor.CatalogClass != ordinaryPredecessorC84Exact || !intent.Predecessor.RegistryOpened || intent.Predecessor.CatalogManifestSHA256 == "" || !bytes.Equal(originalRotation, coldSuccessorRead(t, filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json"))) {
-			t.Fatal("C84 transition did not preserve its signed predecessor and receipt")
+		wantClass := ordinaryPredecessorC84Exact
+		if fixtureMode == "managed-c87" {
+			wantClass = ordinaryPredecessorC85Exact
+		}
+		if intent.Predecessor.CatalogClass != wantClass || !intent.Predecessor.RegistryOpened || intent.Predecessor.CatalogManifestSHA256 == "" || !bytes.Equal(originalRotation, coldSuccessorRead(t, filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json"))) {
+			t.Fatal("transition did not preserve its signed predecessor and receipt")
+		}
+		if fixtureMode == "managed-c87" {
+			if intent.Predecessor.CatalogManifestSHA256 != originalHead || query(transitionSQL) != originalTransition {
+				t.Fatal("C85 predecessor manifest or signed transition changed")
+			}
+			for path, before := range authorityFiles {
+				if !bytes.Equal(before, coldSuccessorRead(t, path)) {
+					t.Fatalf("C85 signed authority file changed: %s", filepath.Base(path))
+				}
+			}
+			var oldLedger, newLedger, oldManifests, newManifests []json.RawMessage
+			if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(query(ledgerSQL)), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(query(manifestsSQL)), &newManifests) != nil || len(newLedger) != len(oldLedger)+1 || len(newManifests) != len(oldManifests)+1 {
+				t.Fatal("C85 to C87 did not append exactly one migration and manifest")
+			}
+			for i := range oldLedger {
+				if !bytes.Equal(oldLedger[i], newLedger[i]) {
+					t.Fatal("C87 changed predecessor migration history")
+				}
+			}
+			for i := range oldManifests {
+				if !bytes.Equal(oldManifests[i], newManifests[i]) {
+					t.Fatal("C87 changed predecessor manifest history")
+				}
+			}
+			if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c87_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
+				t.Fatal("C87 carry did not bind the pinned C85 predecessor")
+			}
+			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f))
 		}
 	}
 	info, err := os.Lstat(admissionPath)
@@ -371,8 +467,8 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 			}
 		})
 	})
-	query := "select processor_state || '|' || (attempt=max_attempts)::text from public.attachment_processor_jobs where attachment_id='" + attachment + "'"
-	result := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", priorRequest.DatabaseContainerID, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", query)))
+	jobQuery := "select processor_state || '|' || (attempt=max_attempts)::text from public.attachment_processor_jobs where attachment_id='" + attachment + "'"
+	result := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "postgres", priorRequest.DatabaseContainerID, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "houfeng", "-c", jobQuery)))
 	if result != "succeeded|true" {
 		t.Fatalf("interrupted handoff failed the last processing attempt: %q", result)
 	}

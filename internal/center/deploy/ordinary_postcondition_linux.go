@@ -38,7 +38,12 @@ func ordinaryVerifyTargetPostconditions(ctx context.Context, observer *pgx.Conn,
 		return ordinaryUpgradePhase("postcondition-transaction", errOrdinaryUpgrade)
 	}
 	defer tx.Rollback(context.Background())
-	if contract.SchemaVersion == 85 {
+	if contract.SchemaVersion == 87 {
+		snapshot, err := migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
+		if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.Manifest.Head == nil {
+			return ordinaryUpgradePhase("postcondition-catalog", errOrdinaryUpgrade)
+		}
+	} else if contract.SchemaVersion == 85 {
 		snapshot, err := migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
 		if err != nil || snapshot.LegacyC84 || snapshot.Manifest.Head == nil {
 			return ordinaryUpgradePhase("postcondition-catalog", errOrdinaryUpgrade)

@@ -23,6 +23,7 @@ import (
 
 	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/evidence"
+	recordportability "houfeng/internal/center/portability"
 	"houfeng/internal/center/recordauth"
 	"houfeng/internal/center/recordbirth"
 	"houfeng/internal/center/recorddeletion"
@@ -33,17 +34,51 @@ import (
 )
 
 func TestPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T) {
-	testPostgresIntegrationRecordDeletionClientAndComparison(t, false)
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{})
 }
 
 func TestPostgresIntegrationComparisonDeletionContinuation(t *testing.T) {
-	testPostgresIntegrationRecordDeletionClientAndComparison(t, true)
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{continuation: true})
 }
 
-func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, continuation bool) {
+func TestPostgresIntegrationRecordDeletionV2ClientCapabilities(t *testing.T) {
+	ctx := context.Background()
+	fixture := store.NewClientCapabilityFixture(t, ctx)
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{capabilities: fixture})
+}
+
+func TestPostgresIntegrationRecordDeletionV2ClientRecovery(t *testing.T) {
+	ctx := context.Background()
+	fixture := store.NewClientCapabilityFixture(t, ctx)
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{capabilities: fixture, recovery: true})
+}
+
+func TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery(t *testing.T) {
+	if os.Getenv("HOUFENG_POSTGRES_INTEGRATION") != "1" || os.Getenv("HOUFENG_MINIO_INTEGRATION") != "1" || strings.TrimSpace(os.Getenv("HOUFENG_DATABASE_URL")) == "" {
+		t.Skip("PostgreSQL and MinIO integration fixtures are required")
+	}
+	ctx := context.Background()
+	fixture := store.NewClientCapabilityFixture(t, ctx)
+	client, bucket := store.OwnedClientArchiveBucket(t)
+	fixture.ArchiveRoundTrip = newClientS3Archive(t, client, bucket).roundTrip
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{capabilities: fixture, recovery: true})
+}
+
+type comparisonTestConfig struct {
+	continuation bool
+	capabilities *store.ClientCapabilityFixture
+	recovery     bool
+}
+
+func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, config comparisonTestConfig) {
 	t.Helper()
 	ctx := context.Background()
-	fixture := store.NewImportAttachmentGCBackendFixture(t, ctx, attachments.BackendKindLocal, false)
+	var fixture store.ImportAttachmentGCFixture
+	if config.capabilities != nil {
+		fixture = config.capabilities.Data
+	} else {
+		fixture = store.NewImportAttachmentGCBackendFixture(t, ctx, attachments.BackendKindLocal, false)
+	}
 	vpsRepository := store.NewPostgresVPSAssetRepository(fixture.Runtime)
 	subjects, err := records.NewSubjectAdapterRegistry([]records.SubjectSourceAdapter{
 		store.NewVPSRecordSubjectAdapter(vpsRepository),
@@ -182,16 +217,18 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, cont
 	}
 	a := create("rec_g2cmpa")
 	other := create("rec_g2cmpother")
-	t.Run("empty comparison index still returns a verified header", func(t *testing.T) {
-		want := comparisonFixtureFramedDigestFields([][]byte{[]byte("houfeng.comparison.dependency-index.v1")})
-		got, err := evidenceRepository.ComparisonDependencyIndexHealth(ctx)
-		if err != nil || got.VerifiedSetDigest != want {
-			t.Fatalf("empty index = (%x, %v), want %x", got.VerifiedSetDigest, err, want)
-		}
-		if err := evidenceRepository.VerifyComparisonDependencyIndex(ctx); err != nil {
-			t.Fatalf("verify empty comparison index: %v", err)
-		}
-	})
+	if config.capabilities == nil {
+		t.Run("empty comparison index still returns a verified header", func(t *testing.T) {
+			want := comparisonFixtureFramedDigestFields([][]byte{[]byte("houfeng.comparison.dependency-index.v1")})
+			got, err := evidenceRepository.ComparisonDependencyIndexHealth(ctx)
+			if err != nil || got.VerifiedSetDigest != want {
+				t.Fatalf("empty index = (%x, %v), want %x", got.VerifiedSetDigest, err, want)
+			}
+			if err := evidenceRepository.VerifyComparisonDependencyIndex(ctx); err != nil {
+				t.Fatalf("verify empty comparison index: %v", err)
+			}
+		})
+	}
 	prepare := func(id string, items []evidence.ComparisonFixedItem) evidence.ComparisonSavePreparation {
 		t.Helper()
 		id = targetID(id)
@@ -396,7 +433,11 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, cont
 	retainedState := func() []byte {
 		t.Helper()
 		var state []byte
-		if err := fixture.Runtime.QueryRow(ctx, `select pg_catalog.convert_to(jsonb_build_object(
+		runtime := fixture.Runtime
+		if config.capabilities != nil {
+			runtime = config.capabilities.Data.Runtime
+		}
+		if err := runtime.QueryRow(ctx, `select pg_catalog.convert_to(jsonb_build_object(
 			'snapshots', (select jsonb_agg(jsonb_build_array(to_jsonb(snapshot), to_jsonb(payload))
 			  order by snapshot.snapshot_id collate "C") from public.evidence_snapshots as snapshot
 			  join public.evidence_payloads as payload on payload.payload_digest = snapshot.payload_digest
@@ -415,11 +456,25 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, cont
 			'completions', (select jsonb_agg(to_jsonb(completion)
 			  order by completion.result_snapshot_id collate "C")
 			  from public.comparison_result_dependency_index_completions as completion join public.evidence_snapshots as snapshot
-			    on snapshot.snapshot_id = completion.result_snapshot_id where snapshot.record_id <> $1)
-			)::text, 'UTF8')`, a.RecordID).Scan(&state); err != nil {
+			    on snapshot.snapshot_id = completion.result_snapshot_id where snapshot.record_id <> $1),
+			'neighbor', (select jsonb_build_array(root.current_revision_id, revision.body_markdown, revision.canonical_hash)
+			  from public.records as root join public.record_revisions as revision
+			    on revision.revision_id = root.current_revision_id where root.record_id = $2)
+			)::text, 'UTF8')`, a.RecordID, other.RecordID).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		return state
+	}
+	if config.capabilities != nil {
+		before := retainedState()
+		store.ExerciseClientCapabilities(t, ctx, config.capabilities, actor, a.RecordID, other.RecordID, own.Result.SnapshotID(),
+			func(repository *store.PostgresRecordDeletionRepository) (recorddeletion.Adapter, error) {
+				return recordportability.NewDeletionAdapter(repository)
+			}, config.recovery)
+		if after := retainedState(); !bytes.Equal(before, after) {
+			t.Fatal("client capability purge changed retained results or neighbor body and current hash")
+		}
+		return
 	}
 	// Build real job, allocation and mapping rows. Both records belong to the
 	// same plan, but only the first owns this imported evidence identity.
@@ -521,7 +576,7 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, cont
 		}
 		return imported, err
 	}
-	if continuation {
+	if config.continuation {
 		if !t.Run("receipt backed continuation after comparison purge", func(t *testing.T) {
 			before := retainedState()
 			store.ExerciseComparisonContinuationForTest(t, ctx, fixture, evidenceRepository, target, own.Result.SnapshotID(), multiple.Result.SnapshotID())

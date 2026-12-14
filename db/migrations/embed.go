@@ -10,3 +10,6 @@ var OrdinaryComposeFS embed.FS
 
 //go:embed source_recovery/*.sql
 var SourceRecoveryFS embed.FS
+
+//go:embed s3_v2/*.sql
+var S3V2FS embed.FS

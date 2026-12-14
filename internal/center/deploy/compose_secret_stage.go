@@ -3,13 +3,10 @@ package deploy
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
-
-	"golang.org/x/sys/unix"
 	"houfeng/internal/center/platformmigrate"
 	"houfeng/internal/center/recordauthority"
+	"os"
+	"path/filepath"
 )
 
 var ErrComposeSecretStage = errors.New("Compose secret staging failed")
@@ -80,41 +77,8 @@ func StageComposeSecrets(ctx context.Context, config ComposeInitConfig) error {
 // The worker directory is prepared by storage-init before the stager runs.
 func stageComposeWorkerSecret(dir, password, backend string, group int) error {
 	switch backend {
-	case "", "local":
+	case "", "local", "s3":
 		return publishComposeSecret(filepath.Join(dir, "houfeng_record_deletion_worker_password"), password, 0040, group)
-	case "s3":
-		fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			return err
-		}
-		directory := os.NewFile(uintptr(fd), dir)
-		defer directory.Close()
-		entries, err := directory.ReadDir(-1)
-		if err != nil {
-			return err
-		}
-		var names []string
-		for _, entry := range entries {
-			name := entry.Name()
-			if name != "houfeng_record_deletion_worker_password" && !(strings.HasPrefix(name, ".secret-") && len(name) > len(".secret-")) {
-				continue
-			}
-			var stat unix.Stat_t
-			if err := unix.Fstatat(fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-				return err
-			}
-			if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Uid != uint32(os.Geteuid()) {
-				return ErrComposeSecretStage
-			}
-			names = append(names, name)
-		}
-		for _, name := range names {
-			if err := unix.Unlinkat(fd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-				_ = directory.Sync()
-				return err
-			}
-		}
-		return directory.Sync()
 	default:
 		return ErrComposeSecretStage
 	}

@@ -63,7 +63,13 @@ type captureCompose struct {
 	Services map[string]struct {
 		Image       string             `json:"image"`
 		Environment map[string]*string `json:"environment"`
-		Networks    map[string]struct {
+		Volumes     []struct {
+			Type     string `json:"type"`
+			Source   string `json:"source"`
+			Target   string `json:"target"`
+			ReadOnly bool   `json:"read_only"`
+		} `json:"volumes"`
+		Networks map[string]struct {
 			Aliases []string `json:"aliases"`
 		} `json:"networks"`
 		Ports []struct {
@@ -403,9 +409,27 @@ func captureWorkerProof(s captureSource) error {
 			return errors.New("deletion worker publishes host ports")
 		}
 	}
+	// Historical worker recipes have no optional-secret bind. New local
+	// recipes bind the Docker-created empty directory, never the S3 secrets.
+	optionalSource := filepath.Join(s.dir, "optional-secrets", "local")
+	optionalMounted := false
+	for _, mount := range s.config.Services["houfeng-record-deletion-worker"].Volumes {
+		if mount.Target == "/run/houfeng/optional-secrets/s3" {
+			if optionalMounted || mount.Type != "bind" || mount.Source != optionalSource || !mount.ReadOnly ||
+				!captureMount(worker, mount.Target, optionalSource, false) ||
+				!captureSameObject(optionalSource, fmt.Sprintf("/proc/%d/root%s", worker.State.Pid, mount.Target)) ||
+				captureEmptyLocalOptional(optionalSource) != nil {
+				return errors.New("deletion worker optional secret mount differs from source")
+			}
+			optionalMounted = true
+		}
+	}
 	for _, m := range worker.Mounts {
+		if m.Destination == "/run/houfeng/optional-secrets/s3" && !optionalMounted {
+			return errors.New("unexpected deletion worker optional secret mount")
+		}
 		switch m.Destination {
-		case "/var/lib/houfeng/attachments", "/run/houfeng-backup", "/run/houfeng/records-authority", "/run/secrets", "/run/houfeng-deletion/center", "/run/houfeng-deletion/worker", "/run/houfeng-local-boot-continuity.json", "/run/houfeng-managed-local-boot":
+		case "/var/lib/houfeng/attachments", "/run/houfeng-backup", "/run/houfeng/records-authority", "/run/secrets", "/run/houfeng-deletion/center", "/run/houfeng-deletion/worker", "/run/houfeng-local-boot-continuity.json", "/run/houfeng-managed-local-boot", "/run/houfeng/optional-secrets/s3":
 		default:
 			return errors.New("unexpected deletion worker mount")
 		}
@@ -797,6 +821,46 @@ func captureCopy(ctx context.Context, source, target string) error {
 	return backupCopyFile(ctx, source, target, st)
 }
 
+// Docker may create this bind source as root. It is not portable secret data.
+func captureEmptyLocalOptional(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return errors.New("invalid local optional secret mount")
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil || len(entries) != 0 {
+		return errors.New("local optional secret mount is not empty")
+	}
+	return nil
+}
+
+func captureCopyOptionalSecrets(ctx context.Context, source, target string) error {
+	info, err := os.Lstat(source)
+	if err != nil || !info.IsDir() {
+		return errors.New("invalid optional secret root")
+	}
+	if err := os.Mkdir(target, 0700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(source, entry.Name())
+		if entry.Name() == "local" {
+			if err := captureEmptyLocalOptional(path); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := captureCopy(ctx, path, filepath.Join(target, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return backupCopyDirectoryMetadata(source, target)
+}
+
 // The worker copy is derived at startup and is never a portable secret group.
 func captureCopyPortableSecrets(ctx context.Context, source, target string) error {
 	if err := os.Mkdir(target, 0700); err != nil {
@@ -981,7 +1045,7 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 					return errors.New("Compose configuration changed during backup")
 				}
 				if _, err := os.Lstat(filepath.Join(s.dir, "optional-secrets")); err == nil {
-					if err := captureCopy(frozen, filepath.Join(s.dir, "optional-secrets"), filepath.Join(deployment, "optional-secrets")); err != nil {
+					if err := captureCopyOptionalSecrets(frozen, filepath.Join(s.dir, "optional-secrets"), filepath.Join(deployment, "optional-secrets")); err != nil {
 						return errors.New("cannot stage optional secrets")
 					}
 				} else if !errors.Is(err, os.ErrNotExist) {

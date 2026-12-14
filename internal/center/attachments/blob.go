@@ -36,7 +36,7 @@ func (request PutRequest) Validate() error {
 }
 
 // NewBlobTemporaryKey allocates a one-time S3 temporary object key.
-// Local Blob Put ignores it; S3 Blob Put rejects an empty or malformed key.
+// Local Blob Put ignores it; legacy S3 Blob Put requires a valid key.
 func NewBlobTemporaryKey() (string, error) {
 	return newS3BlobTemporaryKey()
 }

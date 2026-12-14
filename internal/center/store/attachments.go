@@ -40,6 +40,7 @@ type PostgresAttachmentRepository struct {
 	attachmentDeletionBlobMu       sync.RWMutex
 	attachmentDeletionBlobStores   map[attachments.BackendKind]attachments.BlobGCDeleter
 	attachmentDeletionLocalCleanup *attachments.LocalCleanupCoordinator
+	attachmentDeletionS3V2         *s3DeletionV2
 	deletionWorkerAdmission        *DeploymentMembershipAdmissionGate
 }
 
@@ -632,8 +633,17 @@ func (repository *PostgresAttachmentRepository) PrepareUpload(
 			return attachments.UploadPreparation{}, err
 		}
 	case attachments.TransportKindS3:
-		if command.CandidateTemporaryObjectKey == "" || preparation.TemporaryObjectVersion != "" {
+		if preparation.TemporaryObjectVersion != "" {
 			return attachments.UploadPreparation{}, attachments.ErrAttachmentConflict
+		}
+		if command.CandidateTemporaryObjectKey == "" {
+			if preparation.TemporaryObjectKey != "" {
+				return attachments.UploadPreparation{}, attachments.ErrAttachmentConflict
+			}
+			if err := updateAttachmentUploadStateOnly(ctx, tx, upload, attachments.UploadStateUploading); err != nil {
+				return attachments.UploadPreparation{}, err
+			}
+			break
 		}
 		key := preparation.TemporaryObjectKey
 		if key == "" {
@@ -933,33 +943,11 @@ func (repository *PostgresAttachmentRepository) GetUploadCompletionPreparation(
 	if err != nil {
 		return attachments.UploadCompletionPreparation{}, err
 	}
-	var publicationIntent attachments.BlobPublicationIntent
-	if !hasObject && preparation.TransportKind == attachments.TransportKindS3 && upload.state == attachments.UploadStateUploading {
-		published, readErr := scanBlobPublicationIntent(tx.QueryRow(ctx, `
-			select publication_id,project_id,owner_kind,owner_id,owner_generation,
-			       blob_key,sha256_digest,size_bytes,backend_kind,
-			       coalesce(namespace_id::text,''),coalesce(obligation_id,''),
-			       coalesce(object_version,''),publication_state,publish_expires_at
-			from public.blob_publication_intents
-			where project_id=$1 and owner_kind='upload' and owner_id=$2
-			  and owner_generation=1 and publication_state='published'`, command.ProjectID, command.UploadID))
-		if readErr != nil && !errors.Is(readErr, pgx.ErrNoRows) {
-			return attachments.UploadCompletionPreparation{}, fmt.Errorf("read published direct upload: %w", readErr)
-		}
-		if readErr == nil {
-			publishedObject, valid := published.Object()
-			if !valid || published.ObligationID == "" || published.Target.BackendKind != attachments.BackendKindS3 || !published.PublishExpiresAt.Equal(preparation.ExpiresAt) {
-				return attachments.UploadCompletionPreparation{}, attachments.ErrAttachmentConflict
-			}
-			object.Version = attachments.ObjectVersion{Key: publishedObject.Key, VersionID: publishedObject.ObjectVersion, SHA256: publishedObject.SHA256, SizeBytes: publishedObject.SizeBytes}
-			hasObject, publicationIntent = true, published
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return attachments.UploadCompletionPreparation{}, fmt.Errorf("commit attachment upload completion preparation read: %w", err)
 	}
 	return attachments.UploadCompletionPreparation{
-		UploadPreparation: preparation, Object: object.Version, HasObject: hasObject, PublicationIntent: publicationIntent,
+		UploadPreparation: preparation, Object: object.Version, HasObject: hasObject,
 	}, nil
 }
 
@@ -976,6 +964,19 @@ func (repository *PostgresAttachmentRepository) CompleteUploadAndEnqueue(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if command.PublicationIntent != (attachments.BlobPublicationIntent{}) {
+		if command.TemporaryObjectKey == "" {
+			var transport attachments.TransportKind
+			err := tx.QueryRow(ctx, `select transport_kind from public.attachment_uploads where project_id=$1 and upload_id=$2 and author_id=$3`, command.ProjectID, command.UploadID, command.AuthorID).Scan(&transport)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return attachments.UploadMutationResult{}, attachments.ErrAttachmentConflict
+			}
+			if err != nil {
+				return attachments.UploadMutationResult{}, fmt.Errorf("read attachment completion transport: %w", err)
+			}
+			if transport == attachments.TransportKindS3 {
+				return attachments.UploadMutationResult{}, attachments.ErrAttachmentConflict
+			}
+		}
 		if err := consumeBlobPublicationForUploadPart(ctx, tx, command.UploadID, command.Object, command.PublicationIntent); err != nil {
 			return attachments.UploadMutationResult{}, err
 		}
@@ -3056,7 +3057,11 @@ func validatePreparedAttachmentUpload(
 			return attachments.ErrAttachmentConflict
 		}
 	case attachments.TransportKindS3:
-		if command.CandidateTemporaryObjectKey == "" || preparation.TemporaryObjectKey == "" {
+		if command.CandidateTemporaryObjectKey == "" {
+			if preparation.TemporaryObjectKey != "" || preparation.TemporaryObjectVersion != "" {
+				return attachments.ErrAttachmentConflict
+			}
+		} else if preparation.TemporaryObjectKey == "" {
 			return attachments.ErrAttachmentConflict
 		}
 	default:
@@ -3073,8 +3078,7 @@ func attachmentUploadTemporaryKeyMatches(
 	case attachments.TransportKindLocal:
 		return preparation.TemporaryObjectKey == "" && preparation.TemporaryObjectVersion == "" && key == ""
 	case attachments.TransportKindS3:
-		return preparation.TemporaryObjectKey != "" && preparation.TemporaryObjectKey == key &&
-			preparation.TemporaryObjectVersion == ""
+		return preparation.TemporaryObjectKey == key && preparation.TemporaryObjectVersion == ""
 	default:
 		return false
 	}

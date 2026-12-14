@@ -157,147 +157,282 @@ func TestUploadServiceCreateRejectsUnauthorizedDraftBeforeReservationOrObjectAct
 	}
 }
 
-func TestUploadServiceCreatePersistsRandomS3TemporaryKeyBeforeReturningInstructions(t *testing.T) {
+func TestUploadServiceS3CreateAndReplayReturnCenterTarget(t *testing.T) {
 	t.Parallel()
-
 	fixture := newUploadServiceFixture(t, TransportKindS3)
-	result, err := fixture.service.CreateUpload(context.Background(), validCreateUploadRequest())
-	if err != nil {
-		t.Fatalf("CreateUpload() error = %v", err)
+	for _, state := range []UploadState{UploadStateCreated, UploadStateUploading} {
+		fixture.repository.reservation.State = state
+		result, err := fixture.service.CreateUpload(context.Background(), validCreateUploadRequest())
+		if err != nil || result.State != state || result.Target.TransportKind != TransportKindLocal ||
+			result.Target.UploadID != "aup_service1" || result.Target.TemporaryObjectKey != "" || result.Target.UploadURL != "" {
+			t.Fatalf("CreateUpload(%s) = (%#v, %v)", state, result, err)
+		}
 	}
-	if !reflect.DeepEqual(fixture.events, []string{"authorize", "reserve", "prepare", "presign"}) {
-		t.Fatalf("CreateUpload() events = %#v", fixture.events)
-	}
-	if fixture.repository.prepareCommands[0].CandidateTemporaryObjectKey != uploadServiceTemporaryKey1 {
-		t.Fatalf("PrepareUpload() candidate key = %q", fixture.repository.prepareCommands[0].CandidateTemporaryObjectKey)
-	}
-	if fixture.blob.presignTemporaryKey != uploadServiceTemporaryKey1 ||
-		fixture.blob.presignTTL <= 0 || fixture.blob.presignTTL > time.Hour {
-		t.Fatalf("PresignTemporaryUpload() key/TTL = %q/%s, want persisted key and bounded positive TTL",
-			fixture.blob.presignTemporaryKey, fixture.blob.presignTTL)
-	}
-	if result.State != UploadStateUploading || result.Target.TransportKind != TransportKindS3 ||
-		result.Target.TemporaryObjectKey != uploadServiceTemporaryKey1 ||
-		result.Target.UploadURL != uploadServicePresignedURL || result.Target.Method != "PUT" ||
-		result.Target.RequiredHeaders == nil {
-		t.Fatalf("CreateUpload() S3 target = %#v", result)
+	if fixture.blob.presignCalls != 0 || len(fixture.repository.prepareCommands) != 0 {
+		t.Fatal("CreateUpload issued a presign or allocated a temporary key")
 	}
 }
 
-func TestUploadServiceCreateTreatsSubSecondRemainingLifetimeAsExpiredBeforePresign(t *testing.T) {
+func TestUploadServiceS3PutBuffersAndChecksBytesBeforePublication(t *testing.T) {
 	t.Parallel()
-
-	fixture := newUploadServiceFixture(t, TransportKindS3)
-	clockValues := []time.Time{
-		uploadServiceNow,
-		fixture.repository.preparation.ExpiresAt.Add(-500 * time.Millisecond),
-	}
-	fixture.service.now = func() time.Time {
-		value := clockValues[0]
-		clockValues = clockValues[1:]
-		return value
-	}
-
-	_, err := fixture.service.CreateUpload(context.Background(), validCreateUploadRequest())
-	if !errors.Is(err, ErrUploadExpired) {
-		t.Fatalf("CreateUpload(sub-second remaining) error = %v, want ErrUploadExpired", err)
-	}
-	if !reflect.DeepEqual(fixture.events, []string{"authorize", "reserve", "prepare"}) ||
-		len(fixture.repository.prepareCommands) != 1 {
-		t.Fatalf("CreateUpload(sub-second remaining) events/prepare = %#v/%d, want persisted preparation",
-			fixture.events, len(fixture.repository.prepareCommands))
-	}
-	if fixture.blob.presignCalls != 0 {
-		t.Fatalf("PresignTemporaryUpload calls = %d, want 0", fixture.blob.presignCalls)
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		digest  [sha256.Size]byte
+		want    error
+	}{
+		{"valid", uploadServiceContent, sha256.Sum256(uploadServiceContent), nil},
+		{"short", uploadServiceContent[:3], sha256.Sum256(uploadServiceContent), ErrBlobSizeMismatch},
+		{"long", append(append([]byte(nil), uploadServiceContent...), 'x'), sha256.Sum256(uploadServiceContent), ErrBlobSizeMismatch},
+		{"digest", uploadServiceContent, sha256.Sum256([]byte("different")), ErrBlobHashMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newUploadServiceFixture(t, TransportKindS3)
+			fixture.repository.completion.HasObject = false
+			fixture.repository.completion.Object = ObjectVersion{}
+			request := validPutUploadContentRequest()
+			request.Content, request.ExpectedSHA256 = bytes.NewReader(tc.content), tc.digest
+			result, err := fixture.service.PutContent(context.Background(), request)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("PutContent error = %v, want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				if fixture.repository.publicationPrepareCalls != 0 || fixture.blob.putCalls != 0 {
+					t.Fatal("invalid bytes reached publication")
+				}
+				return
+			}
+			if result.Object != uploadServiceObjectVersion() || fixture.blob.putRequest.TemporaryKey != "" ||
+				!bytes.Equal(fixture.blob.putContent, tc.content) || len(fixture.repository.prepareCommands) != 3 ||
+				fixture.blob.preflightCalls != 1 || fixture.blob.putReader != fixture.blob.preflightReader {
+				t.Fatalf("PutContent result/write/preparations = %#v/%#v/%d", result, fixture.blob.putRequest, len(fixture.repository.prepareCommands))
+			}
+		})
 	}
 }
 
-func TestUploadServiceCreateRetryRecoversPersistedS3TemporaryKey(t *testing.T) {
+func TestUploadServiceS3PutPreflightFailureDoesNotPreparePublication(t *testing.T) {
 	t.Parallel()
-
 	fixture := newUploadServiceFixture(t, TransportKindS3)
-	first, err := fixture.service.CreateUpload(context.Background(), validCreateUploadRequest())
-	if err != nil {
-		t.Fatalf("CreateUpload(first) error = %v", err)
-	}
-	fixture.events = nil
-	fixture.repository.reservation.State = UploadStateUploading
-	second, err := fixture.service.CreateUpload(context.Background(), validCreateUploadRequest())
-	if err != nil {
-		t.Fatalf("CreateUpload(retry) error = %v", err)
-	}
-	if !reflect.DeepEqual(first, second) || second.Target.TemporaryObjectKey != uploadServiceTemporaryKey1 {
-		t.Fatalf("CreateUpload(first/retry) = %#v/%#v", first, second)
-	}
-	if !reflect.DeepEqual(fixture.events, []string{"authorize", "reserve", "prepare", "presign"}) {
-		t.Fatalf("CreateUpload(retry) events = %#v", fixture.events)
-	}
-	if got := fixture.repository.prepareCommands[1].CandidateTemporaryObjectKey; got != uploadServiceTemporaryKey2 {
-		t.Fatalf("CreateUpload(retry) candidate key = %q", got)
-	}
-}
-
-func TestUploadServicePutContentReusesPersistedS3KeyBeforeBlobPutAndRecordsExactFinalIdentity(t *testing.T) {
-	t.Parallel()
-
-	fixture := newUploadServiceFixture(t, TransportKindS3)
-	fixture.repository.preparation.TemporaryObjectKey = uploadServiceTemporaryKey1
-	fixture.repository.preparation.State = UploadStateUploading
-	fixture.temporaryKeys = []string{uploadServiceTemporaryKey2}
-
-	result, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
-	if err != nil {
-		t.Fatalf("PutContent() error = %v", err)
-	}
-	if !reflect.DeepEqual(fixture.events, []string{"authorize", "prepare", "resolve_temp", "blob_put", "record_content"}) {
-		t.Fatalf("PutContent() events = %#v, want persisted key before Blob Put", fixture.events)
-	}
-	if fixture.repository.prepareCommands[0].CandidateTemporaryObjectKey != uploadServiceTemporaryKey2 {
-		t.Fatalf("PrepareUpload() retry candidate = %q", fixture.repository.prepareCommands[0].CandidateTemporaryObjectKey)
-	}
-	if fixture.blob.putRequest.TemporaryKey != uploadServiceTemporaryKey1 {
-		t.Fatalf("BlobStore.Put() temporary key = %q, want persisted key", fixture.blob.putRequest.TemporaryKey)
-	}
-	if fixture.repository.recordContentCommands[0].TemporaryObjectKey != uploadServiceTemporaryKey1 ||
-		fixture.repository.recordContentCommands[0].Object != uploadServiceObjectVersion() {
-		t.Fatalf("RecordUploadedContent() = %#v", fixture.repository.recordContentCommands[0])
-	}
-	if fixture.repository.recordContentCommands[0].PublicationIntent.State != BlobPublicationStatePublished {
-		t.Fatalf("RecordUploadedContent() publication intent = %#v, want published", fixture.repository.recordContentCommands[0].PublicationIntent)
-	}
-	if result.Object != uploadServiceObjectVersion() {
-		t.Fatalf("PutContent() = %#v", result)
-	}
-}
-
-func TestUploadServicePutContentRecordsSurvivingS3VersionAndDoesNotReplaceIt(t *testing.T) {
-	t.Parallel()
-
-	fixture := newUploadServiceFixture(t, TransportKindS3)
-	fixture.repository.preparation.TemporaryObjectKey = uploadServiceTemporaryKey1
-	fixture.blob.resolveResult = TemporaryObjectVersion{
-		Key: uploadServiceTemporaryKey1, VersionID: "surviving-temporary-v1",
-	}
-	fixture.blob.resolveErr = nil
+	fixture.repository.completion.HasObject = false
+	fixture.repository.completion.Object = ObjectVersion{}
+	probeErr := errors.New("provider probe unavailable")
+	fixture.blob.preflightErr = probeErr
 	_, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
-	if !errors.Is(err, ErrAttachmentConflict) {
-		t.Fatalf("PutContent(surviving temporary) error = %v, want ErrAttachmentConflict", err)
+	if !errors.Is(err, probeErr) || fixture.blob.preflightCalls != 1 || fixture.repository.publicationPrepareCalls != 0 || fixture.blob.putCalls != 0 {
+		t.Fatalf("PutContent(preflight failure) = %v; preflight/publication/put = %d/%d/%d", err, fixture.blob.preflightCalls, fixture.repository.publicationPrepareCalls, fixture.blob.putCalls)
 	}
-	if !reflect.DeepEqual(fixture.events, []string{"authorize", "prepare", "resolve_temp", "record_temp_version"}) {
-		t.Fatalf("PutContent(surviving temporary) events = %#v", fixture.events)
+	if fixture.blob.preflightRequest.ExpectedSHA256 != sha256.Sum256(uploadServiceContent) || fixture.blob.preflightRequest.ExpectedSizeBytes != int64(len(uploadServiceContent)) || fixture.blob.preflightRequest.TemporaryKey != "" {
+		t.Fatalf("preflight request = %#v", fixture.blob.preflightRequest)
 	}
-	if fixture.blob.putCalls != 0 || len(fixture.repository.recordContentCommands) != 0 ||
-		len(fixture.repository.recordTemporaryVersionCommands) != 1 {
-		t.Fatalf("PutContent(surviving temporary) calls = put %d record content/version %d/%d",
-			fixture.blob.putCalls, len(fixture.repository.recordContentCommands),
-			len(fixture.repository.recordTemporaryVersionCommands))
+}
+
+func TestUploadServiceS3PutRechecksAdmissionAfterPreflight(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*uploadServiceFixture)
+		want   error
+	}{
+		{"authorization revoked", func(f *uploadServiceFixture) { f.authorizer.err = recordauth.ErrDenied }, recordauth.ErrDenied},
+		{"gate closed", func(f *uploadServiceFixture) { f.repository.prepareErr = ErrAttachmentConflict }, ErrAttachmentConflict},
+		{"expired", func(f *uploadServiceFixture) {
+			f.service.now = func() time.Time { return uploadServiceNow.Add(2 * time.Hour) }
+		}, ErrUploadExpired},
+		{"route changed", func(f *uploadServiceFixture) {
+			f.repository.preparation.TemporaryObjectKey = uploadServiceTemporaryKey1
+		}, ErrAttachmentConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newUploadServiceFixture(t, TransportKindS3)
+			fixture.repository.completion.HasObject = false
+			fixture.repository.completion.Object = ObjectVersion{}
+			fixture.blob.afterPreflight = func() { tc.change(fixture) }
+			_, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
+			if !errors.Is(err, tc.want) || fixture.blob.preflightCalls != 1 || fixture.repository.publicationPrepareCalls != 0 || fixture.blob.putCalls != 0 {
+				t.Fatalf("PutContent after preflight %s = %v; preflight/publication/put = %d/%d/%d", tc.name, err, fixture.blob.preflightCalls, fixture.repository.publicationPrepareCalls, fixture.blob.putCalls)
+			}
+		})
 	}
-	want := RecordTemporaryObjectVersionCommand{
-		ProjectID: "default", UploadID: "aup_service1", AuthorID: uploadServiceAuthorID,
-		TemporaryObjectKey: uploadServiceTemporaryKey1, TemporaryObjectVersion: "surviving-temporary-v1",
+}
+
+func TestUploadServiceS3PutRecoversPublishedIntentAfterPreflight(t *testing.T) {
+	t.Parallel()
+	fixture := newUploadServiceFixture(t, TransportKindS3)
+	fixture.repository.completion.HasObject = false
+	fixture.repository.completion.Object = ObjectVersion{}
+	object := uploadServiceObjectVersion()
+	fixture.repository.publicationIntent = BlobPublicationIntent{
+		PublicationID: "bpi_service1", ProjectID: "default", OwnerKind: BlobPublicationOwnerUpload,
+		OwnerID: "aup_service1", OwnerGeneration: 1, ObligationID: "rwo_01010101010101010101010101010101",
+		Target:        BlobPublicationTarget{Key: object.Key, SHA256: object.SHA256, SizeBytes: object.SizeBytes, BackendKind: BackendKindS3},
+		ObjectVersion: object.VersionID, State: BlobPublicationStatePublished, PublishExpiresAt: fixture.repository.preparation.ExpiresAt,
 	}
-	if got := fixture.repository.recordTemporaryVersionCommands[0]; got != want {
-		t.Fatalf("RecordTemporaryObjectVersion() = %#v, want %#v", got, want)
+	result, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
+	if err != nil || result.Object != object || fixture.blob.preflightCalls != 1 || fixture.blob.putCalls != 0 || len(fixture.repository.recordContentCommands) != 1 {
+		t.Fatalf("PutContent(published retry) = (%#v, %v); preflight/put/record = %d/%d/%d", result, err, fixture.blob.preflightCalls, fixture.blob.putCalls, len(fixture.repository.recordContentCommands))
+	}
+}
+
+func TestUploadServiceS3PutReplaysExistingContentOnlyForSameBytes(t *testing.T) {
+	t.Parallel()
+	fixture := newUploadServiceFixture(t, TransportKindS3)
+	result, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
+	if err != nil || result.Object != uploadServiceObjectVersion() || fixture.blob.putCalls != 0 || fixture.repository.publicationPrepareCalls != 0 {
+		t.Fatalf("PutContent replay = (%#v, %v), put/publication = %d/%d", result, err, fixture.blob.putCalls, fixture.repository.publicationPrepareCalls)
+	}
+	request := validPutUploadContentRequest()
+	other := bytes.Repeat([]byte{'x'}, len(uploadServiceContent))
+	request.Content, request.ExpectedSHA256 = bytes.NewReader(other), sha256.Sum256(other)
+	_, err = fixture.service.PutContent(context.Background(), request)
+	if !errors.Is(err, ErrAttachmentConflict) || fixture.blob.putCalls != 0 {
+		t.Fatalf("PutContent conflicting replay error/put = %v/%d", err, fixture.blob.putCalls)
+	}
+}
+
+func TestUploadServiceS3PutRechecksAdmissionAfterBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*uploadServiceFixture)
+		want   error
+	}{
+		{"authorization revoked", func(f *uploadServiceFixture) { f.authorizer.err = recordauth.ErrDenied }, recordauth.ErrDenied},
+		{"gate closed", func(f *uploadServiceFixture) { f.repository.prepareErr = ErrAttachmentConflict }, ErrAttachmentConflict},
+		{"expired", func(f *uploadServiceFixture) {
+			f.service.now = func() time.Time { return uploadServiceNow.Add(2 * time.Hour) }
+		}, ErrUploadExpired},
+		{"route changed", func(f *uploadServiceFixture) {
+			f.repository.preparation.TemporaryObjectKey = uploadServiceTemporaryKey1
+		}, ErrAttachmentConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newUploadServiceFixture(t, TransportKindS3)
+			request := validPutUploadContentRequest()
+			request.Content = &uploadServiceReadHook{reader: bytes.NewReader(uploadServiceContent), afterRead: func() { tc.change(fixture) }}
+			_, err := fixture.service.PutContent(context.Background(), request)
+			if !errors.Is(err, tc.want) || fixture.repository.publicationPrepareCalls != 0 || fixture.blob.putCalls != 0 {
+				t.Fatalf("PutContent after %s = %v; publication/put = %d/%d", tc.name, err, fixture.repository.publicationPrepareCalls, fixture.blob.putCalls)
+			}
+		})
+	}
+}
+
+type uploadServiceReadHook struct {
+	reader    io.Reader
+	afterRead func()
+}
+
+func (reader *uploadServiceReadHook) Read(p []byte) (int, error) {
+	n, err := reader.reader.Read(p)
+	if err == io.EOF && reader.afterRead != nil {
+		reader.afterRead()
+		reader.afterRead = nil
+	}
+	return n, err
+}
+
+func TestUploadServiceS3PutRejectsLegacyTemporaryKey(t *testing.T) {
+	t.Parallel()
+	fixture := newUploadServiceFixture(t, TransportKindS3)
+	fixture.repository.preparation.TemporaryObjectKey = uploadServiceTemporaryKey1
+	_, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
+	if !errors.Is(err, ErrAttachmentConflict) || fixture.repository.publicationPrepareCalls != 0 || fixture.blob.putCalls != 0 {
+		t.Fatalf("PutContent legacy key error/publication/put = %v/%d/%d", err, fixture.repository.publicationPrepareCalls, fixture.blob.putCalls)
+	}
+}
+
+func TestUploadServiceLocalPutReplaysOnlyMatchingCommittedBytes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		body   []byte
+		digest [sha256.Size]byte
+		want   error
+	}{
+		{"matching", uploadServiceContent, sha256.Sum256(uploadServiceContent), nil},
+		{"short", uploadServiceContent[:3], sha256.Sum256(uploadServiceContent), ErrBlobSizeMismatch},
+		{"long", append(append([]byte(nil), uploadServiceContent...), 'x'), sha256.Sum256(uploadServiceContent), ErrBlobSizeMismatch},
+		{"wrong bytes", bytes.Repeat([]byte{'x'}, len(uploadServiceContent)), sha256.Sum256(uploadServiceContent), ErrBlobHashMismatch},
+		{"different digest", bytes.Repeat([]byte{'x'}, len(uploadServiceContent)), sha256.Sum256(bytes.Repeat([]byte{'x'}, len(uploadServiceContent))), ErrAttachmentConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newUploadServiceFixture(t, TransportKindLocal)
+			fixture.repository.publicationPrepareErr = ErrBlobPublicationConflict
+			request := validPutUploadContentRequest()
+			request.Content, request.ExpectedSHA256 = bytes.NewReader(tc.body), tc.digest
+			result, err := fixture.service.PutContent(context.Background(), request)
+			if !errors.Is(err, tc.want) || fixture.blob.putCalls != 0 || len(fixture.repository.recordContentCommands) != 0 {
+				t.Fatalf("PutContent(replay %s) = (%#v, %v); put/record = %d/%d", tc.name, result, err, fixture.blob.putCalls, len(fixture.repository.recordContentCommands))
+			}
+			if tc.want == nil && (result.Object != uploadServiceObjectVersion() || fixture.blob.statCalls != 1) {
+				t.Fatalf("PutContent(replay) = %#v; stat calls %d", result, fixture.blob.statCalls)
+			}
+		})
+	}
+}
+
+func TestUploadServiceLocalPutConflictRequiresExactRecordedPart(t *testing.T) {
+	t.Parallel()
+	fixture := newUploadServiceFixture(t, TransportKindLocal)
+	fixture.repository.publicationPrepareErr = ErrBlobPublicationConflict
+	fixture.repository.completion.HasObject = false
+	fixture.repository.completion.Object = ObjectVersion{}
+	read := false
+	request := validPutUploadContentRequest()
+	request.Content = &uploadServiceReadHook{reader: bytes.NewReader(uploadServiceContent), afterRead: func() { read = true }}
+	_, err := fixture.service.PutContent(context.Background(), request)
+	if !errors.Is(err, ErrBlobPublicationConflict) || read || fixture.blob.statCalls != 0 {
+		t.Fatalf("PutContent(no recorded part) = %v; read/stat = %v/%d", err, read, fixture.blob.statCalls)
+	}
+	fixture.repository.completion.HasObject = true
+	fixture.repository.completion.Object = uploadServiceObjectVersion()
+	fixture.blob.statResult.Version.VersionID = "different-version"
+	_, err = fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
+	if !errors.Is(err, ErrAttachmentConflict) || fixture.blob.putCalls != 0 {
+		t.Fatalf("PutContent(drifted object) = %v; put = %d", err, fixture.blob.putCalls)
+	}
+}
+
+func TestUploadServiceLocalPutReplayRechecksAdmissionAfterBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*uploadServiceFixture)
+		want   error
+	}{
+		{"authorization revoked", func(f *uploadServiceFixture) { f.authorizer.err = recordauth.ErrDenied }, recordauth.ErrDenied},
+		{"gate closed", func(f *uploadServiceFixture) { f.repository.prepareErr = ErrAttachmentConflict }, ErrAttachmentConflict},
+		{"expired", func(f *uploadServiceFixture) {
+			f.service.now = func() time.Time { return uploadServiceNow.Add(2 * time.Hour) }
+		}, ErrUploadExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newUploadServiceFixture(t, TransportKindLocal)
+			fixture.repository.publicationPrepareErr = ErrBlobPublicationConflict
+			request := validPutUploadContentRequest()
+			request.Content = &uploadServiceReadHook{reader: bytes.NewReader(uploadServiceContent), afterRead: func() { tc.change(fixture) }}
+			_, err := fixture.service.PutContent(context.Background(), request)
+			if !errors.Is(err, tc.want) || fixture.blob.putCalls != 0 || fixture.blob.statCalls != 0 {
+				t.Fatalf("PutContent(replay after %s) = %v; put/stat = %d/%d", tc.name, err, fixture.blob.putCalls, fixture.blob.statCalls)
+			}
+		})
+	}
+}
+
+func TestUploadServiceS3PutRecoversConcurrentCommittedPart(t *testing.T) {
+	t.Parallel()
+	fixture := newUploadServiceFixture(t, TransportKindS3)
+	fixture.repository.completion.HasObject = false
+	fixture.repository.completion.Object = ObjectVersion{}
+	fixture.repository.publicationPrepareErr = ErrBlobPublicationConflict
+	fixture.repository.onPreparePublication = func() {
+		fixture.repository.completion.HasObject = true
+		fixture.repository.completion.Object = uploadServiceObjectVersion()
+	}
+	result, err := fixture.service.PutContent(context.Background(), validPutUploadContentRequest())
+	if err != nil || result.Object != uploadServiceObjectVersion() || fixture.blob.putCalls != 0 || fixture.blob.preflightCalls != 1 {
+		t.Fatalf("PutContent(concurrent committed part) = (%#v, %v); put/preflight = %d/%d", result, err, fixture.blob.putCalls, fixture.blob.preflightCalls)
 	}
 }
 
@@ -312,7 +447,7 @@ func TestUploadServicePutContentUsesDeclaredLengthAndSHA256ForLocalBlob(t *testi
 	}
 	if fixture.blob.putRequest.ExpectedSizeBytes != int64(len(uploadServiceContent)) ||
 		fixture.blob.putRequest.ExpectedSHA256 != sha256.Sum256(uploadServiceContent) ||
-		fixture.blob.putRequest.TemporaryKey != "" || !bytes.Equal(fixture.blob.putContent, uploadServiceContent) {
+		fixture.blob.putRequest.TemporaryKey != "" || fixture.blob.putReader != request.Content || !bytes.Equal(fixture.blob.putContent, uploadServiceContent) {
 		t.Fatalf("BlobStore.Put() = (%#v, %q)", fixture.blob.putRequest, fixture.blob.putContent)
 	}
 	if result.Object != uploadServiceObjectVersion() {
@@ -376,7 +511,7 @@ func TestUploadServiceCompleteVerifiesExactVersionAndBytesThenEnqueuesWithoutSca
 	command := fixture.repository.completeCommands[0]
 	if command.Object != uploadServiceObjectVersion() || command.ActualSizeBytes != int64(len(uploadServiceContent)) ||
 		command.ActualSHA256 != sha256.Sum256(uploadServiceContent) ||
-		command.TemporaryObjectKey != uploadServiceTemporaryKey1 || command.TemporaryObjectVersion != "" ||
+		command.TemporaryObjectKey != "" || command.TemporaryObjectVersion != "" ||
 		command.ProcessorJobID != "apj_service1" || command.ProcessorProfile != ProcessorProfileText ||
 		command.CompletionFingerprint == [sha256.Size]byte{} {
 		t.Fatalf("CompleteUploadAndEnqueue() = %#v", command)
@@ -386,102 +521,30 @@ func TestUploadServiceCompleteVerifiesExactVersionAndBytesThenEnqueuesWithoutSca
 	}
 }
 
-func TestUploadServiceCompleteDirectS3PublishesExactTemporaryThenCleansUpAfterCommit(t *testing.T) {
+func TestUploadServiceCompleteRejectsUnrecordedPublishedIntent(t *testing.T) {
 	t.Parallel()
-
 	fixture := newUploadServiceFixture(t, TransportKindS3)
-	fixture.repository.completion.HasObject = false
-	fixture.repository.completion.Object = ObjectVersion{}
-	fixture.repository.completion.TemporaryObjectVersion = ""
-	fixture.blob.resolveResult = TemporaryObjectVersion{
-		Key: uploadServiceTemporaryKey1, VersionID: "direct-temporary-v1",
-	}
-	fixture.blob.resolveErr = nil
-	fixture.blob.openTemporaryContent = append([]byte(nil), uploadServiceContent...)
-
-	result, err := fixture.service.CompleteUpload(context.Background(), validCompleteUploadRequest())
-	if err != nil {
-		t.Fatalf("CompleteUpload(direct S3) error = %v", err)
-	}
-	wantEvents := []string{
-		"authorize", "load_completion", "resolve_temp", "record_temp_version",
-		"open_temp", "publish_temp", "complete_enqueue", "delete_temp",
-	}
-	if !reflect.DeepEqual(fixture.events, wantEvents) {
-		t.Fatalf("CompleteUpload(direct S3) events = %#v, want %#v", fixture.events, wantEvents)
-	}
-	if result.State != UploadStateQuarantined || len(fixture.repository.completeCommands) != 1 {
-		t.Fatalf("CompleteUpload(direct S3) = %#v, commands %#v", result, fixture.repository.completeCommands)
-	}
-	command := fixture.repository.completeCommands[0]
-	if command.Object != uploadServiceObjectVersion() || command.TemporaryObjectKey != uploadServiceTemporaryKey1 ||
-		command.TemporaryObjectVersion != "direct-temporary-v1" ||
-		command.ActualSHA256 != sha256.Sum256(uploadServiceContent) {
-		t.Fatalf("CompleteUploadAndEnqueue(direct S3) = %#v", command)
-	}
-	if command.PublicationIntent.State != BlobPublicationStatePublished {
-		t.Fatalf("CompleteUploadAndEnqueue(direct S3) publication intent = %#v, want published", command.PublicationIntent)
-	}
-	if !reflect.DeepEqual(fixture.blob.deletedTemporaryVersions, []TemporaryObjectVersion{{
-		Key: uploadServiceTemporaryKey1, VersionID: "direct-temporary-v1",
-	}}) {
-		t.Fatalf("DeleteTemporaryVersion() = %#v", fixture.blob.deletedTemporaryVersions)
-	}
-}
-
-func TestUploadServiceCompleteDirectS3DatabaseFailurePreservesTemporaryForRetry(t *testing.T) {
-	t.Parallel()
-
-	fixture := newUploadServiceFixture(t, TransportKindS3)
-	fixture.repository.completion.HasObject = false
-	fixture.repository.completion.Object = ObjectVersion{}
-	fixture.blob.resolveResult = TemporaryObjectVersion{
-		Key: uploadServiceTemporaryKey1, VersionID: "direct-temporary-v1",
-	}
-	fixture.blob.resolveErr = nil
-	fixture.blob.openTemporaryContent = append([]byte(nil), uploadServiceContent...)
-	fixture.repository.completeErr = errors.New("injected completion transaction failure")
-
-	if _, err := fixture.service.CompleteUpload(context.Background(), validCompleteUploadRequest()); err == nil {
-		t.Fatal("CompleteUpload(database failure) error = nil")
-	}
-	if len(fixture.blob.deletedTemporaryVersions) != 0 {
-		t.Fatalf("CompleteUpload(database failure) deleted temporary = %#v", fixture.blob.deletedTemporaryVersions)
-	}
-	if fixture.repository.completion.TemporaryObjectVersion != "direct-temporary-v1" {
-		t.Fatalf("persisted temporary version = %q", fixture.repository.completion.TemporaryObjectVersion)
-	}
-
-	fixture.events = nil
-	fixture.repository.completeErr = nil
-	if _, err := fixture.service.CompleteUpload(context.Background(), validCompleteUploadRequest()); err != nil {
-		t.Fatalf("CompleteUpload(retry) error = %v", err)
-	}
-	if fixture.blob.publishTemporaryCalls != 1 || len(fixture.blob.deletedTemporaryVersions) != 1 {
-		t.Fatalf("CompleteUpload(retry) publish/delete calls = %d/%d",
-			fixture.blob.publishTemporaryCalls, len(fixture.blob.deletedTemporaryVersions))
-	}
-}
-
-func TestUploadServiceCompleteDirectS3RejectsReplacedTemporaryVersion(t *testing.T) {
-	t.Parallel()
-
-	fixture := newUploadServiceFixture(t, TransportKindS3)
-	fixture.repository.completion.HasObject = false
-	fixture.repository.completion.Object = ObjectVersion{}
-	fixture.repository.completion.TemporaryObjectVersion = "direct-temporary-v1"
-	fixture.blob.resolveResult = TemporaryObjectVersion{
-		Key: uploadServiceTemporaryKey1, VersionID: "replacement-temporary-v2",
-	}
-	fixture.blob.resolveErr = nil
-
+	fixture.repository.completion.PublicationIntent = BlobPublicationIntent{PublicationID: "bpi_unrecorded"}
 	_, err := fixture.service.CompleteUpload(context.Background(), validCompleteUploadRequest())
-	if !errors.Is(err, ErrAttachmentConflict) {
-		t.Fatalf("CompleteUpload(replaced temporary) error = %v, want ErrAttachmentConflict", err)
+	if !errors.Is(err, ErrAttachmentConflict) || len(fixture.repository.completeCommands) != 0 || fixture.blob.statCalls != 0 {
+		t.Fatalf("CompleteUpload(unrecorded publication) error/commands/stat = %v/%d/%d", err, len(fixture.repository.completeCommands), fixture.blob.statCalls)
 	}
-	if fixture.blob.openTemporaryCalls != 0 || fixture.blob.publishTemporaryCalls != 0 ||
-		len(fixture.repository.completeCommands) != 0 || len(fixture.blob.deletedTemporaryVersions) != 0 {
-		t.Fatal("CompleteUpload(replaced temporary) performed read, publish, DB completion, or cleanup")
+}
+
+func TestUploadServiceCompleteRejectsUnfinishedLegacyS3(t *testing.T) {
+	t.Parallel()
+	for _, hasObject := range []bool{false, true} {
+		fixture := newUploadServiceFixture(t, TransportKindS3)
+		fixture.repository.completion.TemporaryObjectKey = uploadServiceTemporaryKey1
+		fixture.repository.completion.HasObject = hasObject
+		if !hasObject {
+			fixture.repository.completion.Object = ObjectVersion{}
+		}
+		_, err := fixture.service.CompleteUpload(context.Background(), validCompleteUploadRequest())
+		if !errors.Is(err, ErrAttachmentConflict) || len(fixture.repository.completeCommands) != 0 ||
+			fixture.blob.openCalls != 0 || fixture.blob.publishTemporaryCalls != 0 {
+			t.Fatalf("CompleteUpload legacy hasObject=%v: %v", hasObject, err)
+		}
 	}
 }
 
@@ -490,6 +553,7 @@ func TestUploadServiceCompleteReplayFinishesDirectS3CleanupWithoutReverification
 
 	fixture := newUploadServiceFixture(t, TransportKindS3)
 	fixture.repository.completion.State = UploadStateQuarantined
+	fixture.repository.completion.TemporaryObjectKey = uploadServiceTemporaryKey1
 	fixture.repository.completion.TemporaryObjectVersion = "direct-temporary-v1"
 	fixture.repository.completion.ExpiresAt = uploadServiceNow.Add(-time.Hour)
 	fixture.blob.deleteTemporaryErr = errors.New("temporary cleanup unavailable")
@@ -672,7 +736,7 @@ func newUploadServiceFixtureWithArchiveScannerReadiness(
 			ProjectID: "default", UploadID: "aup_service1", AttachmentID: "att_service1",
 			DraftID: "rdf_service1", AuthorID: uploadServiceAuthorID, State: UploadStateUploading,
 			TransportKind: transport, MediaType: "text/plain", ExpiresAt: uploadServiceNow.Add(time.Hour),
-			TemporaryObjectKey: uploadServiceTemporaryKey1, Object: uploadServiceObjectVersion(),
+			Object: uploadServiceObjectVersion(),
 		},
 		completeResult: UploadMutationResult{UploadID: "aup_service1", AttachmentID: "att_service1", State: UploadStateQuarantined},
 	}
@@ -682,13 +746,8 @@ func newUploadServiceFixtureWithArchiveScannerReadiness(
 			DraftID: "rdf_service1", AuthorID: uploadServiceAuthorID, State: UploadStateUploading,
 			TransportKind: transport, DeclaredSizeBytes: int64(len(uploadServiceContent)),
 			MediaType: "text/plain", ExpiresAt: uploadServiceNow.Add(time.Hour),
-			TemporaryObjectKey: uploadServiceTemporaryKey1,
 		},
 		Object: uploadServiceObjectVersion(), HasObject: true,
-	}
-	if transport == TransportKindLocal {
-		fixture.repository.content.TemporaryObjectKey = ""
-		fixture.repository.completion.TemporaryObjectKey = ""
 	}
 	fixture.blob = &uploadServiceBlobStub{
 		events:                 &fixture.events,
@@ -708,15 +767,7 @@ func newUploadServiceFixtureWithArchiveScannerReadiness(
 		Limits:                  DefaultLimits(),
 		Now:                     func() time.Time { return uploadServiceNow },
 		ArchiveScannerReadiness: archiveScannerReadiness,
-		NewTemporaryObjectKey: func() (string, error) {
-			if len(fixture.temporaryKeys) == 0 {
-				return "", errors.New("temporary key sequence exhausted")
-			}
-			key := fixture.temporaryKeys[0]
-			fixture.temporaryKeys = fixture.temporaryKeys[1:]
-			return key, nil
-		},
-		ProcessorMaxAttempts: 3,
+		ProcessorMaxAttempts:    3,
 	})
 	if err != nil {
 		t.Fatalf("NewUploadService() error = %v", err)
@@ -800,6 +851,8 @@ type uploadServiceRepositoryStub struct {
 	completeErr                    error
 	publicationIntent              BlobPublicationIntent
 	publicationPrepareCalls        int
+	publicationPrepareErr          error
+	onPreparePublication           func()
 	publicationVersionCalls        int
 	prepareCommands                []PrepareUploadCommand
 	recordContentCommands          []RecordUploadedContentCommand
@@ -824,6 +877,12 @@ func (stub *uploadServiceRepositoryStub) PrepareBlobPublication(
 	request BlobPublicationPrepareRequest,
 ) (BlobPublicationIntent, error) {
 	stub.publicationPrepareCalls++
+	if stub.onPreparePublication != nil {
+		stub.onPreparePublication()
+	}
+	if stub.publicationPrepareErr != nil {
+		return BlobPublicationIntent{}, stub.publicationPrepareErr
+	}
 	if stub.publicationIntent != (BlobPublicationIntent{}) {
 		return stub.publicationIntent, nil
 	}
@@ -932,7 +991,13 @@ type uploadServiceBlobStub struct {
 	presignMethod            string
 	presignRequiredHeaders   []string
 	presignErr               error
+	preflightRequest         PutRequest
+	preflightReader          io.Reader
+	preflightCalls           int
+	preflightErr             error
+	afterPreflight           func()
 	putRequest               PutRequest
+	putReader                io.Reader
 	putContent               []byte
 	putResult                ObjectVersion
 	putErr                   error
@@ -971,10 +1036,22 @@ func (stub *uploadServiceBlobStub) PresignTemporaryUpload(
 	return stub.presignURL, stub.presignMethod, requiredHeaders, stub.presignErr
 }
 
+func (stub *uploadServiceBlobStub) PreflightUpload(_ context.Context, request PutRequest, reader io.Reader) (io.Reader, error) {
+	*stub.events = append(*stub.events, "preflight")
+	stub.preflightCalls++
+	stub.preflightRequest = request
+	stub.preflightReader = reader
+	if stub.afterPreflight != nil {
+		stub.afterPreflight()
+	}
+	return reader, stub.preflightErr
+}
+
 func (stub *uploadServiceBlobStub) Put(_ context.Context, request PutRequest, reader io.Reader) (ObjectVersion, error) {
 	*stub.events = append(*stub.events, "blob_put")
 	stub.putCalls++
 	stub.putRequest = request
+	stub.putReader = reader
 	stub.putContent, _ = io.ReadAll(reader)
 	return stub.putResult, stub.putErr
 }

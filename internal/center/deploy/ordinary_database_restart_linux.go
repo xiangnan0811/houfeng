@@ -63,7 +63,7 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 	if json.Unmarshal(output.Bytes(), &config) != nil {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
-	if workerDigest != "" && !ordinaryWorkerRecipeMatches(config.Services.Worker, config.Services.Center, request, continuity) {
+	if workerDigest != "" && !ordinaryWorkerRecipeMatches(config.Services.Worker, config.Services.Center, request, continuity, ordinaryIntentC87(selected)) {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	if request.ManagedLocalBoot {
@@ -87,18 +87,30 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 
 // The target override can synthesize a service absent from the retained recipe.
 // Require the runnable worker contract before publishing the durable intent.
-func ordinaryWorkerRecipeMatches(worker, center ordinaryNamespaceRecipe, request ordinaryUpgradeRequest, continuity bool) bool {
+func ordinaryWorkerRecipeMatches(worker, center ordinaryNamespaceRecipe, request ordinaryUpgradeRequest, continuity bool, current ...bool) bool {
 	policy, valid := ordinaryRecipeRestart(worker.Restart)
 	grace, err := time.ParseDuration(worker.StopGrace)
 	backend := worker.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"]
 	centerBackend := center.Environment["HOUFENG_ATTACHMENT_BLOB_BACKEND"]
 	wired := worker.Environment["HOUFENG_RECORD_DELETION_WORKER_WIRED"]
 	fence := worker.Environment["HOUFENG_BACKUP_FENCE_REQUIRED"]
+	isCurrent := len(current) > 0 && current[0]
+	if isCurrent {
+		if backend == nil || (*backend != "local" && *backend != "s3") || ((*backend == "s3") && (request.ManagedLocalBoot || continuity)) {
+			return false
+		}
+		for _, key := range []string{"HOUFENG_ATTACHMENT_S3_ENDPOINT", "HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE", "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE", "HOUFENG_ATTACHMENT_S3_BUCKET", "HOUFENG_ATTACHMENT_S3_SECURE"} {
+			a, b := worker.Environment[key], center.Environment[key]
+			if a == nil || b == nil || *a != *b {
+				return false
+			}
+		}
+	}
 	return worker.Image == request.TargetImageID && len(worker.Entrypoint) == 1 && worker.Entrypoint[0] == "/usr/local/bin/houfeng-record-deletion-worker" && len(worker.Command) == 0 &&
 		(worker.StopSignal == "" || worker.StopSignal == "SIGTERM") && err == nil && grace >= 2*time.Minute && valid && policy.Name != "no" &&
 		(!request.ManagedLocalBoot || policy == (fenceRestart{Name: "unless-stopped"})) &&
 		wired != nil && *wired == "true" && fence != nil && *fence == "true" && backend != nil && centerBackend != nil && *backend == *centerBackend &&
-		ordinaryWorkerRecipeMountsMatch(request.WorkingDirectory, request.OperationID, request.ManagedLocalBoot, continuity, worker.Volumes)
+		ordinaryWorkerRecipeMountsMatch(request.WorkingDirectory, request.OperationID, request.ManagedLocalBoot, continuity, worker.Volumes, isCurrent, backend)
 }
 
 func ordinaryIntentDatabase(intent ordinaryUpgradeIntent) (fenceContainer, bool) {

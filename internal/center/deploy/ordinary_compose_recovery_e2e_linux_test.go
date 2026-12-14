@@ -74,7 +74,7 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay}
 	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
 	if !mixed {
-		recoveryAssertC85Source(t, ctx, source, sourceImage)
+		recoveryAssertC87Source(t, ctx, source, sourceImage)
 	}
 	subject := coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "recovery source", "lifecycle_status": "active"}, nil))
 	subjectID := coldString(t, subject, "vps_id")
@@ -337,6 +337,7 @@ commit;`)))
 			pending.assertSettled(t, ctx, target)
 		}
 	} else {
+		recoveryAssertC87Ledger(t, ctx, targetDB)
 		retained.assertRestored(t, ctx, target, targetDB)
 		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
 	}
@@ -518,8 +519,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
 	if !mixed {
 		var predecessor ordinaryTargetContract
-		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC85 {
-			t.Fatal("managed same-build fixture requires the C84 predecessor and C85 target contracts")
+		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC87 {
+			t.Fatal("managed same-build fixture requires the C84 predecessor and C87 target contracts")
 		}
 	}
 	if mixed {
@@ -569,7 +570,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal("cold enrollment did not leave the candidate managed and READY")
 	}
 	if !mixed {
-		recoveryAssertC85Source(t, ctx, source, sourceImage)
+		recoveryAssertC87Source(t, ctx, source, sourceImage)
 	}
 	id := coldRandom(t, 8)
 	parent := "/fixture-restores/houfeng-managed-recovery-" + id
@@ -819,6 +820,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if mixed {
 		recoveryAssertSchema(t, ctx, targetDB, true)
 		forwardProof.assertRestored(t, ctx, target)
+	} else {
+		recoveryAssertC87Ledger(t, ctx, targetDB)
 	}
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("managed restore did not create an independent database")
@@ -1234,16 +1237,22 @@ const recoverySourceImage = "sha256:7b6b82215cd3d4e570d8176d4f2092fb1bc6b3d1051f
 const recoveryManagedPredecessorImage = "sha256:ef5fbf0e3e810832e1021d9e556cd1e371c9f60deb846fd93b903d9fbbff2938"
 const recoveryC84PredecessorImage = "sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a"
 
-func recoveryAssertC85Source(t *testing.T, ctx context.Context, source *ordinaryColdFixture, image string) {
+func recoveryAssertC87Source(t *testing.T, ctx context.Context, source *ordinaryColdFixture, image string) {
 	t.Helper()
 	ids := strings.Fields(string(source.compose(t, "ps", "--all", "--quiet", "houfeng")))
 	if len(ids) != 1 || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", ids[0]))) != image {
 		t.Fatal("recovery source is not running the candidate image")
 	}
-	db := recoveryDatabase(t, source)
-	query := `select count(*) from public.schema_migrations where name='0085_ordinary_compose_retained_attachment_gc.sql'`
-	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != "1" {
-		t.Fatalf("recovery source database is not C85: migration count %s", got)
+	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source))
+}
+
+func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string) {
+	t.Helper()
+	query := `select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' ||
+		count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' ||
+		count(*) filter (where name like '0086\_%' escape '\')::text from public.schema_migrations`
+	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != "1|1|0" {
+		t.Fatalf("recovery database does not contain exactly the ordinary C85/C87 ledger: %s", got)
 	}
 }
 
@@ -1615,6 +1624,12 @@ func recoveryCreateRecord(t *testing.T, f *ordinaryColdFixture, subject, body, l
 
 func recoveryCreateRecordWithContentLabel(t *testing.T, f *ordinaryColdFixture, subject, body, label, contentLabel string, publish bool) (string, string, []byte) {
 	t.Helper()
+	record, _, _, attachment, content := recoveryCreateRecordWithUpload(t, f, subject, body, label, contentLabel, publish, "")
+	return record, attachment, content
+}
+
+func recoveryCreateRecordWithUpload(t *testing.T, f *ordinaryColdFixture, subject, body, label, contentLabel string, publish bool, expectedTransport string) (string, string, string, string, []byte) {
+	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	marker := sha256.Sum256([]byte(contentLabel))
 	img.Set(0, 0, color.RGBA{R: marker[0], G: marker[1], B: marker[2], A: 255})
@@ -1628,7 +1643,87 @@ func recoveryCreateRecordWithContentLabel(t *testing.T, f *ordinaryColdFixture, 
 	draftID := coldString(t, draft, "draft_id")
 	upload := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/attachment-uploads", map[string]any{"draft_id": draftID, "display_name": "recovery.png", "media_type": "image/png", "declared_size_bytes": len(content)}, nil))
 	uploadID, attachmentID := coldString(t, upload, "upload_id"), coldString(t, upload, "attachment_id")
-	f.requestHTTP(t, 200, "PUT", "/api/attachment-uploads/"+uploadID+"/content", content, map[string]string{"Content-Type": "application/octet-stream", "X-Houfeng-Draft-ID": draftID, "X-Content-SHA256": hex.EncodeToString(digest[:])})
+	target, ok := upload["target"].(map[string]any)
+	if !ok || coldString(t, target, "method") != "PUT" {
+		t.Fatal("invalid attachment upload target")
+	}
+	transport := coldString(t, target, "transport")
+	if expectedTransport != "" && transport != expectedTransport {
+		t.Fatalf("attachment upload transport = %q, want %q", transport, expectedTransport)
+	}
+	switch transport {
+	case "local":
+		assertS3Reservation := func() {
+			if strings.Trim(uploadID, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+				t.Fatal("unexpected upload identity")
+			}
+			db := recoveryDatabase(t, f)
+			result := recoveryFixtureSQL(t, f.ctx, db, `select count(*) from public.attachment_uploads where upload_id='`+uploadID+`' and transport_kind='s3' and temporary_object_key is null`)
+			if strings.TrimSpace(string(result)) != "1" {
+				t.Fatal("Center S3 reservation did not retain an empty temporary key")
+			}
+		}
+		if expectedTransport == "local" {
+			if coldString(t, upload, "state") != "created" || coldString(t, target, "upload_url") != "/api/attachment-uploads/"+uploadID+"/content" {
+				t.Fatal("Center upload did not return its created same-origin target")
+			}
+			headers, ok := target["required_headers"].([]any)
+			if !ok || len(headers) != 2 || headers[0] != "X-Houfeng-Draft-ID" || headers[1] != "X-Content-SHA256" {
+				t.Fatal("Center upload did not require the draft and digest headers")
+			}
+			if _, exists := target["temporary_object_key"]; exists {
+				t.Fatal("Center upload exposed a temporary object key")
+			}
+			assertS3Reservation()
+		}
+		f.requestHTTP(t, 200, "PUT", "/api/attachment-uploads/"+uploadID+"/content", content, map[string]string{"Content-Type": "application/octet-stream", "X-Houfeng-Draft-ID": draftID, "X-Content-SHA256": hex.EncodeToString(digest[:])})
+		if expectedTransport == "local" {
+			assertS3Reservation()
+		}
+	case "s3":
+		if expectedTransport == "s3" && coldString(t, upload, "state") != "uploading" {
+			t.Fatal("predecessor direct S3 upload was not uploading")
+		}
+		address, err := url.Parse(coldString(t, target, "upload_url"))
+		if err != nil || address.Scheme != "http" || address.User != nil || net.ParseIP(address.Hostname()) == nil || !net.ParseIP(address.Hostname()).IsPrivate() {
+			t.Fatal("S3 fixture upload target is not the private nested endpoint")
+		}
+		req, err := http.NewRequestWithContext(f.ctx, http.MethodPut, address.String(), bytes.NewReader(content))
+		if err != nil {
+			t.Fatal("invalid S3 fixture upload request")
+		}
+		headers, ok := target["required_headers"].([]any)
+		if !ok {
+			t.Fatal("invalid S3 fixture upload headers")
+		}
+		for _, entry := range headers {
+			header, ok := entry.(string)
+			if !ok {
+				t.Fatal("invalid S3 fixture upload header")
+			}
+			switch strings.ToLower(header) {
+			case "x-houfeng-draft-id":
+				req.Header.Set(header, draftID)
+			case "x-content-sha256":
+				req.Header.Set(header, hex.EncodeToString(digest[:]))
+			case "content-type":
+				req.Header.Set(header, "image/png")
+			default:
+				t.Fatal("unsupported S3 fixture upload header")
+			}
+		}
+		client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal("S3 fixture presigned PUT failed")
+		}
+		response.Body.Close()
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			t.Fatalf("S3 fixture presigned PUT returned %d", response.StatusCode)
+		}
+	default:
+		t.Fatal("unsupported attachment upload transport")
+	}
 	f.requestHTTP(t, 202, "POST", "/api/attachment-uploads/"+uploadID+"/complete", map[string]any{"draft_id": draftID}, nil)
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
@@ -1654,10 +1749,10 @@ func recoveryCreateRecordWithContentLabel(t *testing.T, f *ordinaryColdFixture, 
 	}
 	draft = coldJSON(t, f.requestHTTP(t, 200, "PATCH", "/api/record-drafts/"+draftID, map[string]any{"payload": f.payload(subject, body, []string{attachmentID})}, map[string]string{"If-Match": coldString(t, draft, "etag")}))
 	if !publish {
-		return draftID, attachmentID, content
+		return draftID, draftID, uploadID, attachmentID, content
 	}
 	record := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/records", map[string]any{"draft_id": draftID, "draft_etag": coldString(t, draft, "etag")}, map[string]string{"Idempotency-Key": "ordinary-recovery-" + label}))
-	return coldString(t, record, "record_id"), attachmentID, content
+	return coldString(t, record, "record_id"), draftID, uploadID, attachmentID, content
 }
 
 // The session is created by the real enrollment endpoint; only the stopped

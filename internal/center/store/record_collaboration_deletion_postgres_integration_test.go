@@ -678,7 +678,26 @@ func TestPostgresIntegrationCollaborationStartAndDrainLockOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = startTx.Rollback(ctx) }()
+		var startDone chan struct{}
+		var cancelStart context.CancelFunc
+		defer func() {
+			if startDone == nil {
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cleanupCancel()
+				_ = startTx.Rollback(cleanupCtx)
+				return
+			}
+			cancelStart()
+			select {
+			case <-startDone:
+			case <-time.After(5 * time.Second):
+				t.Error("timed out waiting for start transaction cleanup")
+			}
+		}()
+		var startPID int32
+		if err := startTx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&startPID); err != nil {
+			t.Fatal(err)
+		}
 		row, err := loadExternalDelivery(ctx, startTx, harness.claim.Event.SubjectID)
 		if err != nil {
 			t.Fatal(err)
@@ -696,7 +715,15 @@ func TestPostgresIntegrationCollaborationStartAndDrainLockOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = drainTx.Rollback(ctx) }()
+		defer func() {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cleanupCancel()
+			_ = drainTx.Rollback(cleanupCtx)
+		}()
+		var drainPID int32
+		if err := drainTx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&drainPID); err != nil {
+			t.Fatal(err)
+		}
 		digest := recorddeletion.RecordCollaborationSurfaceDigest()
 		payload, err := encodeRecordPurgeCommand(clientComparisonPurgeEnvelope{
 			OperationID: operation.OperationID, RecordID: operation.Object.ObjectID, ReservationID: operation.ReservationID,
@@ -711,26 +738,50 @@ func TestPostgresIntegrationCollaborationStartAndDrainLockOrder(t *testing.T) {
 		if err := drainTx.QueryRow(ctx, `select drained_count,remaining from public.record_outbox_drain_v2($1)`, payload).Scan(&drained, &remaining); err != nil || drained == 0 {
 			t.Fatalf("hold drain transaction: drained=%d remaining=%t error=%v", drained, remaining, err)
 		}
-		_, _, _, err = startExternalDeliveryAttempt(ctx, startTx, harness.claim, row)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
-			t.Fatalf("start against held drain error=%v, want lock conflict", err)
-		}
-		if err := startTx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
+		startCtx, stopStart := context.WithCancel(ctx)
+		cancelStart = stopStart
+		startDone = make(chan struct{})
+		startResult := make(chan error, 1)
+		go func() {
+			defer close(startDone)
+			_, _, _, startErr := startExternalDeliveryAttempt(startCtx, startTx, harness.claim, row)
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = startTx.Rollback(cleanupCtx)
+			cleanupCancel()
+			startResult <- startErr
+		}()
+		waitForPostgresCollaborationBlocker(t, ctx, fixture, startPID, drainPID)
 		if err := drainTx.Commit(ctx); err != nil {
 			t.Fatalf("commit drain before start: %v", err)
 		}
-		startTx, err = runtime.Begin(ctx)
+		var queueStatus, deliveryState string
+		var committedHandoffs int
+		if err := fixture.db.QueryRow(ctx, `select
+			(select status from public.record_outbox where outbox_row_id=$1),
+			(select delivery_state from public.record_notification_deliveries where delivery_id=$2),
+			(select count(*) from public.record_notification_delivery_handoffs where operation_id=$3 and delivery_id=$2
+			  and attempt_no=1 and attempt_id is null and legacy_observation_kind='not_started'
+			  and observed_status='not_sent' and legacy_outbox_row_id=$1)`,
+			harness.claim.Event.RowID, harness.claim.Event.SubjectID, operation.OperationID).Scan(&queueStatus, &deliveryState, &committedHandoffs); err != nil || queueStatus != "cancelled" || deliveryState != "cancelled" || committedHandoffs != 1 {
+			t.Fatalf("committed drain queue=%q delivery=%q handoffs=%d error=%v", queueStatus, deliveryState, committedHandoffs, err)
+		}
+		select {
+		case err := <-startResult:
+			if !errors.Is(err, recordplatform.ErrLostOwnerLease) {
+				t.Fatalf("start after held drain error=%v, want lost owner lease", err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for start after drain commit: %v", ctx.Err())
+		}
+		retryTx, err := runtime.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = startTx.Rollback(ctx) }()
-		if _, _, _, err := startExternalDeliveryAttempt(ctx, startTx, harness.claim, row); err == nil {
-			t.Fatal("start succeeded after the committed deletion drain")
+		defer func() { _ = retryTx.Rollback(ctx) }()
+		if _, _, _, err := startExternalDeliveryAttempt(ctx, retryTx, harness.claim, row); !errors.Is(err, recordplatform.ErrLostOwnerLease) {
+			t.Fatalf("retry start after committed drain error=%v, want lost owner lease", err)
 		}
-		_ = startTx.Rollback(ctx)
+		_ = retryTx.Rollback(ctx)
 		worker := NewPostgresRecordDeletionRepository(workerPool, allowRecordPlatformAdmissionGate)
 		adapter, err := recordcollaboration.NewDeletionAdapter(worker)
 		if err != nil {
@@ -829,7 +880,7 @@ func TestPostgresIntegrationCollaborationDrainRollsBackWhenOwnerExpiresAfterLock
 	}
 }
 
-func TestPostgresIntegrationCollaborationDrainRejectsOwnerExpiryAtCommit(t *testing.T) {
+func TestPostgresIntegrationCollaborationDrainV2CommitsAfterExpiryWithLocksHeld(t *testing.T) {
 	harness := newPostgresExternalDeliveryHarness(t)
 	ctx, cancel := context.WithTimeout(harness.ctx, 30*time.Second)
 	defer cancel()
@@ -868,28 +919,67 @@ func TestPostgresIntegrationCollaborationDrainRejectsOwnerExpiryAtCommit(t *test
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var drainPID int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&drainPID); err != nil {
+		t.Fatal(err)
+	}
 	var drained int64
 	var remaining bool
 	if err := tx.QueryRow(ctx, `select drained_count,remaining from public.record_outbox_drain_v2($1)`, payload).Scan(&drained, &remaining); err != nil || drained == 0 {
 		t.Fatalf("drain before delayed commit: drained=%d remaining=%t error=%v", drained, remaining, err)
 	}
-	// Match the normal Go transaction discipline: leave the constraint deferred
-	// and attempt COMMIT only after the database clock passes the exact expiry.
+	// A successful V2 command retains its transaction locks past the owner deadline.
 	waitForCollaborationOwnerExpiry(t, ctx, fixture, claim.Owner.ExpiresAt)
-	err = tx.Commit(ctx)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-		t.Fatalf("commit after owner expired = %v, want owner rejection", err)
+	claimPool := fixture.openDirectRolePool(t, ctx, fixture.deletionWorker, "collaboration-expired-successor", 1)
+	claimPID := postgresCollaborationBackendPID(t, ctx, claimPool)
+	claimRepository := NewPostgresRecordDeletionRepository(claimPool, allowRecordPlatformAdmissionGate)
+	type successorResult struct {
+		claim *recorddeletion.ClaimedDeletionWork
+		err   error
+	}
+	claimCtx, cancelClaim := context.WithCancel(ctx)
+	claimDone := make(chan struct{})
+	resultCh := make(chan successorResult, 1)
+	defer func() {
+		cancelClaim()
+		select {
+		case <-claimDone:
+		case <-time.After(5 * time.Second):
+			t.Error("timed out waiting for successor claim cleanup")
+		}
+	}()
+	go func() {
+		defer close(claimDone)
+		successor, err := claimRepository.ClaimV2DeletionWork(claimCtx, recorddeletion.DeletionWorkClaimInput{
+			OwnerID: "collaboration_successor", OwnerLeaseDuration: time.Minute,
+		})
+		resultCh <- successorResult{claim: successor, err: err}
+	}()
+	waitForPostgresCollaborationBlocker(t, ctx, fixture, claimPID, drainPID)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit completed drain after owner expiry: %v", err)
+	}
+	var result successorResult
+	select {
+	case result = <-resultCh:
+	case <-ctx.Done():
+		t.Fatalf("waiting for successor claim: %v", ctx.Err())
+	}
+	if result.err != nil || result.claim == nil || result.claim.Operation != operation ||
+		result.claim.Owner.OwnerID != "collaboration_successor" || result.claim.Owner.Generation != claim.Owner.Generation+1 {
+		t.Fatalf("successor claim=%v error=%v, want same operation and next owner generation", result.claim, result.err)
 	}
 	var status, deliveryState string
 	var handoffs, receipts int64
 	if err := fixture.db.QueryRow(ctx, `select
 		(select status from public.record_outbox where outbox_row_id=$1),
 		(select delivery_state from public.record_notification_deliveries where delivery_id=$2),
-		(select count(*) from public.record_notification_delivery_handoffs where operation_id=$3),
+		(select count(*) from public.record_notification_delivery_handoffs where operation_id=$3 and delivery_id=$2
+		  and attempt_no=1 and attempt_id is null and legacy_observation_kind='not_started'
+		  and observed_status='not_sent' and legacy_outbox_row_id=$1),
 		(select count(*) from public.record_collaboration_purge_receipts where operation_id=$3)`,
-		harness.claim.Event.RowID, harness.claim.Event.SubjectID, operation.OperationID).Scan(&status, &deliveryState, &handoffs, &receipts); err != nil || status != "processing" || deliveryState != "pending" || handoffs != 0 || receipts != 0 {
-		t.Fatalf("expired commit left status=%q delivery=%q handoffs=%d receipts=%d error=%v", status, deliveryState, handoffs, receipts, err)
+		harness.claim.Event.RowID, harness.claim.Event.SubjectID, operation.OperationID).Scan(&status, &deliveryState, &handoffs, &receipts); err != nil || status != "cancelled" || deliveryState != "cancelled" || handoffs != 1 || receipts != 0 {
+		t.Fatalf("committed drain left status=%q delivery=%q handoffs=%d receipts=%d error=%v", status, deliveryState, handoffs, receipts, err)
 	}
 }
 
@@ -916,20 +1006,31 @@ func waitForCollaborationOwnerExpiry(t *testing.T, ctx context.Context, fixture 
 func seedCollaborationGateInTransaction(t *testing.T, ctx context.Context, tx pgx.Tx, operation recorddeletion.DeletionOperation, revisionID string, ownerLease time.Duration) recorddeletion.OperationOwnerClaim {
 	t.Helper()
 	digest := sha256.Sum256([]byte(operation.OperationID))
-	if _, err := tx.Exec(ctx, `insert into public.deletion_reservations
-		(reservation_id,project_id,object_kind,object_id,deletion_token_commitment,request_fingerprint,state,fence_epoch,
-		 expires_at,completed_at,actor_scope_digest,preview_binding_digest,preview_current_revision_id,preview_lock_version,
-		 preview_authorization_epoch,preview_content_delivery_epoch,adapter_readiness_digest,adapter_preview_digest,deletion_contract_version)
-		values ($1,'default','record',$2,$3,$3,'committed',$4,clock_timestamp()+interval '1 hour',clock_timestamp(),$3,$3,$5,1,1,0,$3,$3,2)`,
-		operation.ReservationID, operation.Object.ObjectID, digest[:], int64(operation.FenceEpoch), revisionID); err != nil {
+	claim := recorddeletion.OperationOwnerClaim{OperationID: operation.OperationID}
+	if err := tx.QueryRow(ctx, `select clock_timestamp()+($1::bigint * interval '1 microsecond')`, ownerLease.Microseconds()).Scan(&claim.Owner.ExpiresAt); err != nil {
 		t.Fatal(err)
 	}
-	claim := recorddeletion.OperationOwnerClaim{OperationID: operation.OperationID}
+	if _, err := tx.Exec(ctx, `insert into public.deletion_reservations
+		(reservation_id,project_id,object_kind,object_id,deletion_token_commitment,request_fingerprint,state,fence_epoch,
+		 owner_id,owner_generation,owner_expires_at,expires_at,actor_scope_digest,preview_binding_digest,preview_current_revision_id,preview_lock_version,
+		 preview_authorization_epoch,preview_content_delivery_epoch,adapter_readiness_digest,adapter_preview_digest,deletion_contract_version)
+		values ($1,'default','record',$2,$3,$3,'fenced',$4,'collaboration_race_worker',1,$6,$6,$3,$3,$5,1,1,0,$3,$3,2)`,
+		operation.ReservationID, operation.Object.ObjectID, digest[:], int64(operation.FenceEpoch), revisionID, claim.Owner.ExpiresAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into public.deletion_fence_leases
+		(project_id,object_kind,object_id,owner_id,owner_generation,expires_at)
+		values ('default','record',$1,'collaboration_race_worker',1,$2)
+		on conflict (project_id,object_kind,object_id) do update
+		set owner_id=excluded.owner_id,owner_generation=excluded.owner_generation,expires_at=excluded.expires_at`,
+		operation.Object.ObjectID, claim.Owner.ExpiresAt); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.QueryRow(ctx, `insert into public.record_purge_operations
 		(operation_id,reservation_id,project_id,operation_state,deployment_id,actor_id,reason_code,deletion_contract_version,owner_id,owner_generation,owner_expires_at)
 		values ($1,$2,'default','online_purging','dp-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','usr_records1','user_confirmed',2,
-		        'collaboration_race_worker',1,clock_timestamp()+($3::bigint * interval '1 microsecond')) returning owner_id,owner_generation,owner_expires_at`,
-		operation.OperationID, operation.ReservationID, ownerLease.Microseconds()).Scan(&claim.Owner.OwnerID, &claim.Owner.Generation, &claim.Owner.ExpiresAt); err != nil {
+		        'collaboration_race_worker',1,$3) returning owner_id,owner_generation,owner_expires_at`,
+		operation.OperationID, operation.ReservationID, claim.Owner.ExpiresAt).Scan(&claim.Owner.OwnerID, &claim.Owner.Generation, &claim.Owner.ExpiresAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `insert into public.record_deletion_gates

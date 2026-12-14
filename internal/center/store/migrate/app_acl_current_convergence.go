@@ -26,6 +26,7 @@ type appACLCurrentConvergenceDependencies struct {
 	readSourceAdmission     func(context.Context, pgx.Tx) (bool, error)
 	sourcePredecessor       *[32]byte
 	ordinaryC85             bool
+	ordinaryC87             bool
 	ordinaryPredecessor     *[32]byte
 	sourceRecovery          bool
 	lockLedger              func(context.Context, pgx.Tx) error
@@ -255,7 +256,7 @@ func convergeAppACLCurrentInTx(
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
-	if dependencies.ordinaryC85 {
+	if dependencies.ordinaryC85 || dependencies.ordinaryC87 {
 		if err := requireOrdinaryComposeC85AuthorityAbsent(ctx, tx, true); err != nil {
 			return AppACLManifestPersistedV1{}, err
 		}
@@ -268,8 +269,8 @@ func convergeAppACLCurrentInTx(
 		if dependencies.sourceRecovery {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("source recovery requires the exact C80 predecessor")
 		}
-		if dependencies.ordinaryC85 && dependencies.ordinaryPredecessor != nil {
-			return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary C85 predecessor cannot authorize a fresh database")
+		if (dependencies.ordinaryC85 || dependencies.ordinaryC87) && dependencies.ordinaryPredecessor != nil {
+			return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary predecessor cannot authorize a fresh database")
 		}
 		if dependencies.sourcePredecessor != nil {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("source C84 convergence requires the exact admitted C83 predecessor")
@@ -342,7 +343,7 @@ func verifyExactAppACLCurrentInTx(
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
-	if dependencies.ordinaryC85 {
+	if dependencies.ordinaryC85 || dependencies.ordinaryC87 {
 		switch shape.kind {
 		case appACLCurrentManifestShapePredecessor:
 			if dependencies.ordinaryPredecessor == nil || shape.latest.ManifestDigest != *dependencies.ordinaryPredecessor {
@@ -418,6 +419,11 @@ func verifyExactAppACLCurrentInTx(
 		}
 	}
 	if shape.kind == appACLCurrentManifestShapeSuccessor {
+		if dependencies.ordinaryC87 {
+			if err := requireOrdinaryComposeC87ReplayLaunch(ctx, tx, manifests[len(manifests)-2], shape.latest); err != nil {
+				return AppACLManifestPersistedV1{}, err
+			}
+		}
 		if err := dependencies.verifyTransitionCurrent(ctx, tx, *shape.transition); err != nil {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("verify current registered APP transition: %w", err)
 		}
@@ -429,7 +435,7 @@ func verifyExactAppACLCurrentInTx(
 		}
 		return shape.latest, nil
 	}
-	if dependencies.ordinaryC85 {
+	if dependencies.ordinaryC85 || dependencies.ordinaryC87 {
 		if err := requireOrdinaryComposeC85ClosedPredecessor(ctx, tx, shape.latest); err != nil {
 			return AppACLManifestPersistedV1{}, err
 		}

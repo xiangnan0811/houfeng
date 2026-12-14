@@ -37,6 +37,16 @@ func sourceActivationWorkerBase(body []byte) ([]byte, error) {
 			return nil, errComposeOfflineFence
 		}
 	}
+	// Old sealed worker recipes predate the processor signal. Strip it when
+	// present, while retaining their original source-activation behavior.
+	processor, _, ok := sourceActivationMappingEntry(services, "houfeng-content-processor")
+	if !ok {
+		return nil, errComposeOfflineFence
+	}
+	processorEnv, _, ok := sourceActivationMappingEntry(processor, "environment")
+	if !ok || !sourceActivationRemoveOptionalWorkerEnvironment(processorEnv) {
+		return nil, errComposeOfflineFence
+	}
 	center, _, _ := sourceActivationMappingEntry(services, "houfeng")
 	volumes, _, ok := sourceActivationMappingEntry(center, "volumes")
 	if !ok || volumes.Kind != yaml.SequenceNode {
@@ -93,6 +103,33 @@ func sourceActivationMappingEntry(n *yaml.Node, key string) (*yaml.Node, int, bo
 		return nil, 0, false
 	}
 	return n.Content[index+1], index, true
+}
+
+func sourceActivationRemoveOptionalWorkerEnvironment(env *yaml.Node) bool {
+	const key = "HOUFENG_RECORD_DELETION_WORKER_WIRED"
+	if env.Kind == yaml.MappingNode {
+		count := 0
+		for i := 0; i+1 < len(env.Content); i += 2 {
+			if env.Content[i].Value == key {
+				count++
+			}
+		}
+		if count == 0 {
+			return true
+		}
+	} else if env.Kind == yaml.SequenceNode {
+		count := 0
+		for _, entry := range env.Content {
+			name, _, _ := strings.Cut(entry.Value, "=")
+			if name == key {
+				count++
+			}
+		}
+		if count == 0 {
+			return true
+		}
+	}
+	return sourceActivationRemoveWorkerEnvironment(env)
 }
 
 func sourceActivationRemoveWorkerEnvironment(env *yaml.Node) bool {

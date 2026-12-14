@@ -354,6 +354,12 @@ func TestProductionComposeDeletionWorkerBoundaries(t *testing.T) {
 		"read_only: true", "cap_drop:\n      - ALL", "no-new-privileges:true", "logging: *bounded-logging",
 		`HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"`, `HOUFENG_BACKUP_FENCE_REQUIRED: "true"`,
 		`HOUFENG_ATTACHMENT_BLOB_BACKEND: "${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}"`,
+		`HOUFENG_ATTACHMENT_S3_ENDPOINT: "${HOUFENG_ATTACHMENT_S3_ENDPOINT:-}"`,
+		`HOUFENG_ATTACHMENT_S3_BUCKET: "${HOUFENG_ATTACHMENT_S3_BUCKET:-}"`,
+		`HOUFENG_ATTACHMENT_S3_SECURE: "${HOUFENG_ATTACHMENT_S3_SECURE:-true}"`,
+		`HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE: "${HOUFENG_ATTACHMENT_S3_ACCESS_KEY_FILE:-}"`,
+		`HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE: "${HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE:-}"`,
+		"./optional-secrets/${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}:/run/houfeng/optional-secrets/s3:ro",
 		"houfeng-db-init:\n        condition: service_completed_successfully",
 		"houfeng-local-namespace-init:\n        condition: service_completed_successfully",
 		"houfeng-record-authority:\n        condition: service_healthy", "db:\n        condition: service_healthy",
@@ -366,10 +372,14 @@ func TestProductionComposeDeletionWorkerBoundaries(t *testing.T) {
 			t.Fatalf("worker missing %q", required)
 		}
 	}
-	for _, forbidden := range []string{"houfeng-proxy", "HOUFENG_ATTACHMENT_S3_", "processor-workspace", "\n    ports:", "\n    secrets:"} {
+	for _, forbidden := range []string{"houfeng-proxy", "processor-workspace", "\n    ports:", "\n    secrets:"} {
 		if strings.Contains(worker, forbidden) {
 			t.Fatalf("worker unexpectedly has %q", forbidden)
 		}
+	}
+	processor := composeServiceBlock(t, compose, "houfeng-content-processor")
+	if !strings.Contains(processor, `HOUFENG_RECORD_DELETION_WORKER_WIRED: "true"`) {
+		t.Fatal("processor missing worker wiring")
 	}
 	center := composeServiceBlock(t, compose, "houfeng")
 	for _, mount := range []string{

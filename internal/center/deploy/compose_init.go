@@ -206,15 +206,15 @@ type composeInitDependencies struct {
 	prepareAuthority    func(context.Context, *pgxpool.Pool, string, *SourceMaintenanceConfig) (recordauthority.VerifiedComposeState, error)
 	provisionBootstrap  func(context.Context, *pgxpool.Pool, platformmigrate.ComposeBootstrapConfig) error
 	convergeCurrent     func(context.Context, *pgxpool.Pool, string, string, string) error
-	convergeOrdinaryC85 func(context.Context, *pgxpool.Pool, string, string, string) error
+	convergeOrdinaryC87 func(context.Context, *pgxpool.Pool, string, string, string) error
 	activateAuthority   func(context.Context, *pgxpool.Pool, string, recordauthority.VerifiedComposeState, platformmigrate.AppRoleSetV2) error
-	activateOrdinaryC85 func(context.Context, *pgxpool.Pool, string, recordauthority.VerifiedComposeState, platformmigrate.AppRoleSetV2) error
+	activateOrdinaryC87 func(context.Context, *pgxpool.Pool, string, recordauthority.VerifiedComposeState, platformmigrate.AppRoleSetV2) error
 	publishAuthority    func(string, recordauthority.VerifiedComposeState, string) error
 	prepareBirthLaunch  func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState, *SourceMaintenanceConfig, string, string, string) (composeBirthLaunchPair, error)
 	inspectBirthLaunch  func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState, *SourceMaintenanceConfig, string, bool) (composeBirthLaunchPair, error)
 	heartbeatAuthority  func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState) error
 	admitRuntime        func(context.Context, *pgxpool.Pool) error
-	admitOrdinaryC85    func(context.Context, *pgxpool.Pool) error
+	admitOrdinaryC87    func(context.Context, *pgxpool.Pool) error
 	probeRuntime        func(context.Context, *pgxpool.Pool, recordbirth.LaunchBinding, *SourceMaintenanceConfig) error
 	withMaintenance     func(context.Context, *pgxpool.Pool, func(*SourceMaintenanceConfig) error) error
 	verifyCredentials   func(context.Context, *pgxpool.Pool, *SourceMaintenanceConfig, platformmigrate.AppRoleSetV2, string, platformmigrate.ComposeRolePasswords) error
@@ -249,12 +249,9 @@ func defaultComposeInitDependencies(
 			_, err := migrate.ConvergeAppACLCurrent(ctx, pool, runtimeRole, adminRole, deletionWorkerRole)
 			return err
 		},
-		convergeOrdinaryC85: func(ctx context.Context, pool *pgxpool.Pool, runtimeRole, adminRole, deletionWorkerRole string) error {
-			_, err := migrate.ConvergeOrdinaryComposeC85(ctx, pool, runtimeRole, adminRole, deletionWorkerRole, [32]byte{})
-			return err
-		},
-		activateOrdinaryC85: activateOrdinaryComposeC85AuthorityState,
-		admitOrdinaryC85:    migrate.AdmitOrdinaryComposeC85Runtime,
+		convergeOrdinaryC87: convergeOrdinaryComposeC87ForInit,
+		activateOrdinaryC87: activateOrdinaryComposeC87AuthorityState,
+		admitOrdinaryC87:    migrate.AdmitOrdinaryComposeC87Runtime,
 		activateAuthority:   activateComposeAuthorityState,
 		publishAuthority:    publishComposeAuthorityDeploymentID,
 		prepareBirthLaunch:  prepareComposeBirthLaunch,
@@ -340,7 +337,8 @@ func initializeComposeWithDependencies(ctx context.Context, config ComposeInitCo
 }
 
 func initializeComposeGuarded(ctx context.Context, config ComposeInitConfig, deps composeInitDependencies, baseEndpoint composePostgresEndpoint, bootstrapPool *pgxpool.Pool, maintenance *SourceMaintenanceConfig) error {
-	ordinaryC85 := maintenance == nil && os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND") == "local"
+	backend := os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND")
+	ordinaryC87 := maintenance == nil && (backend == "local" || backend == "s3")
 	existing, stateErr := recordauthority.LoadComposeState(config.AuthorityStateRoot)
 	if stateErr != nil && !errors.Is(stateErr, recordauthority.ErrComposeStateAbsent) {
 		return ErrComposeInitPrepareAuthority
@@ -414,14 +412,14 @@ func initializeComposeGuarded(ctx context.Context, config ComposeInitConfig, dep
 	converge := deps.convergeCurrent
 	activate := deps.activateAuthority
 	admit := deps.admitRuntime
-	if ordinaryC85 {
-		if deps.convergeOrdinaryC85 == nil || deps.activateOrdinaryC85 == nil || deps.admitOrdinaryC85 == nil {
+	if ordinaryC87 {
+		if deps.convergeOrdinaryC87 == nil || deps.activateOrdinaryC87 == nil || deps.admitOrdinaryC87 == nil {
 			deps.closePostgres(migratorPool)
 			return ErrComposeInitConvergeCurrent
 		}
-		converge = deps.convergeOrdinaryC85
-		activate = deps.activateOrdinaryC85
-		admit = deps.admitOrdinaryC85
+		converge = deps.convergeOrdinaryC87
+		activate = deps.activateOrdinaryC87
+		admit = deps.admitOrdinaryC87
 	}
 	if err := converge(ctx, migratorPool, config.Roles.CenterRuntime, config.Roles.PlatformAdmin, config.Roles.DeletionWorker); err != nil {
 		deps.closePostgres(migratorPool)
@@ -587,14 +585,15 @@ func preflightComposeAuthorityState(ctx context.Context, pool *pgxpool.Pool, sta
 		if state.MembershipVersion == 1 {
 			return ErrComposeColdUpgradeRequired
 		}
-		if os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND") == "local" {
+		backend := os.Getenv("HOUFENG_ATTACHMENT_BLOB_BACKEND")
+		if backend == "local" || backend == "s3" {
 			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
 				return ErrComposeColdUpgradeRequired
 			}
 			defer tx.Rollback(context.Background())
-			snapshot, err := migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
-			if err != nil || snapshot.LegacyC84 || tx.Commit(ctx) != nil {
+			snapshot, err := migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
+			if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || tx.Commit(ctx) != nil {
 				return ErrComposeColdUpgradeRequired
 			}
 			return nil
@@ -688,15 +687,44 @@ func readComposeDatabaseContractState(ctx context.Context, pool *pgxpool.Pool) (
 	return composeDatabaseContractState{Active: true, DeploymentID: validated}, nil
 }
 
+// Initializers may replay an already verified C87 carry, but may not adopt a
+// C84 or C85 predecessor. Only the cold controller can perform that transition.
+func convergeOrdinaryComposeC87ForInit(ctx context.Context, pool *pgxpool.Pool, runtimeRole, adminRole, deletionWorkerRole string) error {
+	contract, err := readComposeDatabaseContractState(ctx, pool)
+	if err != nil {
+		return err
+	}
+	var predecessor [32]byte
+	if contract.Active {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		snapshot, err := migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
+		if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || len(snapshot.Manifest.Manifests) == 0 {
+			return errors.New("ordinary Compose current manifest unavailable")
+		}
+		if n := len(snapshot.Manifest.Manifests); n > 1 {
+			predecessor = snapshot.Manifest.Manifests[n-2].ManifestDigest
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	_, err = migrate.ConvergeOrdinaryComposeC87(ctx, pool, runtimeRole, adminRole, deletionWorkerRole, predecessor)
+	return err
+}
+
 func activateComposeAuthorityState(ctx context.Context, pool *pgxpool.Pool, root string, state recordauthority.VerifiedComposeState, roles platformmigrate.AppRoleSetV2) error {
 	return activateComposeAuthorityStateWithProjection(ctx, pool, root, state, roles, false)
 }
 
-func activateOrdinaryComposeC85AuthorityState(ctx context.Context, pool *pgxpool.Pool, root string, state recordauthority.VerifiedComposeState, roles platformmigrate.AppRoleSetV2) error {
+func activateOrdinaryComposeC87AuthorityState(ctx context.Context, pool *pgxpool.Pool, root string, state recordauthority.VerifiedComposeState, roles platformmigrate.AppRoleSetV2) error {
 	return activateComposeAuthorityStateWithProjection(ctx, pool, root, state, roles, true)
 }
 
-func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxpool.Pool, root string, state recordauthority.VerifiedComposeState, roles platformmigrate.AppRoleSetV2, ordinaryC85 bool) error {
+func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxpool.Pool, root string, state recordauthority.VerifiedComposeState, roles platformmigrate.AppRoleSetV2, ordinaryC87 bool) error {
 	if pool == nil {
 		return errors.New("Compose Records activation has no migrator PostgreSQL pool")
 	}
@@ -719,7 +747,7 @@ func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxp
 			return errors.New("Compose Records membership rotation is invalid")
 		}
 		var receipt []byte
-		if ordinaryC85 {
+		if ordinaryC87 {
 			var tx pgx.Tx
 			tx, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
@@ -727,8 +755,8 @@ func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxp
 			}
 			defer tx.Rollback(context.Background())
 			var snapshot migrate.OrdinaryComposeAppACLSnapshot
-			snapshot, err = migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
-			if err != nil || snapshot.LegacyC84 || len(snapshot.Manifest.Manifests) == 0 {
+			snapshot, err = migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
+			if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || len(snapshot.Manifest.Manifests) == 0 {
 				return errors.New("read Compose Records manifest failed")
 			}
 			var predecessor *[32]byte
@@ -739,7 +767,7 @@ func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxp
 			if err := tx.Commit(ctx); err != nil {
 				return errors.New("read Compose Records manifest failed")
 			}
-			receipt, err = migrate.ProjectOrdinaryComposeC85MembershipV2(ctx, pool, roles, command, rotation, predecessor)
+			receipt, err = migrate.ProjectOrdinaryComposeC87MembershipV2(ctx, pool, roles, command, rotation, predecessor)
 		} else {
 			receipt, err = migrate.ProjectComposeMembershipV2(ctx, pool, roles, command, rotation)
 		}

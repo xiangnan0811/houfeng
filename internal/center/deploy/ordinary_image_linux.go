@@ -87,7 +87,7 @@ func ordinaryDecodeTargetContract(body []byte) (ordinaryTargetContract, error) {
 }
 
 func ordinaryCurrentTargetContract() (ordinaryTargetContract, error) {
-	identity, err := migrate.CompileOrdinaryComposeC85SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
+	identity, err := migrate.CompileOrdinaryComposeC87SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
 		CenterRuntime:  composeRuntimeRole,
 		PlatformAdmin:  composeAdminRole,
 		DeletionWorker: composeDeletionWorkerRole,
@@ -101,7 +101,7 @@ func ordinaryCurrentTargetContract() (ordinaryTargetContract, error) {
 		CanonicalMigrationSet: identity.CanonicalMigrationSet,
 		CanonicalPrivilegeSet: identity.CanonicalPrivilegeSet,
 	}
-	contract.RecordDeletionWorker = identity.SchemaVersion == 85
+	contract.RecordDeletionWorker = identity.SchemaVersion == 87
 	contract.SourceIdentitySHA256 = ordinaryContractDigest(contract.CanonicalMigrationSet, contract.CanonicalPrivilegeSet)
 	return contract, nil
 }
@@ -494,7 +494,7 @@ func ordinaryProbeAndValidateContract(ctx context.Context, directory string, dig
 		return ordinaryTargetContract{}, errOrdinaryUpgrade
 	}
 	got, err := ordinaryDecodeTargetContract(body)
-	if err != nil || got.Version != expected.Version || got.NativeProtocolVersion != expected.NativeProtocolVersion || got.SchemaVersion != expected.SchemaVersion || got.SourceIdentitySHA256 != expected.SourceIdentitySHA256 || !bytes.Equal(got.CanonicalMigrationSet, expected.CanonicalMigrationSet) || !bytes.Equal(got.CanonicalPrivilegeSet, expected.CanonicalPrivilegeSet) {
+	if err != nil || got.Version != expected.Version || got.NativeProtocolVersion != expected.NativeProtocolVersion || got.SchemaVersion != expected.SchemaVersion || got.RecordDeletionWorker != expected.RecordDeletionWorker || got.SourceIdentitySHA256 != expected.SourceIdentitySHA256 || !bytes.Equal(got.CanonicalMigrationSet, expected.CanonicalMigrationSet) || !bytes.Equal(got.CanonicalPrivilegeSet, expected.CanonicalPrivilegeSet) {
 		return ordinaryTargetContract{}, errOrdinaryUpgrade
 	}
 	return got, nil
@@ -771,7 +771,7 @@ func ordinaryPrepareImage(ctx context.Context, request ordinaryUpgradeRequest) (
 			return zero, errOrdinaryUpgrade
 		}
 		var target ordinaryImageTarget
-		if ordinaryReadCanonicalRecord(completeBody, &target) != nil || target.Version != 1 || target.ImageID != intent.ImageID || target.Platform != platform || target.Directory != directory || target.Contract.Version != contract.Version || target.Contract.NativeProtocolVersion != contract.NativeProtocolVersion || target.Contract.SchemaVersion != contract.SchemaVersion || target.Contract.SourceIdentitySHA256 != contract.SourceIdentitySHA256 || !bytes.Equal(target.Contract.CanonicalMigrationSet, contract.CanonicalMigrationSet) || !bytes.Equal(target.Contract.CanonicalPrivilegeSet, contract.CanonicalPrivilegeSet) {
+		if ordinaryReadCanonicalRecord(completeBody, &target) != nil || target.Version != 1 || target.ImageID != intent.ImageID || target.Platform != platform || target.Directory != directory || target.Contract.Version != contract.Version || target.Contract.NativeProtocolVersion != contract.NativeProtocolVersion || target.Contract.SchemaVersion != contract.SchemaVersion || target.Contract.RecordDeletionWorker != contract.RecordDeletionWorker || target.Contract.SourceIdentitySHA256 != contract.SourceIdentitySHA256 || !bytes.Equal(target.Contract.CanonicalMigrationSet, contract.CanonicalMigrationSet) || !bytes.Equal(target.Contract.CanonicalPrivilegeSet, contract.CanonicalPrivilegeSet) {
 			return zero, errOrdinaryUpgrade
 		}
 		files := []struct {

@@ -127,7 +127,11 @@ func ordinaryExecuteParticipant(ctx context.Context, binding ordinaryNativeBindi
 			_ = unix.Close(dir.fd)
 		}
 	}()
-	for _, item := range []struct{ name, digest string }{{"houfeng-record-platform-admin", intent.Target.AdminSHA256}, {"houfeng-center", intent.Target.CenterSHA256}, {"houfeng-content-processor", intent.Target.ProcessorSHA256}} {
+	files := []struct{ name, digest string }{{"houfeng-record-platform-admin", intent.Target.AdminSHA256}, {"houfeng-center", intent.Target.CenterSHA256}, {"houfeng-content-processor", intent.Target.ProcessorSHA256}}
+	if intent.Target.WorkerSHA256 != "" {
+		files = append(files, struct{ name, digest string }{"houfeng-record-deletion-worker", intent.Target.WorkerSHA256})
+	}
+	for _, item := range files {
 		digest, present, err := ordinaryImageReadExecutable(targetDirs[len(targetDirs)-1].fd, item.name)
 		if err != nil || !present || hex.EncodeToString(digest[:]) != item.digest {
 			return errOrdinaryUpgrade
@@ -138,7 +142,7 @@ func ordinaryExecuteParticipant(ctx context.Context, binding ordinaryNativeBindi
 		return errOrdinaryUpgrade
 	}
 	current, err := ordinaryCurrentTargetContract()
-	if err != nil || current.Version != contract.Version || current.NativeProtocolVersion != contract.NativeProtocolVersion || current.SchemaVersion != contract.SchemaVersion || current.SourceIdentitySHA256 != contract.SourceIdentitySHA256 || !bytes.Equal(current.CanonicalMigrationSet, contract.CanonicalMigrationSet) || !bytes.Equal(current.CanonicalPrivilegeSet, contract.CanonicalPrivilegeSet) {
+	if err != nil || current.Version != contract.Version || current.NativeProtocolVersion != contract.NativeProtocolVersion || current.SchemaVersion != contract.SchemaVersion || current.RecordDeletionWorker != contract.RecordDeletionWorker || current.SourceIdentitySHA256 != contract.SourceIdentitySHA256 || !bytes.Equal(current.CanonicalMigrationSet, contract.CanonicalMigrationSet) || !bytes.Equal(current.CanonicalPrivilegeSet, contract.CanonicalPrivilegeSet) {
 		return errOrdinaryUpgrade
 	}
 	return ordinaryParticipantTransition(ctx, intent, passwords, input.DatabaseAddress, filepath.Join(input.OperationDirectory, "backends"), targetDirectory)

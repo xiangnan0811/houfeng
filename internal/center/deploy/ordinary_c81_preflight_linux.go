@@ -18,14 +18,20 @@ import (
 
 // Validate the C81 state in a single catalog and membership snapshot. After
 // convergence the existing pinned C82 recovery path owns validation instead.
-func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work string, p ordinaryPredecessorIntent, activationBytes, rotationBytes []byte, fenced bool) error {
+func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work string, p ordinaryPredecessorIntent, activationBytes, rotationBytes []byte, fenced bool, c87 ...bool) error {
+	targetC87 := len(c87) == 1 && c87[0]
+	if len(c87) > 1 {
+		return errOrdinaryUpgrade
+	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return errOrdinaryUpgrade
 	}
 	defer tx.Rollback(context.Background())
 	var snapshot migrate.OrdinaryComposeAppACLSnapshot
-	if p.CatalogClass == ordinaryPredecessorC84Exact {
+	if targetC87 && (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact) {
+		snapshot, err = migrate.ReadOrdinaryComposeC87SnapshotInTransaction(ctx, tx)
+	} else if p.CatalogClass == ordinaryPredecessorC84Exact {
 		snapshot, err = migrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, tx)
 	} else {
 		snapshot, err = migrate.ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
@@ -37,10 +43,10 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	if err != nil || len(pinned) != 32 {
 		return errOrdinaryUpgrade
 	}
-	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact || snapshot.LegacyC84 && p.CatalogClass == ordinaryPredecessorC84Exact
+	legacy := snapshot.LegacyC81 && p.CatalogClass == ordinaryPredecessorC81Exact || snapshot.LegacyC82 && p.CatalogClass == ordinaryPredecessorC82Exact || snapshot.LegacyC83 && p.CatalogClass == ordinaryPredecessorC83Exact || snapshot.LegacyC84 && p.CatalogClass == ordinaryPredecessorC84Exact || snapshot.LegacyC85 && p.CatalogClass == ordinaryPredecessorC85Exact
 	if !legacy {
 		latest := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1]
-		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
+		if !fenced || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || (targetC87 && (snapshot.LegacyC84 || snapshot.LegacyC85)) || !bytes.Equal(latest.PreviousManifestDigest[:], pinned) {
 			return errOrdinaryUpgrade
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -90,6 +96,9 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 		if snapshot.LegacyC84 {
 			version = 84
 		}
+		if snapshot.LegacyC85 {
+			version = 85
+		}
 		contract := ordinaryTargetContract{SchemaVersion: version, CanonicalMigrationSet: latest.CanonicalMigrationSet, CanonicalPrivilegeSet: latest.CanonicalPrivilegeSet}
 		var proof ordinaryUpgradeIntent
 		proof.Predecessor.RegistryRevision = p.RegistryRevision
@@ -115,10 +124,36 @@ func ordinaryVerifyC81Predecessor(ctx context.Context, conn *pgx.Conn, work stri
 	default:
 		return errOrdinaryUpgrade
 	}
-	if p.CatalogClass == ordinaryPredecessorC84Exact && epoch != 2 {
+	if (p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact) && epoch != 2 {
 		return errOrdinaryUpgrade
 	}
 	if err := tx.Commit(ctx); err != nil {
+		return errOrdinaryUpgrade
+	}
+	return nil
+}
+
+// A same-contract C87 predecessor still needs its signed live projection;
+// the catalog alone does not establish that the existing launch is authorized.
+func ordinaryVerifyCurrentC87Predecessor(ctx context.Context, conn *pgx.Conn, work string, p ordinaryPredecessorIntent, contract ordinaryTargetContract, activation, rotation []byte) error {
+	if !p.RegistryOpened || p.RegistryRevision <= 0 {
+		return errOrdinaryUpgrade
+	}
+	root := filepath.Join(work, "data", "records-authority")
+	state, err := recordauthority.LoadComposeState(root)
+	if err != nil || state.MembershipVersion != 2 || state.MembershipRotation == nil || recordauthority.VerifyMembershipRotationReceipt(root, state) != nil {
+		return errOrdinaryUpgrade
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return errOrdinaryUpgrade
+	}
+	defer tx.Rollback(context.Background())
+	var proof ordinaryUpgradeIntent
+	proof.Predecessor.RegistryRevision = p.RegistryRevision
+	proof.Target.ActivationCommand, proof.Target.RotationCommand = activation, rotation
+	proof.Target.CenterLaunch, proof.Target.ProcessorLaunch = p.CenterLaunch, p.ProcessorLaunch
+	if ordinaryVerifyAppliedProjection(ctx, tx, proof, contract, true, true) != nil || tx.Commit(ctx) != nil {
 		return errOrdinaryUpgrade
 	}
 	return nil

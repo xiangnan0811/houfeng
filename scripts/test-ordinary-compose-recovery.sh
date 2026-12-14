@@ -7,7 +7,9 @@ set -euo pipefail
 # for mode in network host; do HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=1 HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY="$mode" scripts/test-ordinary-compose-recovery.sh || exit 1; done
 # Worker acceptance only: HOUFENG_WORKER_COMPOSE_E2E=1 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
 # Managed v1.35.0-to-worker transition: set HOUFENG_WORKER_COMPOSE_E2E=managed.
-# Signed v1.36.0 C84 to C85 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
+# Signed v1.36.0 C84 to current ordinary target with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
+# Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
+# Direct v1.37.2 S3 (C84) to C87 with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
 if [ "$#" -eq 0 ]; then
   exec timeout --signal=TERM --kill-after=120s 180m bash "$0" --deadline-child
 fi
@@ -44,17 +46,26 @@ mixed=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED:-0}
 proxy=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY:-network}
 [[ "$mixed" = 0 || "$mixed" = 1 ]] && [[ "$proxy" = network || "$proxy" = host ]] || { printf 'recovery: invalid fixture mode\n' >&2; exit 1; }
 worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
-[[ "$worker_e2e" = 0 || "$worker_e2e" = 1 || "$worker_e2e" = managed || "$worker_e2e" = managed-c85 ]] || { printf 'recovery: invalid worker fixture mode\n' >&2; exit 1; }
-[ "$mixed" = 0 ] || { printf 'recovery: C83-to-C84 mixed recovery requires the matching C84 verification checkout; do not use the C85 candidate\n' >&2; exit 1; }
+case "$worker_e2e" in
+  0|1|managed|managed-c85|managed-c87|s3-c87) ;;
+  *) printf 'recovery: invalid worker fixture mode\n' >&2; exit 1 ;;
+esac
+packaged=0
+if [[ "$worker_e2e" = managed-c87 || "$worker_e2e" = s3-c87 ]]; then packaged=1; fi
+[ "$mixed" = 0 ] || { printf 'recovery: C83-to-C84 mixed recovery requires the matching C84 verification checkout; do not use the current candidate\n' >&2; exit 1; }
 release=sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a
 release_commit=3dda1abce4003b17d5525c362fede9601191f2d1
 if [ "$worker_e2e" = managed ]; then
   release=sha256:3127eb024bd6ae37c90e55dbbb8794dad6af37cbbb8c4550195fe439e5e8756d
   release_commit=0d399686b687a44684969fe9724e0116f658aa0c
+elif [ "$packaged" = 1 ]; then
+  release=sha256:b045625bb3ad5e6819877105e5390f27120f56284b07d2f9a8eef1c95bb7a235
 fi
 [ "$(docker image inspect --format '{{.Id}}' "$release" 2>/dev/null)" = "$release" ] || { printf 'recovery: pinned release image missing\n' >&2; exit 1; }
 [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$release")" = linux/amd64 ] || { printf 'recovery: unexpected release image platform\n' >&2; exit 1; }
-git -C "$root" cat-file -e "$release_commit^{commit}" || { printf 'recovery: release Compose assets unavailable\n' >&2; exit 1; }
+if [ "$packaged" = 0 ]; then
+  git -C "$root" cat-file -e "$release_commit^{commit}" || { printf 'recovery: release Compose assets unavailable\n' >&2; exit 1; }
+fi
 umask 077
 workspace=$(mktemp -d "$scratch/ordinary-recovery.XXXXXXXX")
 workspace_identity=$(stat -c '%d:%i:%u' "$workspace")
@@ -66,11 +77,21 @@ volume="$name-docker"
 tag="houfeng-ordinary-recovery:$run"
 successor_tag=
 container_id=
+asset_container=
 volume_created=
 cleanup() {
   local status=$? inspection id found_runner found_run found_owner image_tag preserve=0
   trap - EXIT INT TERM
   set +e
+  if [ -n "$asset_container" ]; then
+    inspection=$(timeout 8s docker container inspect --format '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$asset_container" 2>/dev/null)
+    IFS='|' read -r id asset_image found_runner found_run found_owner <<<"$inspection"
+    if [ "$id" = "$asset_container" ] && [ "$asset_image" = "$release" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
+      timeout 10s docker rm "$asset_container" >/dev/null || status=1
+    else
+      status=1; printf 'recovery: refusing unverified asset container cleanup\n' >&2
+    fi
+  fi
   if [ -n "$container_id" ]; then
     inspection=$(timeout 8s docker container inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$container_id" 2>/dev/null)
     IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
@@ -111,13 +132,30 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 124' TERM
 cd "$root"
+if [ "$packaged" = 1 ]; then
+  asset_container=$(docker create --read-only --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --entrypoint /bin/false "$release")
+  [[ "$asset_container" =~ ^[0-9a-f]{64}$ ]] || { printf 'recovery: invalid release asset container\n' >&2; exit 1; }
+  [ "$(docker container inspect --format '{{.Image}}' "$asset_container")" = "$release" ] || { printf 'recovery: asset container image mismatch\n' >&2; exit 1; }
+  for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
+    docker cp "$asset_container:/usr/share/houfeng/compose/$asset" "$workspace/released-$asset"
+    sha256sum "$workspace/released-$asset" >>"$workspace/release-assets.sha256"
+  done
+  docker rm "$asset_container" >/dev/null
+  asset_container=
+fi
 printf 'RUN candidate image build\n'
 docker build --pull=false --network=host --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --build-arg "VERSION=$run" -t "$tag" . >"$workspace/build.log" 2>&1 || { printf 'recovery: image build failed; see private evidence\n' >&2; exit 1; }
 image=$(docker image inspect --format '{{.Id}}' "$tag")
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1 || { printf 'recovery: test compilation failed; see private evidence\n' >&2; exit 1; }
 images=("$tag" "$release" postgres:16.12 clamav/clamav:1.4.3)
-if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ]; then
+if [ "$worker_e2e" = s3-c87 ]; then
+  minio=minio/minio:RELEASE.2024-12-18T13-15-44Z
+  minio_id=$(docker image inspect --format '{{.Id}}' "$minio")
+  [ "$minio_id" = sha256:6aed1b6949018d1659310e66dc076711c9a9efeffa578b337ac3d1b82e0e9153 ] || { printf 'recovery: unexpected MinIO image\n' >&2; exit 1; }
+  images+=("$minio")
+fi
+if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ] || [ "$worker_e2e" = managed-c87 ]; then
   # A distinct same-build image keeps the executable and recipe bytes exact.
   successor_tag="houfeng-ordinary-recovery:$run-successor"
   mkdir "$workspace/successor-context"
@@ -145,10 +183,19 @@ docker cp "$workspace/deploy.test" "$container_id:/root/fixture-input/deploy.tes
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /usr/local/libexec/houfeng-fixture; install -o 0 -g 10001 -m 0550 /root/fixture-input/deploy.test /usr/local/libexec/houfeng-fixture/deploy.test; rm /root/fixture-input/deploy.test'
 for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do docker cp "$root/$asset" "$container_id:/root/fixture-input/$asset"; done
 for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
-  git show "$release_commit:$asset" >"$workspace/released-$asset"
+  if [ "$packaged" = 0 ]; then
+    git show "$release_commit:$asset" >"$workspace/released-$asset"
+  fi
   docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/released-$asset"
+  if [ "$packaged" = 1 ]; then
+    expected_digest=$(sha256sum "$workspace/released-$asset")
+    expected_digest=${expected_digest%% *}
+    staged_digest=$(docker exec "$container_id" sha256sum "/root/fixture-input/released-$asset")
+    staged_digest=${staged_digest%% *}
+    [ "$expected_digest" = "$staged_digest" ] || { printf 'recovery: staged release asset differs: %s\n' "$asset" >&2; exit 1; }
+  fi
 done
-if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ]; then
+if [[ "$worker_e2e" = managed* || "$worker_e2e" = s3-c87 ]]; then
   docker exec "$container_id" mkdir -p /root/fixture-input/v135
   for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
     docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/v135/$asset"
@@ -179,7 +226,17 @@ if [ "$worker_e2e" = 1 ]; then
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_WORKER_COMPOSE_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestWorkerComposeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: worker fixture failed; see private evidence\n' >&2; exit 1; }
   grep -q '^--- PASS: TestWorkerComposeE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: worker fixture did not complete\n' >&2; exit 1; }
   printf 'PASS isolated stock Compose deletion worker e2e\n'
-elif [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ]; then
+elif [ "$worker_e2e" = s3-c87 ]; then
+  [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$minio")" = "$minio_id" ] || { printf 'recovery: MinIO image identity changed\n' >&2; exit 1; }
+  printf 'RUN isolated direct S3 cold upgrade to C87\n'
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COLD_E2E=1 -e HOUFENG_S3_C87_FIXTURE=1 \
+    -e HOUFENG_ORDINARY_COLD_BASE_RECIPE=/root/fixture-input/v135/compose.yaml \
+    -e "HOUFENG_MANAGED_LOCAL_BOOT_VM_PREDECESSOR_IMAGE=$release" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$image" \
+    "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m \
+    -test.run '^TestOrdinaryS3ColdUpgradeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: direct S3 fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -q '^--- PASS: TestOrdinaryS3ColdUpgradeE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: direct S3 fixture did not complete\n' >&2; exit 1; }
+  printf 'PASS isolated direct S3 cold upgrade to C87\n'
+elif [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ] || [ "$worker_e2e" = managed-c87 ]; then
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$successor_tag")" = "$successor" ] || { printf 'recovery: loaded successor image ID changed\n' >&2; exit 1; }
   printf 'RUN signed predecessor Compose to managed deletion worker e2e (%s)\n' "$worker_e2e"
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COLD_E2E=1 -e HOUFENG_ORDINARY_COLD_BASE_RECIPE=/root/fixture-input/v135/compose.yaml -e "HOUFENG_MANAGED_C85_FIXTURE=$worker_e2e" \

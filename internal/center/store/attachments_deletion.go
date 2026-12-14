@@ -332,6 +332,9 @@ func (repository *PostgresAttachmentRepository) PurgeRecordAttachments(
 		return recorddeletion.AdapterPurgeReceipt{}, attachments.ErrInvalidDeletionAdapter
 	}
 	if command.Operation.ContractVersion == recorddeletion.DeletionContractV2 {
+		if binding := repository.s3V2Binding(); binding != nil {
+			return binding.purge(ctx, repository.s3V2Command, command.PurgeTarget, command.SurfaceDigest, recorddeletion.AdapterNameRecordAttachments)
+		}
 		return repository.purgeLocalRecordAttachments(ctx, command)
 	}
 	preparation, err := repository.prepareAttachmentDeletionV1(ctx, command)
@@ -361,6 +364,9 @@ func (repository *PostgresAttachmentRepository) VerifyRecordAttachmentsPurge(
 		return attachments.ErrInvalidDeletionAdapter
 	}
 	if command.Operation.ContractVersion == recorddeletion.DeletionContractV2 {
+		if binding := repository.s3V2Binding(); binding != nil {
+			return binding.verify(ctx, repository.s3V2Command, command.PurgeTarget, command.SurfaceDigest, receipt)
+		}
 		return repository.verifyLocalRecordAttachmentsPurge(ctx, command, receipt)
 	}
 	return repository.verifyAttachmentDeletionV1(ctx, command, receipt)

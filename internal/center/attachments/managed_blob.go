@@ -106,6 +106,9 @@ func (writer *ManagedBlobWriter) write(ctx context.Context, request WriteRequest
 	if ctx == nil || writer == nil || request.Content.Validate() != nil || request.ProjectID == "" || request.Origin.ID == "" || request.Origin.Generation <= 0 {
 		return result, ErrInvalidBlobRequest
 	}
+	if writer.backend == BackendKindS3 && request.Origin.Kind == "upload" && request.Content.TemporaryKey == "" && source.VersionID == "" {
+		return writer.writeDirectUpload(ctx, request, reader)
+	}
 	obligation, err := writer.register(ctx, request)
 	if err != nil {
 		return result, err
@@ -214,6 +217,108 @@ func (writer *ManagedBlobWriter) write(ctx context.Context, request WriteRequest
 		err = run(ctx, nil)
 	}
 	return result, err
+}
+
+type atomicUploadRepository interface {
+	RegisterAndDispatchUpload(context.Context, WriteRegistration, WriteDispatch) (WriteObligation, bool, error)
+}
+
+type directUploadStore interface {
+	PreflightUpload(context.Context, PutRequest, io.Reader) (io.Reader, error)
+	PutUploadDispatch(context.Context, WriteObligation, PutRequest, io.Reader) (ObjectVersion, error)
+}
+
+func (writer *ManagedBlobWriter) writeDirectUpload(ctx context.Context, request WriteRequest, reader io.Reader) (WrittenBlob, error) {
+	direct, ok := writer.blob.(directUploadStore)
+	atomic, supported := writer.repository.(atomicUploadRepository)
+	if !ok || !supported || nilUploadServiceDependency(reader) {
+		return WrittenBlob{}, ErrInvalidBlobStoreConfig
+	}
+	if request.Origin.PublicationID == nil || *request.Origin.PublicationID == "" {
+		return WrittenBlob{}, ErrInvalidBlobRequest
+	}
+	if err := writer.checkStorageIdentity(); err != nil {
+		return WrittenBlob{}, err
+	}
+	payload, err := direct.PreflightUpload(ctx, request.Content, reader)
+	if err != nil {
+		return WrittenBlob{}, err
+	}
+	if err := writer.checkStorageIdentity(); err != nil {
+		return WrittenBlob{}, err
+	}
+	id, err := newLocalUUID()
+	if err != nil {
+		return WrittenBlob{}, err
+	}
+	dispatchID, err := newLocalUUID()
+	if err != nil {
+		return WrittenBlob{}, err
+	}
+	writer.registration.Lock()
+	if writer.sequence == math.MaxInt64 {
+		writer.registration.Unlock()
+		return WrittenBlob{}, ErrInvalidBlobRequest
+	}
+	writer.sequence++
+	binding := writer.storageBinding
+	registration := WriteRegistration{WriteOrigin: request.Origin, ObligationID: "rwo_" + strings.ReplaceAll(id, "-", ""), WriterInstance: writer.instance, RequestSeq: writer.sequence,
+		ProjectID: request.ProjectID, BackendKind: writer.backend, StorageBinding: &binding, Key: "sha256/" + hexDigest(request.Content.ExpectedSHA256), SHA256: hexDigest(request.Content.ExpectedSHA256), Size: request.Content.ExpectedSizeBytes}
+	dispatch := WriteDispatch{WriteIdentity: WriteIdentity{ObligationID: registration.ObligationID, WriterInstance: writer.instance}, DispatchID: dispatchID}
+	obligation, reused, err := atomic.RegisterAndDispatchUpload(ctx, registration, dispatch)
+	writer.registration.Unlock()
+	if err != nil {
+		return WrittenBlob{}, err
+	}
+	if obligation.ProjectID != registration.ProjectID || obligation.BackendKind != BackendKindS3 || obligation.Key != registration.Key || obligation.SHA256 != registration.SHA256 || obligation.Size != registration.Size || !sameOptionalString(obligation.StorageBinding, registration.StorageBinding) || obligation.TemporaryKey != nil || obligation.HandedOffAt != nil || obligation.CleanupOwnerID != nil || obligation.CleanupCompletedAt != nil {
+		return WrittenBlob{}, ErrWriteOutcomeUnknown
+	}
+	if err := writer.checkStorageIdentity(); err != nil {
+		return WrittenBlob{}, errors.Join(ErrWriteOutcomeUnknown, err)
+	}
+	if reused {
+		if obligation.ID == "" || obligation.Outcome != "materialized" || obligation.ReturnedAt == nil || obligation.DispatchedAt == nil || obligation.DispatchID == nil || obligation.Version == nil || !validS3BlobVersionID(*obligation.Version) {
+			return WrittenBlob{}, ErrWriteOutcomeUnknown
+		}
+		version := ObjectVersion{Key: obligation.Key, VersionID: *obligation.Version, SHA256: request.Content.ExpectedSHA256, SizeBytes: obligation.Size}
+		info, err := writer.blob.Stat(ctx, version)
+		if err != nil || info.Version != version {
+			return WrittenBlob{}, errors.Join(ErrWriteOutcomeUnknown, err)
+		}
+		return WrittenBlob{Version: version, ObligationID: obligation.ID}, nil
+	}
+	if obligation.ID != registration.ObligationID || obligation.WriterInstance != registration.WriterInstance || obligation.RequestSeq != registration.RequestSeq || obligation.DispatchID == nil || *obligation.DispatchID != dispatchID || obligation.DispatchedAt == nil || obligation.ReturnedAt != nil || obligation.Outcome != "registered" {
+		return WrittenBlob{}, ErrWriteOutcomeUnknown
+	}
+	if err := ctx.Err(); err != nil {
+		return WrittenBlob{}, errors.Join(ErrWriteOutcomeUnknown, err)
+	}
+	version, err := direct.PutUploadDispatch(ctx, obligation, request.Content, payload)
+	if err != nil {
+		return WrittenBlob{}, errors.Join(ErrWriteOutcomeUnknown, err)
+	}
+	if err := writer.checkStorageIdentity(); err != nil {
+		return WrittenBlob{}, errors.Join(ErrWriteOutcomeUnknown, err)
+	}
+	if version.Validate() != nil || version.Key != obligation.Key || version.SHA256 != request.Content.ExpectedSHA256 || version.SizeBytes != obligation.Size {
+		return WrittenBlob{}, ErrWriteOutcomeUnknown
+	}
+	identity := WriteIdentity{ObligationID: obligation.ID, WriterInstance: writer.instance}
+	returned := WriteReturn{WriteIdentity: identity, DispatchID: dispatchID, Outcome: "materialized", Version: &version.VersionID, Key: obligation.Key, SHA256: obligation.SHA256, Size: obligation.Size}
+	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), managedBlobFinalizationTimeout)
+	defer cancel()
+	persisted, err := writer.repository.RecordWriteReturn(finalCtx, returned)
+	if err != nil {
+		resolved, resolveErr := writer.repository.ResolveWrite(finalCtx, identity)
+		if resolveErr != nil || !sameWriteReturn(resolved, obligation, returned) {
+			return WrittenBlob{}, errors.Join(ErrWriteOutcomeUnknown, err, resolveErr)
+		}
+		persisted = resolved
+	}
+	if !sameWriteReturn(persisted, obligation, returned) {
+		return WrittenBlob{}, ErrWriteOutcomeUnknown
+	}
+	return WrittenBlob{Version: version, ObligationID: obligation.ID}, nil
 }
 
 func (writer *ManagedBlobWriter) register(ctx context.Context, request WriteRequest) (WriteObligation, error) {

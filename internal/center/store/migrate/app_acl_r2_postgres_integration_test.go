@@ -2517,7 +2517,7 @@ func newAppACLR2FakeRunnerToolchain(t *testing.T) *appACLR2FakeRunnerToolchain {
 	if err := os.MkdirAll(toolchain.stateDirectory, 0o755); err != nil {
 		t.Fatalf("create fake runner lifecycle state: %v", err)
 	}
-	for _, command := range []string{"awk", "env", "od", "seq", "grep", "setsid", "sort", "wc", "tr", "tee", "rm"} {
+	for _, command := range []string{"awk", "env", "mkdir", "od", "seq", "grep", "setsid", "sort", "wc", "tr", "tee", "rm"} {
 		target, err := exec.LookPath(command)
 		if err != nil {
 			t.Fatalf("locate host command %q for fake runner: %v", command, err)

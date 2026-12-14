@@ -2,6 +2,7 @@ package attachments
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -26,6 +27,17 @@ type BlobPublicationResolver interface {
 type BlobPublicationRepository interface {
 	PrepareBlobPublication(context.Context, BlobPublicationPrepareRequest) (BlobPublicationIntent, error)
 	RecordBlobPublicationVersion(context.Context, BlobPublicationVersionRequest) (BlobPublicationIntent, error)
+}
+
+// S3UploadRecoveryRepository discovers original dispatches independently of
+// their upload or publication rows and records only the original return.
+type S3UploadRecoveryRepository interface {
+	FindPendingS3Upload(context.Context, string) (*WriteObligation, error)
+	RecordRecoveredS3Upload(context.Context, WriteReturn) (WriteObligation, error)
+}
+
+type S3UploadDispatchResolver interface {
+	ResolveUploadDispatch(context.Context, WriteObligation) (ObjectVersion, error)
 }
 
 // BlobPublicationCleanupRepository is the durable half of the restart
@@ -71,6 +83,9 @@ type BlobPublicationReconciler struct {
 	cutpoint       func(BlobPublicationReconcilerCutpoint) error
 	localCleanup   *LocalCleanupCoordinator
 	localDiscovery LocalPublicationCleanupDiscovery
+	uploadRecovery S3UploadRecoveryRepository
+	uploadResolver S3UploadDispatchResolver
+	uploadCursor   string
 }
 
 func NewBlobPublicationReconciler(
@@ -111,7 +126,19 @@ func NewBlobPublicationReconciler(
 			return nil, ErrInvalidBlobPublicationRequest
 		}
 	}
+	var uploadRecovery S3UploadRecoveryRepository
+	var uploadResolver S3UploadDispatchResolver
+	if config.BackendKind == BackendKindS3 {
+		uploadRecovery, _ = repository.(S3UploadRecoveryRepository)
+		if !nilUploadServiceDependency(uploadRecovery) {
+			uploadResolver, _ = blob.(S3UploadDispatchResolver)
+			if nilUploadServiceDependency(uploadResolver) {
+				return nil, ErrInvalidBlobPublicationRequest
+			}
+		}
+	}
 	return &BlobPublicationReconciler{
+		uploadRecovery: uploadRecovery, uploadResolver: uploadResolver,
 		localCleanup: config.LocalCleanup, localDiscovery: localDiscovery,
 		repository: repository, resolver: resolver, blob: blob,
 		projectID: config.ProjectID, backend: config.BackendKind, ownerID: config.CleanupOwnerID,
@@ -140,6 +167,12 @@ func (reconciler *BlobPublicationReconciler) RunOnce(ctx context.Context) (bool,
 		}
 		_, err = reconciler.localCleanup.Cleanup(ctx, *request, reconciler.ownerID)
 		return true, err
+	}
+	if !nilUploadServiceDependency(reconciler.uploadRecovery) {
+		recovered, err := reconciler.recoverS3Upload(ctx)
+		if err != nil || recovered {
+			return recovered, err
+		}
 	}
 	claim, err := reconciler.repository.ClaimBlobPublicationCleanup(ctx, BlobPublicationCleanupClaimRequest{
 		ProjectID: reconciler.projectID, BackendKind: reconciler.backend,
@@ -216,6 +249,45 @@ func (reconciler *BlobPublicationReconciler) RunOnce(ctx context.Context) (bool,
 		return true, err
 	}
 	return true, reconciler.complete(ctx, *claim, outcome, receipt)
+}
+
+// A missing or nonmatching object is not evidence that a dispatched PUT failed.
+// Advance the cursor even when it remains unknown so other obligations can run.
+func (reconciler *BlobPublicationReconciler) recoverS3Upload(ctx context.Context) (bool, error) {
+	obligation, err := reconciler.uploadRecovery.FindPendingS3Upload(ctx, reconciler.uploadCursor)
+	if err != nil || obligation == nil {
+		return false, err
+	}
+	reconciler.uploadCursor = obligation.ID
+	if obligation.BackendKind != BackendKindS3 || obligation.ProjectID != reconciler.projectID ||
+		obligation.DispatchID == nil || obligation.DispatchedAt == nil || obligation.ReturnedAt != nil ||
+		obligation.Outcome != "registered" {
+		return false, ErrBlobPublicationReconciliationConflict
+	}
+	object, err := reconciler.uploadResolver.ResolveUploadDispatch(ctx, *obligation)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
+	}
+	if object.Validate() != nil || object.Key != obligation.Key ||
+		hex.EncodeToString(object.SHA256[:]) != obligation.SHA256 || object.SizeBytes != obligation.Size {
+		return false, ErrBlobPublicationReconciliationConflict
+	}
+	request := WriteReturn{
+		WriteIdentity: WriteIdentity{ObligationID: obligation.ID, WriterInstance: obligation.WriterInstance},
+		DispatchID:    *obligation.DispatchID, Outcome: "materialized", Version: &object.VersionID,
+		Key: obligation.Key, SHA256: obligation.SHA256, Size: obligation.Size,
+	}
+	returned, err := reconciler.uploadRecovery.RecordRecoveredS3Upload(ctx, request)
+	if err != nil {
+		return false, err
+	}
+	if !sameWriteReturn(returned, *obligation, request) {
+		return false, ErrBlobPublicationReconciliationConflict
+	}
+	return true, nil
 }
 
 func (reconciler *BlobPublicationReconciler) complete(

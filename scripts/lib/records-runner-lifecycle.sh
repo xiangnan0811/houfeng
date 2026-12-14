@@ -40,6 +40,115 @@ records_runner_cleanup_container() {
   fi
 }
 
+records_runner_lookup_probe() {
+  local name=$1
+  local id
+  if ! id=$(docker container ls --all --no-trunc \
+    --filter "name=^/${name}$" --format '{{.ID}}')
+  then
+    printf 'records runner cleanup failed: cannot list capability probe %s\n' "$name" >&2
+    return 1
+  fi
+  if [ -n "$id" ] && [[ ! "$id" =~ ^[0-9a-f]{64}$ ]]
+  then
+    printf 'records runner cleanup failed: invalid capability probe identity %s\n' "$name" >&2
+    return 1
+  fi
+  printf '%s' "$id"
+}
+
+records_runner_cleanup_probe() {
+  local marker=$1
+  local name=${marker##*/}
+  local token=${name#houfeng-capability-}
+  local id inspection inspected_id inspected_name runner_label run_label owner_label capability_label remaining
+
+  if [[ ! "$name" =~ ^houfeng-capability-[0-9a-f]{32}$ ]] || [ ! -f "$marker" ] || [ -L "$marker" ]
+  then
+    printf 'records runner cleanup failed: invalid capability probe marker %s\n' "$marker" >&2
+    return 1
+  fi
+  if ! id=$(records_runner_lookup_probe "$name")
+  then
+    return 1
+  fi
+  if [ -z "$id" ]
+  then
+    return 0
+  fi
+  if ! inspection=$(docker container inspect \
+    --format '{{.Id}}|{{.Name}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}|{{index .Config.Labels "com.houfeng.records.capability"}}' \
+    "$id")
+  then
+    # A --rm probe can disappear between the lookup and inspection.
+    if remaining=$(records_runner_lookup_probe "$name") && [ -z "$remaining" ]
+    then
+      return 0
+    fi
+    printf 'records runner cleanup failed: cannot verify capability probe %s\n' "$name" >&2
+    return 1
+  fi
+  IFS='|' read -r inspected_id inspected_name runner_label run_label owner_label capability_label <<< "$inspection"
+  if [ "$inspected_id" != "$id" ] || [ "$inspected_name" != "/$name" ] || \
+    [ "$runner_label" != "$records_runner_kind" ] || [ "$run_label" != "$records_run_id" ] || \
+    [ "$owner_label" != "$records_owner_id" ] || [ "$capability_label" != "$token" ]
+  then
+    printf 'records runner cleanup failed: skipped unowned capability probe %s\n' "$name" >&2
+    return 1
+  fi
+  if ! docker rm -f -v "$id" >/dev/null
+  then
+    # Auto-removal can also win the race with docker rm.
+    if remaining=$(records_runner_lookup_probe "$name") && [ -z "$remaining" ]
+    then
+      return 0
+    fi
+    printf 'records runner cleanup failed: capability probe %s\n' "$name" >&2
+    return 1
+  fi
+}
+
+# The production-worker probe registers this fixed sibling before creating any
+# UID10001/10002-owned files. Never accept a path from marker contents.
+records_runner_cleanup_worker_fixture() {
+  local marker=$1
+  local name=${marker##*/}
+  local token=${name#houfeng-capability-}
+  local fixture="$records_runner_probe_workspace/houfeng-worker-files-$token"
+  local uid gid owner
+
+  if [ ! -e "$fixture" ] && [ ! -L "$fixture" ]
+  then
+    return 0
+  fi
+  if [[ ! "$name" =~ ^houfeng-capability-[0-9a-f]{32}$ ]] || [ ! -d "$fixture" ] || [ -L "$fixture" ]
+  then
+    printf 'records runner cleanup failed: invalid worker fixture\n' >&2
+    return 1
+  fi
+  uid=$(id -u) || return 1
+  gid=$(id -g) || return 1
+  owner=$(stat -c '%u' -- "$fixture") || return 1
+  if [ "$owner" != "$uid" ]
+  then
+    printf 'records runner cleanup failed: unowned worker fixture\n' >&2
+    return 1
+  fi
+  if ! docker run --rm --network=none --read-only --user 0:0 \
+    --mount "type=bind,source=$fixture,target=/fixture" \
+    --entrypoint /bin/sh postgres:16-alpine -c \
+    'chown -R "$1:$2" /fixture && chmod -R u+rwX /fixture' cleanup "$uid" "$gid" >/dev/null
+  then
+    printf 'records runner cleanup failed: worker fixture ownership\n' >&2
+    return 1
+  fi
+  if ! rm -rf -- "$fixture"
+  then
+    printf 'records runner cleanup failed: worker fixture removal\n' >&2
+    return 1
+  fi
+}
+
 records_runner_verify_volume_ownership() {
   local volume=$1
   local inspection
@@ -143,6 +252,7 @@ records_runner_cleanup() {
   local cleanup_failed=0
   local container
   local volume
+  local marker
   trap - EXIT
   records_runner_arm_cleanup_signals
   set +e
@@ -154,6 +264,24 @@ records_runner_cleanup() {
       cleanup_failed=1
     fi
   done
+
+  if [ -n "${records_runner_probe_workspace-}" ]
+  then
+    for marker in "$records_runner_probe_workspace"/houfeng-capability-*
+    do
+      if [ ! -e "$marker" ] && [ ! -L "$marker" ]
+      then
+        continue
+      fi
+      if ! records_runner_cleanup_probe "$marker"
+      then
+        cleanup_failed=1
+      elif ! records_runner_cleanup_worker_fixture "$marker"
+      then
+        cleanup_failed=1
+      fi
+    done
+  fi
 
   if [ "${HOUFENG_RECORDS_KEEP_WORKSPACE-}" = "1" ]
   then

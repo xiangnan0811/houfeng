@@ -89,7 +89,7 @@ func (p sourceActivationDockerPlan) verifyTargetIdentity(ctx context.Context, id
 	if service != "houfeng" && (!reflect.DeepEqual(x.HostConfig.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(x.HostConfig.SecurityOpt, []string{"no-new-privileges:true"})) {
 		return errComposeOfflineFence
 	}
-	if p.WorkerRecipe && (service == "houfeng" || service == "houfeng-secrets-init") {
+	if service == "houfeng" || service == "houfeng-secrets-init" || service == "houfeng-content-processor" {
 		for _, entry := range x.Config.Env {
 			if entry == "HOUFENG_RECORD_DELETION_WORKER_WIRED" || strings.HasPrefix(entry, "HOUFENG_RECORD_DELETION_WORKER_WIRED=") {
 				return errComposeOfflineFence

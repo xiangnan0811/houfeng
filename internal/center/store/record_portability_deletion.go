@@ -229,6 +229,9 @@ func (repository *PostgresRecordDeletionRepository) PurgeRecordPortability(
 		return recorddeletion.AdapterPurgeReceipt{}, recorddeletion.ErrDeletionSafetyUnavailable
 	}
 	if target.Operation.ContractVersion == recorddeletion.DeletionContractV2 {
+		if binding := repository.s3V2Binding(); binding != nil {
+			return binding.purge(ctx, repository.s3V2Command, target, surfaceDigest, recorddeletion.AdapterNameRecordPortability)
+		}
 		return repository.purgeLocalRecordPortability(ctx, target, surfaceDigest)
 	}
 	return repository.purgePortabilityV1(ctx, target, surfaceDigest)
@@ -247,6 +250,9 @@ func (repository *PostgresRecordDeletionRepository) VerifyRecordPortabilityPurge
 		return recorddeletion.ErrDeletionSafetyUnavailable
 	}
 	if target.Operation.ContractVersion == recorddeletion.DeletionContractV2 {
+		if binding := repository.s3V2Binding(); binding != nil {
+			return binding.verify(ctx, repository.s3V2Command, target, surfaceDigest, receipt)
+		}
 		return repository.verifyLocalRecordPortabilityPurge(ctx, target, surfaceDigest, receipt)
 	}
 	actual, err := repository.portabilityV1Finish(ctx, target, surfaceDigest, true)

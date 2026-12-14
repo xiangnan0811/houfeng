@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"houfeng/internal/center/attachments"
+	"houfeng/internal/center/recordplatform"
+	"houfeng/internal/center/records"
 )
 
 // All repository operations use the direct runtime role and an admitted local
@@ -55,7 +57,7 @@ func TestPostgresIntegrationAttachmentLifecycleContract(t *testing.T) {
 		}
 		drafts := NewPostgresRecordDraftRepository(f.pool, fixture.admissionGate)
 		birthFixture := ImportAttachmentGCFixture{Runtime: f.pool, Gate: fixture.admissionGate}
-		records := newRevisionMutationAdmittedRepository(t, birthFixture, NewRecordAttachmentRevisionParticipant())
+		recordRepository := newRevisionMutationAdmittedRepository(t, birthFixture, NewRecordAttachmentRevisionParticipant())
 		sources := []struct {
 			draftID  string
 			recordID string
@@ -82,11 +84,58 @@ func TestPostgresIntegrationAttachmentLifecycleContract(t *testing.T) {
 			command := revisionBirthBatchCommand(t, ctx, birthFixture,
 				recordsPostgresCompleteRevisionInput(t, source.title, source.reserve.AttachmentID), "attachment-contract-copy-"+source.draftID)
 			command.DraftID, command.DraftETag = draft.DraftID, draft.ETag
-			created, err := records.CommitRevision(ctx, command)
+			created, err := recordRepository.CommitRevision(ctx, command)
 			if err != nil {
 				t.Fatalf("publish source %s: %v", source.draftID, err)
 			}
 			source.recordID = created.RecordID
+		}
+		for _, test := range []struct {
+			name   string
+			fenced int
+			copyID string
+		}{
+			{name: "source_deletion_fence", fenced: 0, copyID: "att_contractfencesource"},
+			{name: "target_deletion_fence", fenced: 1, copyID: "att_contractfencetarget"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				object := recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: sources[test.fenced].recordID}
+				seedServingTestFence(t, ctx, fixture, object, "clock_timestamp()+interval '10 minutes'")
+				t.Cleanup(func() {
+					if _, err := fixture.db.Exec(ctx, `delete from public.deletion_fence_leases where project_id=$1 and object_kind=$2 and object_id=$3`, object.ProjectID, object.ObjectKind, object.ObjectID); err != nil {
+						t.Errorf("release deletion fence: %v", err)
+					}
+				})
+				before := attachmentLifecycleSnapshot(t, ctx, f.fixture.db)
+				quotaBefore, err := f.repository.GetProjectQuotaSnapshot(ctx, attachments.ProjectQuotaSnapshotCommand{ProjectID: "default", Limits: attachments.DefaultLimits()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.repository.CopyAttachment(ctx, attachments.CopyAttachmentCommand{
+					ProjectID: "default", SourceRecordID: sources[0].recordID, TargetRecordID: sources[1].recordID,
+					SourceAttachmentID: sources[0].reserve.AttachmentID, TargetAttachmentID: test.copyID,
+					ActorID: "usr_aaaaaaaaaaaaaaaaaaaaaaaa", Limits: attachments.DefaultLimits(),
+				})
+				if !errors.Is(err, records.ErrRecordDeletionReserved) {
+					t.Fatalf("copy with %s = %v, want ErrRecordDeletionReserved", test.name, err)
+				}
+				assertAttachmentLifecycleSnapshot(t, ctx, f.fixture.db, before)
+				var exists bool
+				if err := f.fixture.db.QueryRow(ctx, `select exists(select 1 from public.record_attachments where attachment_id = $1)`, test.copyID).Scan(&exists); err != nil || exists {
+					t.Fatalf("fenced copy target exists = %t, error = %v", exists, err)
+				}
+				quotaAfter, err := f.repository.GetProjectQuotaSnapshot(ctx, attachments.ProjectQuotaSnapshotCommand{ProjectID: "default", Limits: attachments.DefaultLimits()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if quotaAfter.Usage != quotaBefore.Usage {
+					t.Fatalf("fenced copy quota = %#v, want %#v", quotaAfter.Usage, quotaBefore.Usage)
+				}
+				got, err := readAttachmentPublicationCrashBytes(ctx, f.blob, sources[0].written.Version)
+				if err != nil || !bytes.Equal(got, sources[0].content) {
+					t.Fatalf("fenced copy source bytes = %q, %v", got, err)
+				}
+			})
 		}
 		before, err := f.repository.GetProjectQuotaSnapshot(ctx, attachments.ProjectQuotaSnapshotCommand{ProjectID: "default", Limits: attachments.DefaultLimits()})
 		if err != nil {

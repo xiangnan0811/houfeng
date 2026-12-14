@@ -310,6 +310,12 @@ func (store *S3BlobStore) Put(
 	return published, nil
 }
 
+// VerifyBucketContract checks the versioning and Object Lock requirements using
+// the configured authenticated client without modifying bucket state.
+func (store *S3BlobStore) VerifyBucketContract(ctx context.Context) error {
+	return store.verifyBucketContract(ctx)
+}
+
 func (store *S3BlobStore) verifyBucketContract(ctx context.Context) error {
 	if err := store.verifyBucketVersioning(ctx); err != nil {
 		return err
@@ -418,20 +424,34 @@ func (store *S3BlobStore) Delete(
 	ctx context.Context,
 	version ObjectVersion,
 ) (DeletionReceipt, error) {
-	return store.deleteVersion(ctx, version, true)
+	return store.deleteVersion(ctx, version, true, nil)
 }
 
 func (store *S3BlobStore) DeleteGCVersion(
 	ctx context.Context,
 	version ObjectVersion,
 ) (DeletionReceipt, error) {
-	return store.deleteVersion(ctx, version, false)
+	return store.deleteVersion(ctx, version, false, nil)
+}
+
+// DeleteGCVersionAuthorized rechecks the caller's exact dispatch after the
+// potentially slow version verification and immediately before the removal.
+func (store *S3BlobStore) DeleteGCVersionAuthorized(
+	ctx context.Context,
+	version ObjectVersion,
+	authorize func(context.Context) (time.Time, error),
+) (DeletionReceipt, error) {
+	if authorize == nil {
+		return DeletionReceipt{Version: version}, ErrInvalidBlobRequest
+	}
+	return store.deleteVersion(ctx, version, false, authorize)
 }
 
 func (store *S3BlobStore) deleteVersion(
 	ctx context.Context,
 	version ObjectVersion,
 	requireCurrent bool,
+	authorize func(context.Context) (time.Time, error),
 ) (DeletionReceipt, error) {
 	receipt := DeletionReceipt{Version: version}
 	if ctx == nil || store == nil || store.client == nil {
@@ -448,12 +468,28 @@ func (store *S3BlobStore) deleteVersion(
 	} else if err != nil {
 		return receipt, err
 	}
-	if err := store.client.RemoveObject(ctx, store.bucket, version.Key, minio.RemoveObjectOptions{
+	effectCtx := ctx
+	if authorize != nil {
+		deadline, err := authorize(ctx)
+		if err != nil {
+			return receipt, err
+		}
+		if err := ctx.Err(); err != nil {
+			return receipt, err
+		}
+		if deadline.IsZero() || !time.Now().Before(deadline) {
+			return receipt, context.DeadlineExceeded
+		}
+		var cancel context.CancelFunc
+		effectCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	if err := store.client.RemoveObject(effectCtx, store.bucket, version.Key, minio.RemoveObjectOptions{
 		VersionID: version.VersionID,
 	}); err != nil {
 		return receipt, fmt.Errorf("delete exact S3 Blob version: %w", err)
 	}
-	if err := store.requireVersionAbsent(ctx, version.Key, version.VersionID); err != nil {
+	if err := store.requireVersionAbsent(effectCtx, version.Key, version.VersionID); err != nil {
 		return receipt, err
 	}
 	receipt.Deleted = true

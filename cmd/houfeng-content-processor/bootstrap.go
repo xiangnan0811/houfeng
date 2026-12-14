@@ -23,6 +23,7 @@ import (
 	"houfeng/internal/center/ids"
 	"houfeng/internal/center/recordbirth"
 	"houfeng/internal/center/store"
+	"houfeng/internal/center/store/migrate"
 )
 
 const (
@@ -221,6 +222,7 @@ type processorBootstrapDeps struct {
 	openPostgres             func(context.Context, string) (processorPostgresDB, error)
 	loadRuntimeLaunch        func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch      func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
+	admitOrdinaryC87         func(context.Context, *pgxpool.Pool) error
 	newAttachmentRepository  func(context.Context, contentProcessorConfig, *pgxpool.Pool) (attachments.ProcessorRepository, func(), error)
 	newBlobStore             func(context.Context, contentProcessorConfig, attachments.LocalNamespaceRepository) (attachments.BlobStore, error)
 	newBlobWriter            func(attachments.BlobStore, attachments.BackendKind, attachments.ManagedWriteRepository) (attachments.BlobWriter, error)
@@ -253,6 +255,9 @@ func (dependencies processorBootstrapDeps) withDefaults() processorBootstrapDeps
 	}
 	if dependencies.verifyRuntimeLaunch == nil {
 		dependencies.verifyRuntimeLaunch = recordbirth.VerifyRuntimeLaunch
+	}
+	if dependencies.admitOrdinaryC87 == nil {
+		dependencies.admitOrdinaryC87 = migrate.AdmitOrdinaryComposeC87Runtime
 	}
 	if dependencies.newAttachmentRepository == nil {
 		dependencies.newAttachmentRepository = newProcessorAttachmentRepository
@@ -521,6 +526,13 @@ func bootstrapContentProcessor(
 	}
 	if err := dependencies.verifyRuntimeLaunch(ctx, database.Pool(), reader, launch); err != nil {
 		return nil, nil, fmt.Errorf("verify processor record birth launch: %w", err)
+	}
+	if os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED") == "true" &&
+		(config.BlobBackend == attachments.BackendKindLocal || config.BlobBackend == attachments.BackendKindS3) &&
+		launch.SourceGeneration == 0 && !launch.BirthInstalled {
+		if err := dependencies.admitOrdinaryC87(ctx, database.Pool()); err != nil {
+			return nil, nil, fmt.Errorf("admit ordinary processor runtime: %w", err)
+		}
 	}
 	gate, err := processorRecordAdmissionGate(config)
 	if err != nil {

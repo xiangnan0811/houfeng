@@ -348,7 +348,7 @@ type ordinaryColdFixture struct {
 	overlay, proxyNetwork                                                             string
 	previousOperation                                                                 string
 	targetWorker                                                                      bool
-	targetC85                                                                         bool
+	targetC85, targetC87                                                              bool
 }
 
 func coldCommand(t *testing.T, ctx context.Context, args ...string) []byte {
@@ -672,6 +672,9 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	if f.proxyNetwork != "" {
 		env += "HOUFENG_PROXY_NETWORK=" + f.proxyNetwork + "\n"
 	}
+	if os.Getenv("HOUFENG_S3_C87_FIXTURE") == "1" {
+		env += ordinaryS3ColdFixtureEnvironment(t, f)
+	}
 	coldWrite(t, f.work+"/.env", []byte(env), 0o600)
 	f.admin = f.work + "/controller-admin"
 	f.oldCenterHash = f.extractImageBinary(t, oldImage, "houfeng-center", f.work+"/old-center")
@@ -714,6 +717,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	}
 	f.targetWorker = contract.RecordDeletionWorker
 	f.targetC85 = contract.SchemaVersion == 85
+	f.targetC87 = contract.SchemaVersion == 87
 	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
 		if contract.SchemaVersion != 81 {
 			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
@@ -1546,7 +1550,7 @@ func (f *ordinaryColdFixture) coldBoundaryWitness(t *testing.T, stage, phase, pa
 		}
 		if foundOverride {
 			request, requestErr := ordinaryReadRequestFile(f.request)
-			expected, expectedErr := ordinaryComposeOverride(request, false, f.targetWorker, f.targetC85)
+			expected, expectedErr := ordinaryComposeOverride(request, false, f.targetWorker, f.targetC85, f.targetC87)
 			actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 			if requestErr != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 				t.Fatal("published override differs from canonical request")
@@ -2173,7 +2177,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	if stage == "intent" || stage == "override" {
 		request, err := ordinaryReadRequestFile(f.request)
 		intent := f.coldIntent(t)
-		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent))
+		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent))
 		actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 		if err != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 			t.Fatal("exact retry did not preserve the canonical Compose override")

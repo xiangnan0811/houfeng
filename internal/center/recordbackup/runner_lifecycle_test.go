@@ -2,11 +2,13 @@ package recordbackup
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,6 +32,7 @@ type recordsRunnerFakeToolchain struct {
 	tmpParent string
 	dockerLog string
 	rmLog     string
+	goLog     string
 }
 
 type recordsRunnerSignalProcess struct {
@@ -43,6 +46,8 @@ type recordsRunnerRunOptions struct {
 	bodyStdout             string
 	bodyStderr             string
 	omitPass               string
+	omitRun                string
+	omitParent             string
 	gateResidue            bool
 	failContainer          string
 	failVolume             bool
@@ -181,9 +186,12 @@ func TestRecordsRunnerLifecycleCleanupFailuresAreVisibleAndDoNotShortCircuit(t *
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			fake := newRecordsRunnerFakeToolchain(t)
-			code, _, stderr := runRecordsRunner(t, test.spec, fake, test.options)
+			code, stdout, stderr := runRecordsRunner(t, test.spec, fake, test.options)
 			if code != 1 {
 				t.Fatalf("cleanup failure exit code = %d, stderr %q, want 1", code, stderr)
+			}
+			if test.spec.outer && stdout != "" {
+				t.Fatalf("cleanup failure published a report: %q", stdout)
 			}
 			if !strings.Contains(stderr, test.wantDiagnostic) {
 				t.Fatalf("cleanup failure stderr = %q, want %q", stderr, test.wantDiagnostic)
@@ -234,9 +242,49 @@ func TestRecordsRunnerLifecycleSuccessUsesExactLabeledResourcesAndLeavesNoTempSt
 		t.Run(spec.name, func(t *testing.T) {
 			t.Parallel()
 			fake := newRecordsRunnerFakeToolchain(t)
-			code, _, stderr := runRecordsRunner(t, spec, fake, recordsRunnerRunOptions{})
+			code, stdout, stderr := runRecordsRunner(t, spec, fake, recordsRunnerRunOptions{})
 			if code != 0 {
 				t.Fatalf("successful lifecycle exit code = %d, stderr %q, want 0", code, stderr)
+			}
+			if spec.outer {
+				var report encodedProfileReport
+				if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+					t.Fatalf("decode profile report: %v", err)
+				}
+				if report.Missing == nil || len(report.Missing) != 0 || report.PermanentDelete != "disabled" {
+					t.Fatalf("unexpected deletion coverage: missing=%#v permanent_delete=%q", report.Missing, report.PermanentDelete)
+				}
+				if spec.name == "integration s3" || spec.name == "recovery s3" {
+					for _, suite := range recordsRunnerS3DeletionEvidence() {
+						if !slices.Contains(report.Suites, suite) {
+							t.Fatalf("S3 report missing suite %q", suite)
+						}
+					}
+					assertRecordsRunnerS3ChildEnvironment(t, spec, fake)
+				}
+				if spec.name == "recovery local" {
+					for _, suite := range []string{
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/restored_populated_source",
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/missing_wiring",
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/wired_worker_offline",
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/live_worker_ready",
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/strict_comparison_blocks_continuation_only",
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/v2_effects_and_replay",
+						"TestPostgresIntegrationRecordDeletionV2ClientRecovery/restored_terminal_no_resurrection",
+						"TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission",
+						"TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission",
+						"TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge",
+						"TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation",
+						"TestRestoreFailureRetryUsesFreshTargetAndBoundedWorkspace",
+					} {
+						if !slices.Contains(report.Suites, suite) {
+							t.Fatalf("recovery report missing suite %q", suite)
+						}
+					}
+					if report.Commit != "0123456789abcdef0123456789abcdef01234567" || len(report.ConfigDigest) != 64 {
+						t.Fatalf("recovery report identity: commit=%q config_digest=%q", report.Commit, report.ConfigDigest)
+					}
+				}
 			}
 			assertRecordsRunnerResourceLifecycle(t, spec, fake, "records-test-run")
 			assertRecordsRunnerTMPDirEmpty(t, fake)
@@ -252,8 +300,13 @@ func TestRecordsRunnerLifecycleRejectsMissingRequiredIntegrationEvidence(t *test
 		profile string
 		missing string
 	}{
+		{"local signed predecessor", "integration local", "TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade/C84_to_C85"},
+		{"local worker readiness", "integration local", "TestPostgresIntegrationRecordDeletionV2ClientCapabilities/live_worker_ready"},
+		{"local strict comparison", "integration local", "TestPostgresIntegrationRecordDeletionV2ClientCapabilities/strict_comparison_blocks_continuation_only"},
+		{"local client purge", "integration local", "TestPostgresIntegrationRecordDeletionV2ClientCapabilities/v2_effects_and_replay"},
 		{"local namespace", "integration local", "TestLocalBlobManagedNamespaceAndGuard/unknown_return_keeps_both_owned_names"},
 		{"local process cutpoint", "integration local", "TestPostgresIntegrationLocalBlobProcessRecovery/after-temp-link"},
+		{"local copy fence", "integration local", "TestPostgresIntegrationAttachmentLifecycleContract/opposite_record_copies_preserve_managed_bytes/target_deletion_fence"},
 		{"local commit loss", "integration local", "TestPostgresIntegrationLocalWriteCommitLoss/dispatch_ack_lost_resolved"},
 		{"local mutation authority", "integration local", "TestPostgresIntegrationLocalMutationAuthority"},
 		{"local repeatable-read publication", "integration local", "TestPostgresIntegrationLocalPublicationRepeatableRead"},
@@ -268,13 +321,167 @@ func TestRecordsRunnerLifecycleRejectsMissingRequiredIntegrationEvidence(t *test
 			spec := recordsRunnerLifecycleSpecByName(t, tc.profile)
 			fake := newRecordsRunnerFakeToolchain(t)
 			code, stdout, stderr := runRecordsRunner(t, spec, fake, recordsRunnerRunOptions{omitPass: tc.missing})
-			if code != 1 || !strings.Contains(stderr, "required integration RUN/PASS evidence missing: ") || !strings.Contains(stderr, tc.missing) {
+			if code != 1 || stdout != "" || !strings.Contains(stderr, "required integration RUN/PASS evidence missing: ") || !strings.Contains(stderr, tc.missing) {
 				t.Fatalf("missing evidence exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 			assertRecordsRunnerCleanupAttempted(t, spec, fake)
 			assertRecordsRunnerTMPDirEmpty(t, fake)
 		})
 	}
+}
+
+func TestRecordsRunnerLifecycleRejectsMissingRequiredRecoveryEvidence(t *testing.T) {
+	t.Parallel()
+
+	const recovery = "TestPostgresIntegrationRecordDeletionV2ClientRecovery"
+	for _, tc := range []struct {
+		name string
+		test string
+	}{
+		{"parent", recovery},
+		{"restore checkpoint", recovery + "/restored_populated_source"},
+		{"missing wiring", recovery + "/missing_wiring"},
+		{"offline worker", recovery + "/wired_worker_offline"},
+		{"worker readiness", recovery + "/live_worker_ready"},
+		{"strict comparison", recovery + "/strict_comparison_blocks_continuation_only"},
+		{"effects", recovery + "/v2_effects_and_replay"},
+		{"terminal restore", recovery + "/restored_terminal_no_resurrection"},
+		{"preview 503", "TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission"},
+		{"execute 503", "TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission"},
+		{"comparison continuation", "TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge"},
+		{"comparison refusal", "TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation"},
+		{"restore retry", "TestRestoreFailureRetryUsesFreshTargetAndBoundedWorkspace"},
+		{"existing selector parent", "TestRestoreBackupDeleteReplayLeavesZeroResurrection"},
+	} {
+		tc := tc
+		for _, missing := range []string{"RUN", "PASS", "parent"} {
+			if missing == "parent" && tc.name != "parent" {
+				continue
+			}
+			missing := missing
+			t.Run(tc.name+" missing "+missing, func(t *testing.T) {
+				t.Parallel()
+				options := recordsRunnerRunOptions{}
+				switch missing {
+				case "RUN":
+					options.omitRun = tc.test
+				case "PASS":
+					options.omitPass = tc.test
+				case "parent":
+					options.omitParent = tc.test
+				}
+				spec := recordsRunnerLifecycleSpecByName(t, "recovery local")
+				fake := newRecordsRunnerFakeToolchain(t)
+				code, stdout, stderr := runRecordsRunner(t, spec, fake, options)
+				if code != 1 || stdout != "" || !strings.Contains(stderr, "required recovery RUN/PASS evidence missing: ") || !strings.Contains(stderr, tc.test) {
+					t.Fatalf("missing evidence exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
+				}
+				assertRecordsRunnerCleanupAttempted(t, spec, fake)
+				assertRecordsRunnerTMPDirEmpty(t, fake)
+			})
+		}
+	}
+}
+
+func recordsRunnerS3DeletionEvidence() []string {
+	const recovery = "TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery"
+	return []string{
+		recovery,
+		recovery + "/restored_populated_source",
+		recovery + "/restored_populated_source/minio_version_readback",
+		recovery + "/missing_wiring",
+		recovery + "/wired_worker_offline",
+		recovery + "/live_worker_ready",
+		recovery + "/strict_comparison_blocks_continuation_only",
+		recovery + "/v2_effects_and_replay",
+		recovery + "/restored_terminal_no_resurrection",
+		recovery + "/restored_terminal_no_resurrection/minio_version_readback",
+		recovery + "/restored_terminal_no_resurrection/historical_version_preserved",
+		recovery + "/restored_terminal_no_resurrection/stale_version_rejected",
+		"TestPostgresMinIOIntegrationRecordDeletionV2Physical",
+		"TestPostgresMinIOIntegrationRecordDeletionV2Physical/wrong_role_and_route",
+		"TestPostgresMinIOIntegrationRecordDeletionV2Physical/post_delete_rollback",
+		"TestPostgresMinIOIntegrationRecordDeletionV2Physical/takeover_and_replay",
+		"TestPostgresMinIOIntegrationRecordDeletionV2UnresolvedUpload",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/concurrent_same_body_process_publish_delete_replay",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/concurrent_different_body_process_publish_delete_replay",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/preflight_failure_retry_process_publish_delete_replay",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/shared_digest_preflight_failure_has_no_publication",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/already_issued_legacy_refuses_worker",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/slow_body_crosses_expiry",
+		"TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload/slow_body_crosses_record_fence",
+		"TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery",
+		"TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/overlap_after_empty_part_read",
+		"TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_lost_response_restart",
+		"TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_live_retry_after_recovery",
+		"TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery/center_live_retry_after_recovery/draft_before_blob_fence",
+		"TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff",
+		"TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff/source_first",
+		"TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff/copy_first",
+		"TestS3WorkerRequiresBoundConfiguration",
+		"TestPostgresMinIOIntegrationProductionS3Worker",
+		"TestPostgresMinIOIntegrationProductionS3Worker/invalid_s3_credentials",
+		"TestDeletionWorkerWiredOnlyForOrdinaryLaunch",
+		"TestDeletionWorkerWiredOnlyForOrdinaryLaunch/s3",
+		"TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled",
+		"TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission",
+		"TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission",
+		"TestPostgresIntegrationComparisonDeletionContinuation",
+		"TestPostgresIntegrationComparisonDeletionContinuation/receipt_backed_continuation_after_comparison_purge",
+		"TestPostgresIntegrationComparisonDeletionContinuation/unrelated_uncertified_import_refuses_continuation",
+	}
+}
+
+func TestRecordsRunnerLifecycleS3RejectsMissingDeletionEvidence(t *testing.T) {
+	t.Parallel()
+
+	for _, profile := range []string{"integration s3", "recovery s3"} {
+		profile := profile
+		for _, evidence := range recordsRunnerS3DeletionEvidence() {
+			evidence := evidence
+			for _, missing := range []string{"RUN", "PASS", "parent"} {
+				if missing == "parent" && strings.Contains(evidence, "/") {
+					continue
+				}
+				missing := missing
+				t.Run(profile+"/"+evidence+"/missing "+missing, func(t *testing.T) {
+					t.Parallel()
+					options := recordsRunnerRunOptions{}
+					switch missing {
+					case "RUN":
+						options.omitRun = evidence
+					case "PASS":
+						options.omitPass = evidence
+					case "parent":
+						options.omitParent = evidence
+					}
+					spec := recordsRunnerLifecycleSpecByName(t, profile)
+					fake := newRecordsRunnerFakeToolchain(t)
+					code, stdout, stderr := runRecordsRunner(t, spec, fake, options)
+					if code != 1 || stdout != "" || !strings.Contains(stderr, "required "+spec.runnerKind+" RUN/PASS evidence missing: ") || !strings.Contains(stderr, evidence) {
+						t.Fatalf("missing evidence exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
+					}
+					assertRecordsRunnerResourceLifecycle(t, spec, fake, "records-test-run")
+					assertRecordsRunnerTMPDirEmpty(t, fake)
+				})
+			}
+		}
+	}
+}
+
+func TestRecordsRunnerLifecycleRecoveryS3RejectsMissingExistingParent(t *testing.T) {
+	t.Parallel()
+
+	spec := recordsRunnerLifecycleSpecByName(t, "recovery s3")
+	fake := newRecordsRunnerFakeToolchain(t)
+	const missing = "TestRestoreBackupDeleteReplayLeavesZeroResurrection"
+	code, stdout, stderr := runRecordsRunner(t, spec, fake, recordsRunnerRunOptions{omitParent: missing})
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "required recovery RUN/PASS evidence missing: ") || !strings.Contains(stderr, missing) {
+		t.Fatalf("missing S3 evidence exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	assertRecordsRunnerCleanupAttempted(t, spec, fake)
+	assertRecordsRunnerTMPDirEmpty(t, fake)
 }
 
 func TestRecordsRunnerLifecycleRejectsSkipAndCleansResources(t *testing.T) {
@@ -296,6 +503,9 @@ func TestRecordsRunnerLifecycleRejectsSkipAndCleansResources(t *testing.T) {
 				code, stdout, stderr := runRecordsRunner(t, spec, fake, options)
 				if code != 1 {
 					t.Fatalf("skip lifecycle exit code = %d, stdout %q, stderr %q, want 1", code, stdout, stderr)
+				}
+				if spec.outer && stdout != "" {
+					t.Fatalf("skipped outer runner published stdout: %q", stdout)
 				}
 				wantOutput := "skipped a test"
 				if spec.wantVolumes == 0 {
@@ -799,7 +1009,10 @@ func TestRecordsRunnerLifecycleKeepModeReportsAndRetainsOnlyDebugState(t *testin
 		t.Run(spec.name, func(t *testing.T) {
 			t.Parallel()
 			fake := newRecordsRunnerFakeToolchain(t)
-			code, _, stderr := runRecordsRunner(t, spec, fake, recordsRunnerRunOptions{keep: true})
+			code, stdout, stderr := runRecordsRunner(t, spec, fake, recordsRunnerRunOptions{keep: true})
+			if spec.outer && stdout != "" {
+				t.Fatal("debug workspace retention published an acceptance report")
+			}
 			if code != 0 {
 				t.Fatalf("keep lifecycle exit code = %d, stderr %q, want 0", code, stderr)
 			}
@@ -1019,6 +1232,7 @@ func newRecordsRunnerFakeToolchain(t *testing.T) *recordsRunnerFakeToolchain {
 		tmpParent: filepath.Join(root, "tmp"),
 		dockerLog: filepath.Join(root, "docker.log"),
 		rmLog:     filepath.Join(root, "rm.log"),
+		goLog:     filepath.Join(root, "go.log"),
 	}
 	if err := os.MkdirAll(fake.bin, 0o755); err != nil {
 		t.Fatalf("create records runner fake bin: %v", err)
@@ -1103,7 +1317,67 @@ if "-v" in args and "-run" in args:
     selector = re.compile(args[args.index("-run") + 1])
     declarations = re.compile(r"(?m)^func (Test[A-Za-z0-9_]*)\s*\(")
     omitted = os.environ.get("HOUFENG_RECORDS_FAKE_OMIT_PASS", "")
+    omitted_run = os.environ.get("HOUFENG_RECORDS_FAKE_OMIT_RUN", "")
+    omitted_parent = os.environ.get("HOUFENG_RECORDS_FAKE_OMIT_PARENT", "")
+    if selector.search("TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery"):
+        with open(os.environ["HOUFENG_RECORDS_FAKE_GO_LOG"], "a", encoding="utf-8") as log:
+            fields = [os.environ.get(key, "") for key in (
+                "HOUFENG_RECORDS_RUN_ID", "HOUFENG_RECORDS_MINIO_OWNER", "HOUFENG_RECORDS_MINIO_RUNNER",
+            )]
+            fields.extend("set" if os.environ.get(key) else "missing" for key in (
+                "HOUFENG_MINIO_INTEGRATION", "HOUFENG_MINIO_ENDPOINT", "HOUFENG_MINIO_ACCESS_KEY",
+                "HOUFENG_MINIO_SECRET_KEY", "HOUFENG_MINIO_BUCKET", "HOUFENG_MINIO_SECURE",
+            ))
+            log.write("\t".join(fields) + "\n")
     table_subtests = {
+        "TestPostgresMinIOIntegrationS3UploadDispatchCommitLoss": ["exact_readback_sends_one_put", "unavailable_readback_sends_no_put"],
+        "TestS3UploadDispatchSinglePutAndRecovery": ["success", "lost_response", "lost_then_restart", "retriable_response"],
+        "TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload": [
+            "concurrent_same_body_process_publish_delete_replay", "concurrent_different_body_process_publish_delete_replay",
+            "preflight_failure_retry_process_publish_delete_replay", "already_issued_legacy_refuses_worker",
+            "shared_digest_preflight_failure_has_no_publication",
+            "slow_body_crosses_expiry", "slow_body_crosses_record_fence",
+        ],
+        "TestPostgresMinIOIntegrationRecordDeletionV2UploadRecovery": [
+            "overlap_after_empty_part_read",
+            "center_lost_response_restart", "center_live_retry_after_recovery",
+            "center_live_retry_after_recovery/draft_before_blob_fence",
+        ],
+        "TestPostgresMinIOIntegrationRecordDeletionV2SharedHandoff": ["source_first", "copy_first"],
+        "TestPostgresMinIOIntegrationRecordDeletionV2Physical": [
+            "wrong_role_and_route", "post_delete_rollback", "takeover_and_replay",
+        ],
+        "TestPostgresMinIOIntegrationRecordDeletionV2ClientRecovery": [
+            "restored_populated_source", "restored_populated_source/minio_version_readback",
+            "missing_wiring", "wired_worker_offline", "live_worker_ready",
+            "strict_comparison_blocks_continuation_only", "v2_effects_and_replay",
+            "restored_terminal_no_resurrection", "restored_terminal_no_resurrection/minio_version_readback",
+            "restored_terminal_no_resurrection/historical_version_preserved",
+            "restored_terminal_no_resurrection/stale_version_rejected",
+        ],
+        "TestPostgresMinIOIntegrationProductionS3Worker": ["invalid_s3_credentials"],
+        "TestDeletionWorkerWiredOnlyForOrdinaryLaunch": ["s3"],
+        "TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade": ["C85_genesis", "C84_to_C85", "direct_C84"],
+        "TestPostgresIntegrationRecordDeletionV2ClientRecovery": [
+            "restored_populated_source", "missing_wiring", "wired_worker_offline", "live_worker_ready",
+            "strict_comparison_blocks_continuation_only", "v2_effects_and_replay", "restored_terminal_no_resurrection",
+        ],
+        "TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled": [
+            "deletion_preview_fails_closed_without_transaction_admission",
+            "deletion_execute_fails_closed_without_transaction_admission",
+        ],
+        "TestPostgresIntegrationRecordDeletionV2ClientCapabilities": [
+            "missing_wiring", "wired_worker_offline", "live_worker_ready",
+            "strict_comparison_blocks_continuation_only", "v2_effects_and_replay",
+        ],
+        "TestPostgresIntegrationComparisonDeletionContinuation": [
+            "receipt_backed_continuation_after_comparison_purge",
+            "unrelated_uncertified_import_refuses_continuation",
+        ],
+        "TestPostgresIntegrationAttachmentLifecycleContract": [
+            "opposite_record_copies_preserve_managed_bytes/source_deletion_fence",
+            "opposite_record_copies_preserve_managed_bytes/target_deletion_fence",
+        ],
         "TestLocalBlobStoreFailureCutpointsPreserveOwnedRecoveryTargets": [
             "after-temp-create", "after-copy", "after-file-sync", "before-publish", "after-publish",
         ],
@@ -1226,15 +1500,17 @@ if "-v" in args and "-run" in args:
             matches = list(declarations.finditer(text))
             for index, match in enumerate(matches):
                 name = match.group(1)
-                if not selector.search(name):
+                if not selector.search(name) or name == omitted_parent:
                     continue
                 end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
                 children = re.findall(r'\bt\.Run\(\s*"([^"]+)"', text[match.end():end])
                 children.extend(table_subtests.get(name, ()))
-                print("=== RUN   " + name)
+                if name != omitted_run:
+                    print("=== RUN   " + name)
                 for child in dict.fromkeys(children):
                     child = name + "/" + re.sub(r"\s", "_", child)
-                    print("=== RUN   " + child)
+                    if child != omitted_run:
+                        print("=== RUN   " + child)
                     if child != omitted:
                         print("    --- PASS: " + child + " (0.00s)")
                 if name != omitted:
@@ -1694,12 +1970,17 @@ func recordsRunnerEnvironment(fake *recordsRunnerFakeToolchain, options recordsR
 		"TMPDIR":                                        {},
 		"HOUFENG_RECORDS_KEEP_WORKSPACE":                {},
 		"HOUFENG_RECORDS_RUN_ID":                        {},
+		"HOUFENG_RECORDS_MINIO_OWNER":                   {},
+		"HOUFENG_RECORDS_MINIO_RUNNER":                  {},
+		"HOUFENG_RECORDS_FAKE_GO_LOG":                   {},
 		"HOUFENG_RECORDS_FAKE_DOCKER_LOG":               {},
 		"HOUFENG_RECORDS_FAKE_RM_LOG":                   {},
 		"HOUFENG_RECORDS_FAKE_BODY_STATUS":              {},
 		"HOUFENG_RECORDS_FAKE_BODY_STDOUT":              {},
 		"HOUFENG_RECORDS_FAKE_BODY_STDERR":              {},
 		"HOUFENG_RECORDS_FAKE_OMIT_PASS":                {},
+		"HOUFENG_RECORDS_FAKE_OMIT_RUN":                 {},
+		"HOUFENG_RECORDS_FAKE_OMIT_PARENT":              {},
 		"HOUFENG_RECORDS_FAKE_GATE_RESIDUE":             {},
 		"HOUFENG_RECORDS_FAKE_FAIL_CONTAINER":           {},
 		"HOUFENG_RECORDS_FAKE_FAIL_VOLUME":              {},
@@ -1731,10 +2012,13 @@ func recordsRunnerEnvironment(fake *recordsRunnerFakeToolchain, options recordsR
 		"TMPDIR="+fake.tmpParent,
 		"HOUFENG_RECORDS_FAKE_DOCKER_LOG="+fake.dockerLog,
 		"HOUFENG_RECORDS_FAKE_RM_LOG="+fake.rmLog,
+		"HOUFENG_RECORDS_FAKE_GO_LOG="+fake.goLog,
 		fmt.Sprintf("HOUFENG_RECORDS_FAKE_BODY_STATUS=%d", options.bodyStatus),
 		"HOUFENG_RECORDS_FAKE_BODY_STDOUT="+options.bodyStdout,
 		"HOUFENG_RECORDS_FAKE_BODY_STDERR="+options.bodyStderr,
 		"HOUFENG_RECORDS_FAKE_OMIT_PASS="+options.omitPass,
+		"HOUFENG_RECORDS_FAKE_OMIT_RUN="+options.omitRun,
+		"HOUFENG_RECORDS_FAKE_OMIT_PARENT="+options.omitParent,
 		fmt.Sprintf("HOUFENG_RECORDS_FAKE_GATE_RESIDUE=%d", boolInt(options.gateResidue)),
 		"HOUFENG_RECORDS_FAKE_FAIL_CONTAINER="+options.failContainer,
 		fmt.Sprintf("HOUFENG_RECORDS_FAKE_FAIL_VOLUME=%d", boolInt(options.failVolume)),
@@ -1793,6 +2077,29 @@ func countRecordsRunnerLogLines(log, prefix string) int {
 		}
 	}
 	return count
+}
+
+func assertRecordsRunnerS3ChildEnvironment(t *testing.T, spec recordsRunnerLifecycleSpec, fake *recordsRunnerFakeToolchain) {
+	t.Helper()
+	log := readRecordsRunnerLog(t, fake.dockerLog)
+	var owner string
+	for _, line := range strings.Split(log, "\n") {
+		if !strings.HasPrefix(line, "volume-create\t") {
+			continue
+		}
+		for _, label := range strings.Split(line, ",") {
+			if value, ok := strings.CutPrefix(label, "com.houfeng.records.owner="); ok {
+				owner = value
+			}
+		}
+	}
+	if owner == "" {
+		t.Fatalf("S3 volume owner missing from resource log %q", log)
+	}
+	want := strings.Join([]string{"records-test-run", owner, spec.runnerKind, "set", "set", "set", "set", "set", "set"}, "\t")
+	if got := strings.TrimSpace(readRecordsRunnerLog(t, fake.goLog)); got != want {
+		t.Fatalf("S3 child environment = %q, want %q", got, want)
+	}
 }
 
 func assertRecordsRunnerResourceLifecycle(

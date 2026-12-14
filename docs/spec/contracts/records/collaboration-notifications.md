@@ -317,9 +317,11 @@ exact operation/project/record/fence epoch 的 browser cleanup event，使用既
 已有 event 必须逐字段相同才可重用，冲突以 `55000` 拒绝；verify 缺 event、handoff 或 receipt
 同样拒绝，不能补造。event/target/ack 不依赖在线 root，V1 终态必须保留该客户端清理责任。
 
-命令在取得锁后和返回前核 exact owner；普通 Go 事务保持约束 deferred 至 COMMIT，由私有
-rejecting assertion 再核 lease。直接 SQL 调用者可用 `SET CONSTRAINTS ... IMMEDIATE`
-提前触发断言，因此不将此机制声明为对任意直接 SQL 会话的不可绕过 COMMIT-time fencing。
+命令在取得锁后和最后效果后核 exact owner。V1 普通 Go 事务保持约束 deferred 至 COMMIT，由私有
+assertion 再核 lease。直接 SQL 调用者可用 `SET CONSTRAINTS ... IMMEDIATE` 提前触发该断言。
+V2 最终授权失败时回滚当前命令，成功后事务持续持锁至 COMMIT/ROLLBACK，允许提交晚于原 expiry。
+过期 owner 不得发出新的 drain 命令。接管者须等待原事务释放锁，再重读已提交状态。
+见[永久删除合同的 V2 owner 规则](deletion-recovery.md)。
 
 删除预览通过受限 delivery inventory 按稳定 `delivery_id` 去重；已知无冲突 sent 为已外发，
 processing、未决 start、unknown/conflict 为可能外发，不按 retry attempts 累加或因本地
@@ -406,7 +408,8 @@ typed-nil 绕过或使用测试 membership 打开 production。witnessed source 
   `42501`，closed wrappers 与 immutable triggers 必须真实执行。
 - C81 delivery authority：真实 PostgreSQL 覆盖 normal sent/retry、report/finalize 崩溃切点、
   takeover、capability 伪造及 worker 假报拒绝、冲突事实、late report、immutable/FK/trigger
-  catalog、每种 drain route、start/drain 两种时序、owner 锁等待及 deferred COMMIT 过期。
+  catalog、每种 drain route、start/drain 两种时序，以及 V1 的 deferred COMMIT 过期拒绝与 V2 的
+  锁等待中过期回滚、持锁晚提交和接管顺序。
   fixture 手写 gate/旧库存仅为 SQL 行为证据，不是 admitted issuer 或生产恢复验收。
 - Race/vet：affected packages `go test -race`、`go vet`、`make verify-go`。
 - HTTP：每条 route 的 allowlist、non-nil `[]`、opaque 404、closed 409/422/503、

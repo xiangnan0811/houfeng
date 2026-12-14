@@ -516,8 +516,9 @@ func cleanupPublishedRecordDraft(ctx context.Context, tx pgx.Tx, command records
 	}
 	deleted, err := tx.Exec(ctx, `
 		delete from public.record_drafts
-		where draft_id = $1 and author_id = $2 and etag_digest = $3`,
-		command.DraftID, command.Input.AuthorID(), etagDigest[:])
+		where draft_id = $1 and author_id = $2 and etag_digest = $3
+		  and set_config('houfeng.s3_legacy_draft_publication', $1 || ':' || $4, true) <> ''`,
+		command.DraftID, command.Input.AuthorID(), etagDigest[:], command.RecordID)
 	if err != nil {
 		return fmt.Errorf("delete published record draft: %w", err)
 	}

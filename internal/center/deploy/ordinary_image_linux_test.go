@@ -139,12 +139,12 @@ func TestOrdinaryImageContainerProvenance(t *testing.T) {
 
 func assertOrdinaryCurrentMigrations(t *testing.T, contract ordinaryTargetContract) {
 	t.Helper()
-	identity, err := migrate.CompileOrdinaryComposeC85SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
+	identity, err := migrate.CompileOrdinaryComposeC87SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
 		CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole,
 		DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole,
 	})
-	if err != nil || identity.SchemaVersion != 85 || contract.SchemaVersion != identity.SchemaVersion || !bytes.Equal(contract.CanonicalMigrationSet, identity.CanonicalMigrationSet) || !bytes.Equal(contract.CanonicalPrivilegeSet, identity.CanonicalPrivilegeSet) {
-		t.Fatal("contract does not match the ordinary C85 compiler identity")
+	if err != nil || identity.SchemaVersion != 87 || !contract.RecordDeletionWorker || contract.SchemaVersion != identity.SchemaVersion || !bytes.Equal(contract.CanonicalMigrationSet, identity.CanonicalMigrationSet) || !bytes.Equal(contract.CanonicalPrivilegeSet, identity.CanonicalPrivilegeSet) {
+		t.Fatal("contract does not match the ordinary C87 compiler identity")
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 	"houfeng/internal/center/recordreadiness"
 )
 
-func TestDeletionWorkerWiredOnlyForOrdinaryLocalLaunch(t *testing.T) {
+func TestDeletionWorkerWiredOnlyForOrdinaryLaunch(t *testing.T) {
 	ordinary := recordbirth.LaunchBinding{ProcessKind: "center", DeploymentID: "deployment"}
 	for _, test := range []struct {
 		name    string
@@ -27,7 +27,10 @@ func TestDeletionWorkerWiredOnlyForOrdinaryLocalLaunch(t *testing.T) {
 		{name: "ordinary local", signal: "true", backend: attachments.BackendKindLocal, launch: ordinary, want: true},
 		{name: "historical", backend: attachments.BackendKindLocal, launch: ordinary},
 		{name: "disabled", signal: "false", backend: attachments.BackendKindLocal, launch: ordinary},
-		{name: "s3", signal: "true", backend: attachments.BackendKindS3, launch: ordinary},
+		{name: "s3", signal: "true", backend: attachments.BackendKindS3, launch: ordinary, want: true},
+		{name: "unknown backend", signal: "true", backend: "unknown", launch: ordinary},
+		{name: "s3 source", signal: "true", backend: attachments.BackendKindS3, launch: recordbirth.LaunchBinding{ProcessKind: "center", DeploymentID: "deployment", SourceGeneration: 1}},
+		{name: "s3 birth", signal: "true", backend: attachments.BackendKindS3, launch: recordbirth.LaunchBinding{ProcessKind: "center", DeploymentID: "deployment", BirthInstalled: true}},
 		{name: "source", signal: "true", backend: attachments.BackendKindLocal, launch: recordbirth.LaunchBinding{ProcessKind: "center", DeploymentID: "deployment", SourceGeneration: 1}},
 		{name: "birth", signal: "true", backend: attachments.BackendKindLocal, launch: recordbirth.LaunchBinding{ProcessKind: "center", DeploymentID: "deployment", BirthInstalled: true}},
 		{name: "wrong process", signal: "true", backend: attachments.BackendKindLocal, launch: recordbirth.LaunchBinding{ProcessKind: "content-processor", DeploymentID: "deployment"}},

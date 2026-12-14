@@ -80,6 +80,30 @@ func TestOrdinaryWorkerOverrideRetainsLegacyAndMountsContinuity(t *testing.T) {
 	}
 }
 
+func TestOrdinaryC87OverrideAddsWorkerWithoutChangingHistoricalBytes(t *testing.T) {
+	request := ordinaryUpgradeRequest{OperationID: "op", WorkingDirectory: "/srv/houfeng", TargetImageID: "sha256:" + strings.Repeat("a", 64)}
+	old, err := ordinaryComposeOverride(request, false, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldExplicit, err := ordinaryComposeOverride(request, false, true, true, false)
+	if err != nil || !bytes.Equal(old, oldExplicit) {
+		t.Fatal("historical override changed")
+	}
+	current, err := ordinaryComposeOverride(request, false, true, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"HOUFENG_ATTACHMENT_S3_ENDPOINT", "HOUFENG_ATTACHMENT_S3_SECRET_KEY_FILE", "./optional-secrets/${HOUFENG_ATTACHMENT_BLOB_BACKEND:-local}:/run/houfeng/optional-secrets/s3:ro", "houfeng_record_deletion_worker_password"} {
+		if !strings.Contains(string(current), required) {
+			t.Fatalf("current override missing %q", required)
+		}
+	}
+	if _, err := ordinaryComposeOverride(request, false, false, false, true); err == nil {
+		t.Fatal("current override accepted missing worker")
+	}
+}
+
 func TestOrdinaryBootContinuityFileRejectsDrift(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root ownership")
