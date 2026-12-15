@@ -98,7 +98,7 @@ func (d *ordinaryPrivateDirectories) unchanged() bool {
 }
 
 func ordinaryOpenPrivateDirectories(parentPath, rootName, operationID string, create bool) (*ordinaryPrivateDirectories, error) {
-	if os.Getuid() != 0 || os.Geteuid() != 0 || !filepath.IsAbs(parentPath) || filepath.Clean(parentPath) != parentPath || (rootName != ".ordinary-fences" && rootName != "ordinary-secrets" && rootName != sourceActivationJournalName) || !fenceRID.MatchString(operationID) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || !filepath.IsAbs(parentPath) || filepath.Clean(parentPath) != parentPath || (rootName != ".ordinary-fences" && rootName != "ordinary-secrets" && rootName != sourceActivationJournalName && rootName != sourceBackupJournalName) || !fenceRID.MatchString(operationID) {
 		return nil, errOrdinaryUpgrade
 	}
 	ancestors, err := ordinaryOpenRootDirectories(parentPath)

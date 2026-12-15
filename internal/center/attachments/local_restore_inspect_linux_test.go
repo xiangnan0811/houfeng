@@ -5,10 +5,12 @@ package attachments
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -69,5 +71,53 @@ func TestInspectCopiedLocalNamespace(t *testing.T) {
 				t.Fatalf("unexpected copied anchor: %#v", copied)
 			}
 		})
+	}
+}
+
+func TestInspectCopiedLocalNamespacePending(t *testing.T) {
+	ctx := context.Background()
+	store := newTestLocalBlobStore(t, "", localBlobHooks{})
+	content := []byte("copied pending write")
+	version, err := store.Put(ctx, blobPutRequest(content), bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "copy")
+	if out, err := exec.Command("cp", "-a", store.root, root).CombinedOutput(); err != nil {
+		t.Fatalf("copy: %v: %s", err, out)
+	}
+	recorded := store.Namespace()
+	recorded.RootPath = root
+	anchor := store.repository.anchors[version.Key]
+	id := strings.TrimPrefix(version.VersionID, "local-v2-")
+	temp := filepath.Join(root, "sha256", ".blob-tmp-"+id)
+	if err := os.WriteFile(temp, content[:3], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Setxattr(temp, localMaterializationAttribute, []byte(version.VersionID), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectCopiedLocalNamespace(ctx, recorded, []LocalAnchor{anchor}, []ObjectVersion{version}); err == nil {
+		t.Fatal("ordinary inspection accepted a pending temporary")
+	}
+	pending := []LocalPendingObject{{ObligationID: id, Object: version}}
+	got, err := InspectCopiedLocalNamespaceWithPending(ctx, recorded, []LocalAnchor{anchor}, []ObjectVersion{version}, pending)
+	if err != nil || len(got.Pending) != 1 || !got.Pending[0].Temporary || got.Pending[0].SizeBytes != 3 || got.Pending[0].SHA256 != sha256.Sum256(content[:3]) {
+		t.Fatalf("pending observation: %#v %v", got, err)
+	}
+	if err := os.Remove(temp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(root, version.Key), temp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectCopiedLocalNamespaceWithPending(ctx, recorded, []LocalAnchor{anchor}, []ObjectVersion{version}, pending); err != nil {
+		t.Fatalf("matched publication hardlink: %v", err)
+	}
+	if err := unix.Setxattr(temp, localMaterializationAttribute, []byte("local-v2-foreign"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectCopiedLocalNamespaceWithPending(ctx, recorded, []LocalAnchor{anchor}, []ObjectVersion{version}, pending); err == nil {
+		t.Fatal("accepted mismatched materialization")
 	}
 }

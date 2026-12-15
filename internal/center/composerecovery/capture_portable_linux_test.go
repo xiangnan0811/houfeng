@@ -103,7 +103,7 @@ func TestRestoreRejectsExtraSecretGroup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := restoreDeploymentScope(deployment); err == nil || !strings.Contains(err.Error(), "secret groups") {
+			if err := restoreDeploymentScope(deployment, nil); err == nil || !strings.Contains(err.Error(), "secret groups") {
 				t.Fatalf("unexpected secret group accepted: %v", err)
 			}
 			if err := os.RemoveAll(secrets); err != nil {
@@ -147,7 +147,7 @@ func TestRestoreRejectsUnexpectedSecretFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := restoreDeploymentScope(deployment); err == nil || !strings.Contains(err.Error(), "unexpected restore secret file") {
+	if err := restoreDeploymentScope(deployment, nil); err == nil || !strings.Contains(err.Error(), "unexpected restore secret file") {
 		t.Fatalf("unexpected secret file accepted: %v", err)
 	}
 }

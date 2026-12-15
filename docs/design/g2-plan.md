@@ -51,7 +51,7 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 ## K：正向物理恢复
 
-现无完整 source recovery coordinator/CLI。下一步设计并实际证明可信 stopped-writer/restore-unit producer、同 generation APP/W2、旧凭据与 namespace 撤销、W2 inventory/prepare、真实 filesystem identity/handoff、root-independent 义务、seal→activation producer/证据以及失败闭环；遵循[集成恢复](../spec/contracts/records/integration-recovery.md)和 [Compose authority](../spec/contracts/platform/compose-authority.md)。未来 K 的具体协议、CLI envelope 和正向 driver 须先有决策完整的原生 Plan 并获批准。通用 local/S3 recovery 不能关闭 K，K 也不是全部备份恢复能力。
+K 的受保护恢复候选仅覆盖本地 Compose、经证明 fresh 的 C83→C84 source 代次：必须证明从未使用历史 V1 删除 ledger，无法证明或历史有歧义即拒绝；原受保护启动状态还须证明 birth never-installed，已安装或曾停用的 sticky lineage 均拒绝。验收须实际证明 stopped-writer 与同点归档、APP/W2 同世代、旧凭据与 namespace 拒绝、W2 prepare/terminal 对账、真实 filesystem identity 和无根义务接续，以及封存、显式开放和故障重放。原 C84 应用跨宿主机重启复服、S3、birth 连续性恢复及 OLD04 不在此候选范围。候选不代表交付或验收；K、J 和 G2 仍未闭合，永久删除 HTTP 保持 CLOSED。见[集成恢复](../spec/contracts/records/integration-recovery.md)和 [Compose authority](../spec/contracts/platform/compose-authority.md)。
 
 ## J：联合接受、隔离 smoke 与 OLD
 

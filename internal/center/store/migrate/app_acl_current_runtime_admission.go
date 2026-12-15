@@ -17,6 +17,7 @@ type appACLCurrentRuntimeAdmissionDependencies struct {
 	readCatalog           func(context.Context, pgx.Tx, appACLEffectiveCatalogVerifierInput) (AppACLEffectiveCatalogSnapshotR1, error)
 	verifyCatalog         func(AppACLEffectiveCatalogSnapshotR1, appACLEffectiveCatalogVerifierInput) error
 	transitionDefinitions []appACLCurrentTransitionDefinition
+	verifyRecoveryAnchor  func(context.Context, pgx.Tx, AppACLManifestPersistedV1) error
 }
 
 // AdmitAppACLCurrentRuntime admits a direct runtime login only when the
@@ -56,9 +57,10 @@ func defaultAppACLCurrentAdmissionDependencies(db *pgxpool.Pool) appACLCurrentRu
 		beginTx: func(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 			return db.BeginTx(ctx, options)
 		},
-		readManifest:  readAppACLManifestRuntimeSnapshotInTxV1,
-		readCatalog:   readAppACLEffectiveCatalogSnapshotInTx,
-		verifyCatalog: verifyAppACLEffectiveCatalogSnapshot,
+		readManifest:         readAppACLManifestRuntimeSnapshotInTxV1,
+		readCatalog:          readAppACLEffectiveCatalogSnapshotInTx,
+		verifyCatalog:        verifyAppACLEffectiveCatalogSnapshot,
+		verifyRecoveryAnchor: verifySourceRecoveryRuntimeAnchor,
 		transitionDefinitions: cloneAppACLCurrentTransitionDefinitions(
 			appACLCurrentTransitionDefinitions,
 		),
@@ -120,7 +122,24 @@ func admitAppACLCurrentWithDependencies(
 	if err != nil {
 		return fmt.Errorf("read current app ACL runtime manifest: %w", err)
 	}
-	manifest, contract, err := verifyAppACLCurrentManifestRuntimeSnapshot(manifestSnapshot, source, transitions, expectedSubject)
+	var manifest AppACLManifestPersistedV1
+	var contract appACLEffectiveCatalogContract
+	if dependencies.verifyRecoveryAnchor != nil && sourceRecoveryLedgerPresent(manifestSnapshot.AppliedMigrations) {
+		recoverySource, compileErr := compileProtectedComposeRecoveryContract()
+		if compileErr != nil {
+			return fmt.Errorf("compile source recovery runtime contract: %w", compileErr)
+		}
+		manifest, contract, err = verifySourceRecoveryManifestShape(manifestSnapshot, source, recoverySource, transitions)
+		if err == nil {
+			var envelope appACLManifestRuntimeEnvelope
+			envelope, err = validateAppACLManifestRuntimeEnvelope(manifestSnapshot)
+			if err == nil {
+				err = validateAppACLManifestRuntimeRoles(manifestSnapshot, envelope, expectedSubject)
+			}
+		}
+	} else {
+		manifest, contract, err = verifyAppACLCurrentManifestRuntimeSnapshot(manifestSnapshot, source, transitions, expectedSubject)
+	}
 	if err != nil {
 		return fmt.Errorf("verify current app ACL runtime manifest: %w", err)
 	}
@@ -137,6 +156,11 @@ func admitAppACLCurrentWithDependencies(
 	}
 	if err := dependencies.verifyCatalog(catalogSnapshot, input); err != nil {
 		return fmt.Errorf("verify current app ACL runtime catalog: %w", err)
+	}
+	if dependencies.verifyRecoveryAnchor != nil && sourceRecoveryLedgerPresent(manifestSnapshot.AppliedMigrations) {
+		if err := dependencies.verifyRecoveryAnchor(ctx, tx, manifest); err != nil {
+			return fmt.Errorf("verify source recovery runtime anchor: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit current app ACL runtime admission transaction: %w", err)

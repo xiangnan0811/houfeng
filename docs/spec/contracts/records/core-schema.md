@@ -35,6 +35,7 @@
 - APP 固定 `record_birth_checkpoint_proof(bytea)` 只从已提交持久行重建 `houfeng.record-birth.app-checkpoint.v1` proof；要求独立 READ ONLY 事务且尚未分配 transaction ID，不能从包含未提交 allocation 的事务取 proof。producer 不取得签名密钥。W2 reserve 在同一事务验证 proof、CAS monotonic anchor、保存 exact request coverage 后才分配认证 ID，禁止无 coverage 的 reserve。
 - anchor CAS 冲突只重读当前 anchor 与已提交 proof，保留原 request/domain/allocation。较高 anchor 已覆盖当前请求时仍验证 inclusion。APP 领先 W2 可以继续；W2 anchor 不在当前 APP 链、hash 分叉、binding/key 缺失或 reader 不可用时暂停新效果，不能因 APP request 缺行就降为 ordinary。
 - never-installed 由受保护的显式启动状态证明，不由一次缺行、缺配置或缺 producer 推断。已安装且 reader/source 有效时，producer 缺省或运行时认证/网络故障允许真正新请求选择 ordinary，既有 certified pending 仍保持原域。停用后仍保留 sticky lineage 与 reader 要求；整个 W2 不可读不放宽 source 准入。具体启动及凭据边界见 [Compose authority](../platform/compose-authority.md)。
+- 受保护的本地 C84 source 恢复候选只准入由原受保护启动状态证明的 never-installed；已安装或曾停用的 sticky lineage、无法证明的状态均拒绝。该候选另须证明 fresh C83→C84 且历史 V1 删除 ledger 从未使用，不能由缺行推断。
 - 该链只覆盖可能授权 W2 birth 效果的请求前缀，不声称发现没有外部义务的 ordinary-only tail 丢失。任何 APP 物理/逻辑恢复、替换或导入旧状态（包括同 generation/key 的 APP-only restore）均要求完整离线 fence、stop/join、零旧会话/无 prepared tx，并在重开前推进 W2 generation、退休旧 proof/producer。完整 production birth 启停与恢复 ceremony 仍未完成，不能用低层 PostgreSQL 或启动文件验收代替。
 
 #### Revision 事务的只读资源声明

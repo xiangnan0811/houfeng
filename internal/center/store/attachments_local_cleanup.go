@@ -14,7 +14,7 @@ import (
 
 // Discovery is a read-only hint. The coordinator repeats admission, target and
 // ownership checks in a short transaction after acquiring the filesystem guard.
-func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.Context, request attachments.BlobGCClaimRequest, namespaceID string) (*attachments.LocalBlobGCCandidate, error) {
+func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.Context, request attachments.BlobGCClaimRequest, namespaceID, recoveryID string) (*attachments.LocalBlobGCCandidate, error) {
 	if ctx == nil || repository == nil || repository.beginTx == nil || request.Validate() != nil || request.BackendKind != attachments.BackendKindLocal || namespaceID == "" ||
 		(request.Mode == attachments.BlobGCPurgeModePermanent && request.Object.NamespaceID != namespaceID) {
 		return nil, attachments.ErrInvalidBlobGCRequest
@@ -27,26 +27,42 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.
 	var result attachments.LocalBlobGCCandidate
 	var digest []byte
 	var priority int
+	linked := `false`
+	if recoveryID != "" {
+		linked = `public.source_compose_recovery_gc_obligation_linked(n.namespace_id,n.current_incarnation_id,n.source_recovery_id,g.deletion_id,w.obligation_id)`
+	}
 	err = tx.QueryRow(ctx, `
-		with candidates as (
+		with admitted_namespace as (
+			select * from public.local_blob_namespaces
+			where namespace_id=$1::uuid and admission_state='active'
+			  and source_recovery_id is not distinct from nullif($7,'')
+		), candidates as (
 			select 0 as priority, g.deletion_id, g.namespace_id, g.incarnation_id, g.blob_key,
 			       coalesce(b.object_version,g.object_version,o.object_version,'') as object_version,
 			       coalesce(b.size_bytes,g.size_bytes,o.size_bytes,0) as size_bytes,
 			       coalesce(b.created_at,g.blob_created_at,o.created_at,g.created_at) as created_at, g.sha256_digest
 			from public.blob_gc_deletions g
-			join public.local_blob_namespaces n on n.namespace_id=g.namespace_id and n.current_incarnation_id=g.incarnation_id
+			join admitted_namespace n on n.namespace_id=g.namespace_id and n.current_incarnation_id=g.incarnation_id
 			left join public.blob_objects b on b.namespace_id=g.namespace_id and b.blob_key=g.blob_key
-			left join lateral (select object_version,size_bytes,created_at from public.record_write_obligations
-			  where namespace_id=g.namespace_id and incarnation_id=g.incarnation_id and canonical_key=g.blob_key
-			  order by (object_version is null),created_at desc,obligation_id limit 1) o on true
+			left join lateral (select coalesce(w.object_version,case when n.source_recovery_id is not null
+			    and w.dispatched_at is not null and link.linked
+			    then 'local-v2-'||w.obligation_id end) as object_version,w.size_bytes,w.created_at
+			  from public.record_write_obligations w
+			  cross join lateral (select `+linked+` as linked) link
+			  where w.namespace_id=g.namespace_id and w.canonical_key=g.blob_key
+			    and (w.incarnation_id=g.incarnation_id or link.linked)
+			  order by case when w.object_version is not null then 0
+			    when n.source_recovery_id is not null and w.dispatched_at is not null
+			      and link.linked then 1 else 2 end,
+			    w.created_at desc,w.obligation_id limit 1) o on true
 			where g.local_contract_version=2 and g.namespace_id=$1::uuid and n.admission_state='active'
 			  and g.operation_id is null and g.deletion_state<>'completed'
 			  and (g.owner_id is null or g.owner_id=$2 or g.lease_expires_at<=statement_timestamp())
 			  and ($3='ordinary' or (g.blob_key=$4 and coalesce(b.object_version,g.object_version,o.object_version)=$5))
 			union all
 			select 1,'',b.namespace_id,n.current_incarnation_id,b.blob_key,b.object_version,b.size_bytes,b.created_at,b.sha256_digest
-			from public.blob_objects b join public.local_blob_namespaces n on n.namespace_id=b.namespace_id
-			where b.backend_kind='local' and b.namespace_id=$1::uuid and n.admission_state='active'
+			from public.blob_objects b join admitted_namespace n on n.namespace_id=b.namespace_id
+			where b.backend_kind='local' and b.namespace_id=$1::uuid
 			  and (($3='ordinary' and b.created_at<=$6) or ($3='permanent' and b.blob_key=$4 and b.object_version=$5))
 			  and not exists(select 1 from public.blob_gc_deletions g where g.blob_key=b.blob_key and g.deletion_state<>'completed')
 			  and not exists(select 1 from public.record_attachments a where b.blob_key in (a.blob_key,a.preview_blob_key))
@@ -61,15 +77,16 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.
 			union all
 			select distinct on (o.canonical_key) 2,'',o.namespace_id,n.current_incarnation_id,o.canonical_key,
 			       coalesce(o.object_version,''),o.size_bytes,o.created_at,o.sha256_digest
-			from public.record_write_obligations o join public.local_blob_namespaces n
+			from public.record_write_obligations o join admitted_namespace n
 			  on n.namespace_id=o.namespace_id
 			where $3='ordinary' and o.namespace_id=$1::uuid and n.admission_state='active'
-			  and (o.incarnation_id=n.current_incarnation_id or (o.dispatched_at is not null and o.returned_at is not null and o.object_version is not null
-			    and exists(select 1 from public.local_blob_key_anchors old_anchor
-			      join public.local_blob_key_anchors current_anchor on current_anchor.namespace_id=old_anchor.namespace_id
-			        and current_anchor.canonical_key=old_anchor.canonical_key and current_anchor.lock_nonce=old_anchor.lock_nonce
-			      where old_anchor.namespace_id=o.namespace_id and old_anchor.incarnation_id=o.incarnation_id
-			        and old_anchor.canonical_key=o.canonical_key and current_anchor.incarnation_id=n.current_incarnation_id)))
+			  and (o.incarnation_id=n.current_incarnation_id or (n.source_recovery_id is not null and o.dispatched_at is null)
+			    or (((o.dispatched_at is not null and o.returned_at is not null and o.object_version is not null) or n.source_recovery_id is not null)
+			      and exists(select 1 from public.local_blob_key_anchors old_anchor
+			        join public.local_blob_key_anchors current_anchor on current_anchor.namespace_id=old_anchor.namespace_id
+			          and current_anchor.canonical_key=old_anchor.canonical_key and current_anchor.lock_nonce=old_anchor.lock_nonce
+			        where old_anchor.namespace_id=o.namespace_id and old_anchor.incarnation_id=o.incarnation_id
+			          and old_anchor.canonical_key=o.canonical_key and current_anchor.incarnation_id=n.current_incarnation_id)))
 			  and o.operation_id is null and o.cleanup_completed_at is null and o.created_at<=$6
 			  and (o.handed_off_at is not null or o.outcome in ('failed','local_excluded')
 			    or exists(select 1 from public.attachment_uploads u where o.origin_kind='upload' and u.upload_id=o.origin_id
@@ -85,7 +102,7 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.
 		)
 		select deletion_id,namespace_id::text,incarnation_id::text,blob_key,object_version,size_bytes,created_at,sha256_digest,priority
 		from candidates order by priority,created_at,blob_key limit 1`, namespaceID, request.OwnerID, request.Mode,
-		request.Object.Key, request.Object.ObjectVersion, request.OrphanedBefore.UTC()).Scan(
+		request.Object.Key, request.Object.ObjectVersion, request.OrphanedBefore.UTC(), recoveryID).Scan(
 		&result.Preparation.DeletionID, &result.Preparation.NamespaceID, &result.Preparation.IncarnationID,
 		&result.Candidate.Object.Key, &result.Candidate.Object.ObjectVersion, &result.Candidate.Object.SizeBytes,
 		&result.Candidate.CreatedAt, &digest, &priority)

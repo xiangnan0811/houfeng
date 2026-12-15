@@ -189,6 +189,7 @@ GET /api/evidence/{snapshot_id}
 - 普通 Compose `apply` 以操作者选定的可信加密归档为恢复来源。验证完整归档后，私有 PostgreSQL 从同一快照重放 payload、snapshot、capture intent、修订引用和 copy lineage。副本的来源被清除后仍保留其 lineage。支持 evidence recovery 的目标在已核对部署与候选镜像的隔离目标中，持有数据库 writer 围栏，核对已恢复的逻辑证据，并重建及完整验证可认证的 Comparison 索引。
 - 全局引用核验通过且 Comparison 索引完整时，同一事务立即删除全库无 snapshot 引用的 payload，并为每一精确版本写入 GC 回执。共享 payload 保留，回执冲突或损坏导致恢复失败。有效的历史导入缺少来源证明时，原数据保留，仍可发布停止态物理恢复目标，本次跳过即时清理并记录 `legacy-incomplete`；该结果表示恢复步骤已执行。已发布的同输入恢复执行只读核对。后台 janitor 仍按其独立的 24 小时规则运行。
 - 所选历史 admin 经正向识别不含 evidence recovery 命令时，普通恢复不执行上述 evidence 校验、索引重建或即时清理，操作不含 evidence outcome，历史 evidence 不由该步骤改写；不能将未执行记为 `legacy-incomplete`。普通同镜像 C84/C85 可按[恢复合同](records/integration-recovery.md)使用新的可信 CLI，且精确 `apply` 重跑绑定同一控制器；支持该命令的目标仍要求匹配 CLI。既有 C83→C84 前向恢复与 source 等独立边界不因此扩展。
+- 受保护 source 恢复候选从经独立 W2 核对的归档读取同一 PostgreSQL 快照，在 APP 关闭、隔离恢复器持有 writer 围栏时验证证据和 Comparison 索引。全局引用及索引完整后，在同一事务清理无引用 payload 并写精确版本 GC receipt；历史导入缺来源证明时保留原数据并跳过即时清理。证据损坏或回执冲突须在 W2 换代前拒绝。资格和验收见[恢复合同](records/integration-recovery.md)，候选不代表交付。
 
 ### 3.7 Capacity、janitor 与 aggregate state
 

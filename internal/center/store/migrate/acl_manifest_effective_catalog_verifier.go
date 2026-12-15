@@ -27,8 +27,9 @@ type AppACLEffectiveCatalogVerifierInputR1 struct {
 }
 
 type appACLEffectiveCatalogVerifierInput struct {
-	Contract     appACLEffectiveCatalogContract
-	MigratorRole string
+	Contract       appACLEffectiveCatalogContract
+	MigratorRole   string
+	bootstrapOwner string
 }
 
 func newAppACLEffectiveCatalogVerifierInput(
@@ -222,18 +223,19 @@ type AppACLEffectiveCatalogExtensionR1 struct {
 // AppACLEffectiveCatalogSnapshotR1 is the catalog-only portion of one
 // repeatable read-only PostgreSQL snapshot.
 type AppACLEffectiveCatalogSnapshotR1 struct {
-	DatabaseName        string
-	SessionUser         string
-	CurrentUser         string
-	Roles               []AppACLEffectiveCatalogRoleStateR1
-	Memberships         []AppACLEffectiveCatalogMembershipR1
-	Owners              []AppACLEffectiveCatalogObjectOwnerR1
-	DirectPrivileges    []AppACLEffectiveCatalogPrivilegeObservationR1
-	EffectivePrivileges []AppACLEffectiveCatalogPrivilegeObservationR1
-	ColumnACLs          []AppACLEffectiveCatalogColumnACLR1
-	DefaultACLs         []AppACLEffectiveCatalogDefaultACLR1
-	Functions           []AppACLEffectiveCatalogFunctionR1
-	PGCryptoExtension   AppACLEffectiveCatalogExtensionR1
+	DatabaseName           string
+	SessionUser            string
+	CurrentUser            string
+	Roles                  []AppACLEffectiveCatalogRoleStateR1
+	Memberships            []AppACLEffectiveCatalogMembershipR1
+	Owners                 []AppACLEffectiveCatalogObjectOwnerR1
+	DirectPrivileges       []AppACLEffectiveCatalogPrivilegeObservationR1
+	EffectivePrivileges    []AppACLEffectiveCatalogPrivilegeObservationR1
+	ColumnACLs             []AppACLEffectiveCatalogColumnACLR1
+	DefaultACLs            []AppACLEffectiveCatalogDefaultACLR1
+	Functions              []AppACLEffectiveCatalogFunctionR1
+	RecoveryBootstrapOwner string
+	PGCryptoExtension      AppACLEffectiveCatalogExtensionR1
 }
 
 // NewAppACLEffectiveCatalogVerifierInputR1 derives the fixed public projector
@@ -344,6 +346,18 @@ func verifyAppACLEffectiveCatalogSnapshot(
 	}
 	if snapshot.DatabaseName != input.Contract.DatabaseName {
 		return fmt.Errorf("app ACL catalog snapshot database %q does not match expected database %q", snapshot.DatabaseName, input.Contract.DatabaseName)
+	}
+	if sourceRecoveryContractPresent(input.Contract) {
+		if snapshot.RecoveryBootstrapOwner == "" {
+			return fmt.Errorf("source recovery bootstrap owner is unavailable")
+		}
+		input.bootstrapOwner = snapshot.RecoveryBootstrapOwner
+		var err error
+		snapshot.DirectPrivileges, err = sourceRecoveryRemoveMigratorGrant(snapshot.DirectPrivileges, input.MigratorRole)
+		if err != nil {
+			return err
+		}
+		input.Contract.ExpectedFunctions = sourceRecoveryExpectedFunctionOwners(input.Contract.ExpectedFunctions, input.bootstrapOwner)
 	}
 	if err := verifyAppACLEffectiveCatalogPGCryptoExtensionR1(snapshot.PGCryptoExtension); err != nil {
 		return err
@@ -489,6 +503,12 @@ func verifyAppACLManagedObjectOwners(
 	}
 	for _, object := range input.Contract.ManagedObjects {
 		owner := actual[object]
+		if input.bootstrapOwner != "" && sourceRecoveryManagedObject(object) {
+			if owner.OwnerRole != input.bootstrapOwner {
+				return fmt.Errorf("source recovery object %s has unexpected owner %q", appACLEffectiveCatalogObjectLabel(object.SchemaName, object.ObjectIdentity), owner.OwnerRole)
+			}
+			continue
+		}
 		if object.ObjectClass == AppACLObjectClassSchema && object.SchemaName == appACLManagedPublicSchemaR1 && object.ObjectIdentity == appACLManagedPublicSchemaR1 && owner.OwnerRole == appACLEffectiveCatalogPublicSchemaDatabaseOwnerRoleR1 {
 			// PostgreSQL's bootstrap public schema is commonly owned by the
 			// predefined pg_database_owner role. The exact database owner check

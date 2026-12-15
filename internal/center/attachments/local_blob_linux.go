@@ -153,7 +153,34 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 		}
 	}
 	physical, err := inspectLocalNamespace(store.root, store.files, n.OwnerUID, n.OwnerGID)
-	matches := sameLocalNamespaceIdentity(n, physical)
+	// The recovery ID is an APP admission fact; the marker contains no RID.
+	// Keep the exact repository comparison above while comparing only the
+	// fields that can actually be observed from the physical namespace.
+	physicalRecorded := n
+	physicalRecorded.SourceRecoveryID = nil
+	if err != nil {
+		return errors.Join(ErrLocalIdentityChanged, err)
+	}
+	if n.SourceRecoveryID != nil {
+		// The immutable handoff keeps its original boot UUID. A source-only
+		// C85 consent may authorize this observed boot, but never substitutes
+		// any other physical identity field or the APP recovery ID.
+		physicalRecorded.BootID = physical.BootID
+		if !sameLocalNamespaceIdentity(physicalRecorded, physical) {
+			return ErrLocalIdentityChanged
+		}
+		reader, ok := store.repository.(interface {
+			SourceRecoveryBootMatches(context.Context, string, string) (bool, error)
+		})
+		if !ok {
+			return ErrLocalNamespaceClosed
+		}
+		allowed, bootErr := reader.SourceRecoveryBootMatches(ctx, *n.SourceRecoveryID, physical.BootID)
+		if bootErr != nil || !allowed {
+			return errors.Join(ErrLocalNamespaceClosed, bootErr)
+		}
+	}
+	matches := sameLocalNamespaceIdentity(physicalRecorded, physical)
 	if store.continuity != (LocalBootContinuity{}) {
 		matches = sameLocalNamespaceWithBootContinuity(n, physical, store.continuity)
 	}
@@ -586,11 +613,17 @@ func (store *LocalBlobStore) removeKnownTemporary(ctx context.Context, guard *Lo
 		if obligation.DispatchedAt == nil || obligation.DispatchID == nil {
 			return ErrLocalIdentityChanged
 		}
-		if (obligation.TemporaryDevice == nil) != (obligation.TemporaryInode == nil) {
-			return ErrLocalIdentityChanged
-		}
-		if obligation.TemporaryDevice != nil && (stat.Dev != *obligation.TemporaryDevice || stat.Ino != *obligation.TemporaryInode) {
-			return ErrLocalIdentityChanged
+		if obligation.RecoveryObservations != nil {
+			if err := verifyRecoveredLocalObservation(ctx, fd, stat, obligation, true); err != nil {
+				return err
+			}
+		} else {
+			if (obligation.TemporaryDevice == nil) != (obligation.TemporaryInode == nil) {
+				return ErrLocalIdentityChanged
+			}
+			if obligation.TemporaryDevice != nil && (stat.Dev != *obligation.TemporaryDevice || stat.Ino != *obligation.TemporaryInode) {
+				return ErrLocalIdentityChanged
+			}
 		}
 		// A creation commit may be unknown after a crash. The private exact name,
 		// admitted directory, dispatched attempt and durable materialization xattr

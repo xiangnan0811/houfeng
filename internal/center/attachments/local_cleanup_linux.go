@@ -53,6 +53,11 @@ func (store *LocalBlobStore) inspectCleanupFinal(ctx context.Context, guard *Loc
 		if materialization == nil {
 			return ErrBlobVersionMismatch
 		}
+		if materialization.RecoveryObservations != nil {
+			if err := verifyRecoveredLocalObservation(ctx, fd, stat, *materialization, false); err != nil {
+				return err
+			}
+		}
 		digest, err := hex.DecodeString(materialization.SHA256)
 		if err != nil || len(digest) != 32 {
 			return ErrLocalIdentityChanged

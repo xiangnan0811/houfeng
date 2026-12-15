@@ -50,6 +50,14 @@ func (repository *PostgresLocalBlobRepository) ComposeSourceEnrolled(ctx context
 	return enrolled, err
 }
 
+// SourceRecoveryBootMatches reads only the current C85 consent for the exact
+// recovery and locally observed boot. It does not grant a write capability.
+func (repository *PostgresLocalBlobRepository) SourceRecoveryBootMatches(ctx context.Context, recoveryID, bootID string) (bool, error) {
+	var allowed bool
+	err := repository.pool.QueryRow(ctx, `select public.source_compose_recovery_boot_matches($1::text,$2::uuid)`, recoveryID, bootID).Scan(&allowed)
+	return allowed, err
+}
+
 func (repository *PostgresLocalBlobRepository) LoadLocalNamespace(ctx context.Context, root string) (attachments.LocalNamespace, error) {
 	var n attachments.LocalNamespace
 	err := repository.pool.QueryRow(ctx, `select n.namespace_id::text,n.current_incarnation_id::text,n.provision_request_id::text,

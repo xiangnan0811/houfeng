@@ -65,6 +65,10 @@ var restoreProjectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 var restoreSystemID = regexp.MustCompile(`^[0-9]+$`)
 
 func restoreTarget(o Options) (string, string, error) {
+	return restoreTargetPath(o, true)
+}
+
+func restoreTargetPath(o Options, allowStickyWritable bool) (string, string, error) {
 	path := o.ProjectDir
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsAny(path, ",\n\r") {
 		return "", "", errors.New("restore target must be a canonical absolute project path")
@@ -77,6 +81,9 @@ func restoreTarget(o Options) (string, string, error) {
 		var st unix.Stat_t
 		if unix.Lstat(ancestor, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || (st.Mode&0022 != 0 && st.Mode&unix.S_ISVTX == 0) {
 			return "", "", errors.New("restore target ancestry must be root controlled")
+		}
+		if !allowStickyWritable && st.Mode&0022 != 0 {
+			return "", "", fmt.Errorf("restore target ancestor %q must not be writable by group or others", ancestor)
 		}
 		if st.Mode&0001 == 0 && !(st.Gid == 10001 && st.Mode&0010 != 0) {
 			return "", "", errors.New("restore target ancestry is not traversable by the ordinary manager")
@@ -180,9 +187,23 @@ func restoreReport(stage string, s recordbackup.ComposeBundleSummary) Report {
 	return Report{Stage: stage, Identity: s.Identity, Files: s.Files, Bytes: s.Bytes, AgentState: s.AgentState}
 }
 
-// Only the ordinary deployment's portable state may come from the archive.
-func restoreDeploymentScope(deployment string) error {
+// Only the deployment's portable state and the exact source expectation may
+// come from the authenticated archive.
+func restoreDeploymentScope(deployment string, source *sourceCaptureSnapshotExpectation) error {
 	allowed := map[string]bool{".env": true, "compose.yaml": true, "compose.proxy-host.yaml": true, "compose.proxy-network.yaml": true, "data": true, "optional-secrets": true}
+	if source != nil {
+		path := filepath.Join(deployment, sourceCaptureExpectationFile)
+		var st unix.Stat_t
+		if unix.Lstat(path, &st) != nil || st.Mode != unix.S_IFREG|0400 {
+			return errors.New("source restore expectation is missing or unsafe")
+		}
+		body, err := readPrivateRecoveryFile(path, 16384)
+		canonical, encodeErr := json.Marshal(source)
+		if err != nil || encodeErr != nil || !bytes.Equal(body, append(canonical, '\n')) {
+			return errors.New("source restore expectation differs from the authenticated recovery request")
+		}
+		allowed[sourceCaptureExpectationFile] = true
+	}
 	entries, err := os.ReadDir(deployment)
 	if err != nil {
 		return errors.New("restore deployment is missing")
@@ -389,10 +410,10 @@ func restoreValidateControllerCompletion(binding, controller, imageController st
 	return nil
 }
 
-func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.ComposeBundleSummary) (string, error) {
+func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.ComposeBundleSummary, source *sourceCaptureSnapshotExpectation) (string, error) {
 	id := summary.Identity
 	deployment := filepath.Join(root, "deployment")
-	if err := restoreDeploymentScope(deployment); err != nil {
+	if err := restoreDeploymentScope(deployment, source); err != nil {
 		return "", err
 	}
 	if err := verifyComposeAssets(ctx, deployment, id.Build); err != nil {
@@ -879,7 +900,7 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if controller != "" {
 		op.Version, op.ControllerSHA256 = 5, controller
 	}
-	session, err := restoreCheckBundle(ctx, bundle, summary)
+	session, err := restoreCheckBundle(ctx, bundle, summary, nil)
 	if err != nil {
 		return Report{}, err
 	}
@@ -1125,7 +1146,7 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
 		return Report{}, err
 	}
-	op.InventorySHA256, err = restoreSealInventory(ctx, opdir, deployment)
+	op.InventorySHA256, err = restoreSealInventory(ctx, opdir, deployment, restoreInventoryOptions{})
 	if err != nil {
 		return Report{}, err
 	}
@@ -1209,7 +1230,7 @@ func restoreVerify(ctx context.Context, o Options, completion bool) (Report, err
 	if err = restoreCheckStopped(ctx, op); err != nil {
 		return Report{}, err
 	}
-	if err = restoreVerifyInventory(ctx, opdir, target, op.InventorySHA256); err != nil {
+	if err = restoreVerifyInventory(ctx, opdir, target, op.InventorySHA256, restoreInventoryOptions{}); err != nil {
 		return Report{}, err
 	}
 	if err = verifyComposeAssets(ctx, target, targetImage); err != nil {
@@ -1322,7 +1343,12 @@ func restoreInventoryXattrs(fd int) (map[string][]byte, error) {
 	return attrs, nil
 }
 
-func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *json.Encoder) error {
+type restoreInventoryOptions struct {
+	sourceAttachments bool
+	skip              func(string) bool
+}
+
+func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *json.Encoder, options restoreInventoryOptions, links *sourceRestoreAttachmentLinks) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1338,7 +1364,8 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 	if kind != unix.S_IFDIR && kind != unix.S_IFREG {
 		return errors.New("restore inventory contains an unsupported file type")
 	}
-	if kind == unix.S_IFREG && before.Nlink != 1 {
+	linked := kind == unix.S_IFREG && before.Nlink != 1
+	if linked && (!options.sourceAttachments || before.Nlink != 2) {
 		return errors.New("restore inventory contains a hard-linked file")
 	}
 	attrs, err := restoreInventoryXattrs(fd)
@@ -1360,6 +1387,9 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 			return errors.New("restore file size changed during inventory")
 		}
 		entry.Size, entry.SHA256 = n, hex.EncodeToString(h.Sum(nil))
+		if linked && !links.observe(entry) {
+			return errors.New("restore attachment hardlink is not an exact materialization pair")
+		}
 	}
 	if err := out.Encode(entry); err != nil {
 		return err
@@ -1371,6 +1401,10 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, child := range entries {
+			childPath := path + "/" + child.Name()
+			if options.skip != nil && options.skip(childPath) {
+				continue
+			}
 			var childStat unix.Stat_t
 			if err := unix.Fstatat(fd, child.Name(), &childStat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 				return err
@@ -1389,7 +1423,7 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 				err = errors.New("restore entry changed during inventory")
 			}
 			if err == nil {
-				err = restoreInventoryNode(ctx, childFile, path+"/"+child.Name(), out)
+				err = restoreInventoryNode(ctx, childFile, childPath, out, options, links)
 			}
 			closeErr := childFile.Close()
 			if err != nil {
@@ -1409,8 +1443,9 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 	return nil
 }
 
-func restoreInventory(ctx context.Context, opdir, deployment string, output io.Writer) error {
+func restoreInventory(ctx context.Context, opdir, deployment string, output io.Writer, options restoreInventoryOptions) error {
 	encoder := json.NewEncoder(output)
+	var links sourceRestoreAttachmentLinks
 	for _, root := range []struct {
 		name, path string
 		optional   bool
@@ -1429,7 +1464,7 @@ func restoreInventory(ctx context.Context, opdir, deployment string, output io.W
 			return err
 		}
 		f := os.NewFile(uintptr(fd), root.name)
-		err = restoreInventoryNode(ctx, f, root.name, encoder)
+		err = restoreInventoryNode(ctx, f, root.name, encoder, options, &links)
 		closeErr := f.Close()
 		if err != nil {
 			return err
@@ -1438,10 +1473,13 @@ func restoreInventory(ctx context.Context, opdir, deployment string, output io.W
 			return closeErr
 		}
 	}
+	if !links.complete() {
+		return errors.New("restore attachment hardlink pair is incomplete")
+	}
 	return nil
 }
 
-func restoreSealInventory(ctx context.Context, opdir, deployment string) (string, error) {
+func restoreSealInventory(ctx context.Context, opdir, deployment string, options restoreInventoryOptions) (string, error) {
 	f, err := os.CreateTemp(opdir, ".inventory-")
 	if err != nil {
 		return "", err
@@ -1452,10 +1490,10 @@ func restoreSealInventory(ctx context.Context, opdir, deployment string) (string
 		return "", err
 	}
 	h := sha256.New()
-	err = restoreInventory(ctx, opdir, deployment, io.MultiWriter(f, h))
+	err = restoreInventory(ctx, opdir, deployment, io.MultiWriter(f, h), options)
 	if err == nil {
 		check := sha256.New()
-		err = restoreInventory(ctx, opdir, deployment, check)
+		err = restoreInventory(ctx, opdir, deployment, check, options)
 		if err == nil && !bytes.Equal(h.Sum(nil), check.Sum(nil)) {
 			err = errors.New("restore tree changed during inventory")
 		}
@@ -1478,7 +1516,7 @@ func restoreSealInventory(ctx context.Context, opdir, deployment string) (string
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func restoreVerifyInventory(ctx context.Context, opdir, deployment, expected string) error {
+func restoreVerifyInventory(ctx context.Context, opdir, deployment, expected string, options restoreInventoryOptions) error {
 	if len(expected) != 64 {
 		return errors.New("restore inventory seal is unavailable")
 	}
@@ -1499,11 +1537,11 @@ func restoreVerifyInventory(ctx context.Context, opdir, deployment, expected str
 		return errors.New("restore inventory seal changed")
 	}
 	h.Reset()
-	if err = restoreInventory(ctx, opdir, deployment, h); err != nil {
+	if err = restoreInventory(ctx, opdir, deployment, h, options); err != nil {
 		return err
 	}
 	check := sha256.New()
-	if err = restoreInventory(ctx, opdir, deployment, check); err != nil {
+	if err = restoreInventory(ctx, opdir, deployment, check, options); err != nil {
 		return err
 	}
 	if !bytes.Equal(h.Sum(nil), check.Sum(nil)) {

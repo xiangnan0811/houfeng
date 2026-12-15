@@ -5,11 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -163,6 +161,10 @@ func equalVerifiedComposeState(a, b VerifiedComposeState) bool {
 	if a.DeploymentID != b.DeploymentID || a.ActivationCommand != b.ActivationCommand || a.MembershipVersion != b.MembershipVersion || a.databasePassword != b.databasePassword || a.genesisActivationCommand != b.genesisActivationCommand || len(a.Memberships) != len(b.Memberships) {
 		return false
 	}
+	if (a.recoveryCredential == nil) != (b.recoveryCredential == nil) ||
+		a.recoveryCredential != nil && *a.recoveryCredential != *b.recoveryCredential {
+		return false
+	}
 	for i := range a.Memberships {
 		if a.Memberships[i] != b.Memberships[i] {
 			return false
@@ -233,25 +235,9 @@ func previewComposeMembershipV2(root string) (VerifiedComposeState, []byte, erro
 	if _, err := os.Lstat(receiptPath); err == nil || !errors.Is(err, os.ErrNotExist) {
 		return VerifiedComposeState{}, nil, fmt.Errorf("%w: receipt without successor", ErrComposeStateInvalid)
 	}
-	keyPEM, err := readBoundedComposeStateFile(filepath.Join(privateDir, composeAuthorityKeyFilename), 1024, 0o600)
+	privateKey, err := loadComposeAuthorityKey(privateDir)
 	if err != nil {
 		return VerifiedComposeState{}, nil, err
-	}
-	block, rest := pem.Decode(keyPEM)
-	if block == nil || block.Type != "PRIVATE KEY" || len(rest) != 0 {
-		return VerifiedComposeState{}, nil, ErrComposeStateInvalid
-	}
-	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return VerifiedComposeState{}, nil, ErrComposeStateInvalid
-	}
-	privateKey, ok := key.(ed25519.PrivateKey)
-	if !ok || len(privateKey) != ed25519.PrivateKeySize {
-		return VerifiedComposeState{}, nil, ErrComposeStateInvalid
-	}
-	canonicalDER, err := x509.MarshalPKCS8PrivateKey(privateKey)
-	if err != nil || !bytes.Equal(keyPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: canonicalDER})) {
-		return VerifiedComposeState{}, nil, ErrComposeStateInvalid
 	}
 	publicKey := privateKey.Public().(ed25519.PublicKey)
 	ledger, err := readBoundedComposeStateFile(filepath.Join(privateDir, composeActivationLedgerFilename), composeMaximumLedgerBytes, 0o600)

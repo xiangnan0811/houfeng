@@ -20,9 +20,10 @@ const (
 )
 
 type launchDirectory struct {
-	fd     int
-	name   string
-	before unix.Stat_t
+	fd      int
+	name    string
+	before  unix.Stat_t
+	private bool
 }
 
 func openExecutableForDigest(path string) (*os.File, error) {
@@ -42,15 +43,18 @@ func executableMetadataUnchanged(a, b os.FileInfo) bool {
 		before.Nlink == after.Nlink && before.Ctim == after.Ctim
 }
 
-func launchDirectorySafe(stat unix.Stat_t) bool {
+func launchDirectorySafe(stat unix.Stat_t, private bool) bool {
+	if private {
+		return stat.Mode&unix.S_IFMT == unix.S_IFDIR && stat.Nlink != 0 && stat.Uid == 0 && stat.Mode&0o7777 == 0o700
+	}
 	// Reject the publisher's private 0700 directories. The kernel checks
 	// whether UID10001 can actually traverse other group/ACL arrangements.
 	return stat.Mode&unix.S_IFMT == unix.S_IFDIR && stat.Nlink != 0 && stat.Mode&0o011 != 0 &&
 		(stat.Uid == 0 || stat.Uid == launchPublisherUID) && stat.Mode&0o022 == 0
 }
 
-func sameLaunchDirectory(a, b unix.Stat_t) bool {
-	return launchDirectorySafe(b) && a.Dev == b.Dev && a.Ino == b.Ino &&
+func sameLaunchDirectory(a, b unix.Stat_t, private bool) bool {
+	return launchDirectorySafe(b, private) && a.Dev == b.Dev && a.Ino == b.Ino &&
 		a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid && a.Nlink == b.Nlink
 }
 
@@ -62,7 +66,7 @@ func sameLaunchFile(a, b unix.Stat_t) bool {
 
 // Keep the parent descriptors open, so their identities and the entries that
 // connect them can be checked again after both the binding and image are read.
-func openLaunchDirectories(path string) ([]launchDirectory, string, error) {
+func openLaunchDirectories(path string, privateDepth int) ([]launchDirectory, string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsRune(path, '\x00') {
 		return nil, "", fmt.Errorf("%w: invalid launch path", ErrInvalid)
 	}
@@ -81,7 +85,7 @@ func openLaunchDirectories(path string) ([]launchDirectory, string, error) {
 		return nil, "", fmt.Errorf("%w: open launch root", ErrInvalid)
 	}
 	directories = append(directories, launchDirectory{fd: root})
-	if unix.Fstat(root, &directories[0].before) != nil || !launchDirectorySafe(directories[0].before) {
+	if unix.Fstat(root, &directories[0].before) != nil || !launchDirectorySafe(directories[0].before, false) {
 		closeOnError()
 		return nil, "", fmt.Errorf("%w: unsafe launch root", ErrInvalid)
 	}
@@ -95,9 +99,10 @@ func openLaunchDirectories(path string) ([]launchDirectory, string, error) {
 			closeOnError()
 			return nil, "", fmt.Errorf("%w: open launch directory", ErrInvalid)
 		}
-		directories = append(directories, launchDirectory{fd: fd, name: part})
+		depth := len(directories)
+		directories = append(directories, launchDirectory{fd: fd, name: part, private: privateDepth > 0 && (depth == privateDepth || depth == privateDepth+1)})
 		last := &directories[len(directories)-1]
-		if unix.Fstat(fd, &last.before) != nil || !launchDirectorySafe(last.before) {
+		if unix.Fstat(fd, &last.before) != nil || !launchDirectorySafe(last.before, last.private) {
 			closeOnError()
 			return nil, "", fmt.Errorf("%w: unsafe launch directory", ErrInvalid)
 		}
@@ -115,17 +120,17 @@ func launchDirectoriesUnchanged(directories []launchDirectory) bool {
 	}
 	defer unix.Close(root)
 	var current unix.Stat_t
-	if unix.Fstat(root, &current) != nil || !sameLaunchDirectory(directories[0].before, current) {
+	if unix.Fstat(root, &current) != nil || !sameLaunchDirectory(directories[0].before, current, false) {
 		return false
 	}
 	for index, dir := range directories {
-		if unix.Fstat(dir.fd, &current) != nil || !sameLaunchDirectory(dir.before, current) {
+		if unix.Fstat(dir.fd, &current) != nil || !sameLaunchDirectory(dir.before, current, dir.private) {
 			return false
 		}
 		if index != 0 {
 			var named unix.Stat_t
 			if unix.Fstatat(directories[index-1].fd, dir.name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
-				!sameLaunchDirectory(dir.before, named) {
+				!sameLaunchDirectory(dir.before, named, dir.private) {
 				return false
 			}
 		}
@@ -142,23 +147,42 @@ func launchFileUnchanged(fileFD, parentFD int, name string, before unix.Stat_t, 
 // LoadRuntimeLaunchBinding reads the public launch file and compares its
 // executable digest to the image actually running this process.
 func LoadRuntimeLaunchBinding(path, processKind string) (LaunchBinding, [32]byte, error) {
-	return readProtectedLaunchBinding(path, processKind, true)
+	return readProtectedLaunchBinding(path, processKind, true, 0)
 }
 
 // ReadPublishedLaunchBinding reads the public launch file without measuring
 // this process. A trusted initializer must independently measure the fixed
 // executable that the published binding is intended to authorize.
 func ReadPublishedLaunchBinding(path, processKind string) (LaunchBinding, [32]byte, error) {
-	return readProtectedLaunchBinding(path, processKind, false)
+	return readProtectedLaunchBinding(path, processKind, false, 0)
 }
 
-// Both callers use the same protected path and file checks. Keep the
-// descriptors open throughout runtime executable measurement, then recheck.
-func readProtectedLaunchBinding(path, processKind string, measureRunning bool) (LaunchBinding, [32]byte, error) {
+// ReadArchivedLaunchBinding reads a binding from the fixed private restore
+// archive layout. Only the operation directory and its bundle are private.
+func ReadArchivedLaunchBinding(operationDir, processKind string) (LaunchBinding, [32]byte, error) {
+	if !filepath.IsAbs(operationDir) || filepath.Clean(operationDir) != operationDir || operationDir == "/" || strings.ContainsRune(operationDir, '\x00') {
+		return LaunchBinding{}, [32]byte{}, fmt.Errorf("%w: invalid restore operation path", ErrInvalid)
+	}
+	var name string
+	switch processKind {
+	case "center":
+		name = "birth-launch.json"
+	case "content-processor":
+		name = "birth-launch-processor.json"
+	default:
+		return LaunchBinding{}, [32]byte{}, fmt.Errorf("%w: invalid launch process kind", ErrInvalid)
+	}
+	depth := len(strings.Split(strings.TrimPrefix(operationDir, "/"), "/"))
+	path := filepath.Join(operationDir, "bundle", "deployment", "data", "center-config", name)
+	return readProtectedLaunchBinding(path, processKind, false, depth)
+}
+
+// Keep the descriptors open throughout runtime executable measurement, then recheck.
+func readProtectedLaunchBinding(path, processKind string, measureRunning bool, privateDepth int) (LaunchBinding, [32]byte, error) {
 	if processKind != "center" && processKind != "content-processor" {
 		return LaunchBinding{}, [32]byte{}, fmt.Errorf("%w: invalid launch process kind", ErrInvalid)
 	}
-	directories, name, err := openLaunchDirectories(path)
+	directories, name, err := openLaunchDirectories(path, privateDepth)
 	if err != nil {
 		return LaunchBinding{}, [32]byte{}, err
 	}

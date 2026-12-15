@@ -24,3 +24,8 @@ func LoadRuntimeLaunchBinding(path, processKind string) (LaunchBinding, [32]byte
 func ReadPublishedLaunchBinding(path, processKind string) (LaunchBinding, [32]byte, error) {
 	return LaunchBinding{}, [32]byte{}, fmt.Errorf("%w: launch binding requires Linux", ErrUnavailable)
 }
+
+// ReadArchivedLaunchBinding fails closed where Linux openat2 is unavailable.
+func ReadArchivedLaunchBinding(operationDir, processKind string) (LaunchBinding, [32]byte, error) {
+	return LaunchBinding{}, [32]byte{}, fmt.Errorf("%w: launch binding requires Linux", ErrUnavailable)
+}

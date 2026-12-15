@@ -74,6 +74,7 @@ type composeBundleEntry struct {
 	GID             uint32 `json:"gid"`
 	Size            int64  `json:"size"`
 	Materialization []byte `json:"materialization,omitempty"`
+	Link            string `json:"link,omitempty"`
 }
 
 type composeBundleManifest struct {
@@ -84,6 +85,19 @@ type composeBundleManifest struct {
 	Bytes                      int64                 `json:"bytes"`
 	InventorySHA256            string                `json:"inventory_sha256"`
 	OmittedActiveAgentSessions []string              `json:"omitted_active_agent_sessions,omitempty"`
+}
+
+// composeSourceBundleManifest uses a separate format so ordinary restores cannot
+// mistake declared source metadata for an ordinary backup.
+type composeSourceBundleManifest struct {
+	composeBundleManifest
+	Source ComposeSourceBundleMetadata `json:"source"`
+}
+
+type composeBundleResult struct {
+	summary          ComposeBundleSummary
+	source           *ComposeSourceBundleMetadata
+	ciphertextSHA256 string
 }
 
 type composeContextReader struct {
@@ -311,8 +325,13 @@ func composeWalk(root string, visit func(string, os.DirEntry, error) error) erro
 
 // SealComposeBundle streams a private staged tree to a new, durable encrypted file.
 func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient string, identity ComposeBundleIdentity, omittedActiveSessions ...string) (ComposeBundleSummary, error) {
-	var result ComposeBundleSummary
-	if ctx == nil || !composeIdentityValid(identity) {
+	result, err := sealComposeBundle(ctx, stageRoot, outputPath, recipient, identity, nil, nil, omittedActiveSessions)
+	return result.summary, err
+}
+
+func sealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient string, identity ComposeBundleIdentity, source *ComposeSourceBundleMetadata, beforePublish func(ComposeSourceBundleSummary, string) error, omittedActiveSessions []string) (composeBundleResult, error) {
+	var result composeBundleResult
+	if ctx == nil || !composeIdentityValid(identity) || source != nil && !composeSourceBundleValid(identity, *source) {
 		return result, errComposeBundle
 	}
 	rec, err := age.ParseX25519Recipient(recipient)
@@ -333,7 +352,12 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 		return result, errComposeBundle
 	}
 	dir := filepath.Dir(outAbs)
-	df, err := os.Open(dir)
+	var df *os.File
+	if beforePublish != nil {
+		df, err = openComposeSourceArchiveDir(outAbs)
+	} else {
+		df, err = os.Open(dir)
+	}
 	if err != nil {
 		return result, errComposeBundle
 	}
@@ -343,16 +367,31 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 		return result, errComposeBundle
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	keepPending := false
+	defer func() {
+		if !keepPending {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	defer tmp.Close()
-	enc, err := age.Encrypt(tmp, rec)
+	var ciphertext hash.Hash
+	var output io.Writer = tmp
+	if source != nil {
+		ciphertext = sha256.New()
+		output = io.MultiWriter(tmp, ciphertext)
+	}
+	enc, err := age.Encrypt(output, rec)
 	if err != nil {
 		return result, errComposeBundle
 	}
 	tw := tar.NewWriter(enc)
 	inventory := sha256.New()
 	manifest := composeBundleManifest{Format: composeBundleFormat, Identity: identity}
+	if source != nil {
+		manifest.Format = composeSourceBundleFormat
+	}
 	seen := make(map[string]bool)
+	var pairs map[composeSourceInode]composeSourcePair
 	var pathBytes int
 	err = composeWalk(stageAbs, func(full string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -384,7 +423,7 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 			return errComposeBundle
 		}
 		isDir := st.Mode&unix.S_IFMT == unix.S_IFDIR
-		if (!isDir && (st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1)) || isDir != d.IsDir() || st.Size < 0 || st.Mode&07000 != 0 {
+		if (!isDir && st.Mode&unix.S_IFMT != unix.S_IFREG) || isDir != d.IsDir() || st.Size < 0 || st.Mode&07000 != 0 {
 			return errComposeBundle
 		}
 		if !isDir && st.Size > 0 {
@@ -404,6 +443,25 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 		if !isDir {
 			e.Size = st.Size
 		}
+		var inode composeSourceInode
+		if !isDir && st.Nlink != 1 {
+			if source == nil || st.Nlink != 2 || !validComposeSourcePairEntry(e) {
+				return errComposeBundle
+			}
+			inode = composeSourceInode{device: uint64(st.Dev), inode: st.Ino}
+			e.Link = e.Path
+			if first, ok := pairs[inode]; ok {
+				if !first.matches(e) {
+					return errComposeBundle
+				}
+				e.Link = first.entry.Path
+				delete(pairs, inode)
+			}
+			pathBytes += len(e.Link)
+			if pathBytes > composeBundleMaxPathBytes {
+				return errComposeBundle
+			}
+		}
 		data, err := json.Marshal(e)
 		if err != nil || len(data) > composeBundleMaxRecord {
 			return errComposeBundle
@@ -415,6 +473,10 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 		manifest.Entries++
 		seen[rel] = true
 		if isDir {
+			return nil
+		}
+		if e.Link != "" && e.Link != e.Path {
+			manifest.Files++
 			return nil
 		}
 		if manifest.Bytes > math.MaxInt64-e.Size {
@@ -434,11 +496,17 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 		if err = composeTarWrite(tw, "digest", []byte(composeHex(digest))); err != nil {
 			return errComposeBundle
 		}
+		if e.Link != "" {
+			if pairs == nil {
+				pairs = make(map[composeSourceInode]composeSourcePair)
+			}
+			pairs[inode] = composeSourcePair{entry: e, digest: composeHex(digest)}
+		}
 		manifest.Files++
 		manifest.Bytes += e.Size
 		return nil
 	})
-	if err != nil || !seen["database.dump"] || !seen["roles.sql"] || !seen["sequences.json"] || !seen["deployment"] {
+	if err != nil || len(pairs) != 0 || !seen["database.dump"] || !seen["roles.sql"] || !seen["sequences.json"] || !seen["deployment"] {
 		return result, errComposeBundle
 	}
 	coverage, err := composeAgentCoverage(seen, omittedActiveSessions, pathBytes)
@@ -447,21 +515,46 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 	}
 	manifest.OmittedActiveAgentSessions = coverage.OmittedActiveSessions
 	manifest.InventorySHA256 = composeHex(inventory.Sum(nil))
-	data, err := json.Marshal(manifest)
+	var manifestValue any = manifest
+	if source != nil {
+		manifestValue = composeSourceBundleManifest{composeBundleManifest: manifest, Source: *source}
+	}
+	data, err := json.Marshal(manifestValue)
 	if err != nil || len(data) > composeBundleMaxRecord {
 		return result, errComposeBundle
 	}
 	if composeTarWrite(tw, "manifest", data) != nil || tw.Close() != nil || enc.Close() != nil || tmp.Sync() != nil || tmp.Close() != nil {
 		return result, errComposeBundle
 	}
-	if err := os.Link(tmpName, outAbs); err != nil {
-		return result, errComposeBundle
-	}
-	if err := df.Sync(); err != nil {
-		return result, errComposeBundle
+	if beforePublish == nil {
+		if err := os.Link(tmpName, outAbs); err != nil {
+			return result, errComposeBundle
+		}
+		if err := df.Sync(); err != nil {
+			return result, errComposeBundle
+		}
 	}
 	sum := sha256.Sum256(data)
-	return ComposeBundleSummary{Identity: identity, Files: manifest.Files, Bytes: manifest.Bytes, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}, nil
+	result.summary = ComposeBundleSummary{Identity: identity, Files: manifest.Files, Bytes: manifest.Bytes, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}
+	if source != nil {
+		result.source = source
+		result.ciphertextSHA256 = composeHex(ciphertext.Sum(nil))
+	}
+	if beforePublish != nil {
+		if err := df.Sync(); err != nil {
+			return composeBundleResult{}, errComposeBundle
+		}
+		// The callback can commit its receipt even if its response is lost.
+		// Keep the exact encrypted file available to that receipt on failure.
+		keepPending = true
+		if err := beforePublish(composeSourceSummary(result), tmpName); err != nil {
+			return composeBundleResult{}, err
+		}
+		if err := resumeComposeSourceCiphertext(ctx, df, filepath.Base(tmpName), filepath.Base(outAbs), result.ciphertextSHA256); err != nil {
+			return composeBundleResult{}, err
+		}
+	}
+	return result, nil
 }
 
 func composeReadHeader(tr *tar.Reader) (*tar.Header, error) {
@@ -501,7 +594,20 @@ func composeDecodeCanonical(data []byte, dst any) error {
 // verifies without extracting; otherwise stageRoot must be an empty private
 // directory owned by the caller. A failed extraction leaves it incomplete.
 func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath string) (ComposeBundleSummary, error) {
-	var result ComposeBundleSummary
+	result, err := openComposeBundle(ctx, archivePath, stageRoot, identityPath, composeOpenOrdinary)
+	return result.summary, err
+}
+
+type composeOpenMode uint8
+
+const (
+	composeOpenOrdinary composeOpenMode = iota
+	composeOpenSource
+	composeOpenEither
+)
+
+func openComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath string, mode composeOpenMode) (composeBundleResult, error) {
+	var result composeBundleResult
 	if ctx == nil {
 		return result, errComposeBundle
 	}
@@ -536,7 +642,13 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 		return result, errComposeBundle
 	}
 	defer archive.Close()
-	plain, err := age.Decrypt(composeContextReader{ctx, archive}, identities...)
+	var ciphertext hash.Hash
+	var input io.Reader = archive
+	if mode != composeOpenOrdinary {
+		ciphertext = sha256.New()
+		input = io.TeeReader(archive, ciphertext)
+	}
+	plain, err := age.Decrypt(composeContextReader{ctx, input}, identities...)
 	if err != nil {
 		return result, errComposeBundle
 	}
@@ -545,6 +657,7 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 	inventory := sha256.New()
 	seen := make(map[string]bool)
 	var dirs []composeBundleEntry
+	var pairs map[string]composeSourcePair
 	var entries, files int
 	var total int64
 	var pathBytes int
@@ -559,16 +672,45 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 				return result, errComposeBundle
 			}
 			var m composeBundleManifest
-			if composeDecodeCanonical(data, &m) != nil || m.Format != composeBundleFormat || !composeIdentityValid(m.Identity) || m.Entries != entries || m.Files != files || m.Bytes != total || m.InventorySHA256 != composeHex(inventory.Sum(nil)) || !seen["database.dump"] || !seen["roles.sql"] || !seen["sequences.json"] || !seen["deployment"] {
+			var source *ComposeSourceBundleMetadata
+			if mode != composeOpenOrdinary {
+				var envelope composeSourceBundleManifest
+				if composeDecodeCanonical(data, &envelope) == nil && envelope.Format == composeSourceBundleFormat && composeSourceBundleValid(envelope.Identity, envelope.Source) {
+					m = envelope.composeBundleManifest
+					source = &envelope.Source
+				}
+			}
+			if len(pairs) != 0 {
+				return result, errComposeBundle
+			}
+			if source == nil && (pairs != nil || mode == composeOpenSource || composeDecodeCanonical(data, &m) != nil || m.Format != composeBundleFormat) {
+				return result, errComposeBundle
+			}
+			if !composeIdentityValid(m.Identity) || m.Entries != entries || m.Files != files || m.Bytes != total || m.InventorySHA256 != composeHex(inventory.Sum(nil)) || !seen["database.dump"] || !seen["roles.sql"] || !seen["sequences.json"] || !seen["deployment"] {
 				return result, errComposeBundle
 			}
 			coverage, err := composeAgentCoverage(seen, m.OmittedActiveAgentSessions, pathBytes)
 			if err != nil {
 				return result, errComposeBundle
 			}
-			before := counted.n
-			if _, err = tr.Next(); err != io.EOF || counted.n-before != 1024+(512-h.Size%512)%512 {
-				return result, errComposeBundle
+			endSize := 1024 + (512-h.Size%512)%512
+			if source != nil {
+				// Read the manifest padding and both zero blocks directly. The tar
+				// reader can consume extension headers before reporting EOF.
+				var end [1536]byte
+				if _, err := io.ReadFull(plain, end[:endSize]); err != nil {
+					return result, errComposeBundle
+				}
+				for _, b := range end[:endSize] {
+					if b != 0 {
+						return result, errComposeBundle
+					}
+				}
+			} else {
+				before := counted.n
+				if _, err = tr.Next(); err != io.EOF || counted.n-before != endSize {
+					return result, errComposeBundle
+				}
 			}
 			var tail [1]byte
 			n, err := plain.Read(tail[:])
@@ -586,7 +728,12 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 				}
 			}
 			sum := sha256.Sum256(data)
-			return ComposeBundleSummary{Identity: m.Identity, Files: files, Bytes: total, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}, nil
+			result.summary = ComposeBundleSummary{Identity: m.Identity, Files: files, Bytes: total, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}
+			result.source = source
+			if source != nil {
+				result.ciphertextSHA256 = composeHex(ciphertext.Sum(nil))
+			}
+			return result, nil
 		}
 		if h.Name != "entry" || entries >= composeBundleMaxEntries {
 			return result, errComposeBundle
@@ -596,7 +743,7 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 			return result, errComposeBundle
 		}
 		var e composeBundleEntry
-		if composeDecodeCanonical(data, &e) != nil || !composeValidPath(e.Path, e.Directory) || e.Mode > 0777 || e.UID == math.MaxUint32 || e.GID == math.MaxUint32 || e.Size < 0 || len(e.Materialization) > 128 || (len(e.Materialization) > 0 && (e.Directory || !strings.HasPrefix(e.Path, "deployment/data/attachments/"))) || (e.Directory && e.Size != 0) {
+		if composeDecodeCanonical(data, &e) != nil || !composeValidPath(e.Path, e.Directory) || e.Mode > 0777 || e.UID == math.MaxUint32 || e.GID == math.MaxUint32 || e.Size < 0 || len(e.Materialization) > 128 || (len(e.Materialization) > 0 && (e.Directory || !strings.HasPrefix(e.Path, "deployment/data/attachments/"))) || (e.Directory && (e.Size != 0 || e.Link != "")) {
 			return result, errComposeBundle
 		}
 		pathBytes += len(e.Path)
@@ -624,6 +771,24 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 				dirs = append(dirs, e)
 			}
 			continue
+		}
+		if e.Link != "" {
+			if mode == composeOpenOrdinary || !validComposeSourcePairEntry(e) {
+				return result, errComposeBundle
+			}
+			pathBytes += len(e.Link)
+			if pathBytes > composeBundleMaxPathBytes {
+				return result, errComposeBundle
+			}
+			if e.Link != e.Path {
+				first, ok := pairs[e.Link]
+				if !ok || !first.matches(e) || root != nil && unix.Linkat(int(root.Fd()), e.Link, int(root.Fd()), e.Path, 0) != nil {
+					return result, errComposeBundle
+				}
+				delete(pairs, e.Link)
+				files++
+				continue
+			}
 		}
 		if total > math.MaxInt64-e.Size {
 			return result, errComposeBundle
@@ -673,6 +838,12 @@ func OpenComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 		d, err := composeReadRecord(tr, h)
 		if err != nil || string(d) != composeHex(digest) {
 			return result, errComposeBundle
+		}
+		if e.Link != "" {
+			if pairs == nil {
+				pairs = make(map[string]composeSourcePair)
+			}
+			pairs[e.Path] = composeSourcePair{entry: e, digest: string(d)}
 		}
 		files++
 		total += e.Size

@@ -88,6 +88,11 @@ func readAppACLEffectiveCatalogSnapshotInTx(
 	if err := input.Validate(); err != nil {
 		return AppACLEffectiveCatalogSnapshotR1{}, fmt.Errorf("validate app ACL effective catalog verifier input: %w", err)
 	}
+	if sourceRecoveryContractPresent(input.Contract) {
+		if err := tx.QueryRow(ctx, `select rolname from pg_catalog.pg_roles where oid=10 and rolsuper`).Scan(&snapshot.RecoveryBootstrapOwner); err != nil {
+			return AppACLEffectiveCatalogSnapshotR1{}, fmt.Errorf("read source recovery bootstrap role: %w", err)
+		}
+	}
 
 	if err := tx.QueryRow(ctx, `select pg_catalog.current_database(), session_user, current_user`).Scan(&snapshot.DatabaseName, &snapshot.SessionUser, &snapshot.CurrentUser); err != nil {
 		return AppACLEffectiveCatalogSnapshotR1{}, fmt.Errorf("read app ACL catalog database name: %w", err)

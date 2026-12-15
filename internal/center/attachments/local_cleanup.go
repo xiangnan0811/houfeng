@@ -150,7 +150,7 @@ type LocalBlobGCCandidate struct {
 }
 
 type LocalBlobGCDiscovery interface {
-	DiscoverLocalBlobGC(context.Context, BlobGCClaimRequest, string) (*LocalBlobGCCandidate, error)
+	DiscoverLocalBlobGC(context.Context, BlobGCClaimRequest, string, string) (*LocalBlobGCCandidate, error)
 }
 
 type LocalPublicationCleanupDiscovery interface {

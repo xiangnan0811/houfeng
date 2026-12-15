@@ -151,14 +151,14 @@ func observeSourceActivation(ctx context.Context, input SourceActivationInput, e
 		return SourceActivationObservation{}, errComposeOfflineFence
 	}
 	defer tx.Rollback(context.Background())
-	observation, err := sourceActivationObserveTx(ctx, tx, input, evidence, state, comparison)
+	observation, err := sourceActivationObserveTx(ctx, tx, input, evidence, state, comparison, false)
 	if err != nil || tx.Commit(ctx) != nil {
 		return SourceActivationObservation{}, errComposeOfflineFence
 	}
 	return observation, nil
 }
 
-func sourceActivationObserveTx(ctx context.Context, tx pgx.Tx, input SourceActivationInput, evidence SourceActivationEvidence, preState *recordauthority.VerifiedComposeState, comparison *sourceActivationComparison) (SourceActivationObservation, error) {
+func sourceActivationObserveTx(ctx context.Context, tx pgx.Tx, input SourceActivationInput, evidence SourceActivationEvidence, preState *recordauthority.VerifiedComposeState, comparison *sourceActivationComparison, backupClosed bool) (SourceActivationObservation, error) {
 	var result SourceActivationObservation
 	dir, err := sourceLaunchOpenExistingJournal(evidence.Request.ControlConfigPath)
 	if err != nil {
@@ -236,10 +236,10 @@ func sourceActivationObserveTx(ctx context.Context, tx pgx.Tx, input SourceActiv
 		and t.manifest_digest=h.manifest_digest and t.migration_set_digest=m.sorted_migration_set_digest
 		and a.rid=$25 and a.intent_digest=$26 and a.predecessor_manifest=$27 and a.current_manifest=h.manifest_digest
 		and a.prepared_revision=$28 and a.center_predecessor=$29 and a.processor_predecessor=$30
-		and a.runtime_principal=$31 and a.worker_principal=$32 and a.source_admission=to_jsonb(src)
+		and a.runtime_principal=$31 and a.worker_principal=$32 and a.source_admission=(case when $42::boolean then jsonb_set(to_jsonb(src),'{mode}', '"active"'::jsonb) else to_jsonb(src) end)
 		and a.enrollment_activation=$33 and a.target_revision=$34 and a.center_target=$35 and a.processor_target=$36
 		and l.revision=$34 and l.runtime_principal=$31 and l.worker_principal=$32 and l.center_binding=$35 and l.processor_binding=$36
-		and l.manifest_digest=h.manifest_digest and src.deployment_id=$1 and src.mode='active' and src.generation=1
+		and l.manifest_digest=h.manifest_digest and src.deployment_id=$1 and src.mode=(case when $42::boolean then 'closed' else 'active' end) and src.generation=1
 		and src.witness_domain_id=$37 and src.witness_system_identifier=$38 and src.witness_database_oid=$39::oid
 		and src.witness_database_name=$40 and src.witness_identity_epoch=$41 and src.recovery_id is null
 		and src.coverage_seal is null and src.credential_manifest_digest is null and src.namespace_handoff_digest is null
@@ -265,7 +265,7 @@ func sourceActivationObserveTx(ctx context.Context, tx pgx.Tx, input SourceActiv
 		join public.deployment_membership c on c.instance_id='compose-center'
 		join public.deployment_membership w on w.instance_id='compose-processor'
 		where s.project_id='default'`,
-			activation.DeploymentID, activation.ActivationMutationID, activation.PlanDigest[:], activation.AuthorizationArtifactDigest[:], activation.ActivationBundleDigest[:], activation.InventoryDigest[:], activation.ApprovalPolicyDigest[:], int64(activation.AdapterPolicyGeneration), activation.AdapterPolicyDigest[:], activation.DrainReceiptDigest[:], int64(activation.IdentitySetEpoch), activation.IdentitySetDigest[:], int64(rotation.NextAdapterPolicyGeneration), rotation.NextAdapterPolicyDigest[:], int64(rotation.NextIdentitySetEpoch), rotation.NextIdentitySetDigest[:], int64(rotation.NextWitnessedLedgerSequence), rotation.NextWitnessedLedgerHash[:], int64(rotation.NextTrustRevision), rotation.NextTrustHeadHash[:], int64(rotation.NextMinimumFenceContractVersion), activationBytes, rotationBytes, receipt[:], evidence.Request.RecoveryID, mustSourceActivationDigest(evidence.TargetSHA256), mustSourceActivationDigest(intent.Predecessor.ManifestSHA256), prep.Revision, prep.Center, prep.Processor, composeRuntimeRole, composeDeletionWorkerRole, mustSourceActivationDigest(prep.EnrollmentSHA256), target.Revision, target.Center, target.Processor, evidence.WitnessIdentity.ID, evidence.WitnessIdentity.SystemIdentifier, evidence.WitnessIdentity.DatabaseOID, evidence.WitnessIdentity.DatabaseName, int64(evidence.WitnessIdentity.Epoch)).Scan(&valid, &result.Opened, &pending, &active, &result.Expiry, &result.UpdatedAt, &result.DBTime)
+			activation.DeploymentID, activation.ActivationMutationID, activation.PlanDigest[:], activation.AuthorizationArtifactDigest[:], activation.ActivationBundleDigest[:], activation.InventoryDigest[:], activation.ApprovalPolicyDigest[:], int64(activation.AdapterPolicyGeneration), activation.AdapterPolicyDigest[:], activation.DrainReceiptDigest[:], int64(activation.IdentitySetEpoch), activation.IdentitySetDigest[:], int64(rotation.NextAdapterPolicyGeneration), rotation.NextAdapterPolicyDigest[:], int64(rotation.NextIdentitySetEpoch), rotation.NextIdentitySetDigest[:], int64(rotation.NextWitnessedLedgerSequence), rotation.NextWitnessedLedgerHash[:], int64(rotation.NextTrustRevision), rotation.NextTrustHeadHash[:], int64(rotation.NextMinimumFenceContractVersion), activationBytes, rotationBytes, receipt[:], evidence.Request.RecoveryID, mustSourceActivationDigest(evidence.TargetSHA256), mustSourceActivationDigest(intent.Predecessor.ManifestSHA256), prep.Revision, prep.Center, prep.Processor, composeRuntimeRole, composeDeletionWorkerRole, mustSourceActivationDigest(prep.EnrollmentSHA256), target.Revision, target.Center, target.Processor, evidence.WitnessIdentity.ID, evidence.WitnessIdentity.SystemIdentifier, evidence.WitnessIdentity.DatabaseOID, evidence.WitnessIdentity.DatabaseName, int64(evidence.WitnessIdentity.Epoch), backupClosed).Scan(&valid, &result.Opened, &pending, &active, &result.Expiry, &result.UpdatedAt, &result.DBTime)
 		if err != nil || !valid || (!pending && !active) {
 			return SourceActivationObservation{}, errComposeOfflineFence
 		}

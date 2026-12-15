@@ -134,34 +134,46 @@ type WriteReturn struct {
 }
 
 type WriteObligation struct {
-	ID                 string      `json:"obligation_id"`
-	WriterInstance     string      `json:"writer_instance"`
-	RequestSeq         int64       `json:"request_seq"`
-	ProjectID          string      `json:"project_id"`
-	NamespaceID        *string     `json:"namespace_id"`
-	IncarnationID      *string     `json:"incarnation_id"`
-	RestoreID          *string     `json:"restore_incarnation_id,omitempty"`
-	BackendKind        BackendKind `json:"backend_kind"`
-	StorageBinding     *string     `json:"storage_binding"`
-	Key                string      `json:"canonical_key"`
-	SHA256             string      `json:"sha256"`
-	Size               int64       `json:"size_bytes"`
-	TemporaryKey       *string     `json:"temporary_key"`
-	DispatchID         *string     `json:"dispatch_id"`
-	DispatchedAt       *time.Time  `json:"dispatched_at"`
-	TemporaryDevice    *uint64     `json:"temporary_device"`
-	TemporaryInode     *uint64     `json:"temporary_inode"`
-	Version            *string     `json:"object_version"`
-	Outcome            string      `json:"outcome"`
-	ReturnedAt         *time.Time  `json:"returned_at"`
-	HandedOffAt        *time.Time  `json:"handed_off_at"`
-	CleanupOwnerID     *string     `json:"cleanup_owner_id"`
-	CleanupGeneration  int64       `json:"cleanup_generation"`
-	CleanupExpiresAt   *time.Time  `json:"cleanup_expires_at"`
-	CleanupDispatchID  *string     `json:"cleanup_dispatch_id"`
-	CleanupOutcome     *string     `json:"cleanup_outcome"`
-	CleanupCompletedAt *time.Time  `json:"cleanup_completed_at"`
-	OperationID        *string     `json:"operation_id"`
+	ID                   string                      `json:"obligation_id"`
+	WriterInstance       string                      `json:"writer_instance"`
+	RequestSeq           int64                       `json:"request_seq"`
+	ProjectID            string                      `json:"project_id"`
+	NamespaceID          *string                     `json:"namespace_id"`
+	IncarnationID        *string                     `json:"incarnation_id"`
+	RestoreID            *string                     `json:"restore_incarnation_id,omitempty"`
+	RecoveryObservations *[]LocalRecoveryObservation `json:"recovery_observations,omitempty"`
+	BackendKind          BackendKind                 `json:"backend_kind"`
+	StorageBinding       *string                     `json:"storage_binding"`
+	Key                  string                      `json:"canonical_key"`
+	SHA256               string                      `json:"sha256"`
+	Size                 int64                       `json:"size_bytes"`
+	TemporaryKey         *string                     `json:"temporary_key"`
+	DispatchID           *string                     `json:"dispatch_id"`
+	DispatchedAt         *time.Time                  `json:"dispatched_at"`
+	TemporaryDevice      *uint64                     `json:"temporary_device"`
+	TemporaryInode       *uint64                     `json:"temporary_inode"`
+	Version              *string                     `json:"object_version"`
+	Outcome              string                      `json:"outcome"`
+	ReturnedAt           *time.Time                  `json:"returned_at"`
+	HandedOffAt          *time.Time                  `json:"handed_off_at"`
+	CleanupOwnerID       *string                     `json:"cleanup_owner_id"`
+	CleanupGeneration    int64                       `json:"cleanup_generation"`
+	CleanupExpiresAt     *time.Time                  `json:"cleanup_expires_at"`
+	CleanupDispatchID    *string                     `json:"cleanup_dispatch_id"`
+	CleanupOutcome       *string                     `json:"cleanup_outcome"`
+	CleanupCompletedAt   *time.Time                  `json:"cleanup_completed_at"`
+	OperationID          *string                     `json:"operation_id"`
+}
+
+// LocalRecoveryObservation records a copied name; an empty list is not an absence receipt.
+type LocalRecoveryObservation struct {
+	ObligationID string
+	Temporary    bool
+	Hardlinked   bool
+	SizeBytes    int64
+	SHA256       [32]byte
+	Device       uint64
+	Inode        uint64
 }
 
 type WrittenBlob struct {

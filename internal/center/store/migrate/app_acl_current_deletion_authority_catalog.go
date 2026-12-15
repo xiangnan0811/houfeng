@@ -10,7 +10,7 @@ import (
 // The installed authority must remain immutable, and recovery must defer only
 // its receipt's operation FK while rebuilding a missing terminal projection.
 func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
-	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88 := false, false, false, false, false, false
+	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88, requiresRecovery := false, false, false, false, false, false, false
 	for _, object := range input.Contract.ManagedObjects {
 		if object.ObjectClass == AppACLObjectClassTable && object.SchemaName == appACLManagedInternalSchemaR1 {
 			requiresC82 = requiresC82 || object.ObjectIdentity == "compose_membership_c82_binding"
@@ -19,12 +19,20 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 			requiresC85 = requiresC85 || object.ObjectIdentity == "compose_membership_c85_binding"
 			requiresC87 = requiresC87 || object.ObjectIdentity == "s3_purge_preparations"
 			requiresC88 = requiresC88 || object.ObjectIdentity == "compose_membership_c88_binding"
+			requiresRecovery = requiresRecovery || object.ObjectIdentity == "source_compose_recovery_anchor"
 		}
 	}
 	matcherHash, heartbeatHash := "", ""
 	if requiresC84 {
 		var err error
 		matcherHash, heartbeatHash, err = composeSourceMembershipReplacementHashes()
+		if err != nil {
+			return err
+		}
+	}
+	if requiresRecovery {
+		var err error
+		matcherHash, heartbeatHash, err = sourceRecoveryMembershipReplacementHashes()
 		if err != nil {
 			return err
 		}
@@ -331,11 +339,19 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		return fmt.Errorf("record deletion authority, deferred primary-subject validator or recovery receipt constraint differs")
 	}
 	if requiresC83 {
+		snapshotHash := "71836bc30d6ff0f48eba3aa243157fcbf048ae610a8f78b142abea773c6ee62f"
 		restoreHash := "2393b52310ec334a18d0e9351d587702e5b5745748275e68a9e7dde0d87c95f8"
 		if requiresC85 {
 			restoreHash = c85.restoreMatcher
 		}
-		if err := verifyComposeLocalRestoreCatalogWithMatcher(ctx, tx, input.MigratorRole, restoreHash); err != nil {
+		if requiresRecovery {
+			var err error
+			snapshotHash, restoreHash, err = sourceRecoveryObligationReplacementHashes()
+			if err != nil {
+				return err
+			}
+		}
+		if err := verifyComposeLocalRestoreCatalogWithHashes(ctx, tx, input.MigratorRole, snapshotHash, restoreHash); err != nil {
 			return err
 		}
 	}
@@ -356,6 +372,9 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 	}
 	if requiresC88 {
 		return verifyOrdinaryComposeC88Catalog(ctx, tx, input.MigratorRole)
+	}
+	if requiresRecovery {
+		return verifySourceRecoveryCatalog(ctx, tx, input.MigratorRole)
 	}
 	return nil
 }
