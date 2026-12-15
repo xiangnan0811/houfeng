@@ -85,6 +85,7 @@ func recoveryPrepareRetainedProof(t *testing.T, ctx context.Context, source *ord
 		t.Fatal("worker did not complete the operation with nine receipts")
 	}
 	expectedReceipt = parts[3]
+	recoveryAssertPurgedRecordAbsent(t, ctx, db, state.Record)
 	proof := recoveryRetainedDatabaseProof(t, ctx, db, state.Operation, key)
 	owner := recoveryRetainedOwnerEvidence(t, ctx, db, state.Operation, key)
 	// Age only the draft's still-referenced original and preview. Both can
@@ -115,10 +116,43 @@ commit;`))), "|")
 		t.Fatal("source shared bytes are missing")
 	}
 	helper("replay")
+	recoveryAssertPurgedRecordAbsent(t, ctx, db, state.Record)
 	if workerSnapshot(t, ctx, db, state.Operation) != snapshot || recoveryRetainedDatabaseProof(t, ctx, db, state.Operation, key) != proof {
 		t.Fatal("terminal replay changed receipts or quota")
 	}
 	return recoveryRetainedProof{state: state, draft: draft, sibling: sibling, content: content, body: body, key: key, keys: keys, bytes: releaseBytes, snapshot: snapshot, proof: proof, owner: owner}
+}
+
+// Verify the purged business data independently of its terminal receipts.
+func recoveryAssertPurgedRecordAbsent(t *testing.T, ctx context.Context, db, record string) {
+	t.Helper()
+	if record == "" || strings.Trim(record, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+		t.Fatal("invalid purged record identity")
+	}
+	query := fmt.Sprintf(`select (select count(*) from public.records where record_id='%s')::text || '|' ||
+ (select count(*) from public.record_revisions where record_id='%s')::text || '|' ||
+ (select count(*) from public.record_attachments where record_id='%s')::text`, record, record, record)
+	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != "0|0|0" {
+		t.Fatalf("purged record retained business rows: %s", got)
+	}
+}
+
+// Replay the original issuer state against the restored running Center.
+func recoveryReplayRestoredDeletion(t *testing.T, ctx context.Context, target *ordinaryColdFixture, state workerE2EState, workerPassword, receipt string) {
+	t.Helper()
+	centers := strings.Fields(string(target.compose(t, "ps", "--quiet", "houfeng")))
+	if len(centers) != 1 {
+		t.Fatal("expected one restored Center")
+	}
+	statePath := filepath.Join(t.TempDir(), "issuer-state.json")
+	raw, err := json.Marshal(state)
+	if err != nil || os.WriteFile(statePath, raw, 0600) != nil || os.Chown(statePath, 10001, 10001) != nil {
+		t.Fatal("cannot stage original issuer state")
+	}
+	center := centers[0]
+	coldCommand(t, ctx, "/usr/bin/docker", "cp", "-a", "/usr/local/libexec/houfeng-fixture/deploy.test", center+":/tmp/worker-e2e.test")
+	coldCommand(t, ctx, "/usr/bin/docker", "cp", "-a", statePath, center+":/tmp/houfeng-worker-e2e-state.json")
+	coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "10001:10001", "--env", "HOUFENG_WORKER_E2E_HELPER=replay", "--env", "HOUFENG_WORKER_E2E_PASSWORD="+workerPassword, "--env", "HOUFENG_WORKER_E2E_RECEIPT="+receipt, center, "/tmp/worker-e2e.test", "-test.run=^TestWorkerComposeIssuerHelper$", "-test.timeout=3m")
 }
 
 // Check the actual version owner, linked V2 completion receipt, and all quota
@@ -262,19 +296,8 @@ where w.operation_id='%s' and w.canonical_key='%s' and w.object_version='local-v
 	if len(before) != 5 || len(after) != 5 || strings.Join(before[:4], "|") != strings.Join(after[:4], "|") {
 		t.Fatal("ordinary collection changed the original terminal operation")
 	}
-	centers := strings.Fields(string(target.compose(t, "ps", "--quiet", "houfeng")))
-	if len(centers) != 1 {
-		t.Fatal("expected one restored Center")
-	}
-	statePath := filepath.Join(t.TempDir(), "issuer-state.json")
-	state, err := json.Marshal(p.state)
-	if err != nil || os.WriteFile(statePath, state, 0600) != nil || os.Chown(statePath, 10001, 10001) != nil {
-		t.Fatal("cannot stage original issuer state")
-	}
-	center := centers[0]
-	coldCommand(t, ctx, "/usr/bin/docker", "cp", "-a", "/usr/local/libexec/houfeng-fixture/deploy.test", center+":/tmp/worker-e2e.test")
-	coldCommand(t, ctx, "/usr/bin/docker", "cp", "-a", statePath, center+":/tmp/houfeng-worker-e2e-state.json")
-	coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "10001:10001", "--env", "HOUFENG_WORKER_E2E_HELPER=replay", "--env", "HOUFENG_WORKER_E2E_PASSWORD="+workerPassword, "--env", "HOUFENG_WORKER_E2E_RECEIPT="+before[3], center, "/tmp/worker-e2e.test", "-test.run=^TestWorkerComposeIssuerHelper$", "-test.timeout=3m")
+	recoveryReplayRestoredDeletion(t, ctx, target, p.state, workerPassword, before[3])
+	recoveryAssertPurgedRecordAbsent(t, ctx, db, p.state.Record)
 	if workerSnapshot(t, ctx, db, p.state.Operation) != afterSnapshot || recoveryRetainedOwnerEvidence(t, ctx, db, p.state.Operation, p.key) != p.owner || strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, check))) != want {
 		t.Fatal("terminal replay changed retained evidence or successor settlement")
 	}
