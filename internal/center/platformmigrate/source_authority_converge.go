@@ -11,6 +11,7 @@ import (
 )
 
 const recordBirthMigration = "0003_record_birth_authority.sql"
+const sourceRecoveryMigration = "0004_source_recovery_cutpoint.sql"
 
 // convergeSourceAuthority never exposes an intermediate successor: source
 // enrollment, ownership, grants, the migration ledger and final validation are
@@ -28,9 +29,7 @@ func convergeSourceAuthority(ctx context.Context, db *pgxpool.Pool, roles Source
 		return DomainIdentity{}, err
 	}
 	names := []string{"0001_create_full_witness.sql", "0002_source_retirement_authority.sql", recordBirthMigration}
-	if len(sources) != len(names) {
-		return DomainIdentity{}, fmt.Errorf("unexpected witness migration source set")
-	}
+	// Ordinary provisioning deliberately stops at the historical 0003 contract.
 	for _, name := range names {
 		if _, ok := sources[name]; !ok {
 			return DomainIdentity{}, fmt.Errorf("missing witness migration %q", name)

@@ -87,11 +87,18 @@ func docker(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func dockerIO(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return dockerIOWithImage(ctx, stdin, stdout, "", args...)
+}
+
+func dockerIOWithImage(ctx context.Context, stdin io.Reader, stdout io.Writer, image string, args ...string) error {
 	if len(args) == 0 {
 		return errors.New("missing Docker command")
 	}
 	command := exec.CommandContext(ctx, "/usr/bin/docker", append([]string{"--host", "unix://" + localDockerSocket}, args...)...)
 	command.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
+	if image != "" {
+		command.Env = append(command.Env, "HOUFENG_IMAGE="+image)
+	}
 	command.Stdin = stdin
 	command.Stdout = stdout
 	command.Stderr = io.Discard
@@ -112,7 +119,20 @@ func compose(ctx context.Context, dir string, args ...string) ([]byte, error) {
 // composeConfigCommand never starts a project or connects an external network.
 // An overlay, when present, is selected only from the published asset names.
 func composeConfigCommand(ctx context.Context, dir, project, overlay string, args ...string) ([]byte, error) {
-	base := []string{"compose", "--project-directory", dir, "--env-file", filepath.Join(dir, ".env"), "-f", filepath.Join(dir, "compose.yaml")}
+	return composeConfigImageCommand(ctx, dir, project, overlay, "", args...)
+}
+
+// The source controller applies its already pinned image override only to
+// this read-only render. The original .env bytes remain the backup input.
+func composeConfigImageCommand(ctx context.Context, dir, project, overlay, image string, args ...string) ([]byte, error) {
+	return composeConfigBaseCommand(ctx, dir, project, overlay, image, filepath.Join(dir, "compose.yaml"), args...)
+}
+
+func composeConfigBaseCommand(ctx context.Context, dir, project, overlay, image, recipe string, args ...string) ([]byte, error) {
+	if image != "" && (!immutableImagePattern.MatchString(image) || len(args) == 0 || args[0] != "config") {
+		return nil, errors.New("invalid source Compose recipe render")
+	}
+	base := []string{"compose", "--project-directory", dir, "--env-file", filepath.Join(dir, ".env"), "-f", recipe}
 	if overlay != "" {
 		if overlay != "compose.proxy-host.yaml" && overlay != "compose.proxy-network.yaml" {
 			return nil, errors.New("invalid Compose proxy overlay")
@@ -122,7 +142,11 @@ func composeConfigCommand(ctx context.Context, dir, project, overlay string, arg
 	if project != "" {
 		base = append(base, "--project-name", project)
 	}
-	return docker(ctx, append(base, args...)...)
+	var output bytes.Buffer
+	if err := dockerIOWithImage(ctx, nil, &output, image, append(base, args...)...); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
 }
 
 func composeEnvironment(body []byte) map[string]string {

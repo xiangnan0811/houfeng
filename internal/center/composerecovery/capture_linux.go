@@ -177,6 +177,11 @@ func captureSameObject(a, b string) bool {
 }
 
 func captureResolve(ctx context.Context, o Options) (captureSource, error) {
+	return captureResolveMode(ctx, o, "")
+}
+
+func captureResolveMode(ctx context.Context, o Options, sourceImage string) (captureSource, error) {
+	source := sourceImage != ""
 	var s captureSource
 	var err error
 	if err = checkLocalDocker(ctx); err != nil {
@@ -188,7 +193,7 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	if s.configDigests, err = captureConfigDigests(s.dir); err != nil {
 		return captureSource{}, err
 	}
-	if !deploy.OrdinaryComposeSourceAbsent(s.dir) {
+	if !source && !deploy.OrdinaryComposeSourceAbsent(s.dir) {
 		return s, errors.New("source-enrolled deployments are outside ordinary backup")
 	}
 	// Select the project from the running Center, not the directory basename.
@@ -212,11 +217,14 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 	if count != 1 || s.project == "" || (o.ProjectName != "" && o.ProjectName != s.project) {
 		return s, errors.New("expected one matching live Compose project")
 	}
+	if source && candidateImage != sourceImage {
+		return s, errors.New("running image differs from the protected source request")
+	}
 	// Verify all published assets before asking Compose to interpret them.
 	if err := verifyComposeAssets(ctx, s.dir, candidateImage); err != nil {
 		return captureSource{}, err
 	}
-	env, err := composeConfigCommand(ctx, s.dir, s.project, "", "config", "--environment")
+	env, err := composeConfigImageCommand(ctx, s.dir, s.project, "", sourceImage, "config", "--environment")
 	if err != nil {
 		return captureSource{}, errors.New("cannot resolve ordinary Compose configuration")
 	}
@@ -226,12 +234,20 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		return captureSource{}, errors.New("cannot resolve ordinary Compose configuration")
 	}
 	s.proxyOverlay, s.proxyNetwork = overlay, values["HOUFENG_PROXY_NETWORK"]
-	body, err := composeConfigCommand(ctx, s.dir, s.project, overlay, "config", "--format", "json")
+	body, err := composeConfigImageCommand(ctx, s.dir, s.project, overlay, sourceImage, "config", "--format", "json")
 	if err != nil || json.Unmarshal(body, &s.config) != nil || s.config.Name != s.project {
 		return s, errors.New("cannot resolve ordinary Compose configuration")
 	}
 	services := []string{"houfeng", "houfeng-content-processor", "houfeng-record-authority", "db"}
 	_, workerRecipe := s.config.Services["houfeng-record-deletion-worker"]
+	if source && workerRecipe {
+		body, err = sourceComposeConfig(ctx, s.dir, s.project, overlay, sourceImage, s.configDigests[1], "config", "--format", "json")
+		s.config = captureCompose{}
+		if err != nil || json.Unmarshal(body, &s.config) != nil || s.config.Name != s.project {
+			return captureSource{}, errors.New("cannot resolve source Compose configuration")
+		}
+		workerRecipe = false
+	}
 	if workerRecipe {
 		services = append(services, "houfeng-record-deletion-worker")
 	} else {
@@ -331,11 +347,13 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		return captureSource{}, errors.New("ordinary authority state is not verified")
 	}
 	s.identity = recordbackup.ComposeBundleIdentity{Build: center.Image, Platform: strings.TrimSpace(string(platform)), DatabaseImage: db.Image, DeploymentID: string(state.DeploymentID)}
-	controller, err := recordbirth.DigestExecutable("/proc/self/exe")
-	imageController, imageErr := docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint=sha256sum", center.Image, "/usr/local/bin/houfeng-backup")
-	words := strings.Fields(string(imageController))
-	if err != nil || imageErr != nil || len(words) != 2 || words[0] != hex.EncodeToString(controller[:]) {
-		return captureSource{}, errors.New("backup controller differs from the running candidate")
+	if !source {
+		controller, err := recordbirth.DigestExecutable("/proc/self/exe")
+		imageController, imageErr := docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint=sha256sum", center.Image, "/usr/local/bin/houfeng-backup")
+		words := strings.Fields(string(imageController))
+		if err != nil || imageErr != nil || len(words) != 2 || words[0] != hex.EncodeToString(controller[:]) {
+			return captureSource{}, errors.New("backup controller differs from the running candidate")
+		}
 	}
 	secret, err := captureLimitedDocker(ctx, 64<<10, "exec", center.ID, "/bin/cat", "/run/secrets/houfeng_session_hmac_key")
 	if err != nil || len(secret) == 0 {
@@ -364,8 +382,10 @@ func captureResolve(ctx context.Context, o Options) (captureSource, error) {
 		}
 	}
 	s.session = string(secret)
-	if err := captureDatabaseIdentity(ctx, &s); err != nil {
-		return captureSource{}, err
+	if !source {
+		if err := captureDatabaseIdentity(ctx, &s); err != nil {
+			return captureSource{}, err
+		}
 	}
 	endDigests, err := captureConfigDigests(s.dir)
 	if err != nil || endDigests != s.configDigests {

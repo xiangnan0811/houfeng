@@ -95,7 +95,13 @@ func RunComposeAuthority(ctx context.Context) error {
 					recordauthority.VerifyActivationReceipt(composeAuthorityStateRoot, current) != nil {
 					return ErrComposeAuthorityLoadState
 				}
-				if maintenance == nil {
+				if recovery, recovered := current.RecoveryCredentialBinding(); recovered {
+					if managedBoot || maintenance == nil || maintenance.BirthInstalled ||
+						recordauthority.VerifyMembershipRotationReceipt(composeAuthorityStateRoot, current) != nil ||
+						verifyRecoveredComposeAuthority(ctx, pool, current, maintenance, recovery) != nil {
+						return ErrComposeAuthorityLoadState
+					}
+				} else if maintenance == nil {
 					if current.MembershipVersion != 2 || recordauthority.VerifyMembershipRotationReceipt(composeAuthorityStateRoot, current) != nil {
 						return ErrComposeAuthorityLoadState
 					}
@@ -299,6 +305,11 @@ func sameVerifiedComposeAuthorityState(left, right recordauthority.VerifiedCompo
 	if left.DeploymentID != right.DeploymentID || left.DatabasePassword() != right.DatabasePassword() ||
 		left.MembershipVersion != right.MembershipVersion || (left.MembershipRotation == nil) != (right.MembershipRotation == nil) ||
 		len(left.Memberships) != len(right.Memberships) {
+		return false
+	}
+	leftRecovery, leftRecovered := left.RecoveryCredentialBinding()
+	rightRecovery, rightRecovered := right.RecoveryCredentialBinding()
+	if leftRecovered != rightRecovered || leftRecovery != rightRecovery {
 		return false
 	}
 	if left.MembershipRotation != nil && *left.MembershipRotation != *right.MembershipRotation {

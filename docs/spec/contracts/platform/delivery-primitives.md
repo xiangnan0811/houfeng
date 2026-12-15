@@ -263,7 +263,7 @@ type BlobGCDeleter interface {
   进程退出顺序为 cancel/join workers → Close Blob descriptors → Close DB。
 - 恢复库存保留版本化完整数据库行、历史身份、ownerless obligation、temp 和 receipt/quota
   关联；`physical_evidence=not_observed` 的数据库快照不是物理盘点或旧 writer 停止证明。
-  未知 legacy temp/能力、跨 boot/复制身份漂移、PDF workspace 和 backup local_store 的独立
-  责任、完整 APP/W2 cold handoff 与远端能力关闭继续分别阻止对应闭合，不能自动 rebind。
+  受保护 C85 source 恢复候选仅在确切封存切点、同一 RID 和[受限资格](../records/integration-recovery.md)下重绑物理 incarnation，保留原业务 ID、义务和历史派发来源。独立读回 marker、对象、物化 xattr 与实际 inode 后才允许新 guard 接手；同 inode 的已登记暂存名和正式名作为一对恢复，单独未结暂存按实际 xattr 和原义务核实。数据库记录和路径名本身不产生删除 receipt，quota 沿原责任结算一次。
+  未知 legacy temp/能力、未经证明的跨 boot 或复制身份漂移、PDF workspace、backup local_store 的独立责任、完整 APP/W2 cold handoff 与远端能力关闭继续分别阻止对应闭合，不能自动 rebind。
 
 ---

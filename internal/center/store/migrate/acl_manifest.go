@@ -594,6 +594,10 @@ func validSuccessorFunctionIdentityV2(identity string) bool {
 	switch identity {
 	case "public.record_trash_policy(command jsonb)",
 		"public.source_application_admit()",
+		"public.source_compose_recovery_admit(uuid)",
+		"public.source_compose_recovery_status(uuid)",
+		"public.source_compose_recovery_boot_matches(text, uuid)",
+		"public.source_compose_recovery_gc_obligation_linked(uuid, uuid, text, text, text)",
 		"public.record_birth_current_binding()",
 		"public.record_birth_continuity_binding()",
 		"public.source_maintenance_status()",

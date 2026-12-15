@@ -27,6 +27,9 @@ func checkWitnessCatalog(ctx context.Context, tx pgx.Tx, source, prefix string, 
 		source = source[start:]
 		prefixes = []string{"record_platform_domain_", "deletion_witness_", "recovery_trust_witness_"}
 	}
+	if prefix == "source_recovery_reference" {
+		prefixes = []string{"source_", "record_birth_"}
+	}
 	reference := source
 	for _, name := range prefixes {
 		reference = strings.ReplaceAll(reference, "public."+name, "pg_temp."+name)
@@ -62,6 +65,8 @@ func checkWitnessCatalog(ctx context.Context, tx pgx.Tx, source, prefix string, 
 			`select coalesce(array_agg(t.tgname||':'||t.tgtype::text||':'||t.tgenabled::text||':'||
 				t.tgfoid::regprocedure::text order by t.tgname),array[]::text[])
 			 from pg_trigger t where t.tgrelid=to_regclass($1) and not t.tgisinternal`,
+			`select coalesce(array_agg(pg_get_indexdef(i.indexrelid) order by c.relname),array[]::text[])
+			 from pg_index i join pg_class c on c.oid=i.indexrelid where i.indrelid=to_regclass($1)`,
 		} {
 			var got, want []string
 			if err := tx.QueryRow(ctx, query, actual).Scan(&got); err != nil {
@@ -107,7 +112,7 @@ func checkWitnessCatalog(ctx context.Context, tx pgx.Tx, source, prefix string, 
 			return fmt.Errorf("witness function definition mismatch for %s", function)
 		}
 	}
-	if prefix == "source_" {
+	if prefix == "source_" || prefix == "source_recovery_reference" {
 		var got, want []string
 		const sequenceQuery = `select array[seqstart::text,seqincrement::text,seqmax::text,
 			seqmin::text,seqcache::text,seqcycle::text] from pg_sequence where seqrelid=to_regclass($1)`

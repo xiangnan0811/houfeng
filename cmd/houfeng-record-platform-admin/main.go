@@ -283,6 +283,36 @@ func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependenc
 				return errors.New("only deploy-verify-backup-local-namespace --scope compose is supported")
 			}
 			return centerdeploy.VerifyComposeBackupLocalNamespace(ctx)
+		case "deploy-verify-source-backup-local-namespace":
+			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
+				return errors.New("only deploy-verify-source-backup-local-namespace --scope compose is supported")
+			}
+			return verifyComposeSourceBackupLocalNamespace(ctx)
+		case "deploy-verify-restored-source-backup-local-namespace":
+			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
+				return errors.New("only deploy-verify-restored-source-backup-local-namespace --scope compose is supported")
+			}
+			return verifyComposeRestoredSourceBackupLocalNamespace(ctx)
+		case "deploy-restore-source-local-namespace":
+			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
+				return errors.New("only deploy-restore-source-local-namespace --scope compose is supported")
+			}
+			return centerdeploy.RestoreComposeSourceLocalNamespace(ctx)
+		case "deploy-observe-source-recovery-namespace":
+			if len(args) != 3 || args[1] != "--recovery-id" {
+				return errors.New("source namespace observation requires an exact recovery ID")
+			}
+			return centerdeploy.ObserveComposeSourceRecoveryBoot(ctx, args[2])
+		case "deploy-verify-source-recovery-namespace":
+			if len(args) != 3 || args[1] != "--recovery-id" {
+				return errors.New("source namespace verification requires an exact recovery ID")
+			}
+			return centerdeploy.VerifyComposeSourceRecoveryNamespace(ctx, args[2])
+		case "source-restore-files":
+			if len(args) != 1 {
+				return errors.New("source-restore-files takes no arguments")
+			}
+			return centerdeploy.RunSourceRestoreFiles(ctx)
 		case "deploy-restore-local-namespace":
 			if len(args) != 3 || args[1] != "--scope" || args[2] != "compose" {
 				return errors.New("only deploy-restore-local-namespace --scope compose is supported")

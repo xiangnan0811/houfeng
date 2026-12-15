@@ -106,6 +106,17 @@ var recordBirthFunctions = []string{
 	"public.record_birth_continuity(bytea)", "public.record_birth_observe_request(bytea)",
 }
 
+// Recovery extends only the exact 0003 successor; the earlier inventory stays
+// unchanged for ordinary source provisioning and predecessor validation.
+var sourceRecoveryTables = []string{"source_recovery_captures", "source_recovery_bindings"}
+
+var sourceRecoveryFunctions = []string{
+	"public.source_recovery_register_capture(uuid,bigint,text,text,text,oid,text,bigint,text,bytea,bytea,bytea,bytea,bigint,bigint,bytea,bigint,bytea)",
+	"public.source_recovery_begin_exact(text,bytea,name,uuid,bytea,bytea,text,oid,text,bigint)",
+	"public.source_recovery_read_capture(uuid)",
+	"public.source_recovery_read_binding(text)",
+}
+
 const sourceAuthoritySequence = "public.source_retirement_prepares_prepare_sequence_seq"
 
 type sourceAuthorityObject struct {
@@ -210,6 +221,10 @@ func sourceAuthorityCheckRoles(ctx context.Context, tx pgx.Tx, roles SourceAutho
 }
 
 func sourceAuthorityObjects(ctx context.Context, tx pgx.Tx, successor bool) ([]sourceAuthorityObject, error) {
+	return sourceAuthorityObjectsAt(ctx, tx, successor, false)
+}
+
+func sourceAuthorityObjectsAt(ctx context.Context, tx pgx.Tx, successor, recovery bool) ([]sourceAuthorityObject, error) {
 	objects := make([]sourceAuthorityObject, 0, len(sourceAuthorityTables)+len(sourceAuthorityFunctions)+len(recordBirthTables)+len(recordBirthFunctions)+12)
 	for _, name := range sourceAuthorityTables {
 		objects = append(objects, sourceAuthorityObject{kind: "table", identity: "public." + name, managed: true})
@@ -223,6 +238,14 @@ func sourceAuthorityObjects(ctx context.Context, tx pgx.Tx, successor bool) ([]s
 			objects = append(objects, sourceAuthorityObject{kind: "table", identity: "public." + name, managed: true})
 		}
 		for _, name := range recordBirthFunctions {
+			objects = append(objects, sourceAuthorityObject{kind: "function", identity: name, managed: true})
+		}
+	}
+	if recovery {
+		for _, name := range sourceRecoveryTables {
+			objects = append(objects, sourceAuthorityObject{kind: "table", identity: "public." + name, managed: true})
+		}
+		for _, name := range sourceRecoveryFunctions {
 			objects = append(objects, sourceAuthorityObject{kind: "function", identity: name, managed: true})
 		}
 	}
@@ -278,8 +301,13 @@ func sourceAuthorityObjects(ctx context.Context, tx pgx.Tx, successor bool) ([]s
 		 where n.nspname in ('public','record_platform_internal') and starts_with(p.proname, 'record_birth_'))`).Scan(&relationCount, &functionCount, &birthRelations, &birthFunctions); err != nil {
 		return nil, fmt.Errorf("inspect managed source authority catalog coverage: %w", err)
 	}
-	if relationCount != len(sourceAuthorityTables)+1 || functionCount != len(sourceAuthorityFunctions) {
-		return nil, fmt.Errorf("source authority managed catalog set differs from witness 0002")
+	wantSourceRelations, wantSourceFunctions := len(sourceAuthorityTables)+1, len(sourceAuthorityFunctions)
+	if recovery {
+		wantSourceRelations += len(sourceRecoveryTables)
+		wantSourceFunctions += len(sourceRecoveryFunctions)
+	}
+	if relationCount != wantSourceRelations || functionCount != wantSourceFunctions {
+		return nil, fmt.Errorf("source authority managed catalog set differs from witness migration ledger")
 	}
 	wantBirthRelations, wantBirthFunctions := 0, 0
 	if successor {
@@ -359,6 +387,12 @@ func sourceAuthorityGrants(roles SourceAuthorityRoles, objects []sourceAuthority
 			successor = true
 		}
 	}
+	recovery := false
+	for _, object := range objects {
+		if object.identity == "public.source_recovery_read_binding(text)" {
+			recovery = true
+		}
+	}
 	for _, object := range objects {
 		if object.kind == "database" {
 			for _, role := range []string{roles.Reader, roles.Producer, roles.Provisioner} {
@@ -415,11 +449,21 @@ func sourceAuthorityGrants(roles SourceAuthorityRoles, objects []sourceAuthority
 			}
 		}
 		if object.identity == "public.source_authority_bind(name,text,bigint,text)" ||
-			object.identity == "public.source_recovery_begin(text,bytea,name)" ||
+			(!recovery && object.identity == "public.source_recovery_begin(text,bytea,name)") ||
 			object.identity == "public.source_enrollment_credentials(text[],text[],bytea[],bytea[])" ||
 			object.identity == "public.source_application_enroll(text,text,text,oid,text,bigint)" ||
 			object.identity == "public.source_application_activate(bytea)" {
 			add(object, roles.Provisioner, "EXECUTE")
+		}
+		if recovery {
+			switch object.identity {
+			case "public.source_recovery_register_capture(uuid,bigint,text,text,text,oid,text,bigint,text,bytea,bytea,bytea,bytea,bigint,bigint,bytea,bigint,bytea)",
+				"public.source_recovery_begin_exact(text,bytea,name,uuid,bytea,bytea,text,oid,text,bigint)":
+				add(object, roles.Provisioner, "EXECUTE")
+			case "public.source_recovery_read_capture(uuid)", "public.source_recovery_read_binding(text)":
+				add(object, roles.Reader, "EXECUTE")
+				add(object, roles.Provisioner, "EXECUTE")
+			}
 		}
 	}
 	return grants

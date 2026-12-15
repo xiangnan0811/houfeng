@@ -1,12 +1,16 @@
 package platformmigrate
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -91,4 +95,23 @@ func ParseSourceAuthorityPostgresConfig(databaseURL string) (*pgxpool.Config, er
 		return nil, errInvalidSourceAuthorityConfiguration
 	}
 	return config, nil
+}
+
+// PinSourceRecoverySession keeps the exact qualified connection for the
+// lifetime of one recovery command. A dropped transport cannot silently
+// move its effects to another server. Callers close the pool when done.
+func PinSourceRecoverySession(config *pgxpool.Config) {
+	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	// pgxpool treats zero as immediate expiry. Retire with the command,
+	// rather than expiring the witness while a large archive is processed.
+	const commandLifetime = time.Duration(1<<63 - 1)
+	config.MaxConnLifetime, config.MaxConnIdleTime = commandLifetime, commandLifetime
+	config.MaxConnLifetimeJitter = 0
+	var bound atomic.Pointer[pgx.Conn]
+	config.PrepareConn = func(_ context.Context, conn *pgx.Conn) (bool, error) {
+		if bound.CompareAndSwap(nil, conn) || bound.Load() == conn {
+			return true, nil
+		}
+		return false, errors.New("source recovery witness connection changed")
+	}
 }

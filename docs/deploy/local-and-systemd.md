@@ -737,6 +737,15 @@ current session and the final draft's subject and visibility before publishing.
 
 ### Backup, restore, and host migration
 
+The protected source recovery candidate has a separate contract and awaits
+acceptance. Its scope is local attachments on rootful Linux Compose, a proven
+fresh C83→C84 source generation, a protected never-installed birth state, and
+provable absence of historical V1 deletion ledger use. Reject ambiguous history,
+installed or previously disabled birth lineage, and S3. The ordinary procedures
+below retain their existing scope. See the
+[recovery contract](../spec/contracts/records/integration-recovery.md) and
+[K acceptance](../design/g2-plan.md#k正向物理恢复).
+
 Use `houfeng-backup` and `houfeng-restore` for ordinary local Compose on rootful
 Linux Docker. Run the backup binary from the source image and normally run the
 restore binary from the selected target image. The default target is the exact
@@ -836,6 +845,119 @@ signature cache because it cannot fetch signatures during the rehearsal.
 Stop the rehearsal stack before starting the intended proxy mode with
 `--pull never`. Keep the old source isolated before routing traffic or starting
 the restored Agents.
+
+#### Protected source recovery candidate
+
+This procedure describes the candidate for a qualifying generation-one C84
+source deployment. Use the backup binary from the approved recovery controller
+image and the restore binary from the approved target image. Keep the source
+Houfeng and PostgreSQL images available by their recorded local image IDs. Keep
+the original `.env` from source activation: capture uses the approved live C84
+image for its Compose checks and stores that file in the authenticated archive.
+
+Preserve the existing database and authority state as a matched pair. Manually
+reusing old authority state with a replacement database is unsupported; a valid
+signature alone cannot detect that mismatch. Do not infer eligibility from an
+empty table or missing configuration: the source history must establish both the
+fresh C83→C84 transition and absence of historical V1 deletion ledger use. The
+protected birth state must establish never-installed. If either history is
+ambiguous, do not proceed.
+
+Keep both request files in root-owned `0700` directories outside the source and
+target data trees. Each file is root-owned `0600` and contains a compact JSON
+object with the fields in the order below and one trailing newline. Use the
+original protected enrollment request and source maintenance configuration for
+the captured deployment. The requests pin the expected values; the candidate
+checks them against the actual databases, Docker state and registered cutpoint.
+
+- Capture fields in order: `version` (1), `capture_id` (nonzero lowercase
+  UUID), `purpose` (`backup` or `final_transfer`), `birth_expectation`
+  (`never-installed`), `enrollment_request_file`, `control_config_path`,
+  `enrollment_recovery_id`, `project`, `working_directory`,
+  `database_container_id`, `controller_image_id`, `image_id`,
+  `database_image_id`, `deployment_id`, `application` and `witness`. Use the
+  full Docker container ID and `sha256:` image IDs. Each database identity has
+  `id`, `system_identifier` (decimal string), `database_oid`, `database_name`
+  and `epoch`, in that order.
+- Restore fields in order: `version` (1), `capture_id`,
+  `enrollment_recovery_id`, `birth_expectation` (`never-installed`), `target`,
+  `project`, `image_id` (the approved target image) and `reader_database_url`.
+  Use the independent W2 reader endpoint reachable from both the recovery host
+  and restored services. Keep this file with the operation records.
+
+Use the existing protected source operator session for direct maintenance
+connections. Capture uses `HOUFENG_SOURCE_APP_BOOTSTRAP_DATABASE_URL` and
+`HOUFENG_SOURCE_WITNESS_BOOTSTRAP_DATABASE_URL`. Final transfer also uses
+`HOUFENG_SOURCE_WITNESS_PROVISIONER_DATABASE_URL`. Initial restore apply needs
+both `HOUFENG_SOURCE_WITNESS_BOOTSTRAP_DATABASE_URL` and
+`HOUFENG_SOURCE_WITNESS_PROVISIONER_DATABASE_URL` for the existing W2 authority.
+Keep credentials out of command arguments and shared logs. Use the same Agent
+options as for ordinary backup.
+
+```bash
+houfeng-backup plan --project-directory "$SOURCE_DIR" \
+  --source-request-file "$CAPTURE_REQUEST"
+houfeng-backup create --project-directory "$SOURCE_DIR" \
+  --source-request-file "$CAPTURE_REQUEST" --archive "$ARCHIVE" \
+  --recipient "$RECOVERY_RECIPIENT"
+houfeng-backup verify --archive "$ARCHIVE" --identity-file "$AGE_IDENTITY"
+
+houfeng-restore plan --project-directory "$TARGET_DIR" \
+  --source-request-file "$RESTORE_REQUEST" --archive "$ARCHIVE" \
+  --identity-file "$AGE_IDENTITY"
+houfeng-restore apply --project-directory "$TARGET_DIR" \
+  --source-request-file "$RESTORE_REQUEST" --archive "$ARCHIVE" \
+  --identity-file "$AGE_IDENTITY"
+houfeng-restore verify --project-directory "$TARGET_DIR" \
+  --source-request-file "$RESTORE_REQUEST" --archive "$ARCHIVE" \
+  --identity-file "$AGE_IDENTITY"
+houfeng-restore apply --project-directory "$TARGET_DIR" \
+  --source-request-file "$RESTORE_REQUEST" --archive "$ARCHIVE" \
+  --identity-file "$AGE_IDENTITY" --activate-source
+```
+
+A `backup` restarts the original fenced services. A `final_transfer` leaves the
+original deployment stopped and records the final cut in W2. Use that archive
+for forward recovery and keep the original endpoint stopped throughout the move.
+A pre-seal interruption can leave a private plaintext stage near the archive;
+keep it protected and retry with the original request, paths and recipient. The
+exact retry cleans up the stage after sealing the ciphertext.
+
+Final transfer checks whether the original attachment cleanup obligations can
+be carried forward. A confirmed blocker before fencing leaves the source
+available. A blocker confirmed after fencing and before final stop restores the
+original services and keeps W2 at the original generation. Replay the original
+request after a same-boot interruption. After a host reboot, the controller can
+verify the recorded fence and W2 and restart the exact original database, but
+the original C84 application's attachment namespace requires its recorded boot
+identity. Cross-boot recovery of the original application is outside this
+candidate. If a final stop intent exists or the W2 write outcome is unknown, keep
+the source fenced. Once a fenced refusal has completed, resolve its blocker on
+the running source and use a new capture request.
+
+Before advancing W2, restore verifies the evidence recovered in the private APP
+database. The report's `evidence_recovery` is `verified` when the Comparison
+index passes and unreferenced payloads are collected. Historical Comparison
+imports without provenance are preserved and report `legacy-incomplete`, with
+no immediate cleanup. `verify` reads the outcome from the original checkpoint.
+A failure during this evidence pass leaves W2 at its original generation.
+
+If restore preparation is interrupted before `prepared.json` is published, the
+incomplete operation directory is retained and retrying that target cannot
+finish preparation. A fresh empty target and a restore request naming it may be
+used only when the absence of the first W2 generation write is proven. If that
+write occurred or its outcome is unknown, retain the same target and request;
+do not start another target. Keep the original request and operation records.
+After the first W2 generation write, continue with the same target and request.
+
+The first restore publishes `sealed_closed`. Activate the same target only when
+ready to restore the recorded Compose ingress. Keep the original requests,
+archives, deployment directories and adjacent operation records until the move
+is complete. Retry other interrupted commands with their original inputs. After
+a reboot during or after activation, repeat the same `apply --activate-source`
+command: it checks the recovered database and attachment namespace under the
+source guard before admitting the new boot. The controller prepares the stock
+scanner image before opening the target. Permanent-deletion HTTP stays closed.
 
 #### Cold recovery point before an upgrade
 

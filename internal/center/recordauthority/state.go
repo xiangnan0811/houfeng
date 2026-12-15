@@ -78,12 +78,25 @@ type VerifiedComposeState struct {
 	databasePassword           string
 	genesisActivationCommand   recordplatform.ContractActivationProjectionCommandV1
 	verifiedMembershipRotation *recordplatform.DomainRotationProjectionCommandV1
+	recoveryCredential         *composeRecoveryCredentialBody
 }
 
 // DatabasePassword returns the constrained authority role credential. Callers
 // must keep it scoped to db-init and the authority process.
 func (state VerifiedComposeState) DatabasePassword() string {
+	if state.recoveryCredential != nil {
+		return state.recoveryCredential.Password
+	}
 	return state.databasePassword
+}
+
+// RecoveryCredentialBinding returns the signed source recovery projection when
+// present. The authority must match it to the live APP and W2 before renewal.
+func (state VerifiedComposeState) RecoveryCredentialBinding() (ComposeRecoveryCredentialBinding, bool) {
+	if state.recoveryCredential == nil {
+		return ComposeRecoveryCredentialBinding{}, false
+	}
+	return state.recoveryCredential.Binding, true
 }
 
 type activationMembershipV1 struct {
@@ -272,25 +285,9 @@ func LoadComposeState(root string) (VerifiedComposeState, error) {
 		return VerifiedComposeState{}, fmt.Errorf("%w: deployment identity", ErrComposeStateInvalid)
 	}
 
-	keyPEM, err := readBoundedComposeStateFile(filepath.Join(privateDirectory, composeAuthorityKeyFilename), 1024, 0o600)
+	privateKey, err := loadComposeAuthorityKey(privateDirectory)
 	if err != nil {
 		return VerifiedComposeState{}, err
-	}
-	block, remainder := pem.Decode(keyPEM)
-	if block == nil || block.Type != "PRIVATE KEY" || len(remainder) != 0 {
-		return VerifiedComposeState{}, fmt.Errorf("%w: authority key encoding", ErrComposeStateInvalid)
-	}
-	parsedKey, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		return VerifiedComposeState{}, fmt.Errorf("%w: authority key", ErrComposeStateInvalid)
-	}
-	privateKey, ok := parsedKey.(ed25519.PrivateKey)
-	if !ok || len(privateKey) != ed25519.PrivateKeySize {
-		return VerifiedComposeState{}, fmt.Errorf("%w: authority key type", ErrComposeStateInvalid)
-	}
-	canonicalDER, err := x509.MarshalPKCS8PrivateKey(privateKey)
-	if err != nil || !bytes.Equal(keyPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: canonicalDER})) {
-		return VerifiedComposeState{}, fmt.Errorf("%w: authority key is not canonical", ErrComposeStateInvalid)
 	}
 	publicKey := privateKey.Public().(ed25519.PublicKey)
 
@@ -319,7 +316,35 @@ func LoadComposeState(root string) (VerifiedComposeState, error) {
 	if err != nil {
 		return VerifiedComposeState{}, err
 	}
-	return loadComposeMembershipSuccessor(root, state, entry, publicKey)
+	state, err = loadComposeMembershipSuccessor(root, state, entry, publicKey)
+	if err != nil {
+		return VerifiedComposeState{}, err
+	}
+	return loadComposeRecoveryCredential(root, state, publicKey)
+}
+
+func loadComposeAuthorityKey(directory string) (ed25519.PrivateKey, error) {
+	keyPEM, err := readBoundedComposeStateFile(filepath.Join(directory, composeAuthorityKeyFilename), 1024, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	block, remainder := pem.Decode(keyPEM)
+	if block == nil || block.Type != "PRIVATE KEY" || len(remainder) != 0 {
+		return nil, fmt.Errorf("%w: authority key encoding", ErrComposeStateInvalid)
+	}
+	parsedKey, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: authority key", ErrComposeStateInvalid)
+	}
+	key, ok := parsedKey.(ed25519.PrivateKey)
+	if !ok || len(key) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("%w: authority key type", ErrComposeStateInvalid)
+	}
+	canonicalDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil || !bytes.Equal(keyPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: canonicalDER})) {
+		return nil, fmt.Errorf("%w: authority key is not canonical", ErrComposeStateInvalid)
+	}
+	return key, nil
 }
 
 // PersistActivationReceipt validates the database projector result against the

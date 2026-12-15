@@ -15,6 +15,10 @@ func verifyComposeLocalRestoreCatalog(ctx context.Context, tx pgx.Tx, owner stri
 }
 
 func verifyComposeLocalRestoreCatalogWithMatcher(ctx context.Context, tx pgx.Tx, owner, restoreMatcherHash string) error {
+	return verifyComposeLocalRestoreCatalogWithHashes(ctx, tx, owner, "71836bc30d6ff0f48eba3aa243157fcbf048ae610a8f78b142abea773c6ee62f", restoreMatcherHash)
+}
+
+func verifyComposeLocalRestoreCatalogWithHashes(ctx context.Context, tx pgx.Tx, owner, snapshotHash, restoreMatcherHash string) error {
 	var valid bool
 	err := tx.QueryRow(ctx, `select
 	  exists (select 1 from pg_catalog.pg_class c
@@ -74,7 +78,7 @@ func verifyComposeLocalRestoreCatalogWithMatcher(ctx context.Context, tx pgx.Tx,
 	    ('local_blob_gc_bind_final','17 16 17'::oidvector,'v','4ada43003b2d9ac0b1b6be1567d20dd9b4eda5edf48b21860da62d413f159f0c'),
 	    ('local_blob_gc_claim','17 16 17'::oidvector,'v','77d60b28e595bdfc3be111466dca3d91ec0f487db3c27acc21237115a04b1c50'),
 	    ('local_blob_gc_prepare','17 16 17'::oidvector,'v','ad89f5db06c3de3d52553f0f7cae3ab74df841155f3a43051a658bac6d06d38f'),
-	    ('local_blob_gc_snapshot','25'::oidvector,'s','71836bc30d6ff0f48eba3aa243157fcbf048ae610a8f78b142abea773c6ee62f'),
+	    ('local_blob_gc_snapshot','25'::oidvector,'s',$3::text),
 	    ('local_blob_restore_matches','2950 2950 25'::oidvector,'s',$2::text),
 	    ('record_portability_v1_link_guard',''::oidvector,'v','bc9abcb5e822cc8ce90958a596e6907a9fa2d4bde3f838194ed2db1a619e7992')
 	  ) expected(name,args,volatility,source_hash) where not exists (
@@ -90,7 +94,7 @@ func verifyComposeLocalRestoreCatalogWithMatcher(ctx context.Context, tx pgx.Tx,
 	      and f.prokind='f' and f.prosecdef and pg_get_userbyid(f.proowner)=$1
 	      and f.proconfig=array['search_path=pg_catalog']::text[] and f.provolatile='v'
 	      and encode(pg_catalog.sha256(pg_catalog.convert_to(f.prosrc,'UTF8')),'hex')='4c7580aa55cbf181f8c69d873feea24ac175309b8172686377a815ef3758c973'
-	      and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee<>f.proowner and a.privilege_type='EXECUTE'))`, owner, restoreMatcherHash).Scan(&valid)
+	      and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee<>f.proowner and a.privilege_type='EXECUTE'))`, owner, restoreMatcherHash, snapshotHash).Scan(&valid)
 	if err != nil {
 		return fmt.Errorf("read Compose local restore catalog: %w", err)
 	}

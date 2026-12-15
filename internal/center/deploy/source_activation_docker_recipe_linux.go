@@ -10,6 +10,12 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// SourceActivationWorkerBase derives the source-only view of an authenticated
+// worker recipe. The caller must preserve and authenticate the original bytes.
+func SourceActivationWorkerBase(body []byte) ([]byte, error) {
+	return sourceActivationWorkerBase(body)
+}
+
 // sourceActivationWorkerBase derives only the source-activation view of the
 // sealed worker recipe. Unrelated nodes, including secret masks, are retained.
 func sourceActivationWorkerBase(body []byte) ([]byte, error) {

@@ -413,6 +413,12 @@ func fenceSourceInventory(ctx context.Context, r ComposeOfflineFenceRequest, cfg
 	return fenceInventoryMode(ctx, r, cfg, allowedRestarting...)
 }
 func fenceInventoryMode(ctx context.Context, r ComposeOfflineFenceRequest, cfg *SourceMaintenanceConfig, allowedRestarting ...map[string]string) ([]fenceObservation, error) {
+	return fenceInventoryModeState(ctx, r, cfg, false, allowedRestarting...)
+}
+
+// Only proven final-stop or refusal replay may observe the original exited DB;
+// ordinary inventory callers still require it to be running.
+func fenceInventoryModeState(ctx context.Context, r ComposeOfflineFenceRequest, cfg *SourceMaintenanceConfig, allowStopped bool, allowedRestarting ...map[string]string) ([]fenceObservation, error) {
 	ids, err := fenceListContainers(ctx)
 	if err != nil {
 		return nil, err
@@ -437,7 +443,7 @@ func fenceInventoryMode(ctx context.Context, r ComposeOfflineFenceRequest, cfg *
 		}
 		if o.anchor.Service == "db" {
 			dbs++
-			if o.anchor.ID != r.DatabaseContainerID || o.published || o.state != "running" {
+			if o.anchor.ID != r.DatabaseContainerID || o.published || (o.state != "running" && !(allowStopped && o.state == "exited")) {
 				return nil, errComposeOfflineFence
 			}
 		}
@@ -651,8 +657,14 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 		return err
 	}
 	defer unix.Close(dir)
+	return fencePerformWithJournal(ctx, r, result, drain, cfg, sourceFenceJournal{dir: dir, request: r}, allowedRestarting...)
+}
+
+// fencePerformWithJournal keeps Docker effects under the controller while the
+// caller supplies the appropriately owned durable operation journal.
+func fencePerformWithJournal(ctx context.Context, r ComposeOfflineFenceRequest, result *ComposeOfflineFence, drain func() error, cfg *SourceMaintenanceConfig, storage fenceOperationJournal, allowedRestarting ...map[string]string) error {
 	journalGuard := fenceJournalGuard(cfg)
-	stored, exists, err := fenceReadJournal(dir, r, journalGuard)
+	stored, exists, err := storage.readJournal(r, journalGuard)
 	if err != nil {
 		return err
 	}
@@ -665,18 +677,18 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 		journal.Containers = append(journal.Containers, o.anchor)
 	}
 	if !exists {
-		if err = fencePublish(dir, r.RecoveryID+".json", journal); err != nil {
+		if err = storage.publishJournal(journal); err != nil {
 			return err
 		}
 		stored = journal
 	}
-	receipt, hasReceipt, err := fenceReadReceipt(dir, r.RecoveryID)
+	receipt, hasReceipt, err := storage.readReceipt(r.RecoveryID)
 	if err != nil {
 		return err
 	}
 	// An observed publication may have lost its previous directory sync at a
 	// crash cutpoint; make the exact names durable again before Docker effects.
-	if unix.Fsync(dir) != nil || !fenceJournalDirMatches(r.ControlConfigPath, dir) {
+	if storage.sync() != nil {
 		return errComposeOfflineFence
 	}
 	maintenanceID := ""
@@ -730,7 +742,7 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 			return errComposeOfflineFence
 		}
 	}
-	if !fenceJournalDirMatches(r.ControlConfigPath, dir) {
+	if !storage.valid() {
 		return errComposeOfflineFence
 	}
 	if drain != nil {
@@ -759,7 +771,7 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 	}
 	if !hasReceipt {
 		receipt = fenceNetworkReceipt{Version: 1, RecoveryID: r.RecoveryID, NetworkID: network.ID}
-		if err = fencePublish(dir, r.RecoveryID+".network.json", receipt); err != nil {
+		if err = storage.publishReceipt(receipt); err != nil {
 			return err
 		}
 	}
@@ -781,7 +793,12 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 		return errComposeOfflineFence
 	}
 	if _, ok := fenceDBNetwork(db, network.ID); !ok {
-		if _, err = fenceDocker(ctx, "network", "connect", network.ID, r.DatabaseContainerID); err != nil {
+		args := []string{"network", "connect"}
+		if alias := storage.databaseAlias(); alias != "" {
+			args = append(args, "--alias", alias)
+		}
+		args = append(args, network.ID, r.DatabaseContainerID)
+		if _, err = fenceDocker(ctx, args...); err != nil {
 			return err
 		}
 	}
@@ -792,6 +809,16 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 	if _, ok := fenceDBNetwork(db, network.ID); !ok || !fenceSameAnchors(originalDB, db.anchor) || !fenceAllowedNetworks(originalDB, db, network.ID, true) {
 		return errComposeOfflineFence
 	}
+	if alias := storage.databaseAlias(); alias != "" {
+		n, _ := fenceDBNetwork(db, network.ID)
+		found := false
+		for _, value := range n.Aliases {
+			found = found || value == alias
+		}
+		if !found {
+			return errComposeOfflineFence
+		}
+	}
 	for _, n := range db.anchor.Networks {
 		if n.ID != network.ID {
 			if _, err = fenceDocker(ctx, "network", "disconnect", n.ID, r.DatabaseContainerID); err != nil {
@@ -799,7 +826,7 @@ func fencePerformMode(ctx context.Context, r ComposeOfflineFenceRequest, result 
 			}
 		}
 	}
-	if !fenceJournalDirMatches(r.ControlConfigPath, dir) {
+	if !storage.valid() {
 		return errComposeOfflineFence
 	}
 	project, err = fenceInventoryMode(ctx, r, cfg)

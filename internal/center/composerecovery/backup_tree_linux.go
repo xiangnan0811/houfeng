@@ -34,7 +34,7 @@ var errBackupTreeChanged = errors.New("backup source changed while copying")
 // changes during this pass is discarded and recopied after the write fence.
 func backupTreeCopy(ctx context.Context, source, target string) (map[string]backupTreeVersion, error) {
 	versions := make(map[string]backupTreeVersion)
-	if err := backupTreeWalk(ctx, source, target, versions, false); err != nil {
+	if err := backupTreeWalk(ctx, source, target, versions, false, false); err != nil {
 		return nil, err
 	}
 	return versions, nil
@@ -44,11 +44,15 @@ func backupTreeCopy(ctx context.Context, source, target string) (map[string]back
 // retained from the first pass must have exactly the same inode and metadata;
 // newly created and changed files are recopied, and removed paths are deleted.
 func backupTreeReconcile(ctx context.Context, source, target string, versions map[string]backupTreeVersion) error {
-	return backupTreeWalk(ctx, source, target, versions, true)
+	return backupTreeWalk(ctx, source, target, versions, true, false)
 }
 
-func backupTreeWalk(ctx context.Context, source, target string, versions map[string]backupTreeVersion, fenced bool) error {
+func backupTreeWalk(ctx context.Context, source, target string, versions map[string]backupTreeVersion, fenced, sourceLinks bool) error {
 	seen := make(map[string]bool)
+	var links map[sourceLinkIdentity][]sourceLinkEntry
+	if sourceLinks {
+		links = make(map[sourceLinkIdentity][]sourceLinkEntry)
+	}
 	var dirs []string
 	err := filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -81,6 +85,12 @@ func backupTreeWalk(ctx context.Context, source, target string, versions map[str
 				delete(versions, rel)
 				return nil
 			}
+			if sourceLinks && st.Nlink == 2 {
+				id := sourceLinkIdentity{device: uint64(st.Dev), inode: st.Ino}
+				links[id] = append(links[id], sourceLinkEntry{path: rel, stat: st})
+				seen[rel] = true
+				return nil
+			}
 			return fmt.Errorf("hard-linked backup object %q", rel)
 		}
 		seen[rel] = true
@@ -108,6 +118,11 @@ func backupTreeWalk(ctx context.Context, source, target string, versions map[str
 	})
 	if err != nil {
 		return err
+	}
+	if sourceLinks {
+		if err := sourceCaptureCopyLinks(ctx, source, target, links); err != nil {
+			return err
+		}
 	}
 	if fenced {
 		// Remove bottom-up so a deleted subtree cannot survive in the bundle.

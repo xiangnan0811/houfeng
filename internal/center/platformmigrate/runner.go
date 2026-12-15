@@ -58,6 +58,9 @@ func ApplyFS(ctx context.Context, store Store, fsys fs.FS) error {
 	if _, found := sources["0003_record_birth_authority.sql"]; found {
 		return fmt.Errorf("record birth witness migration requires source authority convergence")
 	}
+	if _, found := sources[sourceRecoveryMigration]; found {
+		return fmt.Errorf("source recovery witness migration requires source recovery authority convergence")
+	}
 	if err := store.EnsureLedger(ctx); err != nil {
 		return fmt.Errorf("ensure migration ledger: %w", err)
 	}

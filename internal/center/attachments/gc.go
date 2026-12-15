@@ -284,7 +284,11 @@ func (worker *BlobGCWorker) execute(
 		return nil, false, ErrInvalidBlobGCRequest
 	}
 	if worker.backendKind == BackendKindLocal {
-		candidate, err := worker.localDiscovery.DiscoverLocalBlobGC(ctx, request, worker.localCleanup.NamespaceID())
+		recoveryID := ""
+		if worker.localCleanup.store.namespace.SourceRecoveryID != nil {
+			recoveryID = *worker.localCleanup.store.namespace.SourceRecoveryID
+		}
+		candidate, err := worker.localDiscovery.DiscoverLocalBlobGC(ctx, request, worker.localCleanup.NamespaceID(), recoveryID)
 		if err != nil || candidate == nil {
 			return nil, false, err
 		}

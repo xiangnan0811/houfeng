@@ -46,6 +46,8 @@ type RecoveryInventory struct {
 	Terminals      []Terminal
 	Unknowns       []RecoveryUnknown
 	LegacyBlockers []LegacyBlocker
+	// LegacyDeployments includes every W1 entry, including record-route entries.
+	LegacyDeployments map[string]struct{}
 }
 
 const recoveryColumns = `recovery_id, generation, endpoint_digest, phase,
@@ -442,31 +444,43 @@ func (authority *Authority) Inventory(ctx context.Context) (RecoveryInventory, e
 		return RecoveryInventory{}, authorityFailure("read inventory unknowns", err)
 	}
 
-	// Record-route/record-kind entries belong exclusively to the W1 record
-	// ledger. Any source-kind entry or other route must not disappear merely
-	// because its source identity is malformed or unsupported.
-	rows, err = tx.Query(ctx, `select deployment_id, project_id, object_kind, object_id
-		from public.deletion_witness_entries
-		where route <> 'record_permanent_delete' or object_kind <> 'record' order by sequence`)
-	if err != nil {
-		return RecoveryInventory{}, authorityFailure("read inventory legacy entries", err)
-	}
-	for rows.Next() {
-		var blocker LegacyBlocker
-		if err := rows.Scan(&blocker.Source.DeploymentID, &blocker.Source.ProjectID, &blocker.Source.Kind, &blocker.Source.ID); err != nil {
-			rows.Close()
-			return RecoveryInventory{}, authorityFailure("scan inventory legacy entry", authorityScanError(err))
-		}
-		blocker.Unlocatable = validateAuthoritySource(blocker.Source) != nil
-		inventory.LegacyBlockers = append(inventory.LegacyBlockers, blocker)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return RecoveryInventory{}, authorityFailure("read inventory legacy entries", err)
+	if err := readLegacyInventory(ctx, tx, &inventory); err != nil {
+		return RecoveryInventory{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return RecoveryInventory{}, authorityFailure("commit inventory", err)
 	}
 	return inventory, nil
+}
+
+// readLegacyInventory shares the authenticated inventory transaction's snapshot.
+// The source blocker projection remains unchanged for ordinary retirement.
+func readLegacyInventory(ctx context.Context, tx pgx.Tx, inventory *RecoveryInventory) error {
+	rows, err := tx.Query(ctx, `select deployment_id, project_id, object_kind, object_id, route
+		from public.deletion_witness_entries order by sequence`)
+	if err != nil {
+		return authorityFailure("read inventory legacy entries", err)
+	}
+	for rows.Next() {
+		var blocker LegacyBlocker
+		var route string
+		if err := rows.Scan(&blocker.Source.DeploymentID, &blocker.Source.ProjectID, &blocker.Source.Kind, &blocker.Source.ID, &route); err != nil {
+			rows.Close()
+			return authorityFailure("scan inventory legacy entry", authorityScanError(err))
+		}
+		if inventory.LegacyDeployments == nil {
+			inventory.LegacyDeployments = make(map[string]struct{})
+		}
+		inventory.LegacyDeployments[blocker.Source.DeploymentID] = struct{}{}
+		if route != "record_permanent_delete" || blocker.Source.Kind != "record" {
+			blocker.Unlocatable = validateAuthoritySource(blocker.Source) != nil
+			inventory.LegacyBlockers = append(inventory.LegacyBlockers, blocker)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return authorityFailure("read inventory legacy entries", err)
+	}
+	return nil
 }

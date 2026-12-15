@@ -71,6 +71,17 @@ func TestApplyFSRejectsBirthSuccessorBeforeLedgerWrite(t *testing.T) {
 	}
 }
 
+func TestApplyFSRejectsRecoverySuccessorSubsetBeforeLedgerWrite(t *testing.T) {
+	store := &fakeMigrationStore{}
+	fsys := fstest.MapFS{sourceRecoveryMigration: {Data: []byte("select 1")}}
+	if err := ApplyFS(context.Background(), store, fsys); err == nil || !strings.Contains(err.Error(), "convergence") {
+		t.Fatalf("generic recovery successor error = %v", err)
+	}
+	if store.ensured != 0 || store.executed != 0 || store.applied != nil {
+		t.Fatal("generic recovery successor performed a write before rejection")
+	}
+}
+
 type fakeMigrationStore struct {
 	applied  map[string]string
 	ensured  int

@@ -65,6 +65,16 @@ func TestPostgresIntegrationOrdinaryComposeC83ToC84(t *testing.T) {
 	revision := birthLaunchStage(t, ctx, db, fixture.asConvergenceFixture(), birthLaunchEncode(t, center), birthLaunchEncode(t, processor), 0)
 	birthLaunchOpen(t, ctx, db, revision)
 	birthLaunchClose(t, ctx, db, revision)
+	predecessorTx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySourceRecoveryC84InTransaction(ctx, predecessorTx, previous.ManifestDigest, nil); err == nil {
+		t.Fatal("source recovery C84 verification accepted C83")
+	}
+	if err := predecessorTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	next, err := ConvergeAppACLCurrent(ctx, db, fixture.runtimeRole, fixture.adminRole, fixture.deletionWorkerRole)
 	if err != nil || next.PreviousManifestDigest != previous.ManifestDigest {
 		t.Fatalf("C84 successor: %v", err)
@@ -88,6 +98,16 @@ func TestPostgresIntegrationOrdinaryComposeC83ToC84(t *testing.T) {
 	snapshot, err := ReadOrdinaryComposeAppACLSnapshotInTransaction(ctx, tx)
 	if err != nil || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || snapshot.Manifest.Head == nil || snapshot.Manifest.Head.ManifestDigest != next.ManifestDigest {
 		t.Fatalf("current C84 snapshot = %#v: %v", snapshot, err)
+	}
+	verified, err := VerifySourceRecoveryC84InTransaction(ctx, tx, next.ManifestDigest, nil)
+	if err != nil || verified.ManifestDigest != next.ManifestDigest {
+		t.Fatalf("verify exact source recovery C84 predecessor: %v", err)
+	}
+	if _, err := VerifySourceRecoveryOriginInTransaction(ctx, tx, [32]byte{}); err == nil {
+		t.Fatal("source origin accepted ordinary membership without the source anchor")
+	}
+	if _, err := VerifySourceRecoveryC84InTransaction(ctx, tx, wrong, nil); err == nil {
+		t.Fatal("source recovery C84 verification accepted a different manifest")
 	}
 }
 
@@ -179,6 +199,20 @@ func TestPostgresIntegrationSourceComposeC83ToC84(t *testing.T) {
 			}
 			if err != nil || next.PreviousManifestDigest != previous.ManifestDigest || next.ManifestRevision != previous.ManifestRevision+1 {
 				t.Fatalf("source C83 to C84 convergence = %#v: %v", next, err)
+			}
+			tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			verified, err := VerifySourceRecoveryC84InTransaction(ctx, tx, next.ManifestDigest, nil)
+			if err != nil || verified.ManifestDigest != next.ManifestDigest {
+				t.Fatalf("verify source C84 recovery predecessor: %v", err)
+			}
+			if _, err := VerifySourceRecoveryC84InTransaction(ctx, tx, wrong, nil); err == nil {
+				t.Fatal("source C84 recovery verification accepted a different manifest")
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
 			}
 			_, _, currentInput := appACLCurrentPostgresContract(t, fixture.asConvergenceFixture(), migrations.FS, appACLCurrentMigrationFragments)
 			after := readAppACLCurrentPostgresDurableSnapshot(t, ctx, db, currentInput)
