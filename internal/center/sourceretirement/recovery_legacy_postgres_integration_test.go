@@ -78,7 +78,9 @@ func TestPostgresIntegrationLegacyInventorySnapshot(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `insert into public.deletion_witness_entries values
 		(2, $1, 'default', 'record', 'record_2', 'record_permanent_delete'),
-		(3, $1, 'default', 'vps', 'vps_0123456789abcdef', 'source_permanent_delete')`, same); err != nil {
+		(3, $1, 'default', 'vps', 'vps_0123456789abcdef', 'source_permanent_delete'),
+		(4, $2, 'default', 'vps', 'legacy_vps', 'source_permanent_delete'),
+		(5, $2, 'default', 'record', 'record_3', 'source_permanent_delete')`, same, other); err != nil {
 		t.Fatal(err)
 	}
 	var pinned RecoveryInventory
@@ -100,7 +102,20 @@ func TestPostgresIntegrationLegacyInventorySnapshot(t *testing.T) {
 	if err := readLegacyInventory(ctx, freshTx, &fresh); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := fresh.LegacyDeployments[same]; !ok || len(fresh.LegacyDeployments) != 2 || len(fresh.LegacyBlockers) != 1 || fresh.LegacyBlockers[0].Unlocatable || fresh.LegacyBlockers[0].Source.DeploymentID != same {
+	if _, ok := fresh.LegacyDeployments[same]; !ok || len(fresh.LegacyDeployments) != 2 || len(fresh.LegacyBlockers) != 3 {
 		t.Fatalf("fresh history projected incorrectly: %+v", fresh)
+	}
+	for i, want := range []struct {
+		deployment, kind, id string
+		unlocatable          bool
+	}{
+		{same, "vps", "vps_0123456789abcdef", false},
+		{other, "vps", "legacy_vps", true},
+		{other, "record", "record_3", true},
+	} {
+		got := fresh.LegacyBlockers[i]
+		if got.Source.DeploymentID != want.deployment || got.Source.ProjectID != "default" || string(got.Source.Kind) != want.kind || got.Source.ID != want.id || got.Unlocatable != want.unlocatable {
+			t.Errorf("legacy blocker %d = %+v; want %+v", i, got, want)
+		}
 	}
 }

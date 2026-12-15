@@ -737,12 +737,14 @@ current session and the final draft's subject and visibility before publishing.
 
 ### Backup, restore, and host migration
 
-The protected source recovery candidate has a separate contract and awaits
-acceptance. Its scope is local attachments on rootful Linux Compose, a proven
-fresh C83→C84 source generation, a protected never-installed birth state, and
-provable absence of historical V1 deletion ledger use. Reject ambiguous history,
-installed or previously disabled birth lineage, and S3. The ordinary procedures
-below retain their existing scope. See the
+Protected source backup and recovery were released in v1.40.0 for local
+attachments on rootful Linux Compose, a proven fresh C83→C84 source generation,
+a protected never-installed birth state, and provable absence of historical V1
+deletion ledger use. This scope was accepted in isolated environments; it is not
+production acceptance of protected recovery. Protected source backup and recovery
+with historical V1 deletion ledger use are permanently unsupported. Reject
+ambiguous history, installed or previously disabled birth lineage, and S3. The
+ordinary procedures below retain their existing scope. See the
 [recovery contract](../spec/contracts/records/integration-recovery.md) and
 [K acceptance](../design/g2-plan.md#k正向物理恢复).
 
@@ -846,9 +848,11 @@ Stop the rehearsal stack before starting the intended proxy mode with
 `--pull never`. Keep the old source isolated before routing traffic or starting
 the restored Agents.
 
-#### Protected source recovery candidate
+<a id="protected-source-recovery-candidate"></a>
 
-This procedure describes the candidate for a qualifying generation-one C84
+#### Protected source recovery
+
+This procedure describes the released path for a qualifying generation-one C84
 source deployment. Use the backup binary from the approved recovery controller
 image and the restore binary from the approved target image. Keep the source
 Houfeng and PostgreSQL images available by their recorded local image IDs. Keep
@@ -861,13 +865,18 @@ signature alone cannot detect that mismatch. Do not infer eligibility from an
 empty table or missing configuration: the source history must establish both the
 fresh C83→C84 transition and absence of historical V1 deletion ledger use. The
 protected birth state must establish never-installed. If either history is
-ambiguous, do not proceed.
+ambiguous, or the source has used the historical V1 deletion ledger, do not
+proceed. The exclusion applies to protected source backup and recovery; existing
+V1 continuation, replay and cursor contracts remain separate. If W2 contains an
+unlocatable legacy source obligation attributed to another deployment, a
+backup-only capture may proceed when that obligation is unrelated, but final
+transfer and the initial restore `apply` refuse it.
 
 Keep both request files in root-owned `0700` directories outside the source and
 target data trees. Each file is root-owned `0600` and contains a compact JSON
 object with the fields in the order below and one trailing newline. Use the
 original protected enrollment request and source maintenance configuration for
-the captured deployment. The requests pin the expected values; the candidate
+the captured deployment. The requests pin the expected values; the controller
 checks them against the actual databases, Docker state and registered cutpoint.
 
 - Capture fields in order: `version` (1), `capture_id` (nonzero lowercase
@@ -931,9 +940,11 @@ request after a same-boot interruption. After a host reboot, the controller can
 verify the recorded fence and W2 and restart the exact original database, but
 the original C84 application's attachment namespace requires its recorded boot
 identity. Cross-boot recovery of the original application is outside this
-candidate. If a final stop intent exists or the W2 write outcome is unknown, keep
-the source fenced. Once a fenced refusal has completed, resolve its blocker on
-the running source and use a new capture request.
+released path. If a final stop intent exists or the W2 write outcome is unknown, keep
+the source fenced. Once a fenced refusal has completed, a blocker that can be
+resolved may be addressed on the running source before using a new capture
+request. Unsupported historical V1 deletion ledger use is not eligible for
+retry through this recovery path.
 
 Before advancing W2, restore verifies the evidence recovered in the private APP
 database. The report's `evidence_recovery` is `verified` when the Comparison
