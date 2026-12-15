@@ -170,7 +170,8 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		t.Fatal(err)
 	}
 	allocations := make(map[string]recordbirth.Allocation)
-	targetID := func(label string) string {
+	targetIDFor := func(t *testing.T, label string) string {
+		t.Helper()
 		if allocation, ok := allocations[label]; ok {
 			return allocation.RecordID
 		}
@@ -187,8 +188,10 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		allocations[allocation.RecordID] = allocation
 		return allocation.RecordID
 	}
-	save := func(id, key string, preparation evidence.RevisionPreparation) (records.RevisionCommitResult, error) {
-		id = targetID(id)
+	targetID := func(label string) string { return targetIDFor(t, label) }
+	saveFor := func(t *testing.T, id, key string, preparation evidence.RevisionPreparation) (records.RevisionCommitResult, error) {
+		t.Helper()
+		id = targetIDFor(t, id)
 		allocation := allocations[id]
 		return revisions.SaveRevision(ctx, records.RevisionSaveRequest{
 			Actor: actor, RecordID: id, Allocation: &allocation,
@@ -201,6 +204,9 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 			IdempotencyKey: key, IdempotencyOwnerID: "g2-comparison", OwnerLeaseDuration: time.Minute,
 			IdempotencyTTL: time.Hour, OutboxTTL: time.Hour,
 		})
+	}
+	save := func(id, key string, preparation evidence.RevisionPreparation) (records.RevisionCommitResult, error) {
+		return saveFor(t, id, key, preparation)
 	}
 	create := func(id string) records.RevisionCommitResult {
 		t.Helper()
@@ -229,9 +235,9 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 			}
 		})
 	}
-	prepare := func(id string, items []evidence.ComparisonFixedItem) evidence.ComparisonSavePreparation {
+	prepareFor := func(t *testing.T, id string, items []evidence.ComparisonFixedItem) evidence.ComparisonSavePreparation {
 		t.Helper()
-		id = targetID(id)
+		id = targetIDFor(t, id)
 		now := time.Now().UTC()
 		result, err := application.EvaluateFixedComparison(ctx, evidence.ComparisonEvaluateRequest{
 			Actor: actor, Items: items, BaselineIndex: 0, Alignment: evidence.CoverageActual,
@@ -256,6 +262,9 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		}
 		return prepared
 	}
+	prepare := func(id string, items []evidence.ComparisonFixedItem) evidence.ComparisonSavePreparation {
+		return prepareFor(t, id, items)
+	}
 	commit := func(id string, prepared evidence.ComparisonSavePreparation) error {
 		id = targetID(id)
 		preparation, err := evidence.NewRevisionPreparationFromComparisonSave(id, prepared)
@@ -265,7 +274,7 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		_, err = save(id, id, preparation)
 		return err
 	}
-	readDependencies := func(snapshotID string) []evidence.ComparisonDependency {
+	readDependenciesFor := func(t *testing.T, snapshotID string) []evidence.ComparisonDependency {
 		t.Helper()
 		rows, err := fixture.Runtime.Query(ctx, `select source_record_id, coalesce(source_revision_id, ''), coalesce(source_snapshot_id, '')
 			from public.comparison_result_dependencies where result_snapshot_id = $1
@@ -287,7 +296,10 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		}
 		return result
 	}
-	assertCompletion := func(snapshotID string, want [32]byte) {
+	readDependencies := func(snapshotID string) []evidence.ComparisonDependency {
+		return readDependenciesFor(t, snapshotID)
+	}
+	assertCompletionFor := func(t *testing.T, snapshotID string, want [32]byte) {
 		t.Helper()
 		var digest []byte
 		if err := fixture.Runtime.QueryRow(ctx, `select payload_digest from public.comparison_result_dependency_index_completions where result_snapshot_id = $1`, snapshotID).Scan(&digest); err != nil {
@@ -297,6 +309,7 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 			t.Fatal("completion does not bind the actual canonical payload")
 		}
 	}
+	assertCompletion := func(snapshotID string, want [32]byte) { assertCompletionFor(t, snapshotID, want) }
 	metadata := prepare("rec_g2cmpmetadata", []evidence.ComparisonFixedItem{
 		{Revision: &evidence.ComparisonFixedRevision{RecordID: a.RecordID, RevisionID: a.RevisionID}},
 		{Revision: &evidence.ComparisonFixedRevision{RecordID: other.RecordID, RevisionID: other.RevisionID}},
@@ -1243,6 +1256,181 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 			t.Fatalf("viewer trash: %v", err)
 		}
 		assertRoot(restored, nil)
+	})
+	t.Run("comparison index completion failure rolls back revision and replays", func(t *testing.T) {
+		var databaseName string
+		if err := fixture.Runtime.QueryRow(ctx, `select pg_catalog.current_database()`).Scan(&databaseName); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(databaseName, "houfeng_delivery_") {
+			t.Fatalf("refusing fault injection in non-fixture database %q", databaseName)
+		}
+		config, err := pgxpool.ParseConfig(os.Getenv("HOUFENG_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.ConnConfig.Database = databaseName
+		admin, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close()
+		// Each trigger targets the intended snapshot and distinguishes a completion
+		// attempt following a dependency insert from an earlier or unrelated failure.
+		if _, err := admin.Exec(ctx, `create function public.test_comparison_completion_failure() returns trigger
+			language plpgsql as $$ begin
+			  if not exists (select 1 from public.comparison_result_dependencies where result_snapshot_id = new.result_snapshot_id) then
+			    raise exception using errcode = 'P0001', message = 'comparison completion reached without dependencies';
+			  end if;
+			  raise exception using errcode = '23514', message = 'comparison completion fault after dependency write';
+			end $$`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := admin.Exec(ctx, `drop trigger if exists test_comparison_completion_failure on public.comparison_result_dependency_index_completions; drop function public.test_comparison_completion_failure()`); err != nil {
+				t.Errorf("remove comparison fault: %v", err)
+			}
+		}()
+		inventory := func(t *testing.T) string {
+			t.Helper()
+			var state string
+			if err := admin.QueryRow(ctx, `select jsonb_build_object(
+			  'roots', (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text) from public.records r),
+			  'revisions', (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text) from public.record_revisions r),
+			  'snapshots', (select jsonb_agg(to_jsonb(s) order by to_jsonb(s)::text) from public.evidence_snapshots s),
+			  'payloads', (select jsonb_agg(to_jsonb(p) order by to_jsonb(p)::text) from public.evidence_payloads p),
+			  'lineage', (select jsonb_agg(to_jsonb(l) order by to_jsonb(l)::text) from public.evidence_copy_lineage l),
+			  'references', (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text) from public.record_revision_evidence r),
+			  'dependencies', (select jsonb_agg(to_jsonb(d) order by to_jsonb(d)::text) from public.comparison_result_dependencies d),
+			  'completions', (select jsonb_agg(to_jsonb(c) order by to_jsonb(c)::text) from public.comparison_result_dependency_index_completions c),
+			  'idempotency', (select jsonb_agg(to_jsonb(i) order by to_jsonb(i)::text) from public.record_idempotency_keys i),
+			  'activities', (select jsonb_agg(to_jsonb(a) order by to_jsonb(a)::text) from public.record_domain_activities a),
+			  'outbox', (select jsonb_agg(to_jsonb(o) order by to_jsonb(o)::text) from public.record_outbox o))::text`).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+		sourceState := func(t *testing.T) string {
+			t.Helper()
+			var state string
+			if err := admin.QueryRow(ctx, `select jsonb_build_object(
+			  'snapshot', to_jsonb(s), 'payload', to_jsonb(p), 'completion', to_jsonb(c),
+			  'dependencies', (select jsonb_agg(to_jsonb(d) order by to_jsonb(d)::text) from public.comparison_result_dependencies d where d.result_snapshot_id=s.snapshot_id),
+			  'references', (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text) from public.record_revision_evidence r where r.snapshot_id=s.snapshot_id))::text
+			  from public.evidence_snapshots s join public.evidence_payloads p on p.payload_digest=s.payload_digest
+			  join public.comparison_result_dependency_index_completions c on c.result_snapshot_id=s.snapshot_id
+			  where s.snapshot_id=$1`, metadataID).Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+		for _, inherited := range []bool{false, true} {
+			name, key := "native", "comparison-completion-fault-native"
+			items := []evidence.ComparisonFixedItem{
+				{Revision: &evidence.ComparisonFixedRevision{RecordID: oldA.RecordID, RevisionID: oldA.RevisionID}},
+				{Revision: &evidence.ComparisonFixedRevision{RecordID: other.RecordID, RevisionID: other.RevisionID}},
+			}
+			if inherited {
+				name = "inherited copy"
+				key = "comparison-completion-fault-inherited-copy"
+				items[0] = evidence.ComparisonFixedItem{SnapshotID: &metadataID}
+			}
+			t.Run(name, func(t *testing.T) {
+				id := targetIDFor(t, key)
+				prepared := prepareFor(t, id, items)
+				if inherited && (len(prepared.Copies) != 1 || prepared.Copies[0].CopiedFromSnapshotID() != metadataID) {
+					t.Fatalf("expected the certified source copy: %#v", prepared.Copies)
+				}
+				if !inherited && len(prepared.Copies) != 0 {
+					t.Fatalf("native fixture unexpectedly contains copies: %#v", prepared.Copies)
+				}
+				preparation, err := evidence.NewRevisionPreparationFromComparisonSave(id, prepared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, sourceBefore := inventory(t), sourceState(t)
+				faultSnapshotID := prepared.Result.SnapshotID()
+				if inherited {
+					faultSnapshotID = prepared.Copies[0].SnapshotID()
+				}
+				var triggerSQL string
+				if err := admin.QueryRow(ctx, `select format('create trigger test_comparison_completion_failure before insert on public.comparison_result_dependency_index_completions for each row when (new.result_snapshot_id = %L) execute function public.test_comparison_completion_failure()', $1::text)`, faultSnapshotID).Scan(&triggerSQL); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := admin.Exec(ctx, triggerSQL); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := admin.Exec(ctx, `drop trigger if exists test_comparison_completion_failure on public.comparison_result_dependency_index_completions`); err != nil {
+						t.Errorf("remove comparison completion trigger: %v", err)
+					}
+				}()
+				_, err = saveFor(t, id, id, preparation)
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.Message != "comparison completion fault after dependency write" || !strings.Contains(err.Error(), "write comparison dependency index") {
+					t.Fatalf("completion cutpoint error = %v", err)
+				}
+				if after := inventory(t); after != before {
+					t.Fatal("failed revision changed durable roots, revisions, evidence, indexes, idempotency, activity or outbox")
+				}
+				if after := sourceState(t); after != sourceBefore {
+					t.Fatal("failed revision changed the certified source")
+				}
+				if _, err := admin.Exec(ctx, `drop trigger test_comparison_completion_failure on public.comparison_result_dependency_index_completions`); err != nil {
+					t.Fatal(err)
+				}
+				result, err := saveFor(t, id, id, preparation)
+				if err != nil || !result.Created || result.Replayed || result.RecordID != id {
+					t.Fatalf("exact retry = (%#v, %v)", result, err)
+				}
+				assertCompletionFor(t, prepared.Result.SnapshotID(), prepared.Result.Snapshot().Hash())
+				if inherited {
+					copyID := prepared.Copies[0].SnapshotID()
+					if got := readDependenciesFor(t, copyID); !reflect.DeepEqual(got, wantMetadata) {
+						t.Fatalf("retried certified copy dependencies = %#v, want %#v", got, wantMetadata)
+					}
+					assertCompletionFor(t, copyID, metadata.Result.Snapshot().Hash())
+					wantResult := []evidence.ComparisonDependency{
+						{SourceRecordID: metadata.Result.RecordID(), SourceSnapshotID: metadataID},
+						{SourceRecordID: other.RecordID, SourceRevisionID: other.RevisionID},
+					}
+					sort.Slice(wantResult, func(i, j int) bool { return wantResult[i].SourceRecordID < wantResult[j].SourceRecordID })
+					if got := readDependenciesFor(t, prepared.Result.SnapshotID()); !reflect.DeepEqual(got, wantResult) {
+						t.Fatalf("retried native result dependencies = %#v, want %#v", got, wantResult)
+					}
+				} else if got := readDependenciesFor(t, prepared.Result.SnapshotID()); !reflect.DeepEqual(got, wantMetadata) {
+					t.Fatalf("retried native dependencies = %#v, want %#v", got, wantMetadata)
+				}
+				var roots, revisionsCount, snapshots, references, keys int
+				if err := admin.QueryRow(ctx, `select
+				  (select count(*) from public.records where record_id=$1),
+				  (select count(*) from public.record_revisions where record_id=$1),
+				  (select count(*) from public.evidence_snapshots where record_id=$1),
+				  (select count(*) from public.record_revision_evidence where record_id=$1),
+				  (select count(*) from public.record_idempotency_keys where idempotency_key=$1)`, id).Scan(&roots, &revisionsCount, &snapshots, &references, &keys); err != nil {
+					t.Fatal(err)
+				}
+				wantSnapshots := 1 + len(prepared.Copies)
+				if roots != 1 || revisionsCount != 1 || snapshots != wantSnapshots || references != wantSnapshots || keys != 1 {
+					t.Fatalf("successful retry rows = roots:%d revisions:%d snapshots:%d references:%d keys:%d, want 1/1/%d/%d/1", roots, revisionsCount, snapshots, references, keys, wantSnapshots, wantSnapshots)
+				}
+				if after := sourceState(t); after != sourceBefore {
+					t.Fatal("successful retry changed the certified source")
+				}
+				committed := inventory(t)
+				replayed, err := saveFor(t, id, id, preparation)
+				wantReplay := result
+				wantReplay.Replayed = true
+				sameTime := replayed.CommittedAt.Equal(wantReplay.CommittedAt)
+				wantReplay.CommittedAt = replayed.CommittedAt
+				if err != nil || !sameTime || replayed != wantReplay {
+					t.Fatalf("committed replay = (%#v, %v), want %#v", replayed, err, wantReplay)
+				}
+				if after := inventory(t); after != committed {
+					t.Fatal("idempotent replay changed durable comparison state")
+				}
+			})
+		}
 	})
 }
 

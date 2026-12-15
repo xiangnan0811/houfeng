@@ -254,6 +254,13 @@ func TestRecordsRunnerLifecycleSuccessUsesExactLabeledResourcesAndLeavesNoTempSt
 				if report.Missing == nil || len(report.Missing) != 0 || report.PermanentDelete != "disabled" {
 					t.Fatalf("unexpected deletion coverage: missing=%#v permanent_delete=%q", report.Missing, report.PermanentDelete)
 				}
+				if spec.name == "integration local" {
+					for _, suite := range recordsRunnerRetainedIntegrationEvidence() {
+						if !slices.Contains(report.Suites, suite) {
+							t.Fatalf("integration report missing suite %q", suite)
+						}
+					}
+				}
 				if spec.name == "integration s3" || spec.name == "recovery s3" {
 					for _, suite := range recordsRunnerS3DeletionEvidence() {
 						if !slices.Contains(report.Suites, suite) {
@@ -289,6 +296,65 @@ func TestRecordsRunnerLifecycleSuccessUsesExactLabeledResourcesAndLeavesNoTempSt
 			assertRecordsRunnerResourceLifecycle(t, spec, fake, "records-test-run")
 			assertRecordsRunnerTMPDirEmpty(t, fake)
 		})
+	}
+}
+
+func recordsRunnerRetainedIntegrationEvidence() []string {
+	const publication = "TestPostgresIntegrationLocalPublicationContract/"
+	const comparison = "TestPostgresIntegrationRecordDeletionClientAndComparison/comparison_index_completion_failure_rolls_back_revision_and_replays/"
+	const bindings = "TestCompileAppACLHistoricalCatalogWithCurrentRoleBindings/"
+	const chain = "TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain/"
+	const guard = "TestPostgresIntegrationRecordDeletionGuardMatrix/"
+	return []string{
+		publication + "missing_upload",
+		publication + "expired_upload",
+		comparison + "native",
+		comparison + "inherited_copy",
+		bindings + "C80",
+		bindings + "C81",
+		chain + "predecessor",
+		chain + "successor",
+		chain + "broken_intermediate_digest/predecessor",
+		chain + "broken_intermediate_digest/successor",
+		guard + "reservation_version_mismatch",
+		guard + "operation_version_immutable",
+		guard + "reservation_rebinding_mismatch",
+		guard + "gate_update",
+		guard + "gate_delete",
+		guard + "preview_mutation_before_binding",
+		guard + "preview_rebinding",
+		guard + "preview_mutation",
+		guard + "preview_delete",
+		guard + "event_update",
+		guard + "event_delete",
+		guard + "receipt_update",
+		guard + "receipt_delete",
+	}
+}
+
+func TestRecordsRunnerLifecycleRejectsMissingRetainedIntegrationEvidence(t *testing.T) {
+	t.Parallel()
+
+	for _, evidence := range recordsRunnerRetainedIntegrationEvidence() {
+		for _, missing := range []string{"RUN", "PASS"} {
+			t.Run(evidence+" missing "+missing, func(t *testing.T) {
+				t.Parallel()
+				options := recordsRunnerRunOptions{}
+				if missing == "RUN" {
+					options.omitRun = evidence
+				} else {
+					options.omitPass = evidence
+				}
+				spec := recordsRunnerLifecycleSpecByName(t, "integration local")
+				fake := newRecordsRunnerFakeToolchain(t)
+				code, stdout, stderr := runRecordsRunner(t, spec, fake, options)
+				if code != 1 || stdout != "" || !strings.Contains(stderr, "required integration RUN/PASS evidence missing: ") || !strings.Contains(stderr, evidence) {
+					t.Fatalf("missing evidence exit code = %d, stdout %q, stderr %q", code, stdout, stderr)
+				}
+				assertRecordsRunnerCleanupAttempted(t, spec, fake)
+				assertRecordsRunnerTMPDirEmpty(t, fake)
+			})
+		}
 	}
 }
 
@@ -1330,6 +1396,21 @@ if "-v" in args and "-run" in args:
             ))
             log.write("\t".join(fields) + "\n")
     table_subtests = {
+        "TestPostgresIntegrationLocalPublicationContract": ["missing_upload", "expired_upload"],
+        "TestPostgresIntegrationRecordDeletionClientAndComparison": [
+            "comparison_index_completion_failure_rolls_back_revision_and_replays/native",
+            "comparison_index_completion_failure_rolls_back_revision_and_replays/inherited_copy",
+        ],
+        "TestCompileAppACLHistoricalCatalogWithCurrentRoleBindings": ["C80", "C81"],
+        "TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain": [
+            "predecessor", "successor",
+            "broken_intermediate_digest/predecessor", "broken_intermediate_digest/successor",
+        ],
+        "TestPostgresIntegrationRecordDeletionGuardMatrix": [
+            "reservation_version_mismatch", "operation_version_immutable", "reservation_rebinding_mismatch",
+            "gate_update", "gate_delete", "preview_mutation_before_binding", "preview_rebinding",
+            "preview_mutation", "preview_delete", "event_update", "event_delete", "receipt_update", "receipt_delete",
+        ],
         "TestPostgresMinIOIntegrationS3UploadDispatchCommitLoss": ["exact_readback_sends_one_put", "unavailable_readback_sends_no_put"],
         "TestS3UploadDispatchSinglePutAndRecovery": ["success", "lost_response", "lost_then_restart", "retriable_response"],
         "TestPostgresMinIOIntegrationRecordDeletionV2CenterUpload": [

@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -43,6 +44,118 @@ func TestPostgresIntegrationRecordsAuthorityHeartbeatRejectsUnprivilegedRoles(t 
 			requirePostgresSQLState(t, err, "42501")
 		})
 	}
+}
+
+func TestPostgresIntegrationRecordsAuthorityConvergence(t *testing.T) {
+	ctx := context.Background()
+	t.Run("absent", func(t *testing.T) {
+		fixture := newAppACLConvergencePostgresFixture(t, ctx)
+		var present bool
+		if err := fixture.db.QueryRow(ctx, `select exists(select 1 from pg_catalog.pg_roles where rolname=$1)`, recordsAuthorityCatalogRole).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		if present {
+			t.Fatal("requires an isolated PostgreSQL cluster without the optional authority role")
+		}
+		migrator := fixture.openDirectRolePool(t, ctx, fixture.migrator)
+		if _, err := ConvergeAppACLCurrent(ctx, migrator, fixture.runtime, fixture.admin, fixture.deletionWorker); err != nil {
+			t.Fatalf("converge without authority: %v", err)
+		}
+		if err := fixture.db.QueryRow(ctx, `select exists(select 1 from pg_catalog.pg_roles where rolname=$1)`, recordsAuthorityCatalogRole).Scan(&present); err != nil || present {
+			t.Fatalf("authority created by convergence = %t, error = %v", present, err)
+		}
+	})
+	t.Run("present", func(t *testing.T) {
+		fixture := newAppACLConvergencePostgresFixture(t, ctx)
+		var present bool
+		if err := fixture.db.QueryRow(ctx, `select exists(select 1 from pg_catalog.pg_roles where rolname=$1)`, recordsAuthorityCatalogRole).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		if present {
+			t.Fatal("requires an isolated PostgreSQL cluster without the optional authority role")
+		}
+		if _, err := fixture.db.Exec(ctx, `create role houfeng_records_authority login noinherit`); err != nil {
+			t.Fatalf("create authority fixture: %v", err)
+		}
+		fixture.dropRole(t, recordsAuthorityCatalogRole)
+		migrator := fixture.openDirectRolePool(t, ctx, fixture.migrator)
+		first, err := ConvergeAppACLCurrent(ctx, migrator, fixture.runtime, fixture.admin, fixture.deletionWorker)
+		if err != nil {
+			t.Fatalf("converge with authority: %v", err)
+		}
+		readGrants := func() []string {
+			t.Helper()
+			rows, err := fixture.db.Query(ctx, `
+				with authority as (select oid from pg_catalog.pg_roles where rolname=$1), grants as (
+				  select 'database:' || d.datname || ':' || a.privilege_type as privilege, a.is_grantable
+				  from pg_catalog.pg_database d cross join lateral pg_catalog.aclexplode(d.datacl) a, authority r
+				  where d.datname=current_database() and a.grantee=r.oid
+				  union all
+				  select 'schema:' || n.nspname || ':' || a.privilege_type, a.is_grantable
+				  from pg_catalog.pg_namespace n cross join lateral pg_catalog.aclexplode(n.nspacl) a, authority r
+				  where n.nspname in ('public','record_platform_internal') and a.grantee=r.oid
+				  union all
+				  select 'relation:' || n.nspname || '.' || c.relname || ':' || a.privilege_type, a.is_grantable
+				  from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+				  cross join lateral pg_catalog.aclexplode(c.relacl) a, authority r
+				  where n.nspname in ('public','record_platform_internal') and a.grantee=r.oid
+				  union all
+				  select 'column:' || n.nspname || '.' || c.relname || '.' || col.attname || ':' || a.privilege_type, a.is_grantable
+				  from pg_catalog.pg_attribute col join pg_catalog.pg_class c on c.oid=col.attrelid
+				  join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+				  cross join lateral pg_catalog.aclexplode(col.attacl) a, authority r
+				  where n.nspname in ('public','record_platform_internal') and a.grantee=r.oid
+				  union all
+				  select 'function:' || n.nspname || '.' || p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || '):' || a.privilege_type, a.is_grantable
+				  from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace
+				  cross join lateral pg_catalog.aclexplode(p.proacl) a, authority r
+				  where n.nspname in ('public','record_platform_internal') and a.grantee=r.oid
+				) select privilege, is_grantable from grants order by privilege`, recordsAuthorityCatalogRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []string
+			for rows.Next() {
+				var privilege string
+				var grantable bool
+				if err := rows.Scan(&privilege, &grantable); err != nil {
+					t.Fatal(err)
+				}
+				if grantable {
+					t.Errorf("authority grant has grant option: %s", privilege)
+				}
+				got = append(got, privilege)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			var memberships int
+			if err := fixture.db.QueryRow(ctx, `select count(*) from pg_catalog.pg_auth_members m join pg_catalog.pg_roles r on r.oid=m.roleid or r.oid=m.member where r.rolname=$1`, recordsAuthorityCatalogRole).Scan(&memberships); err != nil || memberships != 0 {
+				t.Fatalf("authority memberships = %d, error = %v", memberships, err)
+			}
+			return got
+		}
+		want := []string{
+			"database:" + fixture.databaseName + ":CONNECT",
+			"schema:public:USAGE",
+			"function:public.record_platform_compose_membership_heartbeat(bytea):EXECUTE",
+			"function:public.source_maintenance_status():EXECUTE",
+			"function:public.record_birth_launch_inspect(bigint, bytea):EXECUTE",
+			"function:public.record_platform_compose_membership_heartbeat_v2(bytea):EXECUTE",
+		}
+		sort.Strings(want)
+		if got := readGrants(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("authority direct grants = %v, want %v", got, want)
+		}
+		repeated, err := ConvergeAppACLCurrent(ctx, migrator, fixture.runtime, fixture.admin, fixture.deletionWorker)
+		if err != nil || repeated.ManifestDigest != first.ManifestDigest {
+			t.Fatalf("repeat convergence manifest mismatch: %v", err)
+		}
+		if got := readGrants(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("repeat authority direct grants = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestRecordsAuthorityCurrentCatalogAllowsAbsenceButClosesPresentRole(t *testing.T) {

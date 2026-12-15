@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"io/fs"
 	"reflect"
 	"strings"
@@ -120,6 +121,56 @@ func TestIPQualityProductAppACLFragment(t *testing.T) {
 		if !reflect.DeepEqual(got, appACLCurrentProductExpectedPrivileges()) {
 			t.Fatalf("0077 privileges = %#v, want only seven runtime table grants", got)
 		}
+	}
+}
+
+func TestCompileAppACLHistoricalCatalogWithCurrentRoleBindings(t *testing.T) {
+	current, err := compileAppACLCurrentSourceContract(migrations.FS, appACLCurrentMigrationFragments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		profile    appACLCurrentProfileID
+		migrations []byte
+		privileges []byte
+		bindings   []AppACLRoleBinding
+	}{
+		{"C80", appACLCurrentProfileP80, appACLCurrentC80MigrationGolden, appACLCurrentC80PrivilegeGolden, []AppACLRoleBinding{
+			{Subject: AppACLSubjectCenterRuntime, CatalogRole: "houfeng_runtime"},
+			{Subject: AppACLSubjectPlatformAdmin, CatalogRole: "houfeng_platform_admin"},
+		}},
+		{"C81", appACLCurrentProfileP81, appACLCurrentC81MigrationGolden, appACLCurrentC81PrivilegeGolden, []AppACLRoleBinding{
+			{Subject: AppACLSubjectCenterRuntime, CatalogRole: "houfeng_runtime"},
+			{Subject: AppACLSubjectPlatformAdmin, CatalogRole: "houfeng_platform_admin"},
+			{Subject: AppACLSubjectRecordDeletionWorker, CatalogRole: "houfeng_record_deletion_worker"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := appACLCurrentSourceAtProfile(t, current, tc.profile)
+			if !bytes.Equal(source.sources.canonicalSet, tc.migrations) {
+				t.Fatal("historical source does not match the frozen migration set")
+			}
+			catalog, err := compileAppACLCurrentCatalogContract(source, "houfeng", appACLCurrentTransitionBindingsV2, "houfeng_migrator")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := canonicalPrivilegeSetBodyForBindings(catalog.RoleBindings, catalog.Privileges)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(body, tc.privileges) {
+				t.Fatal("historical catalog does not match the complete frozen privilege set")
+			}
+			if !reflect.DeepEqual(catalog.RoleBindings, tc.bindings) {
+				t.Fatalf("historical role bindings = %#v, want %#v", catalog.RoleBindings, tc.bindings)
+			}
+			if tc.profile == appACLCurrentProfileP81 {
+				if _, err := compileAppACLCurrentCatalogContract(source, "houfeng", appACLCurrentTransitionBindings, "houfeng_migrator"); err == nil {
+					t.Fatal("C81 accepted a missing deletion-worker binding")
+				}
+			}
+		})
 	}
 }
 

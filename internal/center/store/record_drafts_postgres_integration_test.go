@@ -1124,3 +1124,96 @@ func TestPostgresIntegrationRecordDraftPublicationRollbackAndNoChange(t *testing
 	}
 	assertRows(staleBaseDraft, advanced.RevisionID, advanced.LockVersion, 4, 1, 0)
 }
+
+func TestPostgresIntegrationRecordDraftCheckpointDeletionFailureRollsBackAndReplays(t *testing.T) {
+	ctx := context.Background()
+	fixture := newAdmittedCoreRecordFixture(t, ctx)
+	pool := fixture.openDirectRuntimePool(t, ctx, "draft-checkpoint-rollback", 2)
+	signed := ImportAttachmentGCFixture{Runtime: pool, Gate: fixture.admissionGate}
+	repository := newRevisionMutationAdmittedRepository(t, signed)
+	drafts := newAdmittedCoreDraftRepository(t, pool, fixture.admissionGate)
+	initial, err := repository.CommitRevision(ctx, revisionBirthBatchCommand(t, ctx, signed, recordsPostgresCompleteRevisionInput(t, "Before checkpoint failure"), "draft-checkpoint-seed"))
+	if err != nil {
+		t.Fatalf("create record: %v", err)
+	}
+	draft, err := drafts.CreateDraft(ctx, records.DraftCreateCommand{
+		DraftID: "rdf_checkpointfailure", ProjectID: recordauth.ProjectIDDefault,
+		RecordID: initial.RecordID, BaseRevisionID: initial.RevisionID, AuthorID: recordsPostgresDraftAuthorID,
+		Payload: recordsPostgresDraftPayload(t, "checkpoint original"), Policy: records.DefaultDraftRetentionPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("create draft: %v", err)
+	}
+	draft, err = drafts.PatchDraft(ctx, records.DraftPatchCommand{
+		DraftID: draft.DraftID, AuthorID: draft.AuthorID, IfMatch: draft.ETag,
+		Payload: recordsPostgresDraftPayload(t, "checkpoint changed"), Policy: records.DefaultDraftRetentionPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("patch draft: %v", err)
+	}
+	if _, err := fixture.db.Exec(ctx, `create function public.reject_checkpoint_publication() returns trigger language plpgsql as $$
+		begin
+			if exists (select 1 from public.record_drafts d join public.record_revisions r on r.record_id=d.record_id
+				where d.draft_id=old.draft_id and r.revision_no=2) then
+				raise exception 'checkpoint deletion failed after revision write';
+			end if;
+			return old;
+		end $$;
+		create trigger reject_checkpoint_publication before delete on public.record_draft_checkpoints
+		for each row when (old.draft_id='rdf_checkpointfailure') execute function public.reject_checkpoint_publication()`); err != nil {
+		t.Fatalf("install checkpoint trigger: %v", err)
+	}
+	installed := true
+	cleanup := func() {
+		if installed {
+			if _, err := fixture.db.Exec(ctx, `drop trigger reject_checkpoint_publication on public.record_draft_checkpoints; drop function public.reject_checkpoint_publication()`); err != nil {
+				t.Fatalf("remove checkpoint trigger: %v", err)
+			}
+			installed = false
+		}
+	}
+	defer cleanup()
+	command := recordsPostgresRevisionCommand(t, recordplatform.OperationKindRecordUpdate, initial.RecordID,
+		initial.RevisionID, initial.LockVersion, initial.AuthorizationEpoch, recordsPostgresCompleteRevisionInput(t, "After checkpoint failure"), "draft-checkpoint-failure")
+	command.DraftID, command.DraftETag = draft.DraftID, draft.ETag
+	_, err = repository.CommitRevision(ctx, command)
+	var pgError *pgconn.PgError
+	if !errors.As(err, &pgError) || pgError.Message != "checkpoint deletion failed after revision write" {
+		t.Fatalf("checkpoint deletion failure = %v", err)
+	}
+	var head string
+	var version uint64
+	var revisions, retained, checkpoints, keys int
+	if err := fixture.db.QueryRow(ctx, `select r.current_revision_id,r.lock_version,
+		(select count(*) from public.record_revisions where record_id=r.record_id),
+		(select count(*) from public.record_drafts where draft_id=$2),
+		(select count(*) from public.record_draft_checkpoints where draft_id=$2),
+		(select count(*) from public.record_idempotency_keys where idempotency_key=$3)
+		from public.records r where r.record_id=$1`, initial.RecordID, draft.DraftID, command.Idempotency.Key.Key).Scan(&head, &version, &revisions, &retained, &checkpoints, &keys); err != nil {
+		t.Fatalf("read failed publication state: %v", err)
+	}
+	if head != initial.RevisionID || version != initial.LockVersion || revisions != 1 || retained != 1 || checkpoints != 1 || keys != 0 {
+		t.Fatalf("failed publication state: head=%s/%d revisions=%d draft=%d checkpoints=%d keys=%d", head, version, revisions, retained, checkpoints, keys)
+	}
+	assertRecordsPostgresDraftFormalSideEffects(t, ctx, fixture.db, 1, 1)
+	cleanup()
+	committed, err := repository.CommitRevision(ctx, command)
+	if err != nil || !committed.Created || committed.Replayed || committed.RevisionNo != 2 {
+		t.Fatalf("retry after checkpoint failure = (%#v, %v)", committed, err)
+	}
+	replayed, err := repository.CommitRevision(ctx, command)
+	if err != nil || !replayed.Created || !replayed.Replayed || replayed.RevisionID != committed.RevisionID {
+		t.Fatalf("replay after checkpoint failure = (%#v, %v)", replayed, err)
+	}
+	if err := fixture.db.QueryRow(ctx, `select r.current_revision_id,r.lock_version,
+		(select count(*) from public.record_revisions where record_id=r.record_id),
+		(select count(*) from public.record_drafts where draft_id=$2),
+		(select count(*) from public.record_draft_checkpoints where draft_id=$2)
+		from public.records r where r.record_id=$1`, initial.RecordID, draft.DraftID).Scan(&head, &version, &revisions, &retained, &checkpoints); err != nil {
+		t.Fatalf("read replayed publication state: %v", err)
+	}
+	if head != committed.RevisionID || version != committed.LockVersion || revisions != 2 || retained != 0 || checkpoints != 0 {
+		t.Fatalf("replayed publication state: head=%s/%d revisions=%d draft=%d checkpoints=%d", head, version, revisions, retained, checkpoints)
+	}
+	assertRecordsPostgresDraftFormalSideEffects(t, ctx, fixture.db, 2, 2)
+}

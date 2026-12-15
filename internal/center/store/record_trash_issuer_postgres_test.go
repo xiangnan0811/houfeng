@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -69,6 +70,10 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		return created.RecordID
 	}
 	first, second := createTrash("trash-policy-first"), createTrash("trash-policy-second")
+	younger, protected := createTrash("trash-policy-younger"), createTrash("trash-policy-protected")
+	if _, err := data.platform.db.Exec(ctx, `insert into record_platform_internal.s3_legacy_cutover_records(record_id) values($1)`, protected); err != nil {
+		t.Fatal(err)
+	}
 	survivor, err := repository.CommitRevision(ctx, revisionBirthBatchCommandForActor(t, ctx, data, recordsPostgresCompleteRevisionInput(t, "trash-policy-survivor"), "trash-policy-survivor", actor))
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +87,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		t.Fatal(err)
 	}
 	shared := seedPostgresManagedBlob(t, ctx, data.platform, writer, []byte("trash policy shared attachment"))
-	exclusive := seedPostgresManagedBlob(t, ctx, data.platform, writer, []byte("trash policy exclusive attachment"))
+	exclusive := seedPostgresManagedBlob(t, ctx, data.platform, writer, bytes.Repeat([]byte("x"), 1_000_001))
 	for _, written := range []attachments.WrittenBlob{shared, exclusive} {
 		object := written.Version
 		if _, err := data.platform.db.Exec(ctx, `insert into public.blob_objects(blob_key,sha256_digest,object_version,size_bytes,backend_kind,namespace_id) values($1,$2,$3,$4,'local',$5)`, object.Key, object.SHA256[:], object.VersionID, object.SizeBytes, blob.Namespace().NamespaceID); err != nil {
@@ -94,6 +99,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		object                 attachments.ObjectVersion
 	}{
 		{"att_policyshared", second, shared.Version},
+		{"att_policyprotected", protected, shared.Version},
 		{"att_policysurvivor", survivor.RecordID, shared.Version},
 		{"att_policyexclusive", first, exclusive.Version},
 	} {
@@ -104,8 +110,35 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 			t.Fatal(err)
 		}
 	}
-	if _, err := data.platform.db.Exec(ctx, `update public.attachment_quota_accounts set logical_bytes=$1,physical_bytes=$2 where project_id='default'`, 2*shared.Version.SizeBytes+exclusive.Version.SizeBytes, shared.Version.SizeBytes+exclusive.Version.SizeBytes); err != nil {
+	sharedBytes, exclusiveBytes := shared.Version.SizeBytes, exclusive.Version.SizeBytes
+	if _, err := data.platform.db.Exec(ctx, `update public.attachment_quota_accounts set logical_bytes=$1,physical_bytes=$2 where project_id='default'`, 3*sharedBytes+exclusiveBytes, sharedBytes+exclusiveBytes); err != nil {
 		t.Fatal(err)
+	}
+	bodyBytes := func(recordID string) int64 {
+		t.Helper()
+		var size int64
+		if err := data.platform.db.QueryRow(ctx, `select coalesce(sum(octet_length(convert_to(body_markdown,'UTF8'))),0) from public.record_revisions where record_id=$1`, recordID).Scan(&size); err != nil {
+			t.Fatal(err)
+		}
+		return size
+	}
+	firstBody, youngerBody, protectedBody := bodyBytes(first), bodyBytes(younger), bodyBytes(protected)
+	assertAccounting := func(stage string, managed, protectedUsage, pending, released, logical, physical int64) {
+		t.Helper()
+		status, err := NewPostgresRecordTrashPolicy(data.Runtime).Read(ctx, "")
+		if err != nil {
+			t.Fatalf("%s policy read: %v", stage, err)
+		}
+		if status.ManagedBytes == nil || *status.ManagedBytes != managed || status.ProtectedBytes == nil || *status.ProtectedBytes != protectedUsage ||
+			status.TotalBytes == nil || *status.TotalBytes != managed+protectedUsage || status.ProtectedCount == nil || *status.ProtectedCount != 1 ||
+			status.PendingCount == nil || *status.PendingCount != pending ||
+			(released < 0 && status.PhysicalReleasedBytes != nil) || (released >= 0 && (status.PhysicalReleasedBytes == nil || *status.PhysicalReleasedBytes != released)) {
+			t.Fatalf("%s policy accounting: %+v; want managed=%d protected=%d pending=%d released=%d", stage, status, managed, protectedUsage, pending, released)
+		}
+		var gotLogical, gotPhysical int64
+		if err := data.platform.db.QueryRow(ctx, `select logical_bytes,physical_bytes from public.attachment_quota_accounts where project_id='default'`).Scan(&gotLogical, &gotPhysical); err != nil || gotLogical != logical || gotPhysical != physical {
+			t.Fatalf("%s quota logical=%d physical=%d; want %d/%d error=%v", stage, gotLogical, gotPhysical, logical, physical, err)
+		}
 	}
 	if _, err := issuer.selectTrashPolicy(ctx, "activate"); err != nil {
 		t.Fatal(err)
@@ -115,7 +148,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	if _, err := data.platform.db.Exec(ctx, `update record_platform_internal.record_trash_policy_settings set first_enabled_at=clock_timestamp()-interval '100 days'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := data.platform.db.Exec(ctx, `update public.records set trashed_at=clock_timestamp()-case when record_id=$1 then interval '60 days' else interval '59 days' end where record_id in ($1,$2)`, first, second); err != nil {
+	if _, err := data.platform.db.Exec(ctx, `update public.records set trashed_at=clock_timestamp()-case when record_id=$1 then interval '60 days' when record_id=$2 then interval '59 days' when record_id=$3 then interval '10 days' else interval '90 days' end where record_id in ($1,$2,$3,$4)`, first, second, younger, protected); err != nil {
 		t.Fatal(err)
 	}
 	selection, err := issuer.selectTrashPolicy(ctx, "select")
@@ -135,7 +168,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 
 	platform := NewPostgresRecordPlatformRepository(data.Runtime, data.Gate)
 	object := recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: first}
-	lease, err := platform.AcquireServingLease(ctx, object, recordplatform.LeaseClaimInputV1{OwnerID: "trash_lease", LeaseDuration: time.Minute})
+	lease, err := platform.AcquireServingLease(ctx, object, recordplatform.LeaseClaimInputV1{OwnerID: "trash_lease", LeaseDuration: 10 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +193,8 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		t.Fatalf("policy issue first=%d second=%d reason=%q error=%v", firstCount, secondCount, reason, err)
 	}
 	status, err := NewPostgresRecordTrashPolicy(data.Runtime).Read(ctx, "")
-	if err != nil || status.PhysicalReleasedBytes != nil {
-		t.Fatalf("physical release before worker: %+v error=%v", status.PhysicalReleasedBytes, err)
+	if err != nil || status.PhysicalReleasedBytes != nil || status.PendingCount == nil || *status.PendingCount != 1 {
+		t.Fatalf("pending expiry before worker: %+v error=%v", status, err)
 	}
 
 	local := NewPostgresLocalBlobRepository(f.Worker, nil, nil)
@@ -230,12 +263,60 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	if _, err := blob.Stat(ctx, shared.Version); err != nil {
 		t.Fatalf("shared object after retained-only purge: %v", err)
 	}
+	var secondOperation string
+	var secondBindings, retainedReceipts, intactReferences int
+	if err := data.platform.db.QueryRow(ctx, `select count(*),coalesce(max(operation_id),'') from record_platform_internal.record_trash_policy_bindings where record_id=$1 and reason='expiry'`, second).Scan(&secondBindings, &secondOperation); err != nil || secondBindings != 1 {
+		t.Fatalf("expiry binding count=%d error=%v", secondBindings, err)
+	}
+	if err := data.platform.db.QueryRow(ctx, `select count(*) from public.blob_gc_deletions where operation_id=$1 and blob_key=$2 and object_version=$3 and physical_delete_result='retained_referenced' and deletion_state='completed' and receipt_digest is not null`, secondOperation, shared.Version.Key, shared.Version.VersionID).Scan(&retainedReceipts); err != nil || retainedReceipts != 1 {
+		t.Fatalf("expiry retained receipts=%d error=%v", retainedReceipts, err)
+	}
+	if err := data.platform.db.QueryRow(ctx, `select count(*) from public.record_revision_attachments ra join public.record_attachments a using(record_id,attachment_id) join public.records r using(record_id) where r.record_id in ($1,$2) and a.blob_key=$3 and a.blob_object_version=$4`, protected, survivor.RecordID, shared.Version.Key, shared.Version.VersionID).Scan(&intactReferences); err != nil || intactReferences != 2 {
+		t.Fatalf("surviving references=%d error=%v", intactReferences, err)
+	}
+	managedBefore := firstBody + youngerBody + exclusiveBytes
+	protectedUsage := protectedBody + sharedBytes
+	assertAccounting("retained expiry", managedBefore, protectedUsage, 0, 0, 2*sharedBytes+exclusiveBytes, sharedBytes+exclusiveBytes)
+
+	// Capacity cannot bypass the leased oldest managed record. A failed sweep
+	// must leave it eligible for retry without binding the younger record.
+	status, err = NewPostgresRecordTrashPolicy(data.Runtime).Update(ctx, actor.UserID, status.Version, 100, 1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOldest := func() {
+		t.Helper()
+		selection, err := issuer.selectTrashPolicy(ctx, "select")
+		if err != nil || len(selection.Candidates) != 1 || selection.Candidates[0].RecordID != first || selection.Candidates[0].Reason != "capacity" {
+			t.Fatalf("capacity selection: %+v error=%v", selection, err)
+		}
+	}
+	assertOldest()
+	if err := issuer.RunTrashPolicy(ctx); !errors.Is(err, recordplatform.ErrObjectContentLeaseLive) {
+		t.Fatalf("capacity sweep error=%v; want live object content lease", err)
+	}
+	var capacityBindings, managedGates int
+	if err := data.platform.db.QueryRow(ctx, `select (select count(*) from record_platform_internal.record_trash_policy_bindings where record_id in ($1,$2,$3)), (select count(*) from public.record_deletion_gates where record_id in ($1,$2,$3))`, first, younger, protected).Scan(&capacityBindings, &managedGates); err != nil || capacityBindings != 0 || managedGates != 0 {
+		t.Fatalf("failed capacity bindings=%d gates=%d error=%v", capacityBindings, managedGates, err)
+	}
+	assertOldest()
+	assertAccounting("failed capacity", managedBefore, protectedUsage, 0, 0, 2*sharedBytes+exclusiveBytes, sharedBytes+exclusiveBytes)
 	if err := platform.ReleaseObjectContentLease(ctx, object, lease.Owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := issuer.RunTrashPolicy(ctx); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := issuer.RunTrashPolicy(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
+	var firstOperation string
+	if err := data.platform.db.QueryRow(ctx, `select count(*),coalesce(max(operation_id) filter(where reason='capacity'),'') from record_platform_internal.record_trash_policy_bindings where record_id=$1`, first).Scan(&capacityBindings, &firstOperation); err != nil || capacityBindings != 1 || firstOperation == "" {
+		t.Fatalf("capacity binding count=%d error=%v", capacityBindings, err)
+	}
+	if err := data.platform.db.QueryRow(ctx, `select count(*) filter(where record_id=$1),count(*) filter(where record_id in ($2,$3)) from public.record_deletion_gates where record_id in ($1,$2,$3)`, first, younger, protected).Scan(&managedGates, &gates); err != nil || managedGates != 1 || gates != 0 {
+		t.Fatalf("pending capacity gates first=%d other=%d error=%v", managedGates, gates, err)
+	}
+	assertAccounting("pending capacity", managedBefore, protectedUsage, 1, -1, 2*sharedBytes+exclusiveBytes, sharedBytes+exclusiveBytes)
 	if err := data.platform.db.QueryRow(ctx, `select owner_expires_at from public.record_purge_operations o join public.record_deletion_gates g using(operation_id) where g.record_id=$1`, first).Scan(&expiry); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +326,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		t.Fatal(err)
 	}
 	var remaining, completed int
-	if err := data.platform.db.QueryRow(ctx, `select (select count(*) from public.records where record_id in ($1,$2)), count(*) from public.record_purge_operations o join public.deletion_reservations r using(reservation_id) where r.object_id in ($1,$2) and o.reason_code='retention_replay' and o.operation_state='online_purged'`, first, second).Scan(&remaining, &completed); err != nil || remaining != 0 || completed != 2 {
+	if err := data.platform.db.QueryRow(ctx, `select (select count(*) from public.records where record_id in ($1,$2)), count(*) from public.record_purge_operations o join record_platform_internal.record_trash_policy_bindings b using(operation_id) where b.record_id in ($1,$2) and ((b.record_id=$1 and b.reason='capacity') or (b.record_id=$2 and b.reason='expiry')) and o.reason_code='retention_replay' and o.operation_state='online_purged'`, first, second).Scan(&remaining, &completed); err != nil || remaining != 0 || completed != 2 {
 		t.Fatalf("worker completion remaining=%d completed=%d error=%v", remaining, completed, err)
 	}
 	var deleted, retained int
@@ -261,6 +342,26 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	status, err = NewPostgresRecordTrashPolicy(data.Runtime).Read(ctx, "")
 	if err != nil || status.PhysicalReleasedBytes == nil || *status.PhysicalReleasedBytes != exclusive.Version.SizeBytes {
 		t.Fatalf("physical release after worker: %+v error=%v", status.PhysicalReleasedBytes, err)
+	}
+	assertAccounting("completed capacity", youngerBody, protectedUsage, 0, exclusiveBytes, 2*sharedBytes, sharedBytes)
+	if err := issuer.RunTrashPolicy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	data.RefreshHeartbeat()
+	if err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stableBindings, totalBindings, stableReceipts, stableRecords int
+	if err := data.platform.db.QueryRow(ctx, `select (select count(*) from record_platform_internal.record_trash_policy_bindings where (record_id=$1 and operation_id=$3 and reason='capacity') or (record_id=$2 and operation_id=$4 and reason='expiry')), (select count(*) from record_platform_internal.record_trash_policy_bindings), (select count(*) from public.blob_gc_deletions where operation_id in ($3,$4) and deletion_state='completed' and receipt_digest is not null and ((blob_key=$5 and object_version=$6 and physical_delete_result='deleted') or (blob_key=$7 and object_version=$8 and physical_delete_result='retained_referenced'))), (select count(*) from public.records where record_id in ($9,$10,$11))`, first, second, firstOperation, secondOperation, exclusive.Version.Key, exclusive.Version.VersionID, shared.Version.Key, shared.Version.VersionID, younger, protected, survivor.RecordID).Scan(&stableBindings, &totalBindings, &stableReceipts, &stableRecords); err != nil || stableBindings != 2 || totalBindings != 2 || stableReceipts != 2 || stableRecords != 3 {
+		t.Fatalf("repeated sweep bindings=%d total=%d receipts=%d survivors=%d error=%v", stableBindings, totalBindings, stableReceipts, stableRecords, err)
+	}
+	if _, err := blob.Stat(ctx, shared.Version); err != nil {
+		t.Fatalf("shared object after repeated sweep: %v", err)
+	}
+	assertAccounting("repeated capacity", youngerBody, protectedUsage, 0, exclusiveBytes, 2*sharedBytes, sharedBytes)
+	status, err = NewPostgresRecordTrashPolicy(data.Runtime).Update(ctx, actor.UserID, status.Version, 29, 1_000_000_000)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// Model an unlink that happened before its completion was recorded. The

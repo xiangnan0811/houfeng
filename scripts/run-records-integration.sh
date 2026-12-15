@@ -254,6 +254,11 @@ if [ "$profile" = "local" ]; then
     TestPostgresIntegrationOrdinaryComposeC87ColdUpgrade
     TestPostgresIntegrationOrdinaryComposeC88ColdUpgrade
     TestPostgresIntegrationOrdinaryComposeC88Genesis
+    TestCompileAppACLHistoricalCatalogWithCurrentRoleBindings
+    TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain
+    TestPostgresIntegrationRecordDeletionGuardMatrix
+    TestPostgresIntegrationRecordsAuthorityConvergence
+    TestPostgresIntegrationRecordDraftCheckpointDeletionFailureRollsBackAndReplays
     TestWorkerReadinessReflectsLiveStatusAndStrictComparison
     TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled
     TestPostgresIntegrationRecordDeletionV2ClientCapabilities
@@ -287,6 +292,32 @@ if [ "$profile" = "local" ]; then
     TestPostgresIntegrationRevisionBatchAcquiresRootsBeforeBlobParticipants
   )
   required_subtests+=(
+    TestCompileAppACLHistoricalCatalogWithCurrentRoleBindings/C80
+    TestCompileAppACLHistoricalCatalogWithCurrentRoleBindings/C81
+    TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain/predecessor
+    TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain/successor
+    TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain/broken_intermediate_digest/predecessor
+    TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain/broken_intermediate_digest/successor
+    TestPostgresIntegrationRecordDeletionGuardMatrix/reservation_version_mismatch
+    TestPostgresIntegrationRecordDeletionGuardMatrix/operation_version_immutable
+    TestPostgresIntegrationRecordDeletionGuardMatrix/reservation_rebinding_mismatch
+    TestPostgresIntegrationRecordDeletionGuardMatrix/gate_update
+    TestPostgresIntegrationRecordDeletionGuardMatrix/gate_delete
+    TestPostgresIntegrationRecordDeletionGuardMatrix/preview_mutation_before_binding
+    TestPostgresIntegrationRecordDeletionGuardMatrix/preview_rebinding
+    TestPostgresIntegrationRecordDeletionGuardMatrix/preview_mutation
+    TestPostgresIntegrationRecordDeletionGuardMatrix/preview_delete
+    TestPostgresIntegrationRecordDeletionGuardMatrix/event_update
+    TestPostgresIntegrationRecordDeletionGuardMatrix/event_delete
+    TestPostgresIntegrationRecordDeletionGuardMatrix/receipt_update
+    TestPostgresIntegrationRecordDeletionGuardMatrix/receipt_delete
+    TestPostgresIntegrationRecordsAuthorityConvergence/absent
+    TestPostgresIntegrationRecordsAuthorityConvergence/present
+    TestPostgresIntegrationLocalPublicationContract/missing_upload
+    TestPostgresIntegrationLocalPublicationContract/expired_upload
+    TestPostgresIntegrationLocalPublicationContract/prepare_expiry_microsecond_replay
+    TestPostgresIntegrationRecordDeletionClientAndComparison/comparison_index_completion_failure_rolls_back_revision_and_replays/native
+    TestPostgresIntegrationRecordDeletionClientAndComparison/comparison_index_completion_failure_rolls_back_revision_and_replays/inherited_copy
     TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_preview_fails_closed_without_transaction_admission
     TestBootstrapCenterUsesRuntimeAdmissionWhenRecordPlatformEnabled/deletion_execute_fails_closed_without_transaction_admission
     TestPostgresIntegrationRecordDeletionV2ClientCapabilities/missing_wiring
