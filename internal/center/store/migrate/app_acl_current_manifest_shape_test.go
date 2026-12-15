@@ -619,6 +619,78 @@ func TestClassifyAppACLCurrentManifestShapeRegisteredChains(t *testing.T) {
 	}
 }
 
+func TestClassifyAppACLCurrentManifestShapeThreeProfileDigestChain(t *testing.T) {
+	current, err := compileAppACLCurrentSourceContract(migrations.FS, appACLCurrentMigrationFragments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transitions, err := compileAppACLCurrentTransitions(current, appACLCurrentTransitionDefinitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentPrivileges, err := appACLCurrentTransitionPrivilegeBody(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// This legal sparse history is outside the singleton, pair and long-suffix cases.
+	profiles := []appACLCurrentProfileID{appACLCurrentProfileP62, appACLCurrentProfileP64, appACLCurrentProfileP68}
+	var history []AppACLManifestPersistedV1
+	var previous [32]byte
+	for _, profile := range profiles {
+		transition := appACLCurrentTransitionForProfile(transitions, profile)
+		if transition == nil {
+			t.Fatalf("missing transition for profile %d", profile)
+		}
+		manifest := appACLCurrentShapeManifest(t, uint64(len(history)+1), previous, transition.predecessor, transition.predecessorPrivilegeBody)
+		history = append(history, manifest)
+		previous = manifest.ManifestDigest
+	}
+	last := appACLCurrentTransitionForProfile(transitions, appACLCurrentProfileP68)
+	predecessorApplied := appACLCurrentShapeApplied(t, last.predecessor)
+	currentApplied := appACLCurrentShapeApplied(t, current)
+	successor := appACLCurrentShapeManifest(t, 4, previous, current, currentPrivileges)
+	for _, tc := range []struct {
+		name      string
+		manifests []AppACLManifestPersistedV1
+		applied   []MigrationChecksumEntry
+		kind      appACLCurrentManifestShapeKind
+	}{
+		{"predecessor", history, predecessorApplied, appACLCurrentManifestShapePredecessor},
+		{"successor", append(append([]AppACLManifestPersistedV1(nil), history...), successor), currentApplied, appACLCurrentManifestShapeSuccessor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shape, err := appACLCurrentClassifyShape(t, current, transitions, tc.applied, tc.manifests, "houfeng", appACLCurrentTransitionBindingsV2, currentPrivileges)
+			if err != nil || shape.kind != tc.kind || shape.transition == nil || shape.transition.profile != appACLCurrentProfileP68 || shape.latest.ManifestDigest != tc.manifests[len(tc.manifests)-1].ManifestDigest {
+				t.Fatalf("shape = %#v, error = %v, want kind %d and P68", shape, err, tc.kind)
+			}
+		})
+	}
+
+	// Recompute later digests so only the link into the intermediate revision is wrong.
+	broken := append([]AppACLManifestPersistedV1(nil), history...)
+	broken[1].PreviousManifestDigest = [32]byte{1}
+	broken[1].ManifestDigest = broken[1].computedDigest()
+	broken[2].PreviousManifestDigest = broken[1].ManifestDigest
+	broken[2].ManifestDigest = broken[2].computedDigest()
+	brokenSuccessor := appACLCurrentShapeManifest(t, 4, broken[2].ManifestDigest, current, currentPrivileges)
+	for _, tc := range []struct {
+		name      string
+		manifests []AppACLManifestPersistedV1
+		applied   []MigrationChecksumEntry
+	}{
+		{"predecessor", broken, predecessorApplied},
+		{"successor", append(append([]AppACLManifestPersistedV1(nil), broken...), brokenSuccessor), currentApplied},
+	} {
+		t.Run("broken intermediate digest/"+tc.name, func(t *testing.T) {
+			_, err := appACLCurrentClassifyShape(t, current, transitions, tc.applied, tc.manifests, "houfeng", appACLCurrentTransitionBindingsV2, currentPrivileges)
+			if err == nil || errors.Is(err, ErrDevelopmentDatabaseRebuildRequired) {
+				t.Fatalf("broken chain error = %v, want retained chain validation error", err)
+			}
+		})
+	}
+}
+
 func TestClassifyAppACLCurrentManifestShapeC83AndC84Registries(t *testing.T) {
 	c84, err := compileAppACLCurrentSourceContract(migrations.FS, appACLCurrentMigrationFragments)
 	if err != nil {

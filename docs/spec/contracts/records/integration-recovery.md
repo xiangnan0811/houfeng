@@ -131,6 +131,7 @@ CLI：
   comparison 预览的 distinct 保留结果、CAS 与 incomplete 拒绝由既有
   `TestPostgresIntegrationRecordDeletionClientAndComparison` 覆盖。
 - 本地持久 I/O 验收在 local profile 登记 namespace/guard、obligation、真实跨进程 SIGKILL/recovery、admin、共享 archive 和 revision batch 等精确顶层及关键子场景；共同 config material 与 suites 从同一 mandatory 清单登记，每项必须实际 RUN/PASS。两个 profile 都登记 `TestLocalBlobManagedNamespaceAndGuard`、`TestPostgresIntegrationLocalBlobObligationLifecycle`、processor crash 和三个 `LocalDraftContract` / `LocalDraftCleanupContract` / `LocalPublicationContract` 顶层。S3 另登记 `TestPostgresMinIOIntegrationPublicationCleanupContract`，该测试须归入真实 MinIO lane，不能在无 MinIO 的通用 PG lane 中以 skip 代替。实际 btrfs 证据要求 `HOUFENG_RECORDS_REQUIRE_BTRFS=1`；真实 UID/生产 binary smoke 另行验收，不用 profile 报告代证。
+- local profile 还须验证历史角色绑定、稀疏迁移链及中间摘要异常、删除版本与绑定不可变性，以及草稿检查点删除失败后的回滚和重试。可选 authority 角色缺席与预先存在、上传责任缺失与过期、发布时间微秒精度重放、原生和继承的 Comparison 索引完成失败回滚与重放，均须取得对应子场景的 RUN/PASS。
 - local 和 S3 integration 按包设置 60 分钟总超时，覆盖串行执行的真实租约过期和接管等待。各场景内部的时限和性能预算保持不变。local 写入围栏回归必须逐项核对 RUN/PASS。
   - 源记录或目标记录有活跃删除围栏时均拒绝复制，未设围栏时双向复制成功。
   - 已派发的本地上传跨过围栏只能向原写入义务登记物化结果，不发布引用、创建处理任务或结算配额。

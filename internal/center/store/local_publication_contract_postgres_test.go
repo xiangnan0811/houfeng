@@ -26,6 +26,74 @@ func localPreviewRequest(claim attachments.ProcessorClaim, namespace string, con
 }
 
 func TestPostgresIntegrationLocalPublicationContract(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want error
+	}{
+		{"missing_upload", attachments.ErrAttachmentOwnerNotFound},
+		{"expired_upload", attachments.ErrUploadExpired},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newLocalPublicationFixture(t, ctx)
+			content := []byte("existing publication survives denied owner")
+			existing := f.prepare(t, ctx, "aup_contractexisting", content)
+			f.put(t, ctx, &existing, content)
+			f.bind(t, ctx, &existing)
+
+			owner := "aup_contractdenied"
+			if test.name == "expired_upload" {
+				prepareAttachmentPublicationCrashUpload(t, ctx, f.fixture, f.repository, attachmentPublicationCrashHarness{backendKind: attachments.BackendKindLocal, transportKind: attachments.TransportKindLocal}, owner, []byte("denied publication"))
+				if _, err := f.fixture.db.Exec(ctx, `update public.attachment_uploads set created_at=least(created_at,clock_timestamp()-interval '2 minutes'),expires_at=clock_timestamp()-interval '1 minute' where upload_id=$1`, owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := attachmentPublicationCrashPrepareRequest([]byte("denied publication"), owner, attachments.BackendKindLocal)
+			request.NamespaceID = f.blob.Namespace().NamespaceID
+			before := attachmentLifecycleSnapshot(t, ctx, f.fixture.db)
+			if _, err := f.repository.PrepareBlobPublication(ctx, request); !errors.Is(err, test.want) {
+				t.Fatalf("PrepareBlobPublication(%s) error = %v, want %v", test.name, err, test.want)
+			}
+			assertAttachmentLifecycleSnapshot(t, ctx, f.fixture.db, before)
+			var intents, obligations int
+			if err := f.fixture.db.QueryRow(ctx, `select (select count(*) from public.blob_publication_intents where owner_id=$1), (select count(*) from public.record_write_obligations where origin_id=$1)`, owner).Scan(&intents, &obligations); err != nil || intents != 0 || obligations != 0 {
+				t.Fatalf("denied owner publications/obligations = %d/%d: %v", intents, obligations, err)
+			}
+			actual, err := readAttachmentPublicationCrashBytes(ctx, f.blob, existing.written.Version)
+			if err != nil || !bytes.Equal(actual, content) {
+				t.Fatalf("denied owner changed existing bytes: %q %v", actual, err)
+			}
+		})
+	}
+
+	t.Run("prepare_expiry_microsecond_replay", func(t *testing.T) {
+		ctx := context.Background()
+		f := newLocalPublicationFixture(t, ctx)
+		content := []byte("publication expiry precision")
+		owner := "aup_contractexpiry"
+		prepareAttachmentPublicationCrashUpload(t, ctx, f.fixture, f.repository, attachmentPublicationCrashHarness{backendKind: attachments.BackendKindLocal, transportKind: attachments.TransportKindLocal}, owner, content)
+		request := attachmentPublicationCrashPrepareRequest(content, owner, attachments.BackendKindLocal)
+		request.NamespaceID = f.blob.Namespace().NamespaceID
+		request.PublishExpiresAt = time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second).Add(123456789 * time.Nanosecond)
+		want := request.PublishExpiresAt.Truncate(time.Microsecond)
+		intent, err := f.repository.PrepareBlobPublication(ctx, request)
+		if err != nil || !intent.PublishExpiresAt.Equal(want) {
+			t.Fatalf("prepare expiry = %s, want %s: %v", intent.PublishExpiresAt, want, err)
+		}
+		var persisted time.Time
+		if err := f.fixture.db.QueryRow(ctx, `select publish_expires_at from public.blob_publication_intents where publication_id=$1`, intent.PublicationID).Scan(&persisted); err != nil || !persisted.Equal(want) {
+			t.Fatalf("persisted expiry = %s, want %s: %v", persisted, want, err)
+		}
+		replayed, err := f.repository.PrepareBlobPublication(ctx, request)
+		if err != nil || replayed != intent {
+			t.Fatalf("sub-microsecond expiry replay = %#v, want %#v: %v", replayed, intent, err)
+		}
+		var count int
+		if err := f.fixture.db.QueryRow(ctx, `select count(*) from public.blob_publication_intents where owner_id=$1`, owner).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expiry replay publications = %d, want 1: %v", count, err)
+		}
+	})
+
 	for _, state := range []string{"completed_upload", "released_processor", "finished_processor"} {
 		t.Run(state, func(t *testing.T) {
 			ctx := context.Background()
