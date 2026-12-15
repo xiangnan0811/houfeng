@@ -5,6 +5,7 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,7 +92,7 @@ type workerArchiveCut struct {
 	otherSize                                                int64
 	size, quota, generation, operationGeneration, fence      int64
 	totalSize                                                int64
-	before, terminal                                         string
+	before, terminal, settlement                             string
 	backup, archive, identityPath                            string
 	args                                                     []string
 	secrets                                                  []string
@@ -549,7 +550,9 @@ func (c *workerArchiveCut) capture(t *testing.T, operation string) {
 	t.Log("verified archive refusal, classifier counts, and thawed login")
 }
 
-func (c *workerArchiveCut) settled(t *testing.T, operation string, keys, workerIdentity []string, inspect func(string) []string) {
+// settlementProof checks the same sealed takeover evidence in each database,
+// and fingerprints the actual links and obligations for comparison.
+func (c *workerArchiveCut) settlementProof(t *testing.T, db, operation string) string {
 	t.Helper()
 	// Operation completion clears its lease. The sealed cleanup command
 	// retains the operation generation that authorized physical settlement.
@@ -562,26 +565,40 @@ func (c *workerArchiveCut) settled(t *testing.T, operation string, keys, workerI
 		and p.operation_state='online_purged' and p.owner_generation=0
 		and p.reservation_id='%s' and r.fence_epoch=%d
 		and exists(select 1 from public.local_blob_gc_obligations l
+			join public.record_write_obligations w using(obligation_id)
 			where l.deletion_id=g.deletion_id and l.seal_obligation)
 		and not exists(select 1 from public.local_blob_gc_obligations l
-			join public.record_write_obligations w using(obligation_id)
+			left join public.record_write_obligations w using(obligation_id)
 			where l.deletion_id=g.deletion_id and l.seal_obligation
-			and ((w.cleanup_outcome,w.cleanup_receipt) is distinct from (g.physical_delete_result,g.receipt_digest)
-				or not record_platform_internal.record_deletion_completed_obligation_v2(w.obligation_id))))::text
+			and (w.obligation_id is null or (w.cleanup_outcome,w.cleanup_receipt) is distinct from (g.physical_delete_result,g.receipt_digest)
+				or record_platform_internal.record_deletion_completed_obligation_v2(w.obligation_id) is not true)))::text
 		from public.blob_gc_deletions g
 		join public.record_purge_operations p on p.operation_id=g.operation_id
 		join public.deletion_reservations r on r.reservation_id=p.reservation_id
 		where g.deletion_id='%s'`, c.deletion, operation, c.generation, c.dispatch, c.version, c.device, c.inode,
 		c.operationGeneration, c.reservation, c.fence, c.deletion)
-	if c.sql(t, q) != "true" {
+	sql := func(query string) string {
+		return strings.TrimSpace(string(recoveryFixtureSQL(t, c.f.ctx, db, query)))
+	}
+	if sql(q) != "true" {
 		t.Fatal("same-operation takeover did not preserve binding and settle obligations")
 	}
-	if c.sql(t, fmt.Sprintf(`select (encode(g.inventory_digest,'hex')='%s' and not exists(select 1 from public.local_blob_gc_obligations l join public.record_write_obligations w using(obligation_id) where l.deletion_id=g.deletion_id and l.seal_obligation and (w.cleanup_completed_at is null or w.quota_settled_at is null)))::text from public.blob_gc_deletions g where g.deletion_id='%s'`, c.inventory, c.deletion)) != "true" {
+	if sql(fmt.Sprintf(`select (encode(g.inventory_digest,'hex')='%s' and not exists(select 1 from public.local_blob_gc_obligations l left join public.record_write_obligations w using(obligation_id) where l.deletion_id=g.deletion_id and l.seal_obligation and (w.obligation_id is null or w.cleanup_completed_at is null or w.quota_settled_at is null)))::text from public.blob_gc_deletions g where g.deletion_id='%s'`, c.inventory, c.deletion)) != "true" {
 		t.Fatal("settled inventory or obligation timestamps changed")
 	}
-	if c.sql(t, `select physical_bytes from public.attachment_quota_accounts where project_id='default'`) != fmt.Sprint(c.quota-c.totalSize) {
+	if sql(`select physical_bytes from public.attachment_quota_accounts where project_id='default'`) != fmt.Sprint(c.quota-c.totalSize) {
 		t.Fatal("physical quota was not settled exactly once")
 	}
+	proof := sql(fmt.Sprintf(`select md5(jsonb_agg(jsonb_build_array(to_jsonb(l),to_jsonb(w)) order by l.obligation_id)::text) from public.local_blob_gc_obligations l join public.record_write_obligations w using(obligation_id) where l.deletion_id='%s' and l.seal_obligation`, c.deletion))
+	if len(proof) != 32 {
+		t.Fatal("sealed settlement evidence is missing")
+	}
+	return proof
+}
+
+func (c *workerArchiveCut) settled(t *testing.T, operation string, keys, workerIdentity []string, inspect func(string) []string) {
+	t.Helper()
+	c.settlement = c.settlementProof(t, c.db, operation)
 	if strings.Join(inspect("houfeng-record-deletion-worker"), "|") != strings.Join(workerIdentity, "|") {
 		t.Fatal("worker restarted during takeover")
 	}
@@ -612,6 +629,119 @@ func (c *workerArchiveCut) successCLI(t *testing.T, label, expected string, args
 			t.Fatal("private retry log contains fixture credentials or payload")
 		}
 	}
+}
+
+// assertMaterial checks the purged record and the independent surviving object
+// against the same terminal quota on both sides of the archive boundary.
+func (c *workerArchiveCut) assertMaterial(t *testing.T, f *ordinaryColdFixture, db, record, quota string, keys []string) {
+	t.Helper()
+	recoveryAssertPurgedRecordAbsent(t, f.ctx, db, record)
+	for _, key := range keys {
+		if strings.TrimSpace(string(recoveryFixtureSQL(t, f.ctx, db, fmt.Sprintf("select count(*) from public.blob_objects where blob_key='%s'", key)))) != "0" {
+			t.Fatal("exclusive blob metadata remains")
+		}
+		if _, err := os.Lstat(filepath.Join(f.work, "data/attachments", key)); !os.IsNotExist(err) {
+			t.Fatal("exclusive blob bytes remain")
+		}
+	}
+	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, f.ctx, db, `select logical_bytes,reserved_bytes,physical_bytes,quota_version from public.attachment_quota_accounts where project_id='default'`))); got != quota {
+		t.Fatal("terminal attachment quota changed")
+	}
+	key := fmt.Sprintf("sha256/%x", sha256.Sum256(c.content))
+	if disk, err := os.ReadFile(filepath.Join(f.work, "data/attachments", key)); err != nil || !bytes.Equal(disk, c.content) {
+		t.Fatal("survivor bytes missing from disk")
+	}
+}
+
+// Restore exactly the successful retry archive after the source has passed its
+// replay and worker restart assertions.
+func (c *workerArchiveCut) restore(t *testing.T, state workerE2EState, workerPassword, snapshot string, keys []string, id string) {
+	t.Helper()
+	ctx := c.f.ctx
+	if c.snapshot(t, state.Operation) != c.terminal {
+		t.Fatal("worker restart changed the archived terminal state")
+	}
+	quota := c.sql(t, `select logical_bytes,reserved_bytes,physical_bytes,quota_version from public.attachment_quota_accounts where project_id='default'`)
+	if quota == "" {
+		t.Fatal("terminal attachment quota missing")
+	}
+	c.assertMaterial(t, c.f, c.db, state.Record, quota, keys)
+	if !bytes.Equal(c.f.requestHTTP(t, 200, "GET", "/api/attachments/"+c.attachment+"/content", nil, nil), c.content) {
+		t.Fatal("source survivor is unreadable")
+	}
+	sourceSystem := recoverySystemID(t, ctx, c.db)
+	parent := "/fixture-restores/houfeng-worker-" + id
+	if err := os.Mkdir(parent, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfworkert" + id, operation: "workert" + id, overlay: c.f.overlay}
+	target.proxyNetwork = target.project + "-proxy"
+	proxyName := c.f.project + "-proxy-client"
+	proxyConnected := false
+	t.Cleanup(func() {
+		if proxyConnected {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(cleanupCtx, "/usr/bin/docker", "network", "disconnect", target.proxyNetwork, proxyName)
+			if err := cmd.Run(); err != nil {
+				t.Errorf("disconnect owned proxy from restore network: %v", err)
+			}
+		}
+		target.cleanup(t)
+		if err := os.RemoveAll(parent); err != nil {
+			t.Errorf("remove owned restore fixture: %v", err)
+		}
+	})
+	coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
+	restore := recoveryExtractCLI(t, ctx, c.image, c.parent, "houfeng-restore")
+	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", c.archive, "--identity-file", c.identityPath}
+	recoveryCLI(t, ctx, "archive-cut-restore-apply", true, restore, append([]string{"apply"}, args...)...)
+	recoveryCLI(t, ctx, "archive-cut-restore-verify", true, restore, append([]string{"verify"}, args...)...)
+	recoveryAssertSameBuildReports(t, c.image, "archive-cut-retry-create", "archive-cut-retry-verify", "archive-cut-restore-apply", "archive-cut-restore-verify")
+	recoverySameBuildIdentity(t, ctx, target, c.archive, c.identityPath, c.image)
+
+	// No source effects are changed before all worker assertions above finish.
+	c.f.compose(t, "stop")
+	recoverySwitchProxy(t, target)
+	if err := os.MkdirAll(filepath.Join(target.work, "data/clamav"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"main.cvd", "daily.cvd", "bytecode.cvd"} {
+		coldCopy(t, "/root/fixture-input/clamdb/"+name, filepath.Join(target.work, "data/clamav", name), 0644)
+	}
+	coldCommand(t, ctx, "/usr/bin/docker", "network", "disconnect", c.f.proxyNetwork, proxyName)
+	coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
+	proxyConnected = true
+	target.origin, target.client, target.password = c.f.origin, c.f.client, c.f.password
+	target.compose(t, "up", "--wait", "db")
+	targetDB := recoveryDatabase(t, target)
+	if targetDB == c.db || recoverySystemID(t, ctx, targetDB) == sourceSystem {
+		t.Fatal("source and restored databases are not distinct")
+	}
+	c.assertMaterial(t, target, targetDB, state.Record, quota, keys)
+	if workerSnapshot(t, ctx, targetDB, state.Operation) != snapshot || c.settlementProof(t, targetDB, state.Operation) != c.settlement {
+		t.Fatal("restored terminal receipts, quota or sealed settlement differ from source")
+	}
+	target.compose(t, "up", "-d")
+	target.waitHTTP(t)
+	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+c.attachment+"/content", nil, nil), c.content) {
+		t.Fatal("restored survivor is unreadable")
+	}
+	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
+		body := target.requestHTTP(t, 503, "POST", "/api/records/"+state.Record+"/"+route, map[string]any{}, nil)
+		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
+			t.Fatal("restored permanent deletion HTTP did not remain closed")
+		}
+	}
+	recoveryReplayRestoredDeletion(t, ctx, target, state, workerPassword, strings.Split(snapshot, "|")[3])
+	c.assertMaterial(t, target, targetDB, state.Record, quota, keys)
+	if workerSnapshot(t, ctx, targetDB, state.Operation) != snapshot || c.settlementProof(t, targetDB, state.Operation) != c.settlement {
+		t.Fatal("restored issuer replay changed terminal receipts, quota or sealed settlement")
+	}
+	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+c.attachment+"/content", nil, nil), c.content) {
+		t.Fatal("restored issuer replay changed survivor")
+	}
+	t.Log("verified takeover archive restore and exact issuer replay")
 }
 
 func (c *workerArchiveCut) afterReplay(t *testing.T, operation string) {

@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # Explicit, isolated fixture only: the nested daemon has no host networking.
-# C85 same-build: HOUFENG_WORKER_COMPOSE_E2E=0 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
+# Current same-build: HOUFENG_WORKER_COMPOSE_E2E=0 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
 # C83-to-C84 mixed matrix, from ../w07-local-compose-c84-verification:
 # for mode in network host; do HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=1 HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY="$mode" scripts/test-ordinary-compose-recovery.sh || exit 1; done
-# Worker acceptance only: HOUFENG_WORKER_COMPOSE_E2E=1 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
+# Worker and clean same-image network recovery acceptance: HOUFENG_WORKER_COMPOSE_E2E=1 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb scripts/test-ordinary-compose-recovery.sh
 # Managed v1.35.0-to-worker transition: set HOUFENG_WORKER_COMPOSE_E2E=managed.
 # Signed v1.36.0 C84 to current ordinary target with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
 # Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
@@ -170,14 +170,16 @@ volume_created=$(docker volume create --label "com.houfeng.records.runner=$runne
 [ "$volume_created" = "$volume" ] || exit 1
 mkdir -m 0755 "$workspace/restore-targets"
 dind_log_args=()
+fixture_host_log=restore-target-filesystem.log
 if [ "$worker_e2e" = 1 ]; then
   dind_log_args=(--log-driver=syslog --log-opt syslog-address=udp://127.0.0.1:15146 --log-opt 'tag=hf-{{.ID}}')
 fi
+start_fixture_host() {
 container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" --mount "type=bind,source=$workspace/restore-targets,destination=/fixture-restores" docker:29-dind --feature=containerd-snapshotter=false "${dind_log_args[@]}")
 [[ "$container_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
 docker start "$container_id" >/dev/null
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /srv; mkdir -p /root/fixture-input/clamdb /root/fixture-evidence /root/fixture-tmp'
-docker exec "$container_id" sh -ec 'chown 0:0 /fixture-restores; stat -f -c "restore-target-filesystem-magic=%t" /fixture-restores' | tee "$workspace/restore-target-filesystem.log"
+docker exec "$container_id" sh -ec 'chown 0:0 /fixture-restores; stat -f -c "restore-target-filesystem-magic=%t" /fixture-restores' | tee "$workspace/$fixture_host_log"
 docker cp "$workspace/images.tar" "$container_id:/root/fixture-input/images.tar"
 docker cp "$workspace/deploy.test" "$container_id:/root/fixture-input/deploy.test"
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /usr/local/libexec/houfeng-fixture; install -o 0 -g 10001 -m 0550 /root/fixture-input/deploy.test /usr/local/libexec/houfeng-fixture/deploy.test; rm /root/fixture-input/deploy.test'
@@ -219,13 +221,45 @@ docker exec "$container_id" sh -ec 'docker load -i /root/fixture-input/images.ta
 for input in postgres:16.12 clamav/clamav:1.4.3; do
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$(docker image inspect --format '{{.Id}}' "$input")" ] || { printf 'recovery: loaded input image ID changed\n' >&2; exit 1; }
 done
-rm -- "$workspace/images.tar"
+}
+start_fixture_host
 printf '%s\n' "$image" >"$workspace/image-id"
+if [ "$worker_e2e" != 1 ]; then rm -- "$workspace/images.tar"; fi
 if [ "$worker_e2e" = 1 ]; then
   printf 'RUN isolated stock Compose deletion worker e2e\n'
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_WORKER_COMPOSE_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestWorkerComposeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: worker fixture failed; see private evidence\n' >&2; exit 1; }
-  grep -q '^--- PASS: TestWorkerComposeE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: worker fixture did not complete\n' >&2; exit 1; }
+  for test_name in TestWorkerComposeE2E TestWorkerComposeE2E/worker TestWorkerComposeE2E/archive-cut; do
+    grep -Fxq "=== RUN   $test_name" "$workspace/test.log" && grep -Fq -- "--- PASS: $test_name " "$workspace/test.log" || { printf 'recovery: worker fixture missing RUN/PASS for %s\n' "$test_name" >&2; exit 1; }
+  done
+  if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/test.log"; then
+    printf 'recovery: worker fixture skipped or failed\n' >&2; exit 1
+  else
+    [ "$?" -eq 1 ] || { printf 'recovery: worker evidence scan failed\n' >&2; exit 1; }
+  fi
   printf 'PASS isolated stock Compose deletion worker e2e\n'
+  # The worker's UDP syslog receiver exits with its test process. Start the
+  # clean fixture on the same owned Docker volume with the normal log driver,
+  # retaining the worker's private evidence before replacing the nested host.
+  mkdir -m 0700 "$workspace/worker-evidence"
+  docker cp "$container_id:/root/fixture-evidence/." "$workspace/worker-evidence/"
+  inspection=$(docker container inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$container_id")
+  [ "$inspection" = "$container_id|$runner|$run|$owner" ] || { printf 'recovery: refusing unverified container replacement\n' >&2; exit 1; }
+  timeout 30s docker stop --time 20 "$container_id" >/dev/null
+  docker rm "$container_id" >/dev/null
+  container_id=
+  dind_log_args=()
+  fixture_host_log=ordinary-restore-target-filesystem.log
+  start_fixture_host
+  rm -- "$workspace/images.tar"
+  printf 'RUN clean ordinary same-image network recovery e2e\n'
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=0 -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY=network "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=100m -test.run '^TestOrdinaryComposeRecoveryE2E$' >"$workspace/ordinary-test.log" 2>&1 || { printf 'recovery: clean ordinary fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -Fxq '=== RUN   TestOrdinaryComposeRecoveryE2E' "$workspace/ordinary-test.log" && grep -q '^--- PASS: TestOrdinaryComposeRecoveryE2E ' "$workspace/ordinary-test.log" || { printf 'recovery: clean ordinary fixture missing RUN/PASS\n' >&2; exit 1; }
+  if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/ordinary-test.log"; then
+    printf 'recovery: clean ordinary fixture skipped or failed\n' >&2; exit 1
+  else
+    [ "$?" -eq 1 ] || { printf 'recovery: clean ordinary evidence scan failed\n' >&2; exit 1; }
+  fi
+  printf 'PASS clean ordinary same-image network recovery e2e\n'
 elif [ "$worker_e2e" = s3-c87 ]; then
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$minio")" = "$minio_id" ] || { printf 'recovery: MinIO image identity changed\n' >&2; exit 1; }
   printf 'RUN isolated direct S3 cold upgrade to C87\n'

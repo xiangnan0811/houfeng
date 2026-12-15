@@ -348,7 +348,7 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 	if err := backupfence.WithDeletionWorkerFreeze(ctx, filepath.Join(f.work, "maintenance/backup"), func(context.Context) error {
 		helper("issue")
 		raw := coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "10001:10001", center, "cat", "/tmp/houfeng-worker-e2e-state.json")
-		if json.Unmarshal(raw, &state) != nil || !regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString(state.Operation) {
+		if json.Unmarshal(raw, &state) != nil || state.Record != record || state.Actor != actor || state.Reservation == "" || state.Token == "" || !regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString(state.Operation) {
 			t.Fatal("invalid issuer state")
 		}
 		if cut != nil {
@@ -422,6 +422,7 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 			t.Fatal("core receipt was not last")
 		}
 	}
+	recoveryAssertPurgedRecordAbsent(t, ctx, db, record)
 	for _, key := range keys {
 		if _, err := os.Lstat(filepath.Join(f.work, "data/attachments", key)); !os.IsNotExist(err) {
 			t.Fatal("exclusive fixture blob remains")
@@ -493,6 +494,9 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
 			t.Fatal("permanent deletion HTTP did not remain closed after settlement")
 		}
+	}
+	if cut != nil {
+		cut.restore(t, state, workerPassword, snapshot, keys, id)
 	}
 	t.Logf("real Compose worker completed %s with nine receipts after freeze", state.Operation)
 }

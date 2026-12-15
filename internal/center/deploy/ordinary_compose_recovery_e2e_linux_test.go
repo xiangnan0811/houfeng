@@ -70,7 +70,7 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Chmod(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml"}
+	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed}
 	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay}
 	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
 	if !mixed {
@@ -306,6 +306,9 @@ commit;`)))
 	target.origin, target.client, target.password = source.origin, source.client, source.password
 	target.compose(t, "up", "--wait", "db")
 	targetDB := recoveryDatabase(t, target)
+	if !mixed {
+		recoveryAssertPurgedRecordAbsent(t, ctx, targetDB, retained.state.Record)
+	}
 	proof := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select (select count(*) from public.evidence_payloads where payload_digest=decode('%x','hex'))::text || '|' || (select count(*) from public.evidence_payload_gc_receipts where payload_version_digest=decode('%x','hex'))::text`, orphanDigest, orphanVersion))))
 	if proof != "0|1" {
 		t.Fatalf("fresh orphan was not collected with its exact version receipt: %s", proof)

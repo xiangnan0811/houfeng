@@ -75,6 +75,8 @@ CLI：
 - 普通 local Compose 走独立封装与主机编排。源端预拷贝附件并短暂停止业务效果，在运行时与管理围栏内排空并导出 PostgreSQL 快照，将同点附件差量、实际部署资产、签名 authority、命名空间日志、凭据和所需 Agent 状态封存。认证读取仍可使用租约和会话续期；采集期间 Agent 应保留可重试批次。
 - 普通 Compose 的 `create` 允许 `CLEAN` 和与运行来源一致的 `COMMITTED_READY_FOR_RESTART`。已提交操作须绑定同一工作目录、Compose 项目、Houfeng 镜像和保留的数据库容器。托管部署还须持有当前开机的准入及对应操作的就绪凭证，且该操作尚未交接给后继操作。`ACTIVE` 和未完成的托管启动或升级继续拒绝备份。
 - 新拓扑将 deletion worker 纳入原效果围栏，live recipe 精确选择旧双参与者或新三参与者；验证新 worker 的镜像、进程、网络、mount、fence 和 staged secret，并保留已有数据库排空。快照中只要存在尚处于 `online_purging` 的 V2 永久删除 operation，restore classifier 即拒绝，包括附件清理准备前和清理结算后、operation 完成前；create 不发布归档，待 operation 完成后重新备份。既有未完成写入、发布和删除计数诊断保持优先。C83→C84 前向恢复在验证普通来源与授权后、发布目标 launch 前同样执行该检查。已结算 V2 终态 receipt 和 quota 须随普通同构建恢复保留。
+- 普通 C88 的隔离 worker 与恢复验收使用 `HOUFENG_WORKER_COMPOSE_E2E=1` 的 `scripts/test-ordinary-compose-recovery.sh`，在同一次运行中以同一候选镜像和测试二进制先执行 worker 的 `worker`、`archive-cut`，再执行 clean 普通 network 同镜像恢复。worker 和 clean 的日志及 fixture 证据分别保留；两者及两个 worker 子场景均须实际 RUN/PASS，任何 skip、失败或 owned cleanup 失败均不能作为通过证据。worker 使用其隔离 syslog 接收器；clean 恢复使用普通日志驱动。原普通 clean/managed 与 managed 专用选择路径各自保留。
+- 此验收只覆盖恢复点已包含的 V2 终态及其收据、配额和附件事实。删除之前的备份可能仍含该记录；没有独立且权威的后续删除事实时，不能据此推断普通恢复会重放后来发生的删除或自动抑制旧内容。该局部验收不改变产品行为、永久删除 HTTP 的关闭状态，也不证明生产恢复或 K/J/G2 readiness。
 - 归档沿用既有三组 secret，排除可派生的 worker staged secret 目录；fresh 或恢复 Compose 的既有初始化自动重新暂存，不增加密钥、权限或人工步骤。旧九服务签名配方与 receipt 原字节不变；同构建旧/新恢复和已有 C83→C84 前向恢复保持各自范围，不推导 C84→不同 C84 构建的前向恢复。
 - 普通恢复点使用 age X25519 单一收件人加密。归档清单绑定确切 Houfeng 镜像、PostgreSQL 镜像、平台、deployment ID 和每个成员的尺寸、摘要及所需文件元数据。`create` 只发布完整密文，`verify` 从磁盘重新打开并验证完整流。恢复私钥由操作者独立保管。
 - 默认要求每个未结束 Agent 会话的凭据和 v2 队列。`plan` 和 `create` 可显式允许缺少整个会话目录。已提供的凭据与队列必须成对并通过身份、重放水位和回执校验。加密清单记录缺少文件的未结束会话，相关命令输出已包含和缺失的会话 ID。恢复在发布前对照实际归档文件及恢复后的数据库核验覆盖范围。数据库保留所有登记和已提交数据，恢复交接目录只包含已验证的文件对。
