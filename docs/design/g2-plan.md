@@ -2,17 +2,15 @@
 
 本页安排持久删除与恢复的剩余工作；行为以[删除合同](../spec/contracts/records/deletion-recovery.md)、[集成与恢复合同](../spec/contracts/records/integration-recovery.md)、[授权合同](../spec/contracts/records/authorization.md)及其引用的现行规范为准。原编号用于追溯，不表示各项均须从头实现。
 
-当前候选是 `feat/g2-durable-deletion-integrated` 的完整工作区，**G2 NOT_READY，永久删除 HTTP CLOSED**。受限历史 V1 九 adapter continuation/portability 与 N ABI V5 有界诊断及失败 readback 已阶段接受并交付，详见 [PR #635](https://github.com/xiangnan0811/houfeng/pull/635) 和[固定修订](https://github.com/xiangnan0811/houfeng/tree/ad460e207bf6d2f7b58e6e08a7c2389b8454ee70)。这些切片不代替整体接受。
+**G2 NOT_READY，永久删除 HTTP CLOSED**。受限历史 V1 九 adapter continuation/portability 与 N ABI V5 有界诊断及失败 readback 已阶段接受并交付，详见 [PR #635](https://github.com/xiangnan0811/houfeng/pull/635) 和[固定修订](https://github.com/xiangnan0811/houfeng/tree/ad460e207bf6d2f7b58e6e08a7c2389b8454ee70)。这些切片不代替整体接受。
 
 源码入口为 `scripts/g2/source/`、`scripts/g2/phase0/` 和 `scripts/g2/http_smoke/`；`phase0` 是固定输入。历史运行资产及私有归档是证据，不是 clean checkout 的运行依赖。新 VM 或 source 运行需要新增明确授权；两次已有 exact 授权均已消耗。
 
 ## 阶段合并与后继迁移
 
-本阶段候选尚待合并；最终合并 C81 以实际候选为准。合并前普通 Compose 所需的 `0081` schema/ACL 修订须同步 compiler 与独立 oracle 并验证，`0001`–`0080` 原字节不变。阶段合并一旦发生，最终合并修订中的 `0081`/C81 即冻结为不可回写的前驱。此后需要的 schema 或 ACL 变化须追加迁移：先检查届时 `db/migrations/` 的实际最大编号，使用其后的下一个未占用序号；`0082` 仅是没有并发新增时的例子。
+C81 已合并并成为不可回写的前驱；已发行迁移保留原字节。后续 schema 或 ACL 变化须追加迁移，检查实际最大编号并使用其后的未占用序号。普通 Compose 当前为 C88，source 专用 `0086` 维持独立合同。
 
-后继 compiler 改动前，须从精确的最终合并 C81 修订及 pristine C81 PostgreSQL 独立取得 canonical migration/privilege bodies 和 catalog 事实，记录修订、数据库及角色绑定、body 长度和 hash；以这些独立事实注册 C81 predecessor profile、精确后继 fragment/权限差量与 hardening、完整支持的链及 suffix 和独立 oracle。scoped writer 保持单个 `SERIALIZABLE` 事务整体提交或回滚，runtime 只读准入。后继验收覆盖 fresh/successor、C81 升级、全部声明的链、自定义角色、历史字节、repeat、升级前拒绝/后准入、漂移拒绝及失败回滚；细则见 [APP 当前迁移合同](../spec/contracts/platform/app-acl-current.md)。
-
-后继策略本身不要求提前新增 P81 或后继 golden；当前为 82 sources、30 fragments、18 profiles、196607 chains。合并及这些后继前置均不证明 G2、source 或 K 已闭合，也不开放永久删除 HTTP。
+后继 compiler 必须依据精确前驱的 migration/privilege bodies 和 PostgreSQL catalog 事实，注册 predecessor profile、精确后继 fragment/权限差量与 hardening、完整支持的链及 suffix 和独立 oracle。scoped writer 保持单个 `SERIALIZABLE` 事务整体提交或回滚，runtime 只读准入。后继验收覆盖 fresh/successor、声明的升级链、自定义角色、历史字节、repeat、升级前拒绝/后准入、漂移拒绝及失败回滚；细则见 [APP 当前迁移合同](../spec/contracts/platform/app-acl-current.md)。这些迁移不证明 G2、source 或 K 整体闭合，也不开放永久删除 HTTP。
 
 ## Native 归因与完整矩阵
 
@@ -51,7 +49,11 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 ## K：正向物理恢复
 
-K 的受保护恢复候选仅覆盖本地 Compose、经证明 fresh 的 C83→C84 source 代次：必须证明从未使用历史 V1 删除 ledger，无法证明或历史有歧义即拒绝；原受保护启动状态还须证明 birth never-installed，已安装或曾停用的 sticky lineage 均拒绝。验收须实际证明 stopped-writer 与同点归档、APP/W2 同世代、旧凭据与 namespace 拒绝、W2 prepare/terminal 对账、真实 filesystem identity 和无根义务接续，以及封存、显式开放和故障重放。原 C84 应用跨宿主机重启复服、S3、birth 连续性恢复及 OLD04 不在此候选范围。候选不代表交付或验收；K、J 和 G2 仍未闭合，永久删除 HTTP 保持 CLOSED。见[集成恢复](../spec/contracts/records/integration-recovery.md)和 [Compose authority](../spec/contracts/platform/compose-authority.md)。
+受保护本地 Compose 备份、迁移和复服已随 [v1.40.0](https://github.com/xiangnan0811/houfeng/releases/tag/v1.40.0) 交付：仅覆盖经证明 fresh 的 C83→C84 source 代次、从未使用历史 V1 删除 ledger 且 birth never-installed 的情况。隔离环境已验收两种代理、目标重启、请求重放、附件和 GC；这不是生产受保护恢复验收。无法证明历史、历史有歧义或存在 V1 删除 ledger 使用时拒绝；已安装或曾停用的 sticky birth lineage 也拒绝。
+
+产品只面向当前普通 C88 生产部署及从当前版本安装的新用户，不存在需要迁移的真实旧实例，因此永久排除带历史 V1 删除 ledger 的受保护 source 备份和恢复，不增加相应兼容路径。此决定不改变历史 V1 continuation、replay、cursor 和 source `0086` 合同，也不改变普通恢复或 birth 连续性的独立要求。
+
+该已发行范围仍须遵守 stopped-writer 与同点归档、APP/W2 同世代、旧凭据与 namespace 拒绝、W2 prepare/terminal 对账、真实 filesystem identity 和无根义务接续，以及封存、显式开放和故障重放。原 C84 应用跨开机复服、S3 和 birth 连续性恢复不在该范围。K 整体、J 和 G2 仍未闭合，永久删除 HTTP 保持 CLOSED。见[集成恢复](../spec/contracts/records/integration-recovery.md)和 [Compose authority](../spec/contracts/platform/compose-authority.md)。
 
 ## J：联合接受、隔离 smoke 与 OLD
 
