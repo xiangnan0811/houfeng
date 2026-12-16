@@ -42,6 +42,31 @@ must still return `503 deletion_safety_unavailable`. The [ordinary acceptance
 contract](../spec/contracts/records/integration-recovery.md) separately
 requires interrupting the packaged Compose deletion worker during a task.
 
+### Ordinary C88 installation, managed upgrades and recovery
+
+Use the Linux amd64, rootful Docker and offline ClamAV setup above with
+`docker:29-dind`, `postgres:16.12` and `clamav/clamav:1.4.3`. Keep the published
+amd64 images for v1.36.0, v1.37.2, v1.38.0 and v1.40.0 available locally by
+image ID. Run from the checkout root with Btrfs under `tmp/agent`.
+
+```bash
+HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
+  HOUFENG_WORKER_COMPOSE_E2E=lifecycle bash scripts/test-ordinary-compose-recovery.sh
+```
+
+The isolated runner uses one candidate image and test binary. It exercises
+fresh installation and same-image recovery for both `network` and `host`
+proxies, including a managed deployment. The host-mode cold upgrades start
+from ordinary C84, C85 and C87. The C88 case enrolls the released v1.40.0
+build first, then upgrades the managed installation to the candidate without
+repeating enrollment. Keep each case's logs and restore reports private.
+
+The managed startup checks run within one Linux boot. A cold upgrade preserves
+the physical database and attachment namespace. An empty-target restore must
+admit the new physical identity, reject the old one and accept the original
+Agent session's queued data exactly once. The separate `HOUFENG_WORKER_COMPOSE_E2E=1`
+run covers interruption and takeover of work by the packaged deletion worker.
+
 ### Cold upgrades and proxy cutover
 
 Use `scripts/test-ordinary-cold-upgrade.sh` from the checkout root on a disposable

@@ -203,11 +203,13 @@ func TestWorkerComposeE2E(t *testing.T) {
 		t.Skip("requires the isolated ordinary Compose fixture")
 	}
 	logs := workerArchiveListen(t)
-	t.Run("worker", func(t *testing.T) { workerComposeE2E(t, false, logs) })
-	t.Run("archive-cut", func(t *testing.T) { workerComposeE2E(t, true, logs) })
+	t.Run("worker", func(t *testing.T) { workerComposeE2E(t, "worker", logs) })
+	t.Run("archive-cut", func(t *testing.T) { workerComposeE2E(t, "archive-cut", logs) })
+	t.Run("worker-kill", func(t *testing.T) { workerComposeE2E(t, "worker-kill", logs) })
 }
 
-func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
+func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
+	archiveCut := scenario != "worker"
 	if os.Getenv("HOUFENG_WORKER_COMPOSE_E2E") != "1" {
 		t.Skip("requires the isolated ordinary Compose fixture")
 	}
@@ -291,7 +293,7 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 	db := recoveryDatabase(t, f)
 	var cut *workerArchiveCut
 	if archiveCut {
-		cut = newWorkerArchiveCut(t, f, db, subject, image, id, logs)
+		cut = newWorkerArchiveCut(t, f, db, subject, image, id, scenario, logs)
 	}
 	if !regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString(attachment) {
 		t.Fatal("invalid attachment identity")
@@ -355,7 +357,10 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 			cut.openClassifier(t)
 			cut.assertClassifier(t, state.Operation, "post-issue")
 			cut.closeClassifier()
-			cut.install(t, state.Operation, keys)
+			cut.install(t, state.Operation, keys, scenario == "archive-cut")
+			if scenario == "worker-kill" {
+				cut.installKillBarrier(t, state.Operation)
+			}
 		}
 		before := workerSnapshot(t, ctx, db, state.Operation)
 		if !strings.HasPrefix(before, "online_purging|") {
@@ -379,7 +384,11 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 		t.Fatal(err)
 	}
 	if cut != nil {
-		cut.refuse(t, state.Operation, keys, workerIdentity, inspectRunning)
+		if scenario == "worker-kill" {
+			workerIdentity = cut.killAndRestart(t, state.Operation, workerIdentity, centerIdentity, processorIdentity, inspectRunning, helper)
+		} else {
+			cut.refuse(t, state.Operation, keys, workerIdentity, inspectRunning)
+		}
 		// Prevent the worker from crossing the lease takeover while installing the
 		// finish barrier; reject any takeover that won the race to this gate.
 		if err := backupfence.WithDeletionWorkerFreeze(ctx, filepath.Join(f.work, "maintenance/backup"), func(context.Context) error {
@@ -392,6 +401,9 @@ func workerComposeE2E(t *testing.T, archiveCut bool, logs *workerArchiveLogs) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if scenario == "worker-kill" {
+			cut.assertKillTakeover(t, state.Operation)
 		}
 		cut.assertBeforeFinish(t, state.Operation)
 	}

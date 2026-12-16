@@ -71,17 +71,28 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed}
 	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
 	if !mixed {
 		recoveryAssertC87Source(t, ctx, source, sourceImage)
+		recoveryAssertFreshRepeat(t, ctx, source)
 	}
 	subject := coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "recovery source", "lifecycle_status": "active"}, nil))
 	subjectID := coldString(t, subject, "vps_id")
 	body := "# Durable before recovery\n" + coldRandom(t, 16)
 	recordID, attachmentID, content := recoveryCreateRecord(t, source, subjectID, body, "before", true)
 	discardDraft, discardAttachment, discardContent := recoveryCreateRecord(t, source, subjectID, "# Restored draft to discard", "discard", false)
-	agentDir, agentSession, agentToken, agentQueue := recoveryPrepareAgent(t, source, parent, subjectID)
+	sourceDB := recoveryDatabase(t, source)
+	var continuity recoveryAgentContinuity
+	var agentDir, agentSession, agentToken string
+	var agentQueue []byte
+	if mixed {
+		agentDir, agentSession, agentToken, agentQueue = recoveryPrepareAgent(t, source, parent, subjectID)
+	} else {
+		continuity = recoveryPrepareAgentContinuity(t, source, parent, subjectID, sourceDB)
+		agentDir, agentSession, agentToken, agentQueue = continuity.dir, continuity.session, continuity.token, continuity.queue
+		recoveryAssertDeletionClosed(t, source, recordID)
+	}
 	var pending recoveryPendingTask
 	var beforeSnapshot func(*os.File)
 	if mixed && mode == "network" {
@@ -90,7 +101,6 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		blobKey := fmt.Sprintf("sha256/%x", sha256.Sum256(payload))
 		beforeSnapshot = func(effect *os.File) { pending = recoveryPreparePendingTask(t, ctx, source, blobKey, effect) }
 	}
-	sourceDB := recoveryDatabase(t, source)
 	orphan, compressed, orphanDigest := composeRecoveryOrphanPayload(t)
 	orphanCreated := time.Now().UTC().Truncate(time.Microsecond)
 	orphanVersion := recoveryEvidenceVersion(orphanDigest, len(orphan), len(compressed), orphanCreated)
@@ -102,11 +112,13 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if mixed {
 		recoveryAssertSchema(t, ctx, sourceDB, false)
 	}
-	var sourceAuthority map[string][32]byte
+	sourceAuthority := recoveryAuthorityFiles(t, source.work)
+	var namespace recoveryNamespaceProof
 	var forwardProof recoveryForwardProof
 	if mixed {
-		sourceAuthority = recoveryAuthorityFiles(t, source.work)
 		forwardProof = recoveryCaptureForwardProof(t, ctx, source)
+	} else {
+		namespace = recoveryNamespaceSnapshot(t, ctx, sourceDB)
 	}
 	discardKey := fmt.Sprintf("sha256/%x", sha256.Sum256(discardContent))
 	// Set the age of only this synthetic, still-referenced object so the real
@@ -257,6 +269,9 @@ commit;`)))
 		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs, nil)
 		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
 	} else {
+		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
+		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
+		recoveryAssertNoManagedReceipts(t, target)
 		recoveryAssertSameBuildReports(t, candidate, "restore-plan", "restore-apply", "restore-verify", "restore-evidence-replay", "restore-same-build-replay-verify")
 		recoveryForwardPostRenameReplay(t, ctx, restore, target.work, args, selectedArgs, assertSameBuildIdentity)
 		recoveryAssertSameBuildReports(t, candidate, "forward-post-rename-apply", "forward-post-rename-verify")
@@ -279,7 +294,7 @@ commit;`)))
 		t.Fatal("restored Agent queue changed")
 	}
 	state, _, entries, err := syncqueue.DecodeRecoverySnapshot(handoffQueue)
-	if err != nil || state.SessionID != agentSession || len(entries) != 1 || credentials.Instance != entries[0].Request.MonitoringInstanceID {
+	if err != nil || state.SessionID != agentSession || (mixed && len(entries) != 1) || (!mixed && len(entries) != 2) || credentials.Instance != entries[0].Request.MonitoringInstanceID {
 		t.Fatal("restored Agent queue is not replayable")
 	}
 	if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+target.project))); len(ids) != 0 {
@@ -307,6 +322,7 @@ commit;`)))
 	target.compose(t, "up", "--wait", "db")
 	targetDB := recoveryDatabase(t, target)
 	if !mixed {
+		recoveryAssertNamespaceRebound(t, ctx, target, targetDB, namespace)
 		recoveryAssertPurgedRecordAbsent(t, ctx, targetDB, retained.state.Record)
 	}
 	proof := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select (select count(*) from public.evidence_payloads where payload_digest=decode('%x','hex'))::text || '|' || (select count(*) from public.evidence_payload_gc_receipts where payload_version_digest=decode('%x','hex'))::text`, orphanDigest, orphanVersion))))
@@ -379,9 +395,13 @@ where g.blob_key='`+discardKey+`' and g.deletion_state='completed' and g.physica
 	if priorBeforeSnapshot != nil {
 		pending.assertSubsequentSettled(t, ctx, target, discardKey, discardContent)
 	}
+	if mixed {
+		recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
+	} else {
+		continuity.assertRestored(t, target, targetDB)
+	}
 	target.login(t)
 	recoveryCreateRecord(t, target, subjectID, "# New restored attachment\n"+coldRandom(t, 8), "after", true)
-	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("source and destination database identities are not distinct")
 	}
@@ -522,8 +542,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
 	if !mixed {
 		var predecessor ordinaryTargetContract
-		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC87 {
-			t.Fatal("managed same-build fixture requires the C84 predecessor and C87 target contracts")
+		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC88 {
+			t.Fatal("managed same-build fixture requires the C84 predecessor and C88 target contracts")
 		}
 	}
 	if mixed {
@@ -580,27 +600,38 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed}
 	t.Cleanup(func() { target.cleanup(t) })
 	if mode == "network" {
 		target.proxyNetwork = target.project + "-proxy"
 		coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
 	}
 	sourceMarker := coldSuccessorRead(t, filepath.Join(source.work, "data", "attachments", ".houfeng-local-namespace"))
-	var sourceAuthority map[string][32]byte
-	if mixed {
-		sourceAuthority = recoveryAuthorityFiles(t, source.work)
+	sourceAuthority := recoveryAuthorityFiles(t, source.work)
+	sourceDB := recoveryDatabase(t, source)
+	var namespace recoveryNamespaceProof
+	if !mixed {
+		namespace = recoveryNamespaceSnapshot(t, ctx, sourceDB)
 	}
 	subject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery source", "lifecycle_status": "active"}, nil)), "vps_id")
 	recordBody := "# Managed recovery\n" + coldRandom(t, 16)
 	recordID, attachmentID, content := recoveryCreateRecord(t, source, subject, recordBody, "managed", true)
-	agentDir, session, token, queue := recoveryPrepareAgent(t, source, parent, subject)
+	var continuity recoveryAgentContinuity
+	var agentDir, session, token string
+	var queue []byte
+	if mixed {
+		agentDir, session, token, queue = recoveryPrepareAgent(t, source, parent, subject)
+	} else {
+		continuity = recoveryPrepareAgentContinuity(t, source, parent, subject, sourceDB)
+		agentDir, session, token, queue = continuity.dir, continuity.session, continuity.token, continuity.queue
+		recoveryAssertDeletionClosed(t, source, recordID)
+	}
 	omittedSubject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery omitted agent", "lifecycle_status": "active"}, nil)), "vps_id")
 	omittedParent := filepath.Join(parent, "omitted-agent")
 	if err := os.Mkdir(omittedParent, 0700); err != nil {
 		t.Fatal(err)
 	}
-	omittedDir, omittedSession, _, _ := recoveryPrepareAgent(t, source, omittedParent, omittedSubject)
+	omittedDir, omittedSession, omittedToken, omittedQueue := recoveryPrepareAgent(t, source, omittedParent, omittedSubject)
 	if session == omittedSession {
 		t.Fatal("fixture enrolled the same Agent session twice")
 	}
@@ -760,7 +791,19 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
 		recoveryAssertStoppedDrift(t, ctx, restore, target.work, args)
 	} else {
-		recoveryAssertSameBuildReports(t, candidate, "managed-restore-plan", "managed-restore-apply", "managed-restore-verify")
+		assertIdentity, assertUnwritten := recoverySameBuildIdentity(t, ctx, target, archive, key, candidate)
+		recoveryCLI(t, ctx, "managed-restore-replay", true, restore, append([]string{"apply"}, selectedArgs...)...)
+		assertUnwritten()
+		assertIdentity()
+		recoveryCLI(t, ctx, "managed-restore-replay-verify", true, restore, append([]string{"verify"}, args...)...)
+		assertUnwritten()
+		assertIdentity()
+		recoveryAssertAuthorityFiles(t, sourceAuthority, target.work)
+		recoveryAssertStoppedRecipe(t, ctx, source, target, candidate)
+		recoveryAssertNoManagedReceipts(t, target)
+		recoveryAssertSameBuildReports(t, candidate, "managed-restore-plan", "managed-restore-apply", "managed-restore-verify", "managed-restore-replay", "managed-restore-replay-verify")
+		recoveryAssertAgentCoverage(t, "managed-restore-replay", []string{session}, []string{omittedSession})
+		recoveryAssertAgentCoverage(t, "managed-restore-replay-verify", []string{session}, []string{omittedSession})
 	}
 	omittedHandoff := filepath.Join(target.work+".houfeng-restore", "bundle", "agents", omittedSession)
 	for _, path := range []string{omittedHandoff, filepath.Join(omittedHandoff, "sync-token"), filepath.Join(omittedHandoff, "sync-queue.json")} {
@@ -769,7 +812,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		}
 	}
 	handoffDir := target.work + ".houfeng-restore/bundle/agents/" + session
-	if restored := coldSuccessorRead(t, filepath.Join(handoffDir, "sync-queue.json")); !bytes.Equal(restored, queue) {
+	restoredQueue := coldSuccessorRead(t, filepath.Join(handoffDir, "sync-queue.json"))
+	if !bytes.Equal(restoredQueue, queue) {
 		t.Fatal("managed recovery changed the pending Agent queue")
 	}
 	var credentials struct {
@@ -779,8 +823,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if json.Unmarshal(coldSuccessorRead(t, filepath.Join(handoffDir, "sync-token")), &credentials) != nil || credentials.Token != token {
 		t.Fatal("managed recovery changed Agent credentials")
 	}
-	state, _, entries, err := syncqueue.DecodeRecoverySnapshot(queue)
-	if err != nil || state.SessionID != session || len(entries) != 1 || credentials.Instance != entries[0].Request.MonitoringInstanceID {
+	state, _, entries, err := syncqueue.DecodeRecoverySnapshot(restoredQueue)
+	if err != nil || state.SessionID != session || (mixed && len(entries) != 1) || (!mixed && len(entries) != 2) || credentials.Instance != entries[0].Request.MonitoringInstanceID {
 		t.Fatal("managed recovery Agent queue is not replayable")
 	}
 	if ids := strings.Fields(string(coldCommand(t, ctx, "/usr/bin/docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+target.project))); len(ids) != 0 {
@@ -793,7 +837,6 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	for _, name := range []string{"main.cvd", "daily.cvd", "bytecode.cvd"} {
 		coldCopy(t, "/root/fixture-input/clamdb/"+name, filepath.Join(target.work, "data", "clamav", name), 0644)
 	}
-	sourceDB := recoveryDatabase(t, source)
 	sourceSystem := recoverySystemID(t, ctx, sourceDB)
 	if mixed {
 		recoveryAssertSchema(t, ctx, sourceDB, false)
@@ -811,6 +854,10 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		coldCommand(t, ctx, "/usr/bin/docker", "network", "connect", target.proxyNetwork, proxyName)
 	}
 	target.origin, target.client, target.password = source.origin, source.client, source.password
+	if !mixed {
+		target.compose(t, "up", "--wait", "db")
+		recoveryAssertNamespaceRebound(t, ctx, target, recoveryDatabase(t, target), namespace)
+	}
 	target.compose(t, "up", "-d")
 	target.waitHTTP(t)
 	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
@@ -833,13 +880,18 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if registrations != "2" {
 		t.Fatal("restored database did not retain both active Agent registrations")
 	}
-	recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		closed := coldJSON(t, target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil))
-		if coldString(t, closed, "code") != "deletion_safety_unavailable" {
-			t.Fatal("permanent deletion is not closed")
+	if mixed {
+		recoveryReplayAgent(t, target, targetDB, credentials.Token, entries[0].Request)
+	} else {
+		continuity.assertRestored(t, target, targetDB)
+		omittedState, _, omittedEntries, err := syncqueue.DecodeRecoverySnapshot(omittedQueue)
+		if err != nil || omittedState.SessionID != omittedSession || len(omittedEntries) != 1 {
+			t.Fatal("omitted Agent's original queue is not replayable")
 		}
+		recoveryReplayAgent(t, target, targetDB, omittedToken, omittedEntries[0].Request)
+		t.Log("explicitly omitted Agent retained its original valid session")
 	}
+	recoveryAssertDeletionClosed(t, target, recordID)
 	target.login(t)
 	recoveryCreateRecord(t, target, subject, "# New managed restored attachment\n"+coldRandom(t, 8), "managed-after", true)
 }

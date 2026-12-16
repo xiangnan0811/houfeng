@@ -83,6 +83,12 @@ const workerArchiveMarker = "houfeng_fixture_archive_cut_rollback"
 type workerArchiveCut struct {
 	f                                                        *ordinaryColdFixture
 	logs                                                     *workerArchiveLogs
+	label                                                    string
+	killLock                                                 *pgxpool.Conn
+	killInstalled                                            bool
+	killExpiry, killSince                                    time.Time
+	killLinks, killOwner                                     string
+	killLogical, killReserved                                int64
 	db, image, parent, attachment                            string
 	content                                                  []byte
 	key, version, deletion, dispatch, reservation, inventory string
@@ -101,14 +107,14 @@ type workerArchiveCut struct {
 	finishInstalled                                          bool
 }
 
-func newWorkerArchiveCut(t *testing.T, f *ordinaryColdFixture, db, subject, image, id string, logs *workerArchiveLogs) *workerArchiveCut {
+func newWorkerArchiveCut(t *testing.T, f *ordinaryColdFixture, db, subject, image, id, label string, logs *workerArchiveLogs) *workerArchiveCut {
 	t.Helper()
 	_, attachment, content := recoveryCreateRecord(t, f, subject, "# Archive survivor\n"+id, "archive-survivor-"+id, true)
-	parent := filepath.Join(f.work, "archive-cut")
+	parent := filepath.Join(f.work, label)
 	if err := os.Mkdir(parent, 0700); err != nil {
 		t.Fatal(err)
 	}
-	c := &workerArchiveCut{f: f, db: db, image: image, parent: parent, attachment: attachment, content: content, logs: logs}
+	c := &workerArchiveCut{f: f, db: db, image: image, parent: parent, attachment: attachment, content: content, logs: logs, label: label}
 	env, err := os.ReadFile(filepath.Join(f.work, ".env"))
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +264,7 @@ func (c *workerArchiveCut) assertBeforeFinish(t *testing.T, operation string) {
 	t.Fatal("worker did not reach finish barrier")
 }
 
-func (c *workerArchiveCut) install(t *testing.T, operation string, keys []string) {
+func (c *workerArchiveCut) install(t *testing.T, operation string, keys []string, injectFailure bool) {
 	t.Helper()
 	ordered := append([]string(nil), keys...)
 	ordered = append(ordered[:0], keys[0])
@@ -298,6 +304,9 @@ func (c *workerArchiveCut) install(t *testing.T, operation string, keys []string
 			c.otherKey, c.otherVersion = key, initial.Version
 			c.otherDevice, c.otherInode, c.otherSize = uint64(stat.Dev), stat.Ino, info.Size()
 		}
+	}
+	if !injectFailure {
+		return
 	}
 	// This trigger is installed only after the genuine issuer has committed, while
 	// the deletion-worker effect gate is exclusively held by the fixture.
@@ -478,8 +487,8 @@ func (c *workerArchiveCut) capture(t *testing.T, operation string) {
 		select {
 		case err := <-done:
 			finished = true
-			coldWrite(t, filepath.Join("/root/fixture-evidence", "archive-cut-create.log"), c.redact(output.Bytes()), 0600)
-			coldWrite(t, filepath.Join("/root/fixture-evidence", "archive-cut-create-status.log"), c.redact([]byte(fmt.Sprintf("backup exited before write cut: %v\n", err))), 0600)
+			coldWrite(t, filepath.Join("/root/fixture-evidence", c.label+"-create.log"), c.redact(output.Bytes()), 0600)
+			coldWrite(t, filepath.Join("/root/fixture-evidence", c.label+"-create-status.log"), c.redact([]byte(fmt.Sprintf("backup exited before write cut: %v\n", err))), 0600)
 			t.Fatalf("backup exited before write cut: %v", err)
 		default:
 		}
@@ -510,7 +519,7 @@ func (c *workerArchiveCut) capture(t *testing.T, operation string) {
 	err = <-done
 	finished = true
 	fresh.login(t)
-	coldWrite(t, filepath.Join("/root/fixture-evidence", "archive-cut-create.log"), c.redact(output.Bytes()), 0600)
+	coldWrite(t, filepath.Join("/root/fixture-evidence", c.label+"-create.log"), c.redact(output.Bytes()), 0600)
 	if _, ok := err.(*exec.ExitError); !ok || !bytes.Contains(output.Bytes(), []byte("backup snapshot readback")) || bytes.Contains(output.Bytes(), []byte("backup_created")) {
 		t.Fatal("backup did not refuse at snapshot readback")
 	}
@@ -529,7 +538,7 @@ func (c *workerArchiveCut) capture(t *testing.T, operation string) {
 		if verifier != want {
 			t.Fatal("snapshot verifier classifier counts differ from database")
 		}
-		coldWrite(t, filepath.Join("/root/fixture-evidence", "archive-cut-verifier.log"), []byte(verifier+"\n"), 0600)
+		coldWrite(t, filepath.Join("/root/fixture-evidence", c.label+"-verifier.log"), []byte(verifier+"\n"), 0600)
 	case <-time.After(5 * time.Second):
 		t.Fatal("snapshot verifier classifier was not observed through syslog")
 	}
@@ -589,6 +598,9 @@ func (c *workerArchiveCut) settlementProof(t *testing.T, db, operation string) s
 	if sql(`select physical_bytes from public.attachment_quota_accounts where project_id='default'`) != fmt.Sprint(c.quota-c.totalSize) {
 		t.Fatal("physical quota was not settled exactly once")
 	}
+	if c.label == "worker-kill" && sql(`select logical_bytes,reserved_bytes from public.attachment_quota_accounts where project_id='default'`) != fmt.Sprintf("%d|%d", c.killLogical, c.killReserved) {
+		t.Fatal("logical or reserved quota changed after the crash cut")
+	}
 	proof := sql(fmt.Sprintf(`select md5(jsonb_agg(jsonb_build_array(to_jsonb(l),to_jsonb(w)) order by l.obligation_id)::text) from public.local_blob_gc_obligations l join public.record_write_obligations w using(obligation_id) where l.deletion_id='%s' and l.seal_obligation`, c.deletion))
 	if len(proof) != 32 {
 		t.Fatal("sealed settlement evidence is missing")
@@ -603,8 +615,8 @@ func (c *workerArchiveCut) settled(t *testing.T, operation string, keys, workerI
 		t.Fatal("worker restarted during takeover")
 	}
 	c.terminal = c.snapshot(t, operation)
-	c.successCLI(t, "archive-cut-retry-create", "backup_created", c.args...)
-	c.successCLI(t, "archive-cut-retry-verify", "backup_verified", "verify", "--project-directory", c.f.work, "--archive", c.archive, "--identity-file", c.identityPath)
+	c.successCLI(t, c.label+"-retry-create", "backup_created", c.args...)
+	c.successCLI(t, c.label+"-retry-verify", "backup_verified", "verify", "--project-directory", c.f.work, "--archive", c.archive, "--identity-file", c.identityPath)
 	if c.snapshot(t, operation) != c.terminal {
 		t.Fatal("archive retry changed terminal operation")
 	}
@@ -695,9 +707,9 @@ func (c *workerArchiveCut) restore(t *testing.T, state workerE2EState, workerPas
 	coldCommand(t, ctx, "/usr/bin/docker", "network", "create", "--label", "com.houfeng.fixture="+target.project, target.proxyNetwork)
 	restore := recoveryExtractCLI(t, ctx, c.image, c.parent, "houfeng-restore")
 	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", c.archive, "--identity-file", c.identityPath}
-	recoveryCLI(t, ctx, "archive-cut-restore-apply", true, restore, append([]string{"apply"}, args...)...)
-	recoveryCLI(t, ctx, "archive-cut-restore-verify", true, restore, append([]string{"verify"}, args...)...)
-	recoveryAssertSameBuildReports(t, c.image, "archive-cut-retry-create", "archive-cut-retry-verify", "archive-cut-restore-apply", "archive-cut-restore-verify")
+	recoveryCLI(t, ctx, c.label+"-restore-apply", true, restore, append([]string{"apply"}, args...)...)
+	recoveryCLI(t, ctx, c.label+"-restore-verify", true, restore, append([]string{"verify"}, args...)...)
+	recoveryAssertSameBuildReports(t, c.image, c.label+"-retry-create", c.label+"-retry-verify", c.label+"-restore-apply", c.label+"-restore-verify")
 	recoverySameBuildIdentity(t, ctx, target, c.archive, c.identityPath, c.image)
 
 	// No source effects are changed before all worker assertions above finish.
@@ -734,6 +746,9 @@ func (c *workerArchiveCut) restore(t *testing.T, state workerE2EState, workerPas
 		}
 	}
 	recoveryReplayRestoredDeletion(t, ctx, target, state, workerPassword, strings.Split(snapshot, "|")[3])
+	if c.label == "worker-kill" {
+		c.assertRestoredOldOwnerDenied(t, target, state, workerPassword)
+	}
 	c.assertMaterial(t, target, targetDB, state.Record, quota, keys)
 	if workerSnapshot(t, ctx, targetDB, state.Operation) != snapshot || c.settlementProof(t, targetDB, state.Operation) != c.settlement {
 		t.Fatal("restored issuer replay changed terminal receipts, quota or sealed settlement")
@@ -748,6 +763,9 @@ func (c *workerArchiveCut) afterReplay(t *testing.T, operation string) {
 	t.Helper()
 	if c.snapshot(t, operation) != c.terminal {
 		t.Fatal("issuer replay changed terminal operation")
+	}
+	if c.label == "worker-kill" && c.settlementProof(t, c.db, operation) != c.settlement {
+		t.Fatal("issuer replay changed crash settlement evidence")
 	}
 	if !bytes.Equal(c.f.requestHTTP(t, 200, "GET", "/api/attachments/"+c.attachment+"/content", nil, nil), c.content) {
 		t.Fatal("issuer replay changed survivor")
