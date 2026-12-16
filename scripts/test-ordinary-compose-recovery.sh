@@ -10,8 +10,11 @@ set -euo pipefail
 # Signed v1.36.0 C84 to current ordinary target with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
 # Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
 # Direct v1.37.2 S3 (C84) to C87 with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
+# Ordinary C88 lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
 if [ "$#" -eq 0 ]; then
-  exec timeout --signal=TERM --kill-after=120s 180m bash "$0" --deadline-child
+  deadline=180m
+  [ "${HOUFENG_WORKER_COMPOSE_E2E:-0}" != lifecycle ] || deadline=960m
+  exec timeout --signal=TERM --kill-after=120s "$deadline" bash "$0" --deadline-child
 fi
 if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
   printf 'usage: %s\n' "$0" >&2
@@ -47,7 +50,7 @@ proxy=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY:-network}
 [[ "$mixed" = 0 || "$mixed" = 1 ]] && [[ "$proxy" = network || "$proxy" = host ]] || { printf 'recovery: invalid fixture mode\n' >&2; exit 1; }
 worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
 case "$worker_e2e" in
-  0|1|managed|managed-c85|managed-c87|s3-c87) ;;
+  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle) ;;
   *) printf 'recovery: invalid worker fixture mode\n' >&2; exit 1 ;;
 esac
 packaged=0
@@ -55,6 +58,9 @@ if [[ "$worker_e2e" = managed-c87 || "$worker_e2e" = s3-c87 ]]; then packaged=1;
 [ "$mixed" = 0 ] || { printf 'recovery: C83-to-C84 mixed recovery requires the matching C84 verification checkout; do not use the current candidate\n' >&2; exit 1; }
 release=sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a
 release_commit=3dda1abce4003b17d5525c362fede9601191f2d1
+c85=sha256:b045625bb3ad5e6819877105e5390f27120f56284b07d2f9a8eef1c95bb7a235
+c87=sha256:2717b6d0982817ba34c412804a223f440ca8cf32e958f857c90c3d1d93ef9a45
+c88=sha256:61cd748cb047317b158209371d15019a84d2f24b14c8b8dc94f957a7af53bc61
 if [ "$worker_e2e" = managed ]; then
   release=sha256:3127eb024bd6ae37c90e55dbbb8794dad6af37cbbb8c4550195fe439e5e8756d
   release_commit=0d399686b687a44684969fe9724e0116f658aa0c
@@ -63,7 +69,7 @@ elif [ "$packaged" = 1 ]; then
 fi
 [ "$(docker image inspect --format '{{.Id}}' "$release" 2>/dev/null)" = "$release" ] || { printf 'recovery: pinned release image missing\n' >&2; exit 1; }
 [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$release")" = linux/amd64 ] || { printf 'recovery: unexpected release image platform\n' >&2; exit 1; }
-if [ "$packaged" = 0 ]; then
+if [ "$packaged" = 0 ] && [ "$worker_e2e" != lifecycle ]; then
   git -C "$root" cat-file -e "$release_commit^{commit}" || { printf 'recovery: release Compose assets unavailable\n' >&2; exit 1; }
 fi
 umask 077
@@ -74,22 +80,25 @@ runner=ordinary-recovery
 owner=$(id -u)
 name="houfeng-$run"
 volume="$name-docker"
+if [ "$worker_e2e" = lifecycle ]; then volume="$name-docker-network-clean"; fi
 tag="houfeng-ordinary-recovery:$run"
 successor_tag=
 container_id=
 asset_container=
+asset_image_expected=
 volume_created=
 cleanup() {
-  local status=$? inspection id found_runner found_run found_owner image_tag preserve=0
+  local status=$? inspection id found_runner found_run found_owner image_tag preserve=0 acceptance=
   trap - EXIT INT TERM
   set +e
+  fail_cleanup() { [ "$status" -ne 0 ] || status=1; }
   if [ -n "$asset_container" ]; then
     inspection=$(timeout 8s docker container inspect --format '{{.Id}}|{{.Image}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$asset_container" 2>/dev/null)
     IFS='|' read -r id asset_image found_runner found_run found_owner <<<"$inspection"
-    if [ "$id" = "$asset_container" ] && [ "$asset_image" = "$release" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
-      timeout 10s docker rm "$asset_container" >/dev/null || status=1
+    if [ "$id" = "$asset_container" ] && [ "$asset_image" = "$asset_image_expected" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
+      timeout 10s docker rm "$asset_container" >/dev/null || fail_cleanup
     else
-      status=1; printf 'recovery: refusing unverified asset container cleanup\n' >&2
+      fail_cleanup; printf 'recovery: refusing unverified asset container cleanup\n' >&2
     fi
   fi
   if [ -n "$container_id" ]; then
@@ -98,33 +107,45 @@ cleanup() {
     if [ "$id" = "$container_id" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
       if [ -d "$workspace" ] && [ ! -L "$workspace" ] && [ "$(realpath "$workspace")" = "$workspace" ] && [ "$(stat -c '%d:%i:%u' "$workspace")" = "$workspace_identity" ]; then
         if [ "$status" -eq 0 ]; then
-          timeout 20s docker exec "$container_id" sh -ec 'find /fixture-restores -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' || { preserve=1; status=1; }
+          timeout 20s docker exec "$container_id" sh -ec 'find /fixture-restores -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' || { preserve=1; fail_cleanup; }
         fi
-        timeout 20s docker cp "$container_id:/root/fixture-evidence/." "$workspace/" >/dev/null 2>&1 || { preserve=1; status=1; }
+        timeout 20s docker cp "$container_id:/root/fixture-evidence/." "$workspace/" >/dev/null 2>&1 || { preserve=1; fail_cleanup; }
       else
-        preserve=1; status=1
+        preserve=1; fail_cleanup
       fi
       if [ "$status" -ne 0 ]; then preserve=1; fi
-      if [ "$preserve" -eq 0 ]; then timeout 20s docker rm -f "$container_id" >/dev/null || status=1; else timeout 20s docker stop --time 5 "$container_id" >/dev/null || true; printf 'recovery: retained owned host %s and volume %s\n' "$container_id" "$volume" >&2; fi
+      if [ "$preserve" -eq 0 ]; then timeout 20s docker rm -f "$container_id" >/dev/null || { preserve=1; fail_cleanup; }; else timeout 20s docker stop --time 5 "$container_id" >/dev/null || true; printf 'recovery: retained owned host %s and volume %s\n' "$container_id" "$volume" >&2; fi
     else
-      preserve=1; status=1; printf 'recovery: refusing unverified container cleanup\n' >&2
+      preserve=1; fail_cleanup; printf 'recovery: refusing unverified container cleanup\n' >&2
     fi
   fi
   if [ -n "$volume_created" ]; then
     inspection=$(timeout 8s docker volume inspect --format '{{.Name}}|{{index .Labels "com.houfeng.records.runner"}}|{{index .Labels "com.houfeng.records.run"}}|{{index .Labels "com.houfeng.records.owner"}}' "$volume" 2>/dev/null)
     IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
     if [ "$id" = "$volume" ] && [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then
-      if [ "$preserve" -eq 0 ]; then timeout 10s docker volume rm "$volume" >/dev/null || status=1; fi
-    else status=1; printf 'recovery: refusing unverified volume cleanup\n' >&2; fi
+      if [ "$preserve" -eq 0 ]; then timeout 10s docker volume rm "$volume" >/dev/null || fail_cleanup; fi
+    else fail_cleanup; printf 'recovery: refusing unverified volume cleanup\n' >&2; fi
   fi
   for image_tag in "$successor_tag" "$tag"; do
     [ -n "$image_tag" ] || continue
     inspection=$(timeout 8s docker image inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$image_tag" 2>/dev/null)
     if [ -n "$inspection" ]; then
       IFS='|' read -r id found_runner found_run found_owner <<<"$inspection"
-      if [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then timeout 10s docker image rm "$image_tag" >/dev/null || status=1; else status=1; fi
+      if [ "$found_runner" = "$runner" ] && [ "$found_run" = "$run" ] && [ "$found_owner" = "$owner" ]; then timeout 10s docker image rm "$image_tag" >/dev/null || fail_cleanup; else fail_cleanup; fi
+    elif [ "$status" -eq 0 ] && { [ "$worker_e2e" = 1 ] || [ "$worker_e2e" = lifecycle ]; }; then
+      fail_cleanup; printf 'recovery: missing image during cleanup: %s\n' "$image_tag" >&2
     fi
   done
+  if [ "$status" -eq 0 ]; then
+    case "$worker_e2e" in
+      1) acceptance='PASS isolated worker and clean ordinary recovery e2e' ;;
+      lifecycle) acceptance='PASS ordinary lifecycle matrix' ;;
+    esac
+    if [ -n "$acceptance" ]; then
+      if ! { printf '%s\n' "$acceptance" >"$workspace/.acceptance.tmp" && mv -- "$workspace/.acceptance.tmp" "$workspace/acceptance.txt"; }; then fail_cleanup; fi
+      if [ "$status" -eq 0 ]; then printf '%s\n' "$acceptance"; fi
+    fi
+  fi
   printf 'recovery: private evidence retained at %s\n' "$workspace"
   exit "$status"
 }
@@ -132,16 +153,29 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 124' TERM
 cd "$root"
-if [ "$packaged" = 1 ]; then
-  asset_container=$(docker create --read-only --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --entrypoint /bin/false "$release")
+extract_release_assets() {
+  local input=$1 destination=$2 asset
+  [ "$(docker image inspect --format '{{.Id}}|{{.Os}}/{{.Architecture}}' "$input" 2>/dev/null)" = "$input|linux/amd64" ] || { printf 'recovery: pinned release image missing or wrong platform: %s\n' "$input" >&2; exit 1; }
+  asset_image_expected=$input
+  asset_container=$(docker create --read-only --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --entrypoint /bin/false "$input")
   [[ "$asset_container" =~ ^[0-9a-f]{64}$ ]] || { printf 'recovery: invalid release asset container\n' >&2; exit 1; }
-  [ "$(docker container inspect --format '{{.Image}}' "$asset_container")" = "$release" ] || { printf 'recovery: asset container image mismatch\n' >&2; exit 1; }
+  [ "$(docker container inspect --format '{{.Image}}' "$asset_container")" = "$input" ] || { printf 'recovery: asset container image mismatch\n' >&2; exit 1; }
   for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
-    docker cp "$asset_container:/usr/share/houfeng/compose/$asset" "$workspace/released-$asset"
-    sha256sum "$workspace/released-$asset" >>"$workspace/release-assets.sha256"
+    docker cp "$asset_container:/usr/share/houfeng/compose/$asset" "$destination$asset"
+    sha256sum "$destination$asset" >>"$workspace/release-assets.sha256"
   done
   docker rm "$asset_container" >/dev/null
   asset_container=
+}
+if [ "$packaged" = 1 ]; then
+  extract_release_assets "$release" "$workspace/released-"
+fi
+if [ "$worker_e2e" = lifecycle ]; then
+  extract_release_assets "$release" "$workspace/released-"
+  for version in c85 c87 c88; do
+    mkdir "$workspace/$version-assets"
+    extract_release_assets "${!version}" "$workspace/$version-assets/"
+  done
 fi
 printf 'RUN candidate image build\n'
 docker build --pull=false --network=host --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --build-arg "VERSION=$run" -t "$tag" . >"$workspace/build.log" 2>&1 || { printf 'recovery: image build failed; see private evidence\n' >&2; exit 1; }
@@ -155,7 +189,7 @@ if [ "$worker_e2e" = s3-c87 ]; then
   [ "$minio_id" = sha256:6aed1b6949018d1659310e66dc076711c9a9efeffa578b337ac3d1b82e0e9153 ] || { printf 'recovery: unexpected MinIO image\n' >&2; exit 1; }
   images+=("$minio")
 fi
-if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ] || [ "$worker_e2e" = managed-c87 ]; then
+if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ] || [ "$worker_e2e" = managed-c87 ] || [ "$worker_e2e" = lifecycle ]; then
   # A distinct same-build image keeps the executable and recipe bytes exact.
   successor_tag="houfeng-ordinary-recovery:$run-successor"
   mkdir "$workspace/successor-context"
@@ -165,6 +199,7 @@ if [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ] || [ "$worker_
   [ "$successor" != "$image" ] || { printf 'recovery: successor image identity did not change\n' >&2; exit 1; }
   images+=("$successor_tag")
 fi
+if [ "$worker_e2e" = lifecycle ]; then images+=("$c85" "$c87" "$c88"); fi
 docker save -o "$workspace/images.tar" "${images[@]}"
 volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
 [ "$volume_created" = "$volume" ] || exit 1
@@ -185,11 +220,11 @@ docker cp "$workspace/deploy.test" "$container_id:/root/fixture-input/deploy.tes
 docker exec "$container_id" sh -ec 'install -d -o 0 -g 0 -m 0755 /usr/local/libexec/houfeng-fixture; install -o 0 -g 10001 -m 0550 /root/fixture-input/deploy.test /usr/local/libexec/houfeng-fixture/deploy.test; rm /root/fixture-input/deploy.test'
 for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do docker cp "$root/$asset" "$container_id:/root/fixture-input/$asset"; done
 for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
-  if [ "$packaged" = 0 ]; then
+  if [ "$packaged" = 0 ] && [ "$worker_e2e" != lifecycle ]; then
     git show "$release_commit:$asset" >"$workspace/released-$asset"
   fi
   docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/released-$asset"
-  if [ "$packaged" = 1 ]; then
+  if [ "$packaged" = 1 ] || [ "$worker_e2e" = lifecycle ]; then
     expected_digest=$(sha256sum "$workspace/released-$asset")
     expected_digest=${expected_digest%% *}
     staged_digest=$(docker exec "$container_id" sha256sum "/root/fixture-input/released-$asset")
@@ -197,7 +232,7 @@ for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
     [ "$expected_digest" = "$staged_digest" ] || { printf 'recovery: staged release asset differs: %s\n' "$asset" >&2; exit 1; }
   fi
 done
-if [[ "$worker_e2e" = managed* || "$worker_e2e" = s3-c87 ]]; then
+if [[ "$worker_e2e" = managed* || "$worker_e2e" = s3-c87 || "$worker_e2e" = lifecycle ]]; then
   docker exec "$container_id" mkdir -p /root/fixture-input/v135
   for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
     docker cp "$workspace/released-$asset" "$container_id:/root/fixture-input/v135/$asset"
@@ -224,11 +259,113 @@ done
 }
 start_fixture_host
 printf '%s\n' "$image" >"$workspace/image-id"
-if [ "$worker_e2e" != 1 ]; then rm -- "$workspace/images.tar"; fi
-if [ "$worker_e2e" = 1 ]; then
+if [ "$worker_e2e" != 1 ] && [ "$worker_e2e" != lifecycle ]; then rm -- "$workspace/images.tar"; fi
+if [ "$worker_e2e" = lifecycle ]; then
+  # Each case owns a fresh nested daemon and volume, including any resources
+  # deliberately abandoned by its interruption tests.
+  sha256sum "$workspace/deploy.test" "$root/compose.yaml" "$root/compose.proxy-network.yaml" "$root/compose.proxy-host.yaml" >"$workspace/candidate-inputs.sha256"
+  test_digest=$(sha256sum "$workspace/deploy.test")
+  test_digest=${test_digest%% *}
+  printf 'c84-recipe-image=%s\n' "$release" >"$workspace/release-sources.txt"
+  go version >"$workspace/go-version.txt"
+  for case_name in network-clean network-managed host-clean host-managed from-c84 from-c85 from-c87 from-c88; do
+    case_dir="$workspace/$case_name"
+    mkdir -m 0700 "$case_dir"
+    if [ "$case_name" != network-clean ]; then
+      volume="$name-docker-$case_name"
+      volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
+      [ "$volume_created" = "$volume" ] || exit 1
+      fixture_host_log="$case_name-restore-target-filesystem.log"
+      start_fixture_host
+    fi
+    docker exec "$container_id" sh -ec 'docker version; docker compose version; printf "host-id="; hostname; printf "boot-id="; cat /proc/sys/kernel/random/boot_id; sha256sum /usr/local/libexec/houfeng-fixture/deploy.test' >"$case_dir/runtime.txt"
+    staged_test_digest=$(docker exec "$container_id" sha256sum /usr/local/libexec/houfeng-fixture/deploy.test)
+    [ "${staged_test_digest%% *}" = "$test_digest" ] || { printf 'recovery: staged test binary changed\n' >&2; exit 1; }
+    printf 'case=%s\nouter-container=%s\nouter-volume=%s\ncandidate=%s\nsuccessor=%s\nc84=%s\nc85=%s\nc87=%s\nc88=%s\n' \
+      "$case_name" "$container_id" "$volume" "$image" "$successor" "$release" "$c85" "$c87" "$c88" >>"$case_dir/runtime.txt"
+    for input in "$image" "$successor" "$release" "$c85" "$c87" "$c88"; do
+      [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$input" ] || { printf 'recovery: lifecycle image ID changed: %s\n' "$input" >&2; exit 1; }
+    done
+    case "$case_name" in
+      network-clean|host-clean) test_name=TestOrdinaryComposeRecoveryE2E ;;
+      network-managed|host-managed) test_name=TestManagedOrdinaryComposeRecoveryE2E ;;
+      *) test_name=TestManagedLocalBootSameBoot ;;
+    esac
+    printf 'RUN lifecycle %s\n' "$case_name"
+    test_status=0
+    case "$case_name" in
+      network-*|host-*)
+        case_proxy=${case_name%%-*}
+        docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 \
+          -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=0 \
+          -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY=$case_proxy" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test \
+          -test.v -test.count=1 -test.timeout=160m -test.run "^${test_name}$" >"$case_dir/test.log" 2>&1 || test_status=$?
+        ;;
+      *)
+        old=$release target=$image next=$successor
+        case "$case_name" in
+          from-c84) asset_dir= ;;
+          from-c85) old=$c85; asset_dir="$workspace/c85-assets" ;;
+          from-c87) old=$c87; asset_dir="$workspace/c87-assets" ;;
+          from-c88) old=$c85; target=$c88; next=$image; asset_dir="$workspace/c85-assets" ;;
+        esac
+        docker exec "$container_id" mkdir -p /root/fixture-input/candidate
+        for asset in compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml; do
+          if [ -n "$asset_dir" ]; then docker cp "$asset_dir/$asset" "$container_id:/root/fixture-input/v135/$asset"; fi
+          docker cp "$root/$asset" "$container_id:/root/fixture-input/candidate/$asset"
+          if [ "$case_name" = from-c88 ]; then docker cp "$workspace/c88-assets/$asset" "$container_id:/root/fixture-input/$asset"; fi
+        done
+        printf 'predecessor=%s\ntarget=%s\nnext=%s\nfixture=%s\n' "$old" "$target" "$next" "$case_name" >>"$case_dir/runtime.txt"
+        docker exec "$container_id" sh -ec 'sha256sum /root/fixture-input/v135/compose*.yaml /root/fixture-input/compose*.yaml /root/fixture-input/candidate/compose*.yaml' >"$case_dir/recipe-assets.sha256"
+        docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COLD_E2E=1 \
+          -e HOUFENG_ORDINARY_COLD_BASE_RECIPE=/root/fixture-input/v135/compose.yaml -e "HOUFENG_MANAGED_C85_FIXTURE=$case_name" \
+          -e "HOUFENG_MANAGED_LOCAL_BOOT_VM_PREDECESSOR_IMAGE=$old" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$target" \
+          -e "HOUFENG_MANAGED_LOCAL_BOOT_SAME_BOOT_SUCCESSOR_IMAGE=$next" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test \
+          -test.v -test.count=1 -test.timeout=70m -test.run "^${test_name}$" >"$case_dir/test.log" 2>&1 || test_status=$?
+        ;;
+    esac
+    mkdir -m 0700 "$case_dir/cli-evidence"
+    docker cp "$container_id:/root/fixture-evidence/." "$case_dir/cli-evidence/" || { printf 'recovery: cannot retain %s evidence\n' "$case_name" >&2; exit 1; }
+    docker exec "$container_id" docker ps --all --quiet --no-trunc >"$case_dir/remaining-containers.txt" || { printf 'recovery: cannot inspect %s cleanup\n' "$case_name" >&2; exit 1; }
+    docker exec "$container_id" docker network ls --filter type=custom --quiet --no-trunc >"$case_dir/remaining-networks.txt"
+    docker exec "$container_id" docker volume ls --quiet >"$case_dir/remaining-volumes.txt"
+    printf 'remaining-containers=%s\nremaining-networks=%s\nremaining-volumes=%s\n' \
+      "$(wc -l <"$case_dir/remaining-containers.txt")" "$(wc -l <"$case_dir/remaining-networks.txt")" "$(wc -l <"$case_dir/remaining-volumes.txt")" >>"$case_dir/runtime.txt"
+    [ "$test_status" -eq 0 ] && grep -Fxq "=== RUN   $test_name" "$case_dir/test.log" && grep -q "^--- PASS: $test_name " "$case_dir/test.log" || { printf 'recovery: lifecycle %s failed or missing RUN/PASS\n' "$case_name" >&2; exit 1; }
+    if [ "$test_name" = TestOrdinaryComposeRecoveryE2E ]; then
+      for child in legacy_incomplete_preserves_payloads corrupt_authenticated_archive_refuses_publication; do
+        grep -Fxq "=== RUN   $test_name/$child" "$case_dir/test.log" && grep -Fq -- "--- PASS: $test_name/$child " "$case_dir/test.log" || { printf 'recovery: lifecycle %s missing RUN/PASS for %s\n' "$case_name" "$child" >&2; exit 1; }
+      done
+    fi
+    if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$case_dir/test.log"; then
+      printf 'recovery: lifecycle %s skipped or failed\n' "$case_name" >&2; exit 1
+    else
+      [ "$?" -eq 1 ] || { printf 'recovery: lifecycle evidence scan failed\n' >&2; exit 1; }
+    fi
+    inspection=$(docker container inspect --format '{{.Id}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$container_id")
+    [ "$inspection" = "$container_id|$runner|$run|$owner" ] || { printf 'recovery: refusing unverified lifecycle host cleanup\n' >&2; exit 1; }
+    # A refused restore can leave a private database with a bind mount in the
+    # restore target. Stop nested containers before removing target files.
+    docker exec "$container_id" sh -ec 'ids=$(docker ps --quiet); [ -z "$ids" ] || docker stop --time 10 $ids >/dev/null'
+    docker exec "$container_id" sh -ec 'find /fixture-restores -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; [ -z "$(find /fixture-restores -mindepth 1 -maxdepth 1 -print -quit)" ]'
+    timeout 30s docker stop --time 20 "$container_id" >/dev/null
+    inspection=$(docker container inspect --format '{{.Id}}|{{.State.Running}}|{{index .Config.Labels "com.houfeng.records.runner"}}|{{index .Config.Labels "com.houfeng.records.run"}}|{{index .Config.Labels "com.houfeng.records.owner"}}' "$container_id")
+    [ "$inspection" = "$container_id|false|$runner|$run|$owner" ] || { printf 'recovery: refusing unverified stopped host cleanup\n' >&2; exit 1; }
+    timeout 20s docker rm "$container_id" >/dev/null
+    container_id=
+    inspection=$(docker volume inspect --format '{{.Name}}|{{index .Labels "com.houfeng.records.runner"}}|{{index .Labels "com.houfeng.records.run"}}|{{index .Labels "com.houfeng.records.owner"}}' "$volume")
+    [ "$inspection" = "$volume|$runner|$run|$owner" ] || { printf 'recovery: refusing unverified lifecycle volume cleanup\n' >&2; exit 1; }
+    timeout 20s docker volume rm "$volume" >/dev/null
+    volume_created=
+    printf 'teardown=verified\n' >>"$case_dir/runtime.txt"
+    sha256sum "$case_dir/test.log" "$case_dir/runtime.txt" >"$case_dir/evidence.sha256"
+    printf 'PASS lifecycle %s\n' "$case_name"
+  done
+  rm -- "$workspace/images.tar"
+elif [ "$worker_e2e" = 1 ]; then
   printf 'RUN isolated stock Compose deletion worker e2e\n'
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_WORKER_COMPOSE_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestWorkerComposeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: worker fixture failed; see private evidence\n' >&2; exit 1; }
-  for test_name in TestWorkerComposeE2E TestWorkerComposeE2E/worker TestWorkerComposeE2E/archive-cut; do
+  for test_name in TestWorkerComposeE2E TestWorkerComposeE2E/worker TestWorkerComposeE2E/archive-cut TestWorkerComposeE2E/worker-kill; do
     grep -Fxq "=== RUN   $test_name" "$workspace/test.log" && grep -Fq -- "--- PASS: $test_name " "$workspace/test.log" || { printf 'recovery: worker fixture missing RUN/PASS for %s\n' "$test_name" >&2; exit 1; }
   done
   if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/test.log"; then
@@ -236,7 +373,7 @@ if [ "$worker_e2e" = 1 ]; then
   else
     [ "$?" -eq 1 ] || { printf 'recovery: worker evidence scan failed\n' >&2; exit 1; }
   fi
-  printf 'PASS isolated stock Compose deletion worker e2e\n'
+  printf 'Verified isolated stock Compose deletion worker e2e\n'
   # The worker's UDP syslog receiver exits with its test process. Start the
   # clean fixture on the same owned Docker volume with the normal log driver,
   # retaining the worker's private evidence before replacing the nested host.
@@ -259,7 +396,7 @@ if [ "$worker_e2e" = 1 ]; then
   else
     [ "$?" -eq 1 ] || { printf 'recovery: clean ordinary evidence scan failed\n' >&2; exit 1; }
   fi
-  printf 'PASS clean ordinary same-image network recovery e2e\n'
+  printf 'Verified clean ordinary same-image network recovery e2e\n'
 elif [ "$worker_e2e" = s3-c87 ]; then
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$minio")" = "$minio_id" ] || { printf 'recovery: MinIO image identity changed\n' >&2; exit 1; }
   printf 'RUN isolated direct S3 cold upgrade to C87\n'

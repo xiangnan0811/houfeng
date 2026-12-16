@@ -73,6 +73,8 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	// Start the predecessor with a nine-service recipe, then stage the stock
 	// target recipe just as the release-asset upgrade path does.
 	fixtureMode := os.Getenv("HOUFENG_MANAGED_C85_FIXTURE")
+	lifecycleSchema := map[string]int{"from-c84": 84, "from-c85": 85, "from-c87": 87, "from-c88": 85}[fixtureMode]
+	lifecycle := lifecycleSchema != 0
 	stock := coldSuccessorRead(t, "/root/fixture-input/compose.yaml")
 	workerStart := bytes.Index(stock, []byte("\n  houfeng-record-deletion-worker:\n"))
 	secretsStart := bytes.Index(stock, []byte("\nsecrets:\n"))
@@ -85,12 +87,32 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		for _, overlay := range []string{"compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
 			coldCopy(t, filepath.Join("/root/fixture-input", overlay), filepath.Join(baseDir, overlay), 0o644)
 		}
-		if fixtureMode != "managed-c85" && fixtureMode != "managed-c87" {
+		if fixtureMode != "managed-c85" && fixtureMode != "managed-c87" && !lifecycle {
 			t.Setenv("HOUFENG_ORDINARY_COLD_BASE_RECIPE", baseRecipe)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 32*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Minute)
 	defer cancel()
+	if lifecycle {
+		wantOld := map[string]string{
+			"from-c84": "sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a",
+			"from-c85": "sha256:b045625bb3ad5e6819877105e5390f27120f56284b07d2f9a8eef1c95bb7a235",
+			"from-c87": "sha256:2717b6d0982817ba34c412804a223f440ca8cf32e958f857c90c3d1d93ef9a45",
+			"from-c88": "sha256:b045625bb3ad5e6819877105e5390f27120f56284b07d2f9a8eef1c95bb7a235",
+		}[fixtureMode]
+		if old != wantOld || (fixtureMode == "from-c88" && target != "sha256:61cd748cb047317b158209371d15019a84d2f24b14c8b8dc94f957a7af53bc61") {
+			t.Fatal("lifecycle route has the wrong pinned release image")
+		}
+		if fixtureMode != "from-c84" {
+			managedLifecycleAssets(t, ctx, old, filepath.Dir(os.Getenv("HOUFENG_ORDINARY_COLD_BASE_RECIPE")))
+		}
+		managedLifecycleAssets(t, ctx, target, "/root/fixture-input")
+		if fixtureMode == "from-c88" {
+			managedLifecycleAssets(t, ctx, successor, "/root/fixture-input/candidate")
+		} else {
+			managedLifecycleAssets(t, ctx, successor, "/root/fixture-input")
+		}
+	}
 	f := newOrdinaryColdFixtureMode(t, ctx, old, target, "host")
 	defer f.proxy.Close()
 	var originalRotation []byte
@@ -104,6 +126,23 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	const ledgerSQL = `select coalesce(jsonb_agg(to_jsonb(m) order by m.name collate "C"),'[]'::jsonb)::text from public.schema_migrations m`
 	const manifestsSQL = `select coalesce(jsonb_agg(to_jsonb(m) order by m.manifest_revision),'[]'::jsonb)::text from public.app_acl_manifest_revisions m`
 	const transitionSQL = `select coalesce((select to_jsonb(t)::text from record_platform_internal.compose_membership_transition t where t.singleton),'null')`
+	if lifecycle {
+		var predecessor ordinaryTargetContract
+		if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != uint64(lifecycleSchema) || !f.targetC88 || !f.targetWorker {
+			t.Fatal("lifecycle route does not have the expected predecessor and C88 target contracts")
+		}
+		originalLedger, originalManifests, originalTransition = query(ledgerSQL), query(manifestsSQL), query(transitionSQL)
+		originalHead = query(`select encode(manifest_digest,'hex') from public.app_acl_manifest_head where singleton`)
+		if len(originalHead) != 64 || originalTransition == "null" {
+			t.Fatal("lifecycle predecessor lacks signed manifest or membership transition")
+		}
+		authorityFiles = make(map[string][]byte)
+		for _, name := range []string{"activation-ledger.jsonl", "activation-receipt.json", "membership-successor.json", "membership-rotation-receipt.json"} {
+			path := filepath.Join(f.work, "data", "records-authority", "private", name)
+			authorityFiles[path] = coldSuccessorRead(t, path)
+		}
+		originalRotation = authorityFiles[filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json")]
+	}
 	if fixtureMode == "managed-c85" || fixtureMode == "managed-c87" {
 		var predecessor ordinaryTargetContract
 		if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil {
@@ -132,8 +171,13 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	f.login(t)
 	var predecessorRecord, predecessorAttachment, predecessorBody, predecessorQuota, predecessorDatabase string
 	var predecessorContent, predecessorNamespace []byte
-	if fixtureMode == "managed-c87" {
-		subject := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "C85 carry source", "lifecycle_status": "active"}, nil)), "vps_id")
+	var agentSession, agentToken string
+	var agentQueue []byte
+	if fixtureMode == "managed-c87" || lifecycle {
+		subject := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "signed carry source", "lifecycle_status": "active"}, nil)), "vps_id")
+		if lifecycle {
+			_, agentSession, agentToken, agentQueue = recoveryPrepareAgent(t, f, t.TempDir(), subject)
+		}
 		predecessorBody = "# Signed C85 carry\n" + coldRandom(t, 16)
 		predecessorRecord, predecessorAttachment, predecessorContent = recoveryCreateRecord(t, f, subject, predecessorBody, "c85-carry", true)
 		predecessorQuota = query(`select logical_bytes::text || '|' || reserved_bytes::text || '|' || physical_bytes::text from public.attachment_quota_accounts where project_id='default'`)
@@ -145,7 +189,7 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	}
 	policies := make(map[string]string)
 	services := []string{"houfeng-record-authority", "houfeng", "houfeng-content-processor"}
-	if fixtureMode == "managed-c87" {
+	if fixtureMode == "managed-c87" || (lifecycle && lifecycleSchema >= 85) {
 		services = append(services, "houfeng-record-deletion-worker")
 	}
 	for _, service := range services {
@@ -160,6 +204,15 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	request = append(request[:len(request)-1], []byte(",\"managed_local_boot\":true}\n")...)
 	coldWrite(t, f.request, request, 0o600)
 	f.admin = filepath.Join(f.work, "target-admin")
+	if lifecycle {
+		envPath := filepath.Join(f.work, ".env")
+		env := coldSuccessorRead(t, envPath)
+		updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+old+"\n"), []byte("HOUFENG_IMAGE="+target+"\n"), 1)
+		if bytes.Equal(env, updated) {
+			t.Fatal("could not select the target image before enrollment")
+		}
+		coldWrite(t, envPath, updated, 0o600)
+	}
 	if f.targetWorker {
 		if len(legacy) == 0 {
 			t.Fatal("worker-capable target fixture lacks its worker recipe")
@@ -199,17 +252,17 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		coldWrite(t, composePath, targetRecipe, 0o644)
 		coldWrite(t, f.request, request, 0o600)
 	}
-	if fixtureMode == "managed-c85" || fixtureMode == "managed-c87" {
+	if fixtureMode == "managed-c85" || fixtureMode == "managed-c87" || lifecycle {
 		f.coldCut(t, "staged")
 	} else {
 		f.coldRunUpgrade(t, ctx, "managed-enrollment")
 	}
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
-	if fixtureMode == "managed-c87" && f.targetC88 {
+	if (fixtureMode == "managed-c87" || lifecycle) && f.targetC88 {
 		f.assertDisabledTrashPolicy(t)
 	}
-	if fixtureMode == "managed-c87" {
+	if fixtureMode == "managed-c87" || lifecycle {
 		root := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+predecessorRecord, nil, nil))
 		current, ok := root["current"].(map[string]any)
 		if !ok || coldString(t, current, "body_markdown") != predecessorBody || !bytes.Equal(f.requestHTTP(t, 200, "GET", "/api/attachments/"+predecessorAttachment+"/content", nil, nil), predecessorContent) {
@@ -225,11 +278,32 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	if originalRotation != nil {
 		intent := f.coldIntent(t)
 		wantClass := ordinaryPredecessorC84Exact
-		if fixtureMode == "managed-c87" {
+		if fixtureMode == "managed-c87" || (lifecycle && lifecycleSchema == 85) {
 			wantClass = ordinaryPredecessorC85Exact
+		} else if lifecycle && lifecycleSchema == 87 {
+			wantClass = ordinaryPredecessorC87Exact
 		}
 		if intent.Predecessor.CatalogClass != wantClass || !intent.Predecessor.RegistryOpened || intent.Predecessor.CatalogManifestSHA256 == "" || !bytes.Equal(originalRotation, coldSuccessorRead(t, filepath.Join(f.work, "data", "records-authority", "private", "membership-rotation-receipt.json"))) {
 			t.Fatal("transition did not preserve its signed predecessor and receipt")
+		}
+		if lifecycle {
+			if intent.Predecessor.CatalogManifestSHA256 != originalHead || query(transitionSQL) != originalTransition {
+				t.Fatal("lifecycle carry changed the signed predecessor transition")
+			}
+			for path, before := range authorityFiles {
+				if !bytes.Equal(before, coldSuccessorRead(t, path)) {
+					t.Fatalf("lifecycle carry changed signed authority file %s", filepath.Base(path))
+				}
+			}
+			added := map[int]int{84: 3, 85: 2, 87: 1}[lifecycleSchema]
+			managedLifecyclePrefix(t, originalLedger, query(ledgerSQL), added, "migration")
+			managedLifecyclePrefix(t, originalManifests, query(manifestsSQL), 1, "manifest")
+			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), true)
+			if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c88_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
+				t.Fatal("C88 binding does not carry the signed predecessor manifest")
+			}
+			managedLifecycleAgent(t, f, agentSession, agentToken, agentQueue)
+			t.Logf("PASS %s signed C%d to C88: data, namespace, ledger, manifest and Agent", fixtureMode, lifecycleSchema)
 		}
 		if fixtureMode == "managed-c87" {
 			if intent.Predecessor.CatalogManifestSHA256 != originalHead || query(transitionSQL) != originalTransition {
@@ -413,6 +487,40 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		t.Fatal("Docker restart did not restore the processor with its original policy")
 	}
 
+	// Capture the managed operation before replacing it. The C88 route uses
+	// a released target and a real candidate successor; other lifecycle routes
+	// use a label-only successor of the candidate image.
+	var priorLedger, priorManifests, priorTransition, priorHead, priorLaunchRevision, successorLaunchState string
+	var priorIntentBytes, priorOpReady, priorRestoring, priorOverride, priorInventory []byte
+	var priorIntent ordinaryUpgradeIntent
+	var priorPolicy map[string]any
+	var successorSession, successorToken string
+	var successorQueue []byte
+	priorOpDir := filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation)
+	if lifecycle {
+		priorLedger, priorManifests, priorTransition = query(ledgerSQL), query(manifestsSQL), query(transitionSQL)
+		priorHead = query(`select encode(manifest_digest,'hex') from public.app_acl_manifest_head where singleton`)
+		priorLaunchRevision = query(`select revision::text from record_platform_internal.record_birth_launch_state where singleton`)
+		priorIntent = f.coldIntent(t)
+		priorIntentBytes = coldSuccessorRead(t, filepath.Join(priorOpDir, "intent.json"))
+		priorOpReady = coldSuccessorRead(t, filepath.Join(priorOpDir, "ready.json"))
+		priorRestoring = coldSuccessorRead(t, filepath.Join(priorOpDir, "restoring.json"))
+		priorOverride = coldSuccessorRead(t, filepath.Join(priorOpDir, "compose-override.yaml"))
+		priorInventory = coldSuccessorRead(t, filepath.Join(priorOpDir, ordinaryManagedInventoryName))
+		priorPolicy = coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/settings/record-trash", nil, nil))
+		subject := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed successor Agent", "lifecycle_status": "active"}, nil)), "vps_id")
+		_, successorSession, successorToken, successorQueue = recoveryPrepareAgent(t, f, t.TempDir(), subject)
+		for _, service := range []string{"houfeng", "houfeng-record-deletion-worker"} {
+			if strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", initialIDs[service]))) != target {
+				t.Fatalf("managed predecessor %s does not use the target image", service)
+			}
+		}
+		if fixtureMode == "from-c88" {
+			for _, asset := range []string{"compose.yaml", "compose.proxy-host.yaml", "compose.proxy-network.yaml"} {
+				coldCopy(t, filepath.Join("/root/fixture-input/candidate", asset), filepath.Join(f.work, asset), 0o644)
+			}
+		}
+	}
 	// A later successor inherits managed mode and retains the current admission.
 	priorReady := coldSuccessorRead(t, filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json"))
 	priorRequest, err := ordinaryReadRequestFile(f.request)
@@ -421,7 +529,11 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	}
 	envPath := filepath.Join(f.work, ".env")
 	env := coldSuccessorRead(t, envPath)
-	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+old+"\n"), []byte("HOUFENG_IMAGE="+successor+"\n"), 1)
+	selectedImage := old
+	if lifecycle {
+		selectedImage = target
+	}
+	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+selectedImage+"\n"), []byte("HOUFENG_IMAGE="+successor+"\n"), 1)
 	if bytes.Equal(env, updated) {
 		t.Fatal("could not update the fixture image for its managed successor")
 	}
@@ -432,6 +544,15 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	f.targetAdminHash = f.extractImageBinary(t, successor, "houfeng-record-platform-admin", f.admin)
 	f.targetCenterHash = f.extractImageBinary(t, successor, "houfeng-center", filepath.Join(f.work, "successor-center"))
 	f.targetProcessorHash = f.extractImageBinary(t, successor, "houfeng-content-processor", filepath.Join(f.work, "successor-processor"))
+	var successorWorkerHash [32]byte
+	if lifecycle {
+		successorWorkerHash = f.extractImageBinary(t, successor, "houfeng-record-deletion-worker", filepath.Join(f.work, "successor-worker"))
+		var contract ordinaryTargetContract
+		if err := json.Unmarshal(f.probeContract(t, f.admin), &contract); err != nil || contract.SchemaVersion != 88 || !contract.RecordDeletionWorker {
+			t.Fatal("managed successor is not a worker-capable C88 image")
+		}
+		assertOrdinaryCurrentMigrations(t, contract)
+	}
 	priorRequest.OperationID, priorRequest.TargetImageID = f.operation, successor
 	priorRequest.ManagedLocalBoot = false
 	f.request = filepath.Join(filepath.Dir(f.request), "managed-successor-request.json")
@@ -486,6 +607,55 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	f.coldRunUpgrade(t, ctx, "managed-same-boot-successor")
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	if lifecycle {
+		successorIntent := f.coldIntent(t)
+		if successorIntent.Request.TargetImageID != successor || successorIntent.Target.WorkerSHA256 != hex.EncodeToString(successorWorkerHash[:]) || successorIntent.Predecessor.CatalogClass != ordinaryPredecessorC81 || !successorIntent.Predecessor.RegistryOpened || successorIntent.Predecessor.RegistryManifestSHA256 != priorHead || successorIntent.Previous == nil || successorIntent.Previous.OperationID != f.previousOperation || successorIntent.Previous.IntentSHA256 != ordinaryDigestHex(priorIntentBytes) || !bytes.Equal(successorIntent.Predecessor.CenterLaunch, priorIntent.Target.CenterLaunch) || !bytes.Equal(successorIntent.Predecessor.ProcessorLaunch, priorIntent.Target.ProcessorLaunch) {
+			t.Fatal("successor did not bind the previous managed operation and launch")
+		}
+		if query(ledgerSQL) != priorLedger || query(manifestsSQL) != priorManifests || query(transitionSQL) != priorTransition || query(`select encode(manifest_digest,'hex') from public.app_acl_manifest_head where singleton`) != priorHead {
+			t.Fatal("same-contract successor changed signed database history")
+		}
+		for path, before := range authorityFiles {
+			if !bytes.Equal(before, coldSuccessorRead(t, path)) {
+				t.Fatalf("successor changed signed authority file %s", filepath.Base(path))
+			}
+		}
+		for name, before := range map[string][]byte{"intent.json": priorIntentBytes, "ready.json": priorOpReady, "restoring.json": priorRestoring, "compose-override.yaml": priorOverride, ordinaryManagedInventoryName: priorInventory} {
+			if !bytes.Equal(before, coldSuccessorRead(t, filepath.Join(priorOpDir, name))) {
+				t.Fatalf("successor changed previous operation %s", name)
+			}
+		}
+		launchDir := filepath.Join(f.work, "data", "center-config")
+		if !bytes.Equal(coldSuccessorRead(t, filepath.Join(launchDir, composeCenterBirthLaunchFile)), successorIntent.Target.CenterLaunch) || !bytes.Equal(coldSuccessorRead(t, filepath.Join(launchDir, composeProcessorBirthLaunchFile)), successorIntent.Target.ProcessorLaunch) {
+			t.Fatal("successor launch files differ from the sealed target")
+		}
+		revision, err := strconv.ParseInt(priorLaunchRevision, 10, 64)
+		sameLaunch := bytes.Equal(successorIntent.Predecessor.CenterLaunch, successorIntent.Target.CenterLaunch) && bytes.Equal(successorIntent.Predecessor.ProcessorLaunch, successorIntent.Target.ProcessorLaunch)
+		if fixtureMode != "from-c88" && !sameLaunch {
+			t.Fatal("label-only successor changed the launch bindings")
+		}
+		wantRevision := revision
+		if !sameLaunch {
+			wantRevision++
+		}
+		launchState := query(`select revision::text || '|' || opened::text || '|' || encode(manifest_digest,'hex') || '|' || encode(center_binding,'hex') || '|' || encode(processor_binding,'hex') from record_platform_internal.record_birth_launch_state where singleton`)
+		if err != nil || revision != successorIntent.Predecessor.RegistryRevision || launchState != fmt.Sprintf("%d|true|%s|%s|%s", wantRevision, priorHead, hex.EncodeToString(successorIntent.Target.CenterLaunch), hex.EncodeToString(successorIntent.Target.ProcessorLaunch)) {
+			t.Fatal("successor launch registry does not bind its sealed launch and expected revision")
+		}
+		successorLaunchState = launchState
+		policy := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/settings/record-trash", nil, nil))
+		for _, field := range []string{"version", "retention_days", "capacity_bytes", "status", "first_enabled_at", "next_expiry_at"} {
+			if policy[field] != priorPolicy[field] {
+				t.Fatalf("successor changed saved trash policy %s", field)
+			}
+		}
+		root := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+predecessorRecord, nil, nil))
+		current, ok := root["current"].(map[string]any)
+		if !ok || coldString(t, current, "body_markdown") != predecessorBody || !bytes.Equal(f.requestHTTP(t, 200, "GET", "/api/attachments/"+predecessorAttachment+"/content", nil, nil), predecessorContent) || recoverySystemID(t, ctx, recoveryDatabase(t, f)) != predecessorDatabase || !bytes.Equal(predecessorNamespace, coldSuccessorRead(t, filepath.Join(f.work, "data", "attachments", ".houfeng-local-namespace"))) {
+			t.Fatal("successor changed predecessor data, database or namespace")
+		}
+		managedLifecycleAgent(t, f, successorSession, successorToken, successorQueue)
+	}
 	if sum := sha256.Sum256(f.requestHTTP(t, 200, "GET", "/api/attachments/"+attachment+"/content", nil, nil)); hex.EncodeToString(sum[:]) != attachmentHash {
 		t.Fatal("successor could not read the attachment processed during handoff")
 	}
@@ -512,6 +682,39 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	coldCommand(t, ctx, f.admin, "deploy-local-boot", "--project-directory", f.work)
 	if !bytes.Equal(ready, coldSuccessorRead(t, filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json"))) || !bytes.Equal(admission, coldSuccessorRead(t, admissionPath)) {
 		t.Fatal("same-boot successor restart changed its admission or ready gate")
+	}
+	if lifecycle {
+		successorIntent := f.coldIntent(t)
+		live, err := ordinaryCaptureManagedInventory(ctx, successorIntent)
+		if err != nil {
+			t.Fatalf("capture successor inventory: %v", err)
+		}
+		liveIDs := ordinaryManagedInventoryIDs(live)
+		for _, service := range []string{"houfeng", "houfeng-record-deletion-worker"} {
+			if liveIDs[service] == "" || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", liveIDs[service]))) != successor {
+				t.Fatalf("successor %s does not use the selected image", service)
+			}
+		}
+		states := make(map[string]string, len(liveIDs))
+		for service, id := range liveIDs {
+			states[service] = strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", `{{.State.StartedAt}} {{.RestartCount}}`, id)))
+		}
+		beforePostmaster := postmaster()
+		f.coldRunUpgradeWithSuccess(t, ctx, "managed-exact-request-replay")
+		replayed, err := ordinaryCaptureManagedInventory(ctx, successorIntent)
+		if err != nil {
+			t.Fatalf("capture replay inventory: %v", err)
+		}
+		replayIDs := ordinaryManagedInventoryIDs(replayed)
+		if len(liveIDs) != len(replayIDs) || beforePostmaster == "" || postmaster() != beforePostmaster || query(ledgerSQL) != priorLedger || query(manifestsSQL) != priorManifests || query(transitionSQL) != priorTransition || query(`select revision::text || '|' || opened::text || '|' || encode(manifest_digest,'hex') || '|' || encode(center_binding,'hex') || '|' || encode(processor_binding,'hex') from record_platform_internal.record_birth_launch_state where singleton`) != successorLaunchState || !bytes.Equal(ready, coldSuccessorRead(t, readyPath)) || !bytes.Equal(admission, coldSuccessorRead(t, admissionPath)) {
+			t.Fatal("exact request replay changed managed state or database history")
+		}
+		for service, id := range liveIDs {
+			if id == "" || replayIDs[service] != id || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", `{{.State.StartedAt}} {{.RestartCount}}`, id))) != states[service] {
+				t.Fatalf("exact request replay recreated or restarted %s", service)
+			}
+		}
+		t.Logf("PASS %s managed successor inheritance and exact replay", fixtureMode)
 	}
 }
 
