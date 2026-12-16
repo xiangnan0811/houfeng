@@ -87,6 +87,12 @@ func newC88RecordTrashFixture(t *testing.T, ctx context.Context) *ClientCapabili
 	return newClientCapabilityFixtureProfile(t, ctx, nil, true)
 }
 
+// NewC88ComparisonFixture exposes the same signed ordinary fixture to the
+// external comparison integration tests.
+func NewC88ComparisonFixture(t *testing.T, ctx context.Context) *ClientCapabilityFixture {
+	return newC88RecordTrashFixture(t, ctx)
+}
+
 func newClientCapabilityFixtureProfile(t *testing.T, ctx context.Context, s3Blob *attachments.S3BlobStore, c88 bool) *ClientCapabilityFixture {
 	t.Helper()
 	importAttachmentAuthorityMu.Lock()

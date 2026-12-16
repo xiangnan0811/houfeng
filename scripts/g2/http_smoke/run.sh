@@ -2,6 +2,12 @@
 set -euo pipefail
 umask 077
 
+case "${1-}" in
+  "") [ "$#" -eq 0 ] || { printf 'usage: %s [--browser]\n' "$0" >&2; exit 2; }; unset G2_SMOKE_BROWSER G2_SMOKE_WEB_DIST ;;
+  --browser) [ "$#" -eq 1 ] || { printf 'usage: %s [--browser]\n' "$0" >&2; exit 2; }; export G2_SMOKE_BROWSER=1 ;;
+  *) printf 'usage: %s [--browser]\n' "$0" >&2; exit 2 ;;
+esac
+
 root=$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 cd "$root"
 scratch="$root/tmp/agent"
@@ -30,6 +36,14 @@ check_image linnea7171/houfeng:v1.19.0 sha256:2174524f429a23e5bb319b5fbd66b75992
 check_image postgres:16.12 sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610
 check_image clamav/clamav:1.4.3 sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669
 
+if [ "${G2_SMOKE_BROWSER:-0}" = 1 ]; then
+  [ "$(node -p 'process.versions.node.split(".")[0]')" = 22 ] || { printf 'smoke: browser requires Node 22\n' >&2; exit 1; }
+  node -e 'const p=require("./web/node_modules/playwright/package.json"); if(p.version!=="1.61.1") process.exit(1)'
+  export G2_SMOKE_WEB_DIST="$run_root/web-dist"
+  (cd web && npm run build -- --outDir "$G2_SMOKE_WEB_DIST")
+  chmod -R a+rX "$G2_SMOKE_WEB_DIST"
+fi
+
 # Record the selected local Go sources, embedded files, harness and toolchain.
 python3 -B - "$root" "$run_root/source-manifest.json" <<'PY'
 import hashlib
@@ -55,6 +69,13 @@ paths = {root / name for name in (
     "scripts/g2/http_smoke/bootstrap.py", "scripts/g2/http_smoke/runtime.py",
     "scripts/g2/http_smoke/http-attachment.py")}
 paths.update(Path(line) for line in sources.splitlines() if line)
+if os.environ.get("G2_SMOKE_BROWSER") == "1":
+    paths.update(root / "scripts/g2/http_smoke" / name for name in
+                 ("browser_host.py", "browser.mjs", "browser-comparison.mjs", "browser-lifecycle.mjs"))
+    web = root / "web"
+    for directory, dirs, files in os.walk(web):
+        dirs[:] = [name for name in dirs if name not in {"node_modules", "dist", ".git"}]
+        paths.update(Path(directory) / name for name in files if not name.endswith(".tsbuildinfo"))
 manifest = {
     "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "go_version": subprocess.check_output(["go", "version"], text=True).strip(),
@@ -64,6 +85,14 @@ manifest = {
     "files": {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in sorted(paths)},
 }
+if os.environ.get("G2_SMOKE_BROWSER") == "1":
+    dist = Path(os.environ["G2_SMOKE_WEB_DIST"])
+    manifest["browser"] = {
+        "node_version": subprocess.check_output(["node", "--version"], text=True).strip(),
+        "playwright_version": json.loads((root / "web/node_modules/playwright/package.json").read_text())["version"],
+        "dist_sha256": {str(path.relative_to(dist)): hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in sorted(dist.rglob("*")) if path.is_file()},
+    }
 output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 os.chmod(output, 0o600)
 PY

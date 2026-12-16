@@ -42,6 +42,40 @@ must still return `503 deletion_safety_unavailable`. The [ordinary acceptance
 contract](../spec/contracts/records/integration-recovery.md) separately
 requires interrupting the packaged Compose deletion worker during a task.
 
+### Ordinary C88 browser cleanup and Comparison
+
+For the combined run use the same offline inputs and free ports as the HTTP
+smoke, the Node version in `.node-version`, the locked dependencies under `web/`
+and the Chromium build for the installed Playwright version.
+
+```bash
+HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
+  bash scripts/g2/http_smoke/run.sh --browser
+```
+
+The browser uses the production Web build from this checkout and the isolated
+Center over loopback HTTPS. The runner supplies temporary Comparison signing
+material and disposable login data. Keep the run directory private. The plain
+HTTP smoke does not require Chromium or establish browser cleanup.
+
+The runner checks the loaded application scripts against the measured build.
+It compares APP receipts with the original browser registrations and IndexedDB
+state after a lost acknowledgement, an aborted transaction and reconnection.
+It also distinguishes session expiry from explicit logout, checks startup
+expiry of old drafts and verifies that reconciliation cannot enumerate records
+outside the user's access. The Comparison case keeps a saved result with its own evidence
+and copy lineage after the original record is purged. To exercise damaged
+Comparison evidence separately in a disposable signed C88 database, run
+
+```bash
+HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
+  bash scripts/test-record-platform-integration.sh pg16-catalog -- \
+  go test -count=1 -v ./internal/center/store -run '^TestPostgresIntegrationC88ComparisonDamage$'
+```
+
+These checks cannot establish erasure of offline devices or downloaded copies.
+The public permanent deletion routes stay closed.
+
 ### Ordinary C88 installation, managed upgrades and recovery
 
 Use the Linux amd64, rootful Docker and offline ClamAV setup above with

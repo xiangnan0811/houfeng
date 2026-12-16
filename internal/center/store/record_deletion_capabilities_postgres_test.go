@@ -35,6 +35,49 @@ func (probe *capabilityComparisonProbe) VerifyDeletion(ctx context.Context, targ
 	return nil
 }
 
+// PrepareComparisonIssuerRefusalForTest captures a valid C88 preview before
+// isolated evidence damage, then checks both issuer entrypoints and all durable
+// deletion state while that damage remains present.
+func PrepareComparisonIssuerRefusalForTest(t *testing.T, ctx context.Context, f *ClientCapabilityFixture, actor recordauth.ActorScope, recordID string) func(*testing.T) {
+	t.Helper()
+	if !f.c88 {
+		t.Fatal("comparison issuer refusal requires the signed C88 fixture")
+	}
+	birth, err := recordbirth.NewCoordinator(NewPostgresRecordBirthRepository(f.Data.Runtime, f.Data.Gate, nil), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := NewPostgresRecordDeletionIssuer(NewPostgresRecordDeletionRepository(f.Data.Runtime, f.Data.Gate),
+		recordsPostgresActiveDeletionDeployment(t, ctx, f.Data.platform), birth,
+		recorddeletion.UnavailableDeletionBackupInventorySource{},
+		recorddeletion.ServiceOptions{OwnerID: "c88_comparison_refusal", OwnerLeaseDuration: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := issuer.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: recordID})
+	if err != nil {
+		t.Fatalf("healthy C88 issuer preview: %v", err)
+	}
+	token, err := recordplatform.ParseDeletionRequestTokenTransportV1(preview.Token.Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := recorddeletion.ExecuteRequest{Actor: actor, RecordID: recordID, ReservationID: preview.ReservationID, Token: token, ReasonCode: recorddeletion.DeletionReasonUserConfirmed}
+	before := issuerDeletionSnapshot(t, ctx, f.Data.platform, recordID, preview.ReservationID)
+	return func(t *testing.T) {
+		t.Helper()
+		if _, err := issuer.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: recordID}); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) {
+			t.Errorf("damaged comparison issuer preview = %v, want incomplete index", err)
+		}
+		if _, err := issuer.Execute(ctx, request); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) {
+			t.Errorf("damaged comparison issuer execute = %v, want incomplete index", err)
+		}
+		if after := issuerDeletionSnapshot(t, ctx, f.Data.platform, recordID, preview.ReservationID); after != before {
+			t.Error("damaged comparison issuer changed deletion state")
+		}
+	}
+}
+
 // ExerciseClientCapabilities drives the real issuer and restricted worker over
 // the canonical Comparison and client inventory prepared by the external test.
 func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapabilityFixture, actor recordauth.ActorScope, recordID, neighborID, ownedSnapshotID string, portability func(*PostgresRecordDeletionRepository) (recorddeletion.Adapter, error), recovery bool) {

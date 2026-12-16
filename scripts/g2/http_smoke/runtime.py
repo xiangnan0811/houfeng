@@ -16,6 +16,7 @@ import threading
 import re
 import time
 import urllib.request
+import browser_host
 
 IMAGE = "sha256:2174524f429a23e5bb319b5fbd66b7599263cc22fb86d76f600279ab5e6a9041"
 CLAM = "sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669"
@@ -174,6 +175,9 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
     events = []
     redact = [runtime_password, worker_password]
     deletion_private = run_dir / "deletion-private"
+    comparison_keys = run_dir / "comparison-keys"
+    browser_private = run_dir / "browser-private"
+    browser_enabled = os.environ.get("G2_SMOKE_BROWSER") == "1"
     completed = False
     def create(args):
         name, token, labels = register_container()
@@ -295,6 +299,15 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         password = secrets.token_hex(24)
         center_env = dict(common, HOUFENG_HTTP_ADDR="127.0.0.1:" + str(center_port), HOUFENG_PUBLIC_BASE_URL=base, HOUFENG_REQUIRE_HTTPS_PUBLIC_BASE_URL="true", HOUFENG_INITIAL_USERNAME="smokeadmin", HOUFENG_INITIAL_PASSWORD=password, HOUFENG_SESSION_HMAC_KEY=secrets.token_hex(32), HOUFENG_RECORDS_ENABLED="true", HOUFENG_RECORD_PERMANENT_DELETE_ENABLED="false", HOUFENG_RECORD_INSTANCE_ID="compose-center", HOUFENG_RECORD_INSTANCE_KIND="api", HOUFENG_RECORD_INSTANCE_CAPABILITY="records.runtime", HOUFENG_PORTABILITY_ENABLED="true", HOUFENG_RECORD_BIRTH_LAUNCH_FILE="/run/houfeng/records-authority/birth-launch.json")
         redact.extend([password, center_env["HOUFENG_SESSION_HMAC_KEY"]])
+        if browser_enabled:
+            dist = Path(os.environ["G2_SMOKE_WEB_DIST"]).resolve(strict=True)
+            if not dist.is_dir() or not (dist / "index.html").is_file():
+                raise RuntimeFailure("measured browser distribution is missing")
+            comparison_keys.mkdir(mode=0o700)
+            save_private(comparison_keys / "smoke", secrets.token_hex(32))
+            os.chmod(comparison_keys / "smoke", 0o400)
+            invoke(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(comparison_keys, "/keys", False), "--entrypoint", "/bin/chown", IMAGE, "-R", "10001:10001", "/keys"])
+            center_env.update(HOUFENG_WEB_DIST_DIR="/run/houfeng-web", HOUFENG_COMPARISON_ENABLED="true", HOUFENG_COMPARISON_INTENT_KEYRING="/run/houfeng-comparison", HOUFENG_COMPARISON_INTENT_KEY_ID="smoke")
         processor_env = dict(common, HOUFENG_RECORD_INSTANCE_ID="compose-processor", HOUFENG_RECORD_INSTANCE_KIND="worker", HOUFENG_RECORD_INSTANCE_CAPABILITY="records.runtime", HOUFENG_RECORD_BIRTH_LAUNCH_FILE="/run/houfeng/records-authority/birth-launch-processor.json", HOUFENG_CONTENT_PROCESSOR_WORKSPACE_ROOT="/var/lib/houfeng/processor-workspace", HOUFENG_CONTENT_PROCESSOR_OWNER_ID="compose-processor")
         env_center, env_processor, credential = run_dir / "center.env", run_dir / "processor.env", run_dir / "http-credentials.json"
         ephemeral_files += [env_center, env_processor, credential]
@@ -311,6 +324,8 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         await_authority_health(authority)
         app_mounts = [(state / "attachments", "/var/lib/houfeng/attachments", False), (state / "center-config", "/run/houfeng/records-authority", True), (state / "maintenance/backup", "/run/houfeng-backup", True)] + binary_mounts
         center_mounts = app_mounts + [(state / "maintenance/record-deletion/center", "/run/houfeng-deletion/center", False), (state / "maintenance/record-deletion/worker", "/run/houfeng-deletion/worker", True)]
+        if browser_enabled:
+            center_mounts += [(dist, "/run/houfeng-web", True), (comparison_keys, "/run/houfeng-comparison", True)]
         center = start_runtime("center", "/usr/local/bin/houfeng-center", env_center, center_mounts, "10001:10001")
         await_tcp(center, ("127.0.0.1", center_port))
         processor = start_runtime("processor", "/usr/local/bin/houfeng-content-processor", env_processor, app_mounts, "10001:10001", ["--tmpfs", "/var/lib/houfeng/processor-workspace:rw,noexec,nosuid,nodev,size=536870912,mode=0700,uid=10001,gid=10001"])
@@ -458,11 +473,42 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
             _, disabled = client.json(503, "POST", "/api/records/" + http_result["record_id"] + "/" + route, {})
             if disabled != {"code": "deletion_safety_unavailable", "message": "deletion safety unavailable", "field_errors": []}:
                 raise RuntimeFailure("permanent deletion HTTP route did not remain closed")
+        browser_result = None
+        if browser_enabled:
+            browser_private.mkdir(mode=0o700)
+            def browser_purge(record_id, retained_id):
+                directory = browser_private / ("browser-" + secrets.token_hex(8))
+                directory.mkdir(mode=0o700)
+                base_request = {key: request[key] for key in ("run_id", "owner", "runtime_url", "worker_url", "driver_binary_sha256", "center_binary_sha256", "actor_id")}
+                save_private(directory / "request.json", json.dumps(dict(base_request, phase="browser", record_id=record_id, retained_id=retained_id)))
+                invoke(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(directory, "/private", False), "--entrypoint", "/bin/chown", IMAGE, "-R", "10001:10001", "/private"])
+                return deletion_phase("browser", directory)
+
+            def browser_observe(record_id):
+                # record_id is validated by the bridge; no SQL is accepted from Node.
+                query = """select coalesce(json_agg(row_to_json(q) order by q.user_id,q.browser_id,q.cursor), '[]'::json)
+                    from (select t.browser_id,t.user_id,
+                      to_char(t.registered_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as registered_at,
+                      e.operation_id,e.cursor::text as cursor,e.cleanup_epoch::text as epoch,
+                      (r.event_cursor is not null) as acknowledged
+                    from public.browser_record_cleanup_targets t
+                    left join public.browser_record_cleanup_events e on e.project_id=t.project_id and e.record_id=t.record_id
+                    left join public.browser_record_cleanup_receipts r on r.user_id=t.user_id and r.browser_id=t.browser_id
+                      and r.record_id=t.record_id and r.event_cursor=e.cursor and r.operation_id=e.operation_id and r.cleanup_epoch=e.cleanup_epoch
+                    where t.project_id='default' and t.record_id='""" + record_id + "' ) q"
+                raw = invoke(["docker", "run", "--rm", "--network=host", "--env-file", str(observer_env), PG_IMAGE, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(db_port), "-U", "houfeng_runtime", "-d", "houfeng", "-c", query], timeout=15)
+                return {"targets": json.loads(raw)}
+
+            try:
+                browser_result = browser_host.run(run_dir, {"base": base, "username": "smokeadmin", "password": password, "actor_id": http_result["actor_id"], "dist": str(dist)}, browser_purge, browser_observe)
+            except browser_host.BrowserFailure as exc:
+                raise RuntimeFailure(str(exc)) from exc
+            events.append({"stage": "browser", **browser_result})
         stop(processor, "processor-final")
         stop(center, "center-final")
         stop(authority, "authority")
         completed = True
-        return {"status": "PASS", "http": http_result, "lifecycle": events, "deletion": {"status": "PASS", "issue": issued, "replay": replay, "shared_http_readable": True, "permanent_delete_http_status": 503}}
+        return {"status": "PASS", "http": http_result, "lifecycle": events, "deletion": {"status": "PASS", "issue": issued, "replay": replay, "shared_http_readable": True, "permanent_delete_http_status": 503}, **({"browser": browser_result} if browser_enabled else {})}
     finally:
         cleaning = True
         for file in ephemeral_files:
@@ -471,7 +517,19 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
             except OSError: events.append({"stage": "private-cleanup-failed"})
         if deletion_private.exists():
             try:
-                cleaned = subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(deletion_private, "/private", False), "--entrypoint", "/bin/sh", IMAGE, "-ec", "rm -f /private/issue/request.json /private/issue/state.json /private/replay/request.json"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                cleaned = subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(deletion_private, "/private", False), "--entrypoint", "/bin/sh", IMAGE, "-ec", "rm -f /private/issue/request.json /private/issue/state.json /private/replay/request.json /private/browser-*/request.json /private/browser-*/state.json"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                if cleaned.returncode: events.append({"stage": "private-cleanup-failed"})
+            except (OSError, subprocess.SubprocessError):
+                events.append({"stage": "private-cleanup-failed"})
+        if browser_private.exists():
+            try:
+                cleaned = subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(browser_private, "/private", False), "--entrypoint", "/bin/sh", IMAGE, "-ec", "rm -f /private/browser-*/request.json /private/browser-*/state.json"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                if cleaned.returncode: events.append({"stage": "private-cleanup-failed"})
+            except (OSError, subprocess.SubprocessError):
+                events.append({"stage": "private-cleanup-failed"})
+        if comparison_keys.exists():
+            try:
+                cleaned = subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(comparison_keys, "/keys", False), "--entrypoint", "/bin/sh", IMAGE, "-ec", "rm -f /keys/smoke"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
                 if cleaned.returncode: events.append({"stage": "private-cleanup-failed"})
             except (OSError, subprocess.SubprocessError):
                 events.append({"stage": "private-cleanup-failed"})
