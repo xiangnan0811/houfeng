@@ -223,7 +223,8 @@ def run():
         if (not runtime.cancelled and not result.get("failure_class") and all(result["stages"].get(stage) is True for stage in required)
                 and not any(key.startswith("container_cleanup_") for key in result["stages"])
                 and result.get("runtime", {}).get("status") == "PASS"
-                and result["runtime"].get("deletion", {}).get("status") == "PASS"):
+                and result["runtime"].get("deletion", {}).get("status") == "PASS"
+                and (os.environ.get("G2_SMOKE_BROWSER") != "1" or result["runtime"].get("browser", {}).get("status") == "PASS")):
             result["status"] = "PASS"
         result_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         os.chmod(result_path, 0o600)
@@ -301,7 +302,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGALRM, interrupted)
-    signal.alarm(1800)
+    signal.alarm(3600 if os.environ.get("G2_SMOKE_BROWSER") == "1" else 1800)
     try:
         run()
     except Exception as exc:

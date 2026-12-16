@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import bootstrap
+import browser_host
 import runtime
 
 
@@ -57,6 +59,44 @@ class SmokeLayoutTest(unittest.TestCase):
                 bootstrap.run()
             invoke.assert_not_called()
             filesystem.assert_not_called()
+
+    def browser_child(self, source, callbacks):
+        child = self.root / "child.py"
+        child.write_text(source)
+        spawn = subprocess.Popen
+        def launch(_args, **kwargs):
+            return spawn([sys.executable, str(child)], **kwargs)
+        initial = {"base": "https://127.0.0.1:1", "username": "synthetic", "password": "private-value", "actor_id": "usr_1", "dist": str(self.root)}
+        with mock.patch.object(browser_host.subprocess, "Popen", side_effect=launch):
+            return browser_host.run(self.root, initial, *callbacks, timeout=5)
+
+    def test_browser_bridge_exchanges_named_actions_and_cleans_private_files(self):
+        calls = []
+        source = '''import json, os, sys
+initial = json.loads(sys.stdin.readline())
+assert initial["password"] == "private-value"
+assert os.getcwd() == initial["dist"]
+assert "HOUFENG_DATABASE_URL" not in os.environ
+open("browser.png", "w").write("private")
+print(json.dumps({"action":"observe","record_id":"rec_1"}), flush=True)
+assert json.loads(sys.stdin.readline()) == {"targets": []}
+print(json.dumps({"action":"purge","record_id":"rec_1","retained_id":"rec_2"}), flush=True)
+assert json.loads(sys.stdin.readline())["operation_id"] == "rpo_1"
+print(json.dumps({"action":"complete","status":"PASS","checks":["browser-check"]}), flush=True)
+'''
+        result = self.browser_child(source, (lambda record, retained: calls.append((record, retained)) or {"status": "PASS", "operation_id": "rpo_1"}, lambda record: {"targets": []}))
+        self.assertEqual(result, {"status": "PASS", "checks": ["browser-check"]})
+        self.assertEqual(calls, [("rec_1", "rec_2")])
+        self.assertEqual((self.root / "browser.png").read_text(), "private")
+        self.assertFalse((self.root / "browser-tmp").exists())
+
+    def test_browser_bridge_rejects_unapproved_sql_and_duplicate_checks(self):
+        for source in (
+            '''import json,sys; sys.stdin.readline(); print(json.dumps({"action":"observe","record_id":"rec_1' or true --"}), flush=True)''',
+            'import json,sys; sys.stdin.readline(); print(json.dumps({"action":"complete","status":"PASS","checks":["same","same"]}), flush=True)',
+        ):
+            with self.subTest(source=source), self.assertRaises(browser_host.BrowserFailure):
+                self.browser_child(source, (lambda *_: self.fail("unexpected purge"), lambda *_: self.fail("unexpected observe")))
 
     def test_missing_root(self):
         self.rejected(None)

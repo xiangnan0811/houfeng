@@ -48,6 +48,7 @@ type request struct {
 	CenterSHA256    string `json:"center_binary_sha256"`
 	ActorID         string `json:"actor_id"`
 	RecordID        string `json:"record_id"`
+	RetainedID      string `json:"retained_id"`
 	AttachmentID    string `json:"attachment_id"`
 	SharedSHA256    string `json:"shared_sha256"`
 	ExclusiveSHA256 string `json:"exclusive_sha256"`
@@ -264,6 +265,7 @@ type dependencies struct {
 	workerBlob      *attachments.LocalBlobStore
 	cleanup         *observedCleanup
 	issuer          *store.PostgresRecordDeletionIssuer
+	evidence        *store.PostgresEvidenceRepository
 	platform        *store.PostgresRecordPlatformRepository
 	download        *attachments.DownloadService
 	workerService   *recorddeletion.V2DeletionWorker
@@ -412,6 +414,7 @@ func openDependencies(ctx context.Context, req request) (*dependencies, error) {
 	}
 	workerEvidence := store.NewPostgresEvidenceRepository(d.worker, workerGate, nil)
 	runtimeEvidence := store.NewPostgresEvidenceRepository(d.runtime, gate, birth)
+	d.evidence = runtimeEvidence
 	comparison, err := store.NewPostgresComparisonDeletionStore(runtimeEvidence, workerEvidence)
 	if err != nil {
 		return fail(err)
@@ -1021,8 +1024,11 @@ func run() error {
 	if err := privateJSON(path, &req); err != nil {
 		return errors.New("invalid private smoke request")
 	}
-	if req.RunID != os.Getenv("HOUFENG_RECORDS_RUN_ID") || req.Owner != os.Getenv("HOUFENG_RECORD_PLATFORM_EPHEMERAL_OWNER") || (req.Phase != "issue" && req.Phase != "replay") || !obligationRE.MatchString(req.ObligationID) || req.TemporaryKey != "sha256/.blob-tmp-"+req.ObligationID {
+	if req.RunID != os.Getenv("HOUFENG_RECORDS_RUN_ID") || req.Owner != os.Getenv("HOUFENG_RECORD_PLATFORM_EPHEMERAL_OWNER") || (req.Phase != "issue" && req.Phase != "replay" && req.Phase != "browser") {
 		return errors.New("invalid owned smoke identity")
+	}
+	if req.Phase != "browser" && (!obligationRE.MatchString(req.ObligationID) || req.TemporaryKey != "sha256/.blob-tmp-"+req.ObligationID || req.RetainedID != "") {
+		return errors.New("invalid attachment smoke identity")
 	}
 	redact := func(err error) error {
 		message := regexp.MustCompile(`drt1_[A-Za-z0-9_-]{43}`).ReplaceAllString(err.Error(), "[redacted]")
@@ -1046,7 +1052,12 @@ func run() error {
 		return fmt.Errorf("restricted smoke dependency admission: %w", redact(err))
 	}
 	defer d.close()
-	result, err := execute(ctx, req, d)
+	var result map[string]any
+	if req.Phase == "browser" {
+		result, err = executeBrowser(ctx, req, d)
+	} else {
+		result, err = execute(ctx, req, d)
+	}
 	if err != nil {
 		return fmt.Errorf("restricted deletion smoke: %w", redact(err))
 	}

@@ -41,6 +41,12 @@ func TestPostgresIntegrationComparisonDeletionContinuation(t *testing.T) {
 	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{continuation: true})
 }
 
+func TestPostgresIntegrationC88ComparisonDamage(t *testing.T) {
+	ctx := context.Background()
+	fixture := store.NewC88ComparisonFixture(t, ctx)
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{capabilities: fixture, c88Damage: true})
+}
+
 func TestPostgresIntegrationRecordDeletionV2ClientCapabilities(t *testing.T) {
 	ctx := context.Background()
 	fixture := store.NewClientCapabilityFixture(t, ctx)
@@ -68,6 +74,7 @@ type comparisonTestConfig struct {
 	continuation bool
 	capabilities *store.ClientCapabilityFixture
 	recovery     bool
+	c88Damage    bool
 }
 
 func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, config comparisonTestConfig) {
@@ -478,7 +485,7 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		}
 		return state
 	}
-	if config.capabilities != nil {
+	if config.capabilities != nil && !config.c88Damage {
 		before := retainedState()
 		store.ExerciseClientCapabilities(t, ctx, config.capabilities, actor, a.RecordID, other.RecordID, own.Result.SnapshotID(),
 			func(repository *store.PostgresRecordDeletionRepository) (recorddeletion.Adapter, error) {
@@ -848,6 +855,24 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		}
 		assertCompletion(copyID, metadata.Result.Snapshot().Hash())
 	})
+	prepareDamage := func(t *testing.T) func(*testing.T) {
+		t.Helper()
+		if !config.c88Damage {
+			return func(*testing.T) {}
+		}
+		before := retainedState()
+		// Registered before the fault helper so its cleanup verifies the fully
+		// restored rows after the helper's own cleanup has run.
+		t.Cleanup(func() {
+			if after := retainedState(); !bytes.Equal(before, after) {
+				t.Error("comparison fixture was not restored after damage")
+			}
+			if err := evidenceRepository.VerifyComparisonDependencyIndex(ctx); err != nil {
+				t.Errorf("restored comparison index is unhealthy: %v", err)
+			}
+		})
+		return store.PrepareComparisonIssuerRefusalForTest(t, ctx, config.capabilities, actor, a.RecordID)
+	}
 	assertDecisionIncomplete := func(t *testing.T) {
 		t.Helper()
 		if err := evidenceRepository.VerifyComparisonDependencyIndex(ctx); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) {
@@ -903,38 +928,52 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		}
 	})
 	t.Run("missing comparison payload rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		store.CorruptComparisonPayloadForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "missing")
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("corrupt compressed comparison payload rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		store.CorruptComparisonPayloadForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "compressed")
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("valid gzip with different canonical content rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		store.CorruptComparisonPayloadForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "mismatch")
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("malformed canonical comparison rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		store.CorruptComparisonPayloadForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "canonical")
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("missing comparison completion rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		if err := store.DamageComparisonIndexForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "missing_completion", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("mismatched completion digest rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		if err := store.DamageComparisonIndexForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "wrong_completion", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("seven dependencies reject every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		if err := store.DamageComparisonIndexForTest(t, ctx, fixture.Runtime, metadata.Result.SnapshotID(), "extra_dependencies", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		assertDecisionIncomplete(t)
+		issuerRefusal(t)
 	})
 	t.Run("comparison preview rejects stale target CAS", func(t *testing.T) {
 		for _, field := range []string{"revision", "lock", "authorization", "content", "root"} {
@@ -959,7 +998,17 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 			})
 		}
 	})
+	t.Run("missing comparison dependency rejects every decision", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
+		if err := store.DamageComparisonIndexForTest(t, ctx, fixture.Runtime, multiple.Result.SnapshotID(),
+			"missing_dependency", a.RecordID, oldA.RevisionID, ""); err != nil {
+			t.Fatal(err)
+		}
+		assertDecisionIncomplete(t)
+		issuerRefusal(t)
+	})
 	t.Run("comparison preview rejects corrupt canonical coverage", func(t *testing.T) {
+		issuerRefusal := prepareDamage(t)
 		if err := store.DamageComparisonIndexForTest(t, ctx, fixture.Runtime, multiple.Result.SnapshotID(),
 			"wrong_revision", a.RecordID, oldA.RevisionID, other.RevisionID); err != nil {
 			t.Fatal(err)
@@ -974,6 +1023,38 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 		if got, err := evidenceRepository.ComparisonDependencyIndexHealth(ctx); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) ||
 			got.VerifiedSetDigest != [32]byte{} {
 			t.Fatalf("corrupt coverage reported index health: (%#v, %v)", got, err)
+		}
+		issuerRefusal(t)
+	})
+
+	t.Run("invalid comparison signature cannot publish", func(t *testing.T) {
+		id := targetIDFor(t, "rec_g2cmpinvalidsignature")
+		now := time.Now().UTC()
+		evaluated, err := application.EvaluateFixedComparison(ctx, evidence.ComparisonEvaluateRequest{
+			Actor: actor, Items: []evidence.ComparisonFixedItem{
+				{Revision: &evidence.ComparisonFixedRevision{RecordID: oldA.RecordID, RevisionID: oldA.RevisionID}},
+				{Revision: &evidence.ComparisonFixedRevision{RecordID: other.RecordID, RevisionID: other.RevisionID}},
+			}, BaselineIndex: 0, Alignment: evidence.CoverageActual,
+			RequestedWindow: evidence.TimeWindow{Start: now.Add(-time.Hour), End: now}, Now: now,
+		})
+		if err != nil || !evaluated.SaveEligibility.Eligible || evaluated.Intent == nil {
+			t.Fatalf("evaluate comparison for invalid signature: eligible=%v intent=%v error=%v", evaluated.SaveEligibility.Eligible, evaluated.Intent != nil, err)
+		}
+		_, err = application.PrepareComparisonSave(ctx, evidence.ComparisonSaveRequest{
+			Actor: actor, AllocationID: allocations[id].AllocationID, RecordID: id, Token: evaluated.Intent.Token + "x", Now: now,
+		})
+		if !errors.Is(err, evidence.ErrComparisonIntentInvalid) {
+			t.Fatalf("invalid signature preparation = %v, want invalid comparison intent", err)
+		}
+		var roots, revisions, snapshots int
+		if err := fixture.Runtime.QueryRow(ctx, `select
+			(select count(*) from public.records where record_id=$1),
+			(select count(*) from public.record_revisions where record_id=$1),
+			(select count(*) from public.evidence_snapshots where record_id=$1)`, id).Scan(&roots, &revisions, &snapshots); err != nil {
+			t.Fatal(err)
+		}
+		if roots != 0 || revisions != 0 || snapshots != 0 {
+			t.Fatalf("invalid signature left roots/revisions/snapshots=%d/%d/%d", roots, revisions, snapshots)
 		}
 	})
 
@@ -991,6 +1072,11 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 	}
 	if persisted || len(readDependencies(forged.Result.SnapshotID())) != 0 {
 		t.Fatal("rejected owner left a partial record or dependency index")
+	}
+
+	var unprovenIssuerRefusal func(*testing.T)
+	if config.c88Damage {
+		unprovenIssuerRefusal = store.PrepareComparisonIssuerRefusalForTest(t, ctx, config.capabilities, actor, a.RecordID)
 	}
 
 	// Lose only the derived copy index, never canonical evidence. Backfill must
@@ -1136,6 +1222,9 @@ func testPostgresIntegrationRecordDeletionClientAndComparison(t *testing.T, conf
 	}
 	if got, err := evidenceRepository.RecordComparisonHealth(ctx); !errors.Is(err, evidence.ErrComparisonDependencyIndexIncomplete) || got != (recorddeletion.AdapterHealthSnapshot{}) {
 		t.Fatalf("unproven imported provenance reported adapter health: (%#v, %v)", got, err)
+	}
+	if unprovenIssuerRefusal != nil {
+		unprovenIssuerRefusal(t)
 	}
 	t.Run("trash restore preserves revision and original replay", func(t *testing.T) {
 		if err := store.EnsurePublishedRecordSearchGeneration(ctx, fixture.Runtime); err != nil {
