@@ -80,8 +80,10 @@ CLI：
 - 普通验收不改变 20 项清单及 `Evaluate` 的关闭规则。通过不授权更改启动或运行时准入、开放 HTTP、启用生产自动清理、发行或部署。G2 和最终 J 仍须按各自完整范围独立判断。
 - 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。当前普通 C88 Compose 的 local 和 S3 均可接线。Center 须取得普通启动绑定（source generation 为 0、birth 未安装），启用 worker 接线并构造 evidence 组件，才能登记 Markdown 客户端与 Comparison 删除。两者均检查 worker 实时健康，Comparison 还须通过严格索引检查。缺接线为 `missing`，探针失败为 `unhealthy`，空闲健康不证明实际删除。旧版本及其匹配镜像的验收记录仅适用于原合同。
 - Center 登记的恢复能力只表示运行时组件已装配。附件要求恢复适配器构造成功，活动投影要求投影仓库和适配器构造成功，搜索要求同时存在重建 worker 与准入门禁。归档重放和索引覆盖须另证。核心重放由持有维护围栏、独立校验账本的管理协调器执行。Center 未登记核心、证据、协作和可移植性四项恢复能力。
+- 附件恢复库存按字节序核对本地责任表名，数据库默认排序规则不同不得导致合法空库存或非空库存被拒绝。表集合、列、行及身份仍须完整且符合原合同，保留没有业务所有者的责任。数据库快照中的 `physical_evidence` 仍为 `not_observed`，实际文件及挂载身份由恢复流程另行核验。
 - 两项 authority 仍按 gate 成对接线。membership 和 witness 的 `present` 只证明门禁与读取器对象存在，不能作为实时成员续租或独立见证库可用的证明。backup/restore 编排对保持 `missing`。
-- Center 的 20 项矩阵、内部 V2 签发和对外开放分别核对。当前预览与执行未接入应用服务，均返回 `503 deletion_safety_unavailable`；生产不启动回收站自动清理任务。内部策略的九项删除适配器检查不代替完整矩阵。`permanent_delete` 仍为 `disabled`，G2/J 仍为 `NOT_READY`。
+- Center 的 20 项矩阵、内部 V2 签发和对外开放分别核对。公开预览与执行均返回 `503 deletion_safety_unavailable`，状态查询即使使用已有终态操作 ID 也返回 `503 deletion_status_unavailable`。生产不启动回收站自动清理任务。内部策略的九项删除适配器检查不代替完整矩阵。`permanent_delete` 仍为 `disabled`，G2/J 仍为 `NOT_READY`。
+- `TestPostgresIntegrationC88ProductionCapabilities` 用普通 C88 受限角色检查未接线、worker 离线、正常、Comparison 已清除索引但清理尚未完成、终态重放五种状态下的全部 20 项。检查显式人工确认与策略授权不可互换，核对进行中、完成后及恢复后的内部操作状态。两次 APP 转储恢复分别核对有数据的来源及删除完成的切点，验证搜索重建、活动重新投影、幸存协作审计与导入来源事实、已删除记录缺失及收据不变。数据库转储回归不能代证主机归档编排，也不赋予 Center 维护权限。
 - Manifest format `houfeng-record-backup/v1`。Create 先 stage database 再 objects，最后发布 manifest。未知 `min_reader_version` → `ErrUnknownManifestVersion`；篡改 completion / database digest → `ErrTamperedManifest`。失败 cutpoint 出 cleanup receipt，失败 Create 不发布 manifest。
 - Artifact kind 闭合：`postgres_dump` / `record_attachments` / `record_evidence` / `record_portability` / `manifest`。
 - Restore 顺序：空目标 → 校验 manifest/build/migration/ACL → stage → DB → objects → replay deletions → search rebuild → activity rebuild → APP ACL → verify → readiness。非空目标 → `ErrTargetNotEmpty`。不兼容 digest → `ErrIncompatibleRestore`。缺 artifact → `ErrMissingArtifact`。`PurgedKinds` 非空且目标在 replay 后仍有该 kind（或没有 `ArtifactPresence`）→ `ErrResurrectionBlocked`。重试必须换全新空目标。

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -105,12 +107,12 @@ func readAttachmentRecoveryInventory(
 	var blobDigests [][]byte
 	var blobSizes []int64
 	if err := tx.QueryRow(ctx, `
-		select coalesce(array_agg(blob_key order by blob_key, object_version), array[]::text[]),
-		       coalesce(array_agg(object_version order by blob_key, object_version), array[]::text[]),
-		       coalesce(array_agg(sha256_digest order by blob_key, object_version), array[]::bytea[]),
-		       coalesce(array_agg(size_bytes order by blob_key, object_version), array[]::bigint[]),
-		       coalesce(array_agg(backend_kind order by blob_key, object_version), array[]::text[]),
-		       coalesce(array_agg(coalesce(namespace_id::text, '') order by blob_key, object_version), array[]::text[])
+		select coalesce(array_agg(blob_key order by blob_key collate "C", object_version collate "C"), array[]::text[]),
+		       coalesce(array_agg(object_version order by blob_key collate "C", object_version collate "C"), array[]::text[]),
+		       coalesce(array_agg(sha256_digest order by blob_key collate "C", object_version collate "C"), array[]::bytea[]),
+		       coalesce(array_agg(size_bytes order by blob_key collate "C", object_version collate "C"), array[]::bigint[]),
+		       coalesce(array_agg(backend_kind order by blob_key collate "C", object_version collate "C"), array[]::text[]),
+		       coalesce(array_agg(coalesce(namespace_id::text, '') order by blob_key collate "C", object_version collate "C"), array[]::text[])
 		from public.blob_objects`,
 	).Scan(&blobKeys, &blobVersions, &blobDigests, &blobSizes, &blobBackends, &blobNamespaces); err != nil {
 		return attachments.AttachmentRecoveryInventory{}, fmt.Errorf("enumerate attachment recovery Blobs: %w", err)
@@ -145,11 +147,11 @@ func readAttachmentRecoveryInventory(
 	}
 
 	if err := tx.QueryRow(ctx, `
-		select coalesce((select array_agg(upload_id order by upload_id)
+		select coalesce((select array_agg(upload_id order by upload_id collate "C")
 		                 from public.attachment_uploads), array[]::text[]),
-		       coalesce((select array_agg(processor_job_id order by processor_job_id)
+		       coalesce((select array_agg(processor_job_id order by processor_job_id collate "C")
 		                 from public.attachment_processor_jobs), array[]::text[]),
-		       coalesce((select array_agg(workspace_id order by workspace_id)
+		       coalesce((select array_agg(workspace_id order by workspace_id collate "C")
 		                 from public.content_processor_workspaces), array[]::text[])`,
 	).Scan(&inventory.UploadIDs, &inventory.ProcessorJobIDs, &inventory.WorkspaceIDs); err != nil {
 		return attachments.AttachmentRecoveryInventory{}, fmt.Errorf("enumerate attachment recovery partials: %w", err)
@@ -160,6 +162,13 @@ func readAttachmentRecoveryInventory(
 	}
 	if err := json.Unmarshal(localRows, &inventory.LocalDB); err != nil {
 		return attachments.AttachmentRecoveryInventory{}, fmt.Errorf("decode local recovery responsibilities: %w", err)
+	}
+	if inventory.LocalDB != nil {
+		// The published SQL uses the database collation for table names; the
+		// recovery contract requires bytewise ordering on every database.
+		slices.SortFunc(inventory.LocalDB.Tables, func(left, right attachments.LocalRecoveryTableSnapshot) int {
+			return strings.Compare(left.Name, right.Name)
+		})
 	}
 	return inventory, nil
 }

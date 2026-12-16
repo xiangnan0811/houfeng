@@ -89,6 +89,10 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 	if checkEffects == nil {
 		t.Fatal("client inventory did not provide an effects assertion")
 	}
+	var observeRecovery func(*testing.T, bool)
+	if f.c88 && recovery {
+		observeRecovery = seedC88RecoveryEffects(t, ctx, f, actor, recordID, neighborID)
+	}
 	if recovery {
 		before := capabilityReplaySnapshot(t, ctx, f.Data.platform, recordID, "", "")
 		completed := false
@@ -98,6 +102,9 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 					t.Fatal("populated source changed during restore")
 				}
 			})
+			if observeRecovery != nil {
+				observeRecovery(t, false)
+			}
 			completed = true
 		})
 		if !passed || !completed {
@@ -191,6 +198,9 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 		t.Fatal(err)
 	}
 	request := recorddeletion.ExecuteRequest{Actor: actor, RecordID: recordID, ReservationID: preview.ReservationID, Token: token, ReasonCode: recorddeletion.DeletionReasonUserConfirmed}
+	if f.c88 && recovery {
+		checkC88ManualConfirmation(t, ctx, f, issuer, request)
+	}
 	operation, err := issuer.Execute(ctx, request)
 	if err != nil || operation.Validate() != nil || operation.ContractVersion != recorddeletion.DeletionContractV2 || operation.State != recorddeletion.DeletionStateOnlinePurging || operation.ReservationID != preview.ReservationID || operation.Object.ObjectID != recordID {
 		t.Fatalf("issuer execute failed: %v", err)
@@ -198,6 +208,9 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 	pending, err := issuer.Execute(ctx, request)
 	if err != nil || pending != operation {
 		t.Fatalf("pending issuer replay failed: %v", err)
+	}
+	if f.c88 && recovery {
+		checkC88OperationStatus(t, ctx, f, actor, operation)
 	}
 	var expiry time.Time
 	if err := f.Data.platform.db.QueryRow(ctx, `select owner_expires_at from public.record_purge_operations where operation_id=$1`, operation.OperationID).Scan(&expiry); err != nil {
@@ -309,6 +322,7 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 		t.Fatal("comparison continuation phase did not complete")
 	}
 	effectsComplete := false
+	var terminalOperation recorddeletion.DeletionOperation
 	effectsPassed := t.Run("v2_effects_and_replay", func(t *testing.T) {
 		f.CheckReadiness(t, ctx, "v2_effects_and_replay")
 		var terminalDigest []byte
@@ -339,6 +353,7 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 		expected := operation
 		expected.State = recorddeletion.DeletionStateOnlinePurged
 		copy(expected.ReceiptDigest[:], terminalDigest)
+		terminalOperation = expected
 		replayed, err := newIssuer(t).Execute(ctx, request)
 		if err != nil || replayed != expected {
 			t.Fatalf("terminal issuer replay failed: %v", err)
@@ -353,6 +368,9 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 	})
 	if !effectsPassed || !effectsComplete {
 		t.Fatal("terminal effects and replay phase did not complete")
+	}
+	if f.c88 && recovery {
+		checkC88OperationStatus(t, ctx, f, actor, terminalOperation)
 	}
 	if recovery {
 		before := capabilityReplaySnapshot(t, ctx, f.Data.platform, recordID, preview.ReservationID, operation.OperationID)
@@ -384,10 +402,16 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 			if after := capabilityReplaySnapshot(t, ctx, f.Data.platform, recordID, preview.ReservationID, operation.OperationID); after != before {
 				t.Fatal("restored terminal replay changed durable state")
 			}
+			if observeRecovery != nil {
+				observeRecovery(t, true)
+			}
 			completed = true
 		})
 		if !passed || !completed {
 			t.Fatal("terminal restore did not complete")
+		}
+		if f.c88 {
+			checkC88OperationStatus(t, ctx, f, actor, terminalOperation)
 		}
 	}
 }

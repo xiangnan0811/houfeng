@@ -225,6 +225,8 @@ func TestPostgresRecordDeletionResolveOperationStatusLoadsContentFreeAuthorizedP
 			*dest[10].(*[]byte) = append([]byte(nil), operation.LedgerEntryHash[:]...)
 			*dest[11].(*int64) = int64(operation.ReleaseEpoch)
 			*dest[12].(*[]byte) = append([]byte(nil), operation.ReceiptDigest[:]...)
+			*dest[13].(*int64) = int64(operation.ContractVersion)
+			*dest[14].(*int64) = int64(operation.ContractVersion)
 			return nil
 		}}
 	}}
@@ -268,6 +270,73 @@ func TestPostgresRecordDeletionResolveOperationStatusLoadsContentFreeAuthorizedP
 	}
 	if got := tx.queryArgs[0]; len(got) != 2 || got[0] != operation.OperationID || got[1] != string(recordplatform.ProjectIDDefault) {
 		t.Fatalf("ResolveOperationStatus() args = %#v", got)
+	}
+}
+
+func TestPostgresRecordDeletionResolveOperationStatusVersions(t *testing.T) {
+	t.Parallel()
+	v1 := testStoreDeletionOperation(recorddeletion.DeletionStateOnlinePurged)
+	v1.ReceiptDigest = testStoreRecordPlatformDigest(0x62)
+	v2Pending := v1
+	v2Pending.ContractVersion = recorddeletion.DeletionContractV2
+	v2Pending.State = recorddeletion.DeletionStateOnlinePurging
+	v2Pending.LedgerSequence = 0
+	v2Pending.LedgerEntryHash = [32]byte{}
+	v2Pending.ReceiptDigest = [32]byte{}
+	v2Terminal := v2Pending
+	v2Terminal.State = recorddeletion.DeletionStateOnlinePurged
+	v2Terminal.ReceiptDigest = testStoreRecordPlatformDigest(0x63)
+	cases := []struct {
+		name                                 string
+		operation                            recorddeletion.DeletionOperation
+		operationVersion, reservationVersion int64
+		ledgerHash, receipt                  []byte
+		wantError                            bool
+	}{
+		{"v1 terminal", v1, 1, 1, v1.LedgerEntryHash[:], v1.ReceiptDigest[:], false},
+		{"v2 pending", v2Pending, 2, 2, nil, nil, false},
+		{"v2 terminal", v2Terminal, 2, 2, nil, v2Terminal.ReceiptDigest[:], false},
+		{"mixed versions", v2Pending, 2, 1, nil, nil, true},
+		{"unknown version", v2Pending, 3, 3, nil, nil, true},
+		{"version narrowing overflow", v1, 257, 257, v1.LedgerEntryHash[:], v1.ReceiptDigest[:], true},
+		{"zero version", v1, 0, 0, v1.LedgerEntryHash[:], v1.ReceiptDigest[:], true},
+		{"v2 unexpected ledger", v2Pending, 2, 2, []byte{1}, nil, true},
+		{"v2 malformed terminal receipt", v2Terminal, 2, 2, nil, []byte{1}, true},
+		{"v2 terminal missing receipt", v2Terminal, 2, 2, nil, nil, true},
+		{"v1 missing ledger", v1, 1, 1, nil, v1.ReceiptDigest[:], true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const actorID = "usr_aaaaaaaaaaaaaaaaaaaaaaaa"
+			tx := &fakeRecordPlatformTx{queryRow: func(context.Context, string, ...any) pgx.Row {
+				return fakeRecordPlatformRow{scan: func(dest ...any) error {
+					*dest[0].(*string) = tc.operation.OperationID
+					*dest[1].(*string) = tc.operation.ReservationID
+					*dest[2].(*string) = tc.operation.Object.ProjectID
+					*dest[3].(*string) = tc.operation.Object.ObjectKind
+					*dest[4].(*string) = tc.operation.Object.ObjectID
+					*dest[5].(*string) = actorID
+					*dest[6].(*string) = string(tc.operation.ReasonCode)
+					*dest[7].(*string) = string(tc.operation.State)
+					*dest[8].(*int64) = int64(tc.operation.FenceEpoch)
+					*dest[9].(*int64) = int64(tc.operation.LedgerSequence)
+					*dest[10].(*[]byte) = tc.ledgerHash
+					*dest[11].(*int64) = int64(tc.operation.ReleaseEpoch)
+					*dest[12].(*[]byte) = tc.receipt
+					*dest[13].(*int64) = tc.operationVersion
+					*dest[14].(*int64) = tc.reservationVersion
+					return nil
+				}}
+			}}
+			status, err := testStoreDeletionRepository(tx).ResolveOperationStatus(context.Background(), recordplatform.ProjectIDDefault, tc.operation.OperationID)
+			if tc.wantError {
+				if !errors.Is(err, recorddeletion.ErrDeletionStatusUnavailable) || status != (recorddeletion.DeletionOperationStatus{}) {
+					t.Fatalf("invalid projection: status=%#v error=%v", status, err)
+				}
+			} else if err != nil || status.Operation != tc.operation || status.InitiatorActorID != actorID {
+				t.Fatalf("status=%#v error=%v, want operation %#v", status, err, tc.operation)
+			}
+		})
 	}
 }
 

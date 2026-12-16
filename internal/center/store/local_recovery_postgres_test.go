@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"houfeng/internal/center/attachments"
@@ -92,5 +94,50 @@ func TestPostgresIntegrationLocalRecoveryInventoryRetainsOwnerlessResponsibiliti
 	}
 	if string(obligation["temporary_inode"]) != inodeJSON {
 		t.Fatal("physical inode changed in recovery encoding")
+	}
+}
+
+func TestPostgresIntegrationC88AttachmentRecoveryInventory(t *testing.T) {
+	ctx := context.Background()
+	fixture := newC88RecordTrashFixture(t, ctx)
+	adapter, err := attachments.NewRecoveryAdapter(NewPostgresAttachmentRepository(fixture.Data.Runtime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := adapter.Inventory(ctx)
+	if err != nil {
+		t.Fatalf("C88 attachment recovery inventory: %v", err)
+	}
+	if inventory.LocalDB == nil || inventory.LocalDB.PhysicalEvidence != "not_observed" {
+		t.Fatal("C88 inventory omitted local database evidence or asserted physical observation")
+	}
+	var namespace, incarnation bool
+	for _, table := range inventory.LocalDB.Tables {
+		for _, row := range table.Rows {
+			var identity struct {
+				NamespaceID   string `json:"namespace_id"`
+				IncarnationID string `json:"incarnation_id"`
+			}
+			if err := json.Unmarshal(row, &identity); err != nil {
+				t.Fatal(err)
+			}
+			switch table.Name {
+			case "local_blob_namespaces":
+				namespace = namespace || identity.NamespaceID == fixture.namespace.NamespaceID
+			case "local_blob_namespace_incarnations":
+				incarnation = incarnation || (identity.NamespaceID == fixture.namespace.NamespaceID && identity.IncarnationID == fixture.namespace.IncarnationID)
+			}
+		}
+	}
+	if !namespace || !incarnation {
+		t.Fatal("C88 inventory omitted its provisioned namespace or incarnation")
+	}
+
+	// Canonicalizing order must not turn a duplicate table into a valid inventory.
+	invalid := *inventory.LocalDB
+	invalid.Tables = slices.Clone(invalid.Tables)
+	invalid.Tables[0] = invalid.Tables[1]
+	if err := invalid.Validate(); !errors.Is(err, attachments.ErrInvalidRecoveryRequest) {
+		t.Fatalf("duplicate recovery table validation = %v, want invalid recovery request", err)
 	}
 }

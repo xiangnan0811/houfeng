@@ -116,7 +116,9 @@ const resolveRecordDeletionStatusSQL = `
 	       coalesce(operation.ledger_sequence, 0),
 	       coalesce(operation.ledger_entry_hash, ''::bytea),
 	       coalesce(operation.release_epoch, 0),
-	       coalesce(operation.receipt_digest, ''::bytea)
+	       coalesce(operation.receipt_digest, ''::bytea),
+	       operation.deletion_contract_version,
+	       reservation.deletion_contract_version
 	from public.record_purge_operations as operation
 	join public.deletion_reservations as reservation
 	  on reservation.reservation_id = operation.reservation_id
@@ -244,6 +246,7 @@ func (repository *PostgresRecordDeletionRepository) ResolvePreview(
 		}
 		if hasOperation {
 			operation, err := scanDeletionOperation(
+				int64(recorddeletion.DeletionContractV1),
 				operationID,
 				stored.ReservationID,
 				stored.Object,
@@ -301,6 +304,7 @@ func (repository *PostgresRecordDeletionRepository) ResolveOperationStatus(
 		var ledgerEntryHashBytes []byte
 		var releaseEpoch int64
 		var receiptDigestBytes []byte
+		var operationVersion, reservationVersion int64
 		if err := transaction.tx.QueryRow(ctx, resolveRecordDeletionStatusSQL, operationID, string(projectID)).Scan(
 			&storedOperationID,
 			&reservationID,
@@ -315,13 +319,19 @@ func (repository *PostgresRecordDeletionRepository) ResolveOperationStatus(
 			&ledgerEntryHashBytes,
 			&releaseEpoch,
 			&receiptDigestBytes,
+			&operationVersion,
+			&reservationVersion,
 		); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return recorddeletion.ErrDeletionStatusUnavailable
 			}
 			return fmt.Errorf("resolve record deletion status: %w", err)
 		}
+		if operationVersion != reservationVersion {
+			return recorddeletion.ErrDeletionStatusUnavailable
+		}
 		operation, err := scanDeletionOperation(
+			operationVersion,
 			storedOperationID,
 			reservationID,
 			recordplatform.ObjectRef{ProjectID: storedProjectID, ObjectKind: objectKind, ObjectID: objectID},
@@ -647,6 +657,7 @@ func (row persistedRecordDeletionWork) claim(owner recordplatform.OwnerLease) (r
 		return recorddeletion.ClaimedDeletionWork{}, recorddeletion.ErrDeletionSafetyUnavailable
 	}
 	operation, err := scanDeletionOperation(
+		int64(recorddeletion.DeletionContractV1),
 		row.operationID,
 		row.reservationID,
 		recordplatform.ObjectRef{ProjectID: row.projectID, ObjectKind: row.objectKind, ObjectID: row.objectID},
@@ -1349,6 +1360,7 @@ func deletionStoreDigestEqual(value []byte, expected [sha256.Size]byte) bool {
 }
 
 func scanDeletionOperation(
+	contractVersion int64,
 	operationID string,
 	reservationID string,
 	object recordplatform.ObjectRef,
@@ -1360,10 +1372,11 @@ func scanDeletionOperation(
 	releaseEpoch int64,
 	receiptDigestBytes []byte,
 ) (recorddeletion.DeletionOperation, error) {
-	if fenceEpoch <= 0 || ledgerSequence < 0 || releaseEpoch < 0 {
+	if (contractVersion != int64(recorddeletion.DeletionContractV1) && contractVersion != int64(recorddeletion.DeletionContractV2)) ||
+		fenceEpoch <= 0 || ledgerSequence < 0 || releaseEpoch < 0 {
 		return recorddeletion.DeletionOperation{}, recorddeletion.ErrDeletionSafetyUnavailable
 	}
-	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV1, OperationID: operationID, ReservationID: reservationID,
+	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractVersion(contractVersion), OperationID: operationID, ReservationID: reservationID,
 		Object:       object,
 		ReasonCode:   recorddeletion.DeletionReasonCode(reasonCode),
 		State:        recorddeletion.DeletionState(operationState),
