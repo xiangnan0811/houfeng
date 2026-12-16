@@ -192,6 +192,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	if err := data.platform.db.QueryRow(ctx, `select (select count(*) from public.record_deletion_gates where record_id=$1), count(*), coalesce(max(o.reason_code),'') from public.record_deletion_gates g join public.record_purge_operations o using(operation_id) where g.record_id=$2`, first, second).Scan(&firstCount, &secondCount, &reason); err != nil || firstCount != 0 || secondCount != 1 || reason != "retention_replay" {
 		t.Fatalf("policy issue first=%d second=%d reason=%q error=%v", firstCount, secondCount, reason, err)
 	}
+	checkC88PolicyManualReplay(t, ctx, f, issuer, actor, second)
 	status, err := NewPostgresRecordTrashPolicy(data.Runtime).Read(ctx, "")
 	if err != nil || status.PhysicalReleasedBytes != nil || status.PendingCount == nil || *status.PendingCount != 1 {
 		t.Fatalf("pending expiry before worker: %+v error=%v", status, err)

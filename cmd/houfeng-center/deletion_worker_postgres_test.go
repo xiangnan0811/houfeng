@@ -25,6 +25,7 @@ import (
 	"houfeng/internal/center/recorddeletion"
 	"houfeng/internal/center/recordplatform"
 	"houfeng/internal/center/recordreadiness"
+	"houfeng/internal/center/recordsearch"
 	"houfeng/internal/center/store"
 	"houfeng/internal/center/store/migrate"
 )
@@ -96,7 +97,7 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC88
 	defaultErr := defaultAdmission(ctx, pgxPostgresDB{pool: runtime})
 	if input.Contract == "c88" && defaultErr != nil {
-		t.Fatalf("production C88 runtime admission failed: %v", defaultErr)
+		t.Fatal("production C88 runtime admission failed")
 	}
 	if input.Contract != "c88" && defaultErr == nil {
 		t.Fatalf("production C88 runtime admission accepted %s catalog", input.Contract)
@@ -266,7 +267,17 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 			t.Fatal("capability probe strict comparison")
 		}
 	}
-	registry, err := newProductionRecordReadinessRegistry(deletions, attachments, composition, activityDeletion, portabilityDeletion, nil, centerGate, witness, runtime, binding)
+	var search *recordsearch.RebuildWorker
+	if input.Contract == "c88" {
+		search, err = recordsearch.NewRebuildWorker(store.NewPostgresRecordSearchRebuildStore(runtime, centerGate), recordsearch.RebuildWorkerOptions{
+			OwnerID: "rso_readiness_test", OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,
+			BatchSize: recordsearch.DefaultRebuildBatchSize, PollInterval: recordsearch.DefaultRebuildPollInterval,
+		})
+		if err != nil {
+			t.Fatal("capability probe search assembly")
+		}
+	}
+	registry, err := newProductionRecordReadinessRegistry(deletions, attachments, composition, activityDeletion, portabilityDeletion, search, centerGate, witness, runtime, binding)
 	if err != nil {
 		t.Fatal("capability probe registry")
 	}
@@ -298,6 +309,9 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatal("capability probe missing readiness row")
 	}
+	if input.Contract == "c88" {
+		assertC88CapabilityMatrix(t, input.Phase, matrix, markdownReason, comparisonReason)
+	}
 	if input.Phase == "real_worker_ready" && !t.Failed() {
 		fmt.Printf("CLIENT_CAPABILITY_OK=%s\n", input.Phase)
 		var command string
@@ -311,4 +325,58 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	if input.Phase != "real_worker_ready" && !t.Failed() {
 		fmt.Printf("CLIENT_CAPABILITY_OK=%s\n", input.Phase)
 	}
+}
+
+// assertC88CapabilityMatrix checks the production assembly in its closed order.
+func assertC88CapabilityMatrix(t *testing.T, phase string, matrix recordreadiness.StatusMatrix, markdown, comparison recordreadiness.CapabilityReason) {
+	t.Helper()
+	type expectedRow struct {
+		kind   recordreadiness.CapabilityKind
+		family string
+		reason recordreadiness.CapabilityReason
+	}
+	present, missing := recordreadiness.CapabilityReasonPresent, recordreadiness.CapabilityReasonMissing
+	want := []expectedRow{
+		{recordreadiness.CapabilityDeletionRecordCore, "deletion", present},
+		{recordreadiness.CapabilityDeletionRecordAttachments, "deletion", present},
+		{recordreadiness.CapabilityDeletionRecordEvidence, "deletion", present},
+		{recordreadiness.CapabilityDeletionRecordMarkdownClient, "deletion", markdown},
+		{recordreadiness.CapabilityDeletionRecordSearch, "deletion", present},
+		{recordreadiness.CapabilityDeletionRecordActivityProjection, "deletion", present},
+		{recordreadiness.CapabilityDeletionRecordComparison, "deletion", comparison},
+		{recordreadiness.CapabilityDeletionRecordCollaboration, "deletion", present},
+		{recordreadiness.CapabilityDeletionRecordPortability, "deletion", present},
+		{recordreadiness.CapabilityRecoveryRecordCore, "recovery", missing},
+		{recordreadiness.CapabilityRecoveryRecordAttachments, "recovery", present},
+		{recordreadiness.CapabilityRecoveryRecordEvidence, "recovery", missing},
+		{recordreadiness.CapabilityRecoveryRecordSearch, "recovery", present},
+		{recordreadiness.CapabilityRecoveryRecordActivityProjection, "recovery", present},
+		{recordreadiness.CapabilityRecoveryRecordCollaboration, "recovery", missing},
+		{recordreadiness.CapabilityRecoveryRecordPortability, "recovery", missing},
+		{recordreadiness.CapabilityAuthorityMembership, "authority", present},
+		{recordreadiness.CapabilityAuthorityWitness, "authority", present},
+		{recordreadiness.CapabilityBackupOrchestration, "backup", missing},
+		{recordreadiness.CapabilityRestoreReplay, "restore", missing},
+	}
+	encoded, err := matrix.Encode()
+	if err != nil || recordreadiness.ScanContentSafe(encoded) != nil {
+		t.Fatal("capability probe matrix encoding")
+	}
+	rows := matrix.Rows()
+	if len(rows) != len(want) || matrix.PermanentDelete() != recordreadiness.PermanentDeleteDisabled {
+		t.Fatal("capability probe matrix shape")
+	}
+	counts := map[recordreadiness.CapabilityReason]int{}
+	for i, expected := range want {
+		row := rows[i]
+		version := recordreadiness.CapabilityContractVersionV1
+		if expected.reason == missing {
+			version = 0
+		}
+		if row.Kind() != expected.kind || row.Family() != expected.family || row.Reason() != expected.reason || row.Healthy() != (expected.reason == present) || row.Version() != version {
+			t.Fatalf("capability probe matrix row %d mismatch", i)
+		}
+		counts[row.Reason()]++
+	}
+	fmt.Printf("CLIENT_CAPABILITY_MATRIX=%s present=%d missing=%d unhealthy=%d\n", phase, counts[present], counts[missing], counts[recordreadiness.CapabilityReasonUnhealthy])
 }

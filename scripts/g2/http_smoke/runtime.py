@@ -473,6 +473,15 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
             _, disabled = client.json(503, "POST", "/api/records/" + http_result["record_id"] + "/" + route, {})
             if disabled != {"code": "deletion_safety_unavailable", "message": "deletion safety unavailable", "field_errors": []}:
                 raise RuntimeFailure("permanent deletion HTTP route did not remain closed")
+        # Use the actual terminal operation after restart, not a made-up locator.
+        headers, status = client.json(503, "GET", "/api/record-deletions/" + issued["operation_id"])
+        if (status != {"code": "deletion_status_unavailable", "message": "deletion status unavailable", "field_errors": []}
+                or headers.get("Cache-Control") != "private, no-store"):
+            raise RuntimeFailure("deletion status disclosed a terminal operation")
+        _, policy = client.json(200, "GET", "/api/settings/record-trash")
+        if policy.get("status") != "disabled" or policy["first_enabled_at"] is not None or policy["next_expiry_at"] is not None:
+            raise RuntimeFailure("automatic deletion became active")
+        events.append({"stage": "closed-after-replay", "status_http": 503, "automatic_deletion": "disabled"})
         browser_result = None
         if browser_enabled:
             browser_private.mkdir(mode=0o700)

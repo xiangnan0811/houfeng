@@ -476,10 +476,15 @@ func (f *ClientCapabilityFixture) restoreClientDatabase(t *testing.T, ctx contex
 	if err != nil {
 		t.Fatalf("begin restored ACL snapshot: %v", err)
 	}
-	snapshot, err := storemigrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, read)
-	if err != nil || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || snapshot.LegacyC84 || snapshot.Manifest.Head == nil {
+	var snapshot storemigrate.OrdinaryComposeAppACLSnapshot
+	if f.c88 {
+		snapshot, err = storemigrate.ReadOrdinaryComposeC88SnapshotInTransaction(ctx, read)
+	} else {
+		snapshot, err = storemigrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, read)
+	}
+	if err != nil || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || snapshot.LegacyC84 || (f.c88 && (snapshot.LegacyC85 || snapshot.LegacyC87)) || snapshot.Manifest.Head == nil {
 		_ = read.Rollback(ctx)
-		t.Fatalf("restored C85 ACL snapshot: %v", err)
+		t.Fatal("restored ACL snapshot invalid")
 	}
 	if err := read.Commit(ctx); err != nil {
 		t.Fatalf("commit restored ACL snapshot: %v", err)
@@ -703,17 +708,30 @@ func (f *ClientCapabilityFixture) CheckReadiness(t *testing.T, ctx context.Conte
 	if err != nil {
 		t.Fatalf("Center capability probe %q failed", phase)
 	}
-	successLines, pass := 0, 0
+	successLines, pass, matrixLines := 0, 0, 0
+	matrixCounts := map[string]string{
+		"missing_wiring":                             "present=12 missing=8 unhealthy=0",
+		"wired_worker_offline":                       "present=12 missing=6 unhealthy=2",
+		"live_worker_ready":                          "present=14 missing=6 unhealthy=0",
+		"strict_comparison_blocks_continuation_only": "present=13 missing=6 unhealthy=1",
+		"v2_effects_and_replay":                      "present=14 missing=6 unhealthy=0",
+	}
+	expectedMatrix := "CLIENT_CAPABILITY_MATRIX=" + phase + " " + matrixCounts[phase]
 	for _, line := range strings.Split(string(output), "\n") {
 		switch strings.TrimSuffix(line, "\r") {
 		case "CLIENT_CAPABILITY_OK=" + phase:
 			successLines++
 		case "PASS":
 			pass++
+		case expectedMatrix:
+			matrixLines++
 		}
 	}
-	if successLines != 1 || pass != 1 {
-		t.Fatalf("Center capability probe %q did not produce its success marker and PASS", phase)
+	if successLines != 1 || pass != 1 || (f.c88 && (matrixCounts[phase] == "" || matrixLines != 1)) {
+		t.Fatalf("Center capability probe %q did not produce its required evidence", phase)
+	}
+	if f.c88 {
+		t.Log(expectedMatrix)
 	}
 }
 

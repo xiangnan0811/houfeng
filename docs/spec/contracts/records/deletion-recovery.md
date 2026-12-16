@@ -633,6 +633,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 - recovery 必须覆盖 existing operation、preview-only reservation 和无本地 projection 三种 cut point；重复同一 entry 幂等，identity/cursor/receipt/audit/fence 任一分歧都保持 fail closed，不推进 cursor。
 - existing operation 从 `fenced` 进入 recovery terminal state 时，只能失效该 projection 读取到的 exact deletion-fence owner tuple（owner ID、generation、observed expiry）。已终态 operation、preview-only reservation、synthetic projection 和幂等 replay 不得按对象释放 fence；verification 也不得要求对象全局不存在 active fence。另一个较新 operation 的 fence 必须原样保留并继续阻止内容读取。
 - 所有 PostgreSQL mutation 先执行 injected `AdmissionGate`，nil/error gate 产生 0 write。operation status 本地 row 缺失且 ledger+witness fallback 尚未证明不存在时返回 unavailable，不能伪装成 not-found 或完成。
+- 内部操作状态按操作与预留共同持久化的 `deletion_contract_version` 解码。V1 继续校验其状态要求的账本及释放凭据。V2 不携带账本和释放凭据，`online_purging` 尚无终态收据，`online_purged` 必须有有效收据。两侧版本不一致、未知版本或状态与凭据不匹配时返回 `ErrDeletionStatusUnavailable`。记录根已清除不影响有效操作的状态读取，发起人及项目管理员的授权边界不变。
 - S3 physical GC 的两条消费者（`BlobGCWorker` 与直接附件 adapter purge）使用
   `BlobGCDeleter`：先 commit 完整身份的 durable claim，再精确维护删除，最后以
   owner/generation/attempt/精确 lease 和 receipt 身份完成 physical quota CAS。

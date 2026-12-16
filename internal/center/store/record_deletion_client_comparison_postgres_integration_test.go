@@ -47,6 +47,12 @@ func TestPostgresIntegrationC88ComparisonDamage(t *testing.T) {
 	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{capabilities: fixture, c88Damage: true})
 }
 
+func TestPostgresIntegrationC88ProductionCapabilities(t *testing.T) {
+	ctx := context.Background()
+	fixture := store.NewC88ComparisonFixture(t, ctx)
+	testPostgresIntegrationRecordDeletionClientAndComparison(t, comparisonTestConfig{capabilities: fixture, recovery: true})
+}
+
 func TestPostgresIntegrationRecordDeletionV2ClientCapabilities(t *testing.T) {
 	ctx := context.Background()
 	fixture := store.NewClientCapabilityFixture(t, ctx)
