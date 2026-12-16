@@ -23,10 +23,14 @@ import (
 )
 
 func TestPostgresIntegrationRecordCollaborationDeletionPurgesExactOwnedSurfacesAndReplays(t *testing.T) {
-	ctx := context.Background()
-	fixture := newAdmittedCoreRecordFixture(t, ctx)
-	seedCollaborationRevisionUsers(t, ctx, fixture)
-	parent := seedPostgresActionParent(t, ctx, fixture, "collaboration-deletion-parent")
+	harness := newPostgresExternalDeliveryHarness(t)
+	ctx, fixture, parent := harness.ctx, harness.fixture, harness.created
+	result, err := newPostgresExternalDeliveryProcessor(t, harness.repository).ProcessExternalDelivery(ctx, harness.claim)
+	if err != nil || !result.QueueFinalized || result.Disposition != recordcollaboration.ExternalDeliveryOutboxComplete || harness.provider.calls != 1 {
+		t.Fatalf("process sent collaboration delivery: %#v, calls=%d, error=%v", result, harness.provider.calls, err)
+	}
+	assertExternalDeliveryState(t, ctx, fixture, harness.claim.Event.SubjectID, "sent", "sent", 1)
+	neighbor := seedPostgresActionParent(t, ctx, fixture, "collaboration-deletion-neighbor")
 	digest := sha256.Sum256([]byte("collaboration deletion private body"))
 
 	statements := []struct {
@@ -99,52 +103,36 @@ func TestPostgresIntegrationRecordCollaborationDeletionPurgesExactOwnedSurfacesA
 		{`insert into public.record_followers (
 			record_id, user_id, follower_version, manual_preference, record_fence_epoch
 		) values ($1, 'usr_records1', 1, 'watching', 0)`, []any{parent.RecordID}},
-		{`insert into public.record_notifications (
-			notification_id, record_id, event_kind, subject_kind, subject_id,
-			source_version, actor_id, authorization_epoch, record_fence_epoch,
-			event_at, details_delete_after
-		) values ($1, $2, 'comment_mentioned', 'comment', 'rcm_collabchild',
-		  1, 'usr_records1', 1, 0, transaction_timestamp(), transaction_timestamp() + interval '1 day')`,
-			[]any{"rnt_" + string(make([]byte, 64)), parent.RecordID}},
 	}
-	// The notification id must be lowercase hex rather than NUL bytes.
-	statements[len(statements)-1].args[0] = "rnt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, statement := range statements {
 		if _, err := fixture.db.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatalf("seed collaboration deletion surface: %v\nSQL: %s", err, statement.sql)
 		}
 	}
 	if _, err := fixture.db.Exec(ctx, `
-		insert into public.record_notification_recipients (
-			notification_id, record_id, recipient_user_id, reason_kind, mandatory,
-			authorization_epoch, record_fence_epoch
-		) values ($1, $2, 'usr_bbbbbbbbbbbbbbbbbbbbbbbb', 'mention', true, 1, 0)`,
-		"rnt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", parent.RecordID,
-	); err != nil {
-		t.Fatalf("seed collaboration recipient: %v", err)
+		insert into public.record_actions (
+			action_id, record_id, action_version, title, details, status,
+			created_by, updated_by, record_fence_epoch
+		) values ('ract_collabneighbor', $1, 1, 'Neighbor action', 'keep', 'open',
+		  'usr_bbbbbbbbbbbbbbbbbbbbbbbb', 'usr_bbbbbbbbbbbbbbbbbbbbbbbb', 0)`, neighbor.RecordID); err != nil {
+		t.Fatalf("seed neighboring action: %v", err)
 	}
 	if _, err := fixture.db.Exec(ctx, `
-		insert into public.record_notification_deliveries (
-			delivery_id, record_id, notification_id, recipient_user_id, channel,
-			binding_id, delivery_state, attempt_count, reason_code,
-			authorization_epoch, record_fence_epoch, sent_at
-		) values ('rnd_collabdelete', $1, $2, 'usr_bbbbbbbbbbbbbbbbbbbbbbbb',
-		  'telegram', 'binding-collabdelete', 'sent', 1, '', 1, 0, transaction_timestamp())`,
-		parent.RecordID, "rnt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-	); err != nil {
-		t.Fatalf("seed collaboration delivery: %v", err)
+		insert into public.record_followers (record_id, user_id, follower_version, manual_preference, record_fence_epoch)
+		values ($1, 'usr_bbbbbbbbbbbbbbbbbbbbbbbb', 1, 'watching', 0)`, neighbor.RecordID); err != nil {
+		t.Fatalf("seed neighboring follower: %v", err)
 	}
-	if _, err := fixture.db.Exec(ctx, `
-		insert into public.record_notification_delivery_attempts (
-			attempt_id, record_id, delivery_id, notification_id, recipient_user_id,
-			attempt_no, outcome, authorization_epoch, record_fence_epoch,
-			started_at, completed_at
-		) values ('rna_collabdelete', $1, 'rnd_collabdelete', $2,
-		  'usr_bbbbbbbbbbbbbbbbbbbbbbbb', 1, 'sent', 1, 0,
-		  transaction_timestamp(), transaction_timestamp())`,
-		parent.RecordID, "rnt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-	); err != nil {
-		t.Fatalf("seed collaboration delivery attempt: %v", err)
+	var sharedBefore, targetFollowerBefore, neighborFollowerBefore int64
+	if err := fixture.db.QueryRow(ctx, `select
+		(select count(*) from public.users where user_id='usr_bbbbbbbbbbbbbbbbbbbbbbbb'),
+		(select count(*) from public.record_followers where record_id=$1 and user_id='usr_bbbbbbbbbbbbbbbbbbbbbbbb'),
+		(select count(*) from public.record_followers where record_id=$2 and user_id='usr_bbbbbbbbbbbbbbbbbbbbbbbb')`,
+		parent.RecordID, neighbor.RecordID,
+	).Scan(&sharedBefore, &targetFollowerBefore, &neighborFollowerBefore); err != nil {
+		t.Fatalf("read shared user and followers before purge: %v", err)
+	}
+	if sharedBefore != 1 || targetFollowerBefore != 1 || neighborFollowerBefore != 1 {
+		t.Fatalf("shared user/target follower/neighbor follower before purge = %d/%d/%d, want 1/1/1", sharedBefore, targetFollowerBefore, neighborFollowerBefore)
 	}
 	if _, err := fixture.db.Exec(ctx, `
 		insert into public.record_notification_audit_summaries (
@@ -154,6 +142,46 @@ func TestPostgresIntegrationRecordCollaborationDeletionPurgesExactOwnedSurfacesA
 		) values ('rnt_cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', $1,
 			'action_completed', 'action', 1, transaction_timestamp(), 2, 3, 2, 1, 0, 0)`, parent.RecordID); err != nil {
 		t.Fatalf("seed collaboration restored notification audit: %v", err)
+	}
+
+	// Every removable surface must be populated before the real worker purges it.
+	const surfaceCounts = `select array[
+		(select count(*) from public.record_actions where record_id=$1),
+		(select count(*) from public.record_action_events where record_id=$1),
+		(select count(*) from public.record_comments where record_id=$1),
+		(select count(*) from public.record_comment_revisions where record_id=$1),
+		(select count(*) from public.record_comment_replies where record_id=$1),
+		(select count(*) from public.record_comment_mentions where record_id=$1),
+		(select count(*) from public.record_comment_tombstones where record_id=$1),
+		(select count(*) from public.record_followers where record_id=$1),
+		(select count(*) from public.record_notifications where record_id=$1),
+		(select count(*) from public.record_notification_recipients where record_id=$1),
+		(select count(*) from public.record_notification_deliveries where record_id=$1),
+		(select count(*) from public.record_notification_delivery_attempts where record_id=$1),
+		(select count(*) from public.record_notification_audit_summaries where record_id=$1)]::bigint[]`
+	var before []int64
+	if err := fixture.db.QueryRow(ctx, surfaceCounts, parent.RecordID).Scan(&before); err != nil {
+		t.Fatalf("read collaboration surfaces before purge: %v", err)
+	}
+	var expectedRemoved int64
+	for index, count := range before {
+		if count == 0 {
+			t.Fatalf("collaboration surface %d was not seeded", index)
+		}
+		expectedRemoved += count
+	}
+	const retainedDeliveryCounts = `select array[
+		(select count(*) from public.record_notification_delivery_starts where record_id=$1),
+		(select count(*) from public.record_notification_delivery_facts where record_id=$1),
+		(select count(*) from public.record_notification_delivery_completions where record_id=$1)]::bigint[]`
+	var retainedBefore []int64
+	if err := fixture.db.QueryRow(ctx, retainedDeliveryCounts, parent.RecordID).Scan(&retainedBefore); err != nil {
+		t.Fatalf("read retained delivery evidence: %v", err)
+	}
+	for index, count := range retainedBefore {
+		if count == 0 {
+			t.Fatalf("delivery evidence %d was not created", index)
+		}
 	}
 
 	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV2, OperationID: "rpo_collabdelete", ReservationID: "drs_collabdelete",
@@ -222,8 +250,8 @@ func TestPostgresIntegrationRecordCollaborationDeletionPurgesExactOwnedSurfacesA
 	if err != nil {
 		t.Fatalf("PurgeDeletion() error = %v", err)
 	}
-	if receipt.RemovedRowCount != 17 {
-		t.Fatalf("PurgeDeletion().RemovedRowCount = %d, want 17", receipt.RemovedRowCount)
+	if receipt.RemovedRowCount != uint64(expectedRemoved) {
+		t.Fatalf("PurgeDeletion().RemovedRowCount = %d, want %d", receipt.RemovedRowCount, expectedRemoved)
 	}
 	if err := adapter.VerifyDeletion(ctx, target, receipt); err != nil {
 		t.Fatalf("VerifyDeletion() error = %v", err)
@@ -232,20 +260,32 @@ func TestPostgresIntegrationRecordCollaborationDeletionPurgesExactOwnedSurfacesA
 	if err != nil || replay != receipt {
 		t.Fatalf("PurgeDeletion(replay) = %#v, %v, want %#v", replay, err, receipt)
 	}
-	var remaining, receipts int64
-	if err := fixture.db.QueryRow(ctx, `
-		select
-		  (select count(*) from public.record_actions where record_id = $1) +
-		  (select count(*) from public.record_comments where record_id = $1) +
-		  (select count(*) from public.record_notifications where record_id = $1) +
-		  (select count(*) from public.record_notification_audit_summaries where record_id = $1),
-		  (select count(*) from public.record_collaboration_purge_receipts where operation_id = $2)`,
-		parent.RecordID, operation.OperationID,
-	).Scan(&remaining, &receipts); err != nil {
+	var after, retainedAfter []int64
+	if err := fixture.db.QueryRow(ctx, surfaceCounts, parent.RecordID).Scan(&after); err != nil {
+		t.Fatalf("read collaboration surfaces after purge: %v", err)
+	}
+	for index, count := range after {
+		if count != 0 {
+			t.Errorf("collaboration surface %d still has %d rows", index, count)
+		}
+	}
+	if err := fixture.db.QueryRow(ctx, retainedDeliveryCounts, parent.RecordID).Scan(&retainedAfter); err != nil || !reflect.DeepEqual(retainedAfter, retainedBefore) {
+		t.Fatalf("retained delivery evidence after purge = %v, error=%v, want %v", retainedAfter, err, retainedBefore)
+	}
+	var receipts, neighborActions, neighborFollowers, sharedUser, handoffs int64
+	if err := fixture.db.QueryRow(ctx, `select
+		(select count(*) from public.record_collaboration_purge_receipts where operation_id=$1),
+		(select count(*) from public.record_actions where record_id=$2 and action_id='ract_collabneighbor' and created_by='usr_bbbbbbbbbbbbbbbbbbbbbbbb'),
+		(select count(*) from public.record_followers where record_id=$2 and user_id='usr_bbbbbbbbbbbbbbbbbbbbbbbb'),
+		(select count(*) from public.users where user_id='usr_bbbbbbbbbbbbbbbbbbbbbbbb'),
+		(select count(*) from public.record_notification_delivery_handoffs
+		 where operation_id=$1 and record_id=$3 and delivery_id=$4 and observed_status='sent')`,
+		operation.OperationID, neighbor.RecordID, parent.RecordID, harness.claim.Event.SubjectID,
+	).Scan(&receipts, &neighborActions, &neighborFollowers, &sharedUser, &handoffs); err != nil {
 		t.Fatalf("read collaboration deletion result: %v", err)
 	}
-	if remaining != 0 || receipts != 1 {
-		t.Fatalf("remaining/receipts = %d/%d, want 0/1", remaining, receipts)
+	if receipts != 1 || neighborActions != 1 || neighborFollowers != 1 || sharedUser != 1 || handoffs != 1 {
+		t.Fatalf("receipts/neighbor actions/followers/shared user/sent handoffs = %d/%d/%d/%d/%d, want 1/1/1/1/1", receipts, neighborActions, neighborFollowers, sharedUser, handoffs)
 	}
 }
 
