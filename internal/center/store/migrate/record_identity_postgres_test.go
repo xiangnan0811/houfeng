@@ -531,7 +531,7 @@ func assertRecordIdentityDeliveryCommand(t *testing.T, ctx context.Context, runt
 	command["started_at"] = "2025-01-01T00:00:00Z"
 	command["attempt_id"] = "rna_" + strings.Repeat("0", 64)
 	command["outcome"] = "sent"
-	command["retry_after_us"] = 0
+	command["reporting_capability"] = strings.Repeat("0", 64)
 	for _, id := range append(append([]string(nil), recordIdentityValidExamples...), recordIdentityInvalidExamples...) {
 		command["record_id"] = id
 		body, err := json.Marshal(command)
@@ -543,11 +543,11 @@ func assertRecordIdentityDeliveryCommand(t *testing.T, ctx context.Context, runt
 		for _, example := range recordIdentityValidExamples {
 			valid = valid || id == example
 		}
-		wantMessage := "invalid external delivery outcome identity"
+		wantMessage := "invalid delivery command identity"
 		if valid {
 			// The record passed the terminal identity check; the deliberately
 			// wrong attempt ID is rejected by the next independent check.
-			wantMessage = "invalid external delivery attempt identity"
+			wantMessage = "invalid delivery attempt id"
 		}
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "22023" || pgErr.Message != wantMessage {

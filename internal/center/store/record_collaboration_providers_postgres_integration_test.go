@@ -185,18 +185,25 @@ func TestPostgresIntegrationCollaborationProvidersBindCallerTxEpochAndRoundTripR
 	if err := portability.Restore(ctx, tx, binding, snapshot); err != nil {
 		t.Fatalf("Restore(idempotent replay) error = %v", err)
 	}
-	if _, err := tx.Exec(ctx, `
+	staleRowTx, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin(stale row savepoint) error = %v", err)
+	}
+	if _, err := staleRowTx.Exec(ctx, `
 		insert into public.record_followers (
 			record_id, user_id, follower_version, manual_preference, record_fence_epoch
 		) values ($1, 'usr_cccccccccccccccccccccccc', 1, 'watching', 1)`, parent.RecordID,
 	); err != nil {
 		t.Fatalf("seed stale portability row: %v", err)
 	}
-	if _, err := portability.Backup(ctx, tx, binding); !errors.Is(err, recordcollaboration.ErrInvalidRecordFenceBinding) {
+	if _, err := portability.Backup(ctx, staleRowTx, binding); !errors.Is(err, recordcollaboration.ErrInvalidRecordFenceBinding) {
 		t.Fatalf("Backup(stale owned row) error = %v, want ErrInvalidRecordFenceBinding", err)
 	}
-	if err := tx.Rollback(ctx); err != nil {
+	if err := staleRowTx.Rollback(ctx); err != nil {
 		t.Fatalf("rollback stale portability row: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit restored collaboration state: %v", err)
 	}
 	tx, err = runtimePool.Begin(ctx)
 	if err != nil {
@@ -215,8 +222,23 @@ func TestPostgresIntegrationCollaborationProvidersBindCallerTxEpochAndRoundTripR
 	if _, err := activityProvider.ListFacts(ctx, tx, stale); !errors.Is(err, recordcollaboration.ErrInvalidRecordFenceBinding) {
 		t.Fatalf("ListFacts(stale epoch) error = %v, want ErrInvalidRecordFenceBinding", err)
 	}
+	assertUnfenced := func(stage string) {
+		t.Helper()
+		if _, err := activityProvider.ListFacts(ctx, tx, binding); err != nil {
+			t.Fatalf("ListFacts(%s) error = %v", stage, err)
+		}
+		got, err := portability.Backup(ctx, tx, binding)
+		if err != nil || !reflect.DeepEqual(got, snapshot) {
+			t.Fatalf("Backup(%s) = %#v, error = %v, want %#v", stage, got, err, snapshot)
+		}
+		if err := portability.Restore(ctx, tx, binding, snapshot); err != nil {
+			t.Fatalf("Restore(%s) error = %v", stage, err)
+		}
+	}
 
-	if _, err := tx.Exec(ctx, `
+	// Reservation and lease writes belong to the fixture; provider calls remain
+	// in the restricted runtime transaction.
+	if _, err := fixture.db.Exec(ctx, `
 		insert into public.deletion_reservations (
 			reservation_id, project_id, object_kind, object_id,
 			deletion_token_commitment, request_fingerprint,
@@ -241,10 +263,11 @@ func TestPostgresIntegrationCollaborationProvidersBindCallerTxEpochAndRoundTripR
 		t.Fatalf("seed committed provider deletion reservation: %v", err)
 	}
 	assertCollaborationProvidersDeletionReserved(t, ctx, activityProvider, portability, tx, binding, snapshot)
-	if _, err := tx.Exec(ctx, `delete from public.deletion_reservations where reservation_id = 'drs_providerfenced'`); err != nil {
+	if _, err := fixture.db.Exec(ctx, `delete from public.deletion_reservations where reservation_id = 'drs_providerfenced'`); err != nil {
 		t.Fatalf("remove committed provider deletion reservation: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `
+	assertUnfenced("after reservation removal")
+	if _, err := fixture.db.Exec(ctx, `
 		insert into public.deletion_fence_leases (
 			project_id, object_kind, object_id, owner_id, owner_generation, expires_at, created_at
 		) values ('default', 'record', $1, 'provider-fence-owner', 1,
@@ -252,9 +275,10 @@ func TestPostgresIntegrationCollaborationProvidersBindCallerTxEpochAndRoundTripR
 		t.Fatalf("seed live provider deletion fence: %v", err)
 	}
 	assertCollaborationProvidersDeletionReserved(t, ctx, activityProvider, portability, tx, binding, snapshot)
-	if _, err := tx.Exec(ctx, `delete from public.deletion_fence_leases where project_id = 'default' and object_kind = 'record' and object_id = $1`, parent.RecordID); err != nil {
+	if _, err := fixture.db.Exec(ctx, `delete from public.deletion_fence_leases where project_id = 'default' and object_kind = 'record' and object_id = $1`, parent.RecordID); err != nil {
 		t.Fatalf("remove live provider deletion fence: %v", err)
 	}
+	assertUnfenced("after fence removal")
 	if _, err := tx.Exec(ctx, `
 		insert into public.record_domain_activities (
 			activity_id, project_id, record_id, revision_id, event_kind, source_event_id,
