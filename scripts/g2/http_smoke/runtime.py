@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import ssl
 import struct
 import subprocess
@@ -16,19 +17,86 @@ import re
 import time
 import urllib.request
 
-IMAGE = "linnea7171/houfeng:v1.19.0"
-CLAM = "clamav/clamav:1.4.3"
+IMAGE = "sha256:2174524f429a23e5bb319b5fbd66b7599263cc22fb86d76f600279ab5e6a9041"
+CLAM = "sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669"
+PG_IMAGE = "sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610"
 HERE = Path(__file__).resolve().parent
-CLAMDB = HERE.parents[2] / "tmp/agent/g2arc-5u6fzq04/main-http-smoke/clamdb"
+CLAM_PINS = {
+    "main.cvd": "0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365",
+    "daily.cvd": "7a91bb7c2a34c3642385a75b7f1b0319efebfea8dcb88682ea620138c4ead2c9",
+    "bytecode.cvd": "6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb",
+}
 
 class RuntimeFailure(Exception):
     pass
+def stage_clamdb(run_dir):
+    raw = os.environ.get("HOUFENG_ORDINARY_COLD_CLAMDB", "")
+    if not raw:
+        raise RuntimeFailure("HOUFENG_ORDINARY_COLD_CLAMDB is required")
+    source = Path(raw)
+    try:
+        if not stat.S_ISDIR(source.lstat().st_mode):
+            raise RuntimeFailure("scanner fixture must be a non-symlink directory")
+        staged = run_dir / "clamdb"
+        staged.mkdir(mode=0o755)
+        for name, expected in CLAM_PINS.items():
+            fd = os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as src:
+                if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                    raise RuntimeFailure("scanner signature must be a regular file: " + name)
+                target = staged / name
+                digest = hashlib.sha256()
+                with target.open("xb") as dst:
+                    for block in iter(lambda: src.read(1024 * 1024), b""):
+                        digest.update(block)
+                        dst.write(block)
+                if digest.hexdigest() != expected:
+                    raise RuntimeFailure("scanner signature pin mismatch: " + name)
+                os.chmod(target, 0o644)
+                staged_digest = hashlib.sha256()
+                with target.open("rb") as verify:
+                    for block in iter(lambda: verify.read(1024 * 1024), b""):
+                        staged_digest.update(block)
+                if staged_digest.hexdigest() != expected:
+                    raise RuntimeFailure("staged scanner signature pin mismatch: " + name)
+        return staged
+    except OSError as exc:
+        raise RuntimeFailure("scanner fixture is missing or inaccessible") from exc
+
 
 def invoke(args, timeout=60):
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     if result.returncode:
         raise RuntimeFailure("command failed: " + args[0] + " status=" + str(result.returncode))
     return result.stdout
+
+cancelled = False
+cleaning = False
+
+
+def ownership_labels(token):
+    return {"com.houfeng.records.runner": "record-platform", "com.houfeng.records.run": os.environ["HOUFENG_RECORDS_RUN_ID"], "com.houfeng.records.owner": os.environ["HOUFENG_RECORD_PLATFORM_EPHEMERAL_OWNER"], "com.houfeng.records.capability": token}
+
+
+def register_container():
+    workspace = os.environ.get("HOUFENG_RECORD_PLATFORM_PROBE_WORKSPACE", "")
+    if not workspace:
+        raise RuntimeFailure("runner probe workspace is required")
+    token = secrets.token_hex(16)
+    name = "houfeng-capability-" + token
+    fd = os.open(Path(workspace) / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    labels = [arg for key, value in ownership_labels(token).items() for arg in ("--label", key + "=" + value)]
+    return name, token, labels
+
+
+def remove_owned(container, token):
+    raw = invoke(["docker", "inspect", "--format", "{{json .}}", container], timeout=15)
+    info = json.loads(raw)
+    if info.get("Id") != container or info.get("Name") != "/houfeng-capability-" + token or any((info.get("Config", {}).get("Labels") or {}).get(k) != v for k, v in ownership_labels(token).items()):
+        raise RuntimeFailure("refusing to remove unverified container")
+    invoke(["docker", "rm", "-f", container], timeout=30)
+
 
 def save_private(path, body):
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -98,9 +166,8 @@ def clamd_scan(scanner_port, data):
             out += chunk
         return out
 
-def run(state, binaries, run_dir, db_port, runtime_password, worker_password, measurements):
-    if not CLAMDB.is_dir() or any(not (CLAMDB / name).is_file() for name in ("main.cvd", "daily.cvd", "bytecode.cvd")):
-        raise RuntimeFailure("historical clamdb or required signature file is missing")
+def run(state, binaries, run_dir, db_port, runtime_password, worker_password, measurements, clamdb):
+    global cleaning
     names = []
     forwarder = None
     ephemeral_files = []
@@ -108,23 +175,26 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
     redact = [runtime_password, worker_password]
     deletion_private = run_dir / "deletion-private"
     completed = False
-    def name(label):
-        value = "g2arc-" + label + "-" + secrets.token_hex(8)
-        names.append(value)
-        return value
+    def create(args):
+        name, token, labels = register_container()
+        container = invoke(["docker", "create", "--name", name] + labels + args).decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", container):
+            raise RuntimeFailure("docker did not return a container identity")
+        names.append((container, token))
+        return container
     def mounted(src, dst, ro=True):
         return "type=bind,src=" + str(src) + ",dst=" + dst + (",readonly" if ro else "")
     def alive(container):
         return invoke(["docker", "inspect", "--format", "{{.State.Running}}", container]).strip() == b"true"
     def start_runtime(label, entry, envfile, mounts, uid, extra=()):
-        n = name(label)
-        cmd = ["docker", "run", "-d", "--name", n, "--network=host", "--add-host", "db:127.0.0.1", "--user", uid, "--cap-drop=ALL", "--security-opt", "no-new-privileges"]
+        cmd = ["--network=host", "--add-host", "db:127.0.0.1", "--user", uid, "--cap-drop=ALL", "--security-opt", "no-new-privileges"]
         if uid == "10002:10002": cmd += ["--group-add", "10001"]
         if envfile: cmd += ["--env-file", str(envfile)]
         for src, dst, ro in mounts: cmd += ["--mount", mounted(src, dst, ro)]
         cmd += list(extra) + ["--entrypoint", entry, IMAGE]
         if label == "authority": cmd += ["record-authority", "--scope", "compose"]
-        invoke(cmd)
+        n = create(cmd)
+        invoke(["docker", "start", n])
         events.append({"stage": "start", "process": label, "uid": uid, "executable": entry})
         return n
     def await_tcp(container, address, timeout=120):
@@ -205,8 +275,8 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         center_port = port()
         forwarder = TLSForwarder(center_port, str(certificate), str(key))
         base = "https://127.0.0.1:" + str(forwarder.port)
-        scanner = name("clamd")
-        invoke(["docker", "run", "-d", "--name", scanner, "-p", "127.0.0.1::3310", "--mount", mounted(CLAMDB, "/var/lib/clamav"), "--entrypoint", "/usr/sbin/clamd", CLAM, "--foreground"])
+        scanner = create(["-p", "127.0.0.1::3310"] + [arg for filename in CLAM_PINS for arg in ("--mount", mounted(clamdb / filename, "/var/lib/clamav/" + filename))] + ["--entrypoint", "/usr/sbin/clamd", CLAM, "--foreground"])
+        invoke(["docker", "start", scanner])
         mapping = invoke(["docker", "port", scanner, "3310/tcp"]).decode().strip()
         if not mapping.startswith("127.0.0.1:"): raise RuntimeFailure("scanner port is not loopback bound")
         scanner_port = int(mapping.rsplit(":", 1)[1])
@@ -219,14 +289,9 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         infected = clamd_scan(scanner_port, eicar)
         if clean != b"stream: OK\0" or b"Eicar-Test-Signature FOUND\0" not in infected:
             raise RuntimeFailure("real clamd did not classify clean and EICAR streams")
-        scanner_hashes = {}
-        for filename in ("main.cvd", "daily.cvd", "bytecode.cvd"):
-            digest = hashlib.sha256()
-            with (CLAMDB / filename).open("rb") as f:
-                for block in iter(lambda: f.read(1024 * 1024), b""): digest.update(block)
-            scanner_hashes[filename] = digest.hexdigest()
+        scanner_hashes = dict(CLAM_PINS)
         events.append({"stage": "scanner", "clean": "OK", "eicar": "FOUND", "image": CLAM, "image_id": invoke(["docker", "image", "inspect", "--format", "{{.Id}}", CLAM]).decode().strip(), "signature_sha256": scanner_hashes})
-        common = {"HOUFENG_DATABASE_URL": "postgres://houfeng_runtime:" + runtime_password + "@127.0.0.1:" + str(db_port) + "/houfeng?sslmode=disable", "HOUFENG_ATTACHMENT_BLOB_BACKEND": "local", "HOUFENG_ATTACHMENT_BLOB_ROOT": "/var/lib/houfeng/attachments", "HOUFENG_CLAMAV_NETWORK": "tcp", "HOUFENG_CLAMAV_ADDRESS": "127.0.0.1:" + str(scanner_port), "HOUFENG_RECORD_DEPLOYMENT_ID_FILE": "/run/houfeng/records-authority/deployment-id"}
+        common = {"HOUFENG_DATABASE_URL": "postgres://houfeng_runtime:" + runtime_password + "@127.0.0.1:" + str(db_port) + "/houfeng?sslmode=disable", "HOUFENG_ATTACHMENT_BLOB_BACKEND": "local", "HOUFENG_ATTACHMENT_BLOB_ROOT": "/var/lib/houfeng/attachments", "HOUFENG_CLAMAV_NETWORK": "tcp", "HOUFENG_CLAMAV_ADDRESS": "127.0.0.1:" + str(scanner_port), "HOUFENG_RECORD_DEPLOYMENT_ID_FILE": "/run/houfeng/records-authority/deployment-id", "HOUFENG_RECORD_DELETION_WORKER_WIRED": "true", "HOUFENG_BACKUP_FENCE_REQUIRED": "true"}
         password = secrets.token_hex(24)
         center_env = dict(common, HOUFENG_HTTP_ADDR="127.0.0.1:" + str(center_port), HOUFENG_PUBLIC_BASE_URL=base, HOUFENG_REQUIRE_HTTPS_PUBLIC_BASE_URL="true", HOUFENG_INITIAL_USERNAME="smokeadmin", HOUFENG_INITIAL_PASSWORD=password, HOUFENG_SESSION_HMAC_KEY=secrets.token_hex(32), HOUFENG_RECORDS_ENABLED="true", HOUFENG_RECORD_PERMANENT_DELETE_ENABLED="false", HOUFENG_RECORD_INSTANCE_ID="compose-center", HOUFENG_RECORD_INSTANCE_KIND="api", HOUFENG_RECORD_INSTANCE_CAPABILITY="records.runtime", HOUFENG_PORTABILITY_ENABLED="true", HOUFENG_RECORD_BIRTH_LAUNCH_FILE="/run/houfeng/records-authority/birth-launch.json")
         redact.extend([password, center_env["HOUFENG_SESSION_HMAC_KEY"]])
@@ -242,10 +307,11 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         binary_mounts = [(binaries / binary, "/usr/local/bin/" + binary, True) for binary in ("houfeng-center", "houfeng-content-processor", "houfeng-record-platform-admin", "deletion-smoke")]
         # The fixed authority health port must be unoccupied before launch.
         with socket.socket() as check: check.bind(("127.0.0.1", 16002))
-        authority = start_runtime("authority", "/usr/local/bin/houfeng-record-platform-admin", None, [(state, "/var/lib/houfeng", True), (state / "maintenance", "/var/lib/houfeng-maintenance", False)] + binary_mounts, "10002:10002")
+        authority = start_runtime("authority", "/usr/local/bin/houfeng-record-platform-admin", None, [(state, "/var/lib/houfeng", True), (state / "maintenance", "/var/lib/houfeng-maintenance", False)] + binary_mounts, "10002:10002", ["--tmpfs", "/var/lib/houfeng/secrets:rw,size=4096,mode=000"])
         await_authority_health(authority)
-        app_mounts = [(state / "attachments", "/var/lib/houfeng/attachments", False), (state / "center-config", "/run/houfeng/records-authority", True)] + binary_mounts
-        center = start_runtime("center", "/usr/local/bin/houfeng-center", env_center, app_mounts, "10001:10001")
+        app_mounts = [(state / "attachments", "/var/lib/houfeng/attachments", False), (state / "center-config", "/run/houfeng/records-authority", True), (state / "maintenance/backup", "/run/houfeng-backup", True)] + binary_mounts
+        center_mounts = app_mounts + [(state / "maintenance/record-deletion/center", "/run/houfeng-deletion/center", False), (state / "maintenance/record-deletion/worker", "/run/houfeng-deletion/worker", True)]
+        center = start_runtime("center", "/usr/local/bin/houfeng-center", env_center, center_mounts, "10001:10001")
         await_tcp(center, ("127.0.0.1", center_port))
         processor = start_runtime("processor", "/usr/local/bin/houfeng-content-processor", env_processor, app_mounts, "10001:10001", ["--tmpfs", "/var/lib/houfeng/processor-workspace:rw,noexec,nosuid,nodev,size=536870912,mode=0700,uid=10001,gid=10001"])
         root_before = invoke(["docker", "exec", "--user", "10001:10001", center, "stat", "-c", "%d:%i", "/var/lib/houfeng/attachments"]).decode().strip()
@@ -267,7 +333,7 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         if not re.fullmatch(r"aup_[a-z0-9]{1,64}", upload_id): raise RuntimeFailure("invalid upload identity")
         query = "select row_to_json(q) from (select obligation_id,record_id,temporary_key,temporary_device,temporary_inode,dispatched_at is not null as dispatched,temporary_created_at is not null as temp_created,returned_at is not null as returned,cleanup_completed_at is not null as cleaned,outcome from public.record_write_obligations where origin_kind='upload' and origin_id='" + upload_id + "') q"
         def obligation():
-            raw = invoke(["docker", "run", "--rm", "--network=host", "--env-file", str(observer_env), "postgres:16-alpine", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(db_port), "-U", "houfeng_runtime", "-d", "houfeng", "-c", query], timeout=10).strip()
+            raw = invoke(["docker", "run", "--rm", "--network=host", "--env-file", str(observer_env), PG_IMAGE, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(db_port), "-U", "houfeng_runtime", "-d", "houfeng", "-c", query], timeout=10).strip()
             return json.loads(raw) if raw else None
         observed = None
         deadline = time.monotonic() + 18
@@ -352,8 +418,7 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
             save_private(directory / "request.json", json.dumps(dict(request, phase=phase)))
         invoke(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(deletion_private, "/private", False), "--entrypoint", "/bin/chown", IMAGE, "-R", "10001:10001", "/private"])
         def deletion_phase(phase, directory):
-            container = name("deletion-" + phase)
-            cmd = ["docker", "run", "--name", container, "--network=host", "--user", "10001:10001", "--cap-drop=ALL", "--security-opt", "no-new-privileges"]
+            cmd = ["--network=host", "--user", "10001:10001", "--cap-drop=ALL", "--security-opt", "no-new-privileges"]
             for key in ("HOUFENG_POSTGRES_INTEGRATION", "HOUFENG_RECORDS_RUN_ID", "HOUFENG_RECORD_PLATFORM_EPHEMERAL_OWNER"):
                 cmd += ["--env", key]
             for src, dst, ro in app_mounts + [(directory, "/request", False)]:
@@ -361,7 +426,10 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
             if phase == "replay":
                 cmd += ["--mount", mounted(issue_dir / "state.json", "/request/state.json")]
             cmd += ["--entrypoint", "/usr/local/bin/deletion-smoke", IMAGE, "--request-file", "/request/request.json"]
-            result = json.loads(invoke(cmd, timeout=650))
+            container = create(cmd)
+            result = json.loads(invoke(["docker", "start", "-a", container], timeout=650))
+            if invoke(["docker", "inspect", "--format", "{{.State.ExitCode}}", container]).strip() != b"0":
+                raise RuntimeFailure("deletion driver exited unsuccessfully")
             if result.get("status") != "PASS" or result.get("phase") != phase:
                 raise RuntimeFailure("deletion driver returned incomplete " + phase + " evidence")
             events.append({"stage": "restricted-deletion-" + phase, **result})
@@ -396,36 +464,41 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
         completed = True
         return {"status": "PASS", "http": http_result, "lifecycle": events, "deletion": {"status": "PASS", "issue": issued, "replay": replay, "shared_http_readable": True, "permanent_delete_http_status": 503}}
     finally:
-        for n in names:
-            try:
-                state_info = json.loads(invoke(["docker", "inspect", "--format", "{{json .State}}", n], timeout=15))
-                events.append({"stage": "container-final-state", "container": n, **{key: state_info.get(key) for key in ("Status", "Running", "ExitCode", "OOMKilled", "StartedAt", "FinishedAt")}})
-            except (OSError, ValueError, subprocess.SubprocessError, RuntimeFailure):
-                events.append({"stage": "container-state-capture-failed", "container": n})
-            try:
-                logs = subprocess.run(["docker", "logs", n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15).stdout
-                for value in redact:
-                    if value: logs = logs.replace(value.encode(), b"[redacted]")
-                fd = os.open(run_dir / (n + ".log"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "wb") as f: f.write(logs)
-            except (OSError, subprocess.SubprocessError):
-                events.append({"stage": "log-capture-failed", "container": n})
-        for n in reversed(names):
-            try:
-                cleaned = subprocess.run(["docker", "rm", "-f", n], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-                if cleaned.returncode: events.append({"stage": "container-cleanup-failed", "container": n, "status": cleaned.returncode})
-            except subprocess.SubprocessError:
-                events.append({"stage": "container-cleanup-failed", "container": n, "status": "timeout"})
+        cleaning = True
+        for file in ephemeral_files:
+            try: file.unlink()
+            except FileNotFoundError: pass
+            except OSError: events.append({"stage": "private-cleanup-failed"})
         if deletion_private.exists():
             try:
                 cleaned = subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", mounted(deletion_private, "/private", False), "--entrypoint", "/bin/sh", IMAGE, "-ec", "rm -f /private/issue/request.json /private/issue/state.json /private/replay/request.json"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
                 if cleaned.returncode: events.append({"stage": "private-cleanup-failed"})
-            except subprocess.SubprocessError:
+            except (OSError, subprocess.SubprocessError):
                 events.append({"stage": "private-cleanup-failed"})
+        if not cancelled:
+            for n, _token in names:
+                if cancelled: break
+                try:
+                    state_info = json.loads(invoke(["docker", "inspect", "--format", "{{json .State}}", n], timeout=15))
+                    events.append({"stage": "container-final-state", "container": n, **{key: state_info.get(key) for key in ("Status", "Running", "ExitCode", "OOMKilled", "StartedAt", "FinishedAt")}})
+                except (OSError, ValueError, subprocess.SubprocessError, RuntimeFailure):
+                    events.append({"stage": "container-state-capture-failed", "container": n})
+                try:
+                    logs = subprocess.run(["docker", "logs", n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15).stdout
+                    for value in redact:
+                        if value: logs = logs.replace(value.encode(), b"[redacted]")
+                    fd = os.open(run_dir / (n + ".log"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as f: f.write(logs)
+                except (OSError, subprocess.SubprocessError):
+                    events.append({"stage": "log-capture-failed", "container": n})
+            for n, token in reversed(names):
+                if cancelled: break
+                try:
+                    remove_owned(n, token)
+                except (OSError, ValueError, subprocess.SubprocessError, RuntimeFailure):
+                    events.append({"stage": "container-cleanup-failed", "container": n})
         save_private(run_dir / "runtime-events.json", json.dumps(events, sort_keys=True, indent=2) + "\n")
         if forwarder: forwarder.close()
-        for file in ephemeral_files:
-            try: file.unlink()
-            except FileNotFoundError: pass
+        cleaning = False
         if completed and any(event.get("stage") in ("container-cleanup-failed", "private-cleanup-failed", "container-state-capture-failed", "log-capture-failed") for event in events):
             raise RuntimeFailure("runtime evidence or cleanup failed")

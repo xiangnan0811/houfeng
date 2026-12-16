@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -20,14 +21,13 @@ import sys
 import threading
 import time
 from urllib.parse import urlsplit, unquote
-import uuid
 import runtime
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[2]
 BINARY_NAMES = ("houfeng-center", "houfeng-content-processor", "houfeng-record-platform-admin", "deletion-smoke")
-BASE_IMAGE = "linnea7171/houfeng:v1.19.0"
-PG_IMAGE = "postgres:16-alpine"
+BASE_IMAGE = runtime.IMAGE
+PG_IMAGE = runtime.PG_IMAGE
 
 class Failure(Exception):
     pass
@@ -170,53 +170,72 @@ def run():
     containers = []
     proxy = None
     def container(label, uid, args, mounts, env=None):
-        name = "g2arc-main-" + secrets.token_hex(10)
-        containers.append(name)
-        cmd = ["docker", "run", "--name", name, "--network=host", "--add-host", "db:127.0.0.1", "--user", uid, "--cap-drop=ALL", "--security-opt", "no-new-privileges"]
+        name, token, labels = runtime.register_container()
+        cmd = ["docker", "create", "--name", name] + labels + ["--network=host", "--add-host", "db:127.0.0.1", "--user", uid, "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--env", "HOUFENG_RECORD_DELETION_WORKER_WIRED=true", "--env", "HOUFENG_ATTACHMENT_BLOB_BACKEND=local"]
         if uid == "10002:10002": cmd += ["--group-add", "10001"]
+        if label == "stage-secrets": cmd += ["--tmpfs", "/var/lib/houfeng/secrets:rw,size=4096,mode=000"]
         for source, target, mode in mounts:
             suffix = ",readonly" if mode in ("ro", "readonly") else ""
             cmd += ["--mount", f"type=bind,src={source},dst={target}{suffix}"]
         if env: cmd += ["--env-file", str(env)]
         cmd += ["--entrypoint", args[0], BASE_IMAGE] + args[1:]
         result["commands"].append({"stage": label, "executable": args[0], "argv": args[1:], "uid": uid})
-        return command(cmd, logs / (label + ".log"))
+        container_id = command(cmd).decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+            raise Failure("docker did not return a container identity")
+        containers.append((container_id, token))
+        output = command(["docker", "start", "-a", container_id], logs / (label + ".log"))
+        if command(["docker", "inspect", "--format", "{{.State.ExitCode}}", container_id]).strip() != b"0":
+            raise Failure(label + " exited unsuccessfully")
+        return output
     def finish():
         nonlocal proxy
-        for name in reversed(containers):
-            try:
-                closed = subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-                if closed.returncode: result["stages"]["container_cleanup_" + name] = "failed"
-            except subprocess.SubprocessError:
-                result["stages"]["container_cleanup_" + name] = "timeout"
-        if proxy: proxy.close()
+        runtime.cleaning = True
+        cleaned = True
+        try:
+            (run_dir / "pg.env").unlink(missing_ok=True)
+        except OSError:
+            cleaned = False
         # Root cleanup is limited to this run's private input directories;
         # they were chowned to the production UIDs and are inaccessible to
         # the host user. Do not touch the signed authority state.
-        cleanup = ["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", f"type=bind,src={files},dst=/private"]
+        cleanup = ["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", f"type=bind,src={files},dst=/private", "--mount", f"type=bind,src={state},dst=/state"]
         request_dir = run_dir / "request"
         if request_dir.exists(): cleanup += ["--mount", f"type=bind,src={request_dir},dst=/request"]
-        cleanup += ["--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", "rm -f /private/*; if [ -d /request ]; then rm -f /request/request.json; fi"]
+        cleanup += ["--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", "rm -f /private/*; if [ -d /request ]; then rm -f /request/request.json; fi; if [ -d /state/secrets ]; then rm -rf /state/secrets; fi"]
         try:
-            cleaned = subprocess.run(cleanup, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode == 0
-        except subprocess.SubprocessError:
+            cleaned = (subprocess.run(cleanup, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode == 0) and cleaned
+        except (OSError, subprocess.SubprocessError):
+            cleaned = False
+        try:
+            if (run_dir / "clamdb").exists():
+                shutil.rmtree(run_dir / "clamdb")
+        except OSError:
             cleaned = False
         result["stages"]["private_input_cleanup"] = cleaned
-        required = ("isolated_database_created", "production_storage_prepared", "production_deploy_init", "production_local_namespace", "actual_blobroot_btrfs", "private_input_cleanup")
-        if (not result.get("failure_class") and all(result["stages"].get(stage) is True for stage in required)
+        for name, token in reversed(containers):
+            try:
+                runtime.remove_owned(name, token)
+            except (OSError, ValueError, subprocess.SubprocessError, runtime.RuntimeFailure):
+                result["stages"]["container_cleanup_" + name] = "failed"
+        if proxy: proxy.close()
+        required = ("isolated_database_created", "production_storage_prepared", "production_secrets_staged", "production_deploy_init", "ordinary_c88_ledger", "production_local_namespace", "actual_blobroot_btrfs", "private_input_cleanup")
+        if (not runtime.cancelled and not result.get("failure_class") and all(result["stages"].get(stage) is True for stage in required)
                 and not any(key.startswith("container_cleanup_") for key in result["stages"])
                 and result.get("runtime", {}).get("status") == "PASS"
                 and result["runtime"].get("deletion", {}).get("status") == "PASS"):
             result["status"] = "PASS"
         result_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         os.chmod(result_path, 0o600)
+        runtime.cleaning = False
     try:
+        clamdb = runtime.stage_clamdb(run_dir)
         for key, value in secret_values.items(): private(files / key, value)
-        private(files / "pg.env", "PGPASSWORD=" + unquote(parsed.password) + "\n")
+        private(run_dir / "pg.env", "PGPASSWORD=" + unquote(parsed.password) + "\n")
         proxy = Proxy(parsed.port)
         # The isolated APP starts as postgres; this database is owned by the
         # runner's disposable PostgreSQL container, never by a business process.
-        command(["docker", "run", "--rm", "--network=host", "--env-file", str(files / "pg.env"), PG_IMAGE, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(parsed.port), "-U", "postgres", "-d", "postgres", "-c", "create database houfeng"], logs / "create-database.log")
+        command(["docker", "run", "--rm", "--network=host", "--env-file", str(run_dir / "pg.env"), PG_IMAGE, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(parsed.port), "-U", "postgres", "-d", "postgres", "-c", "create database houfeng"], logs / "create-database.log")
         result["stages"]["isolated_database_created"] = True
         # Docker normally creates the maintenance bind source as root. Create
         # the equivalent empty mount root inside this owned scratch directory.
@@ -235,28 +254,32 @@ def run():
             "test -f /var/lib/houfeng-maintenance/ordinary/disposition.json"
         )
         try:
-            command(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", f"type=bind,src={state},dst=/state", "--mount", f"type=bind,src={state / 'maintenance'},dst=/var/lib/houfeng-maintenance", "--mount", f"type=bind,src={files},dst=/private", "--mount", f"type=bind,src={binaries / 'houfeng-record-platform-admin'},dst=/usr/local/bin/houfeng-record-platform-admin,readonly", "--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", storage_script], logs / "prepare-ownership.log")
+            command(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--env", "HOUFENG_RECORD_DELETION_WORKER_WIRED=true", "--mount", f"type=bind,src={state},dst=/state", "--mount", f"type=bind,src={state / 'maintenance'},dst=/var/lib/houfeng-maintenance", "--mount", f"type=bind,src={files},dst=/private", "--mount", f"type=bind,src={binaries / 'houfeng-record-platform-admin'},dst=/usr/local/bin/houfeng-record-platform-admin,readonly", "--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", storage_script], logs / "prepare-ownership.log")
         except Failure as exc:
             raise Failure("production storage preparation failed or ordinary disposition is missing") from exc
         result["stages"]["production_storage_prepared"] = True
-        mounts = [(state, "/var/lib/houfeng", "rw"), (state / "maintenance", "/var/lib/houfeng-maintenance", "rw"), (files, "/run/secrets", "ro")] + [(binaries / name, "/usr/local/bin/" + name, "readonly") for name in BINARY_NAMES]
-        container("deploy-init", "10002:10002", ["/usr/local/bin/houfeng-record-platform-admin", "deploy-init", "--scope", "compose"], mounts)
+        binary_mounts = [(binaries / name, "/usr/local/bin/" + name, "readonly") for name in BINARY_NAMES]
+        maintenance = (state / "maintenance", "/var/lib/houfeng-maintenance", "rw")
+        container("stage-secrets", "10002:10002", ["/usr/local/bin/houfeng-record-platform-admin", "deploy-stage-secrets", "--scope", "compose"], [(state, "/var/lib/houfeng", "ro"), (state / "secrets", "/state/secrets", "rw"), maintenance, (files, "/run/secrets", "ro")] + binary_mounts)
+        result["stages"]["production_secrets_staged"] = True
+        container("deploy-init", "10002:10002", ["/usr/local/bin/houfeng-record-platform-admin", "deploy-init", "--scope", "compose"], [(state, "/var/lib/houfeng", "rw"), maintenance, (state / "secrets/db-init", "/run/secrets", "ro")] + binary_mounts)
         result["stages"]["production_deploy_init"] = True
-        request = {"database_url": f"postgres://houfeng_platform_admin:{pw['admin']}@127.0.0.1:{parsed.port}/houfeng?sslmode=disable", "root": "/var/lib/houfeng/attachments", "namespace_id": str(uuid.uuid4()), "incarnation_id": str(uuid.uuid4()), "request_id": str(uuid.uuid4()), "owner_uid": 10001, "owner_gid": 10001}
-        # Request directory is separate because the production command consumes it.
-        req_dir = run_dir / "request"
-        req_dir.mkdir(mode=0o700)
-        private(req_dir / "request.json", json.dumps(request))
-        command(["docker", "run", "--rm", "--user", "0:0", "--network=none", "--mount", f"type=bind,src={req_dir},dst=/request", "--entrypoint", "/bin/chown", BASE_IMAGE, "-R", "10001:10001", "/request"], logs / "prepare-request.log")
-        namespace_output = container("local-namespace", "10001:10001", ["/usr/local/bin/houfeng-record-platform-admin", "local-namespace", "provision", "--request-file", "/request/request.json"], [(state / "attachments", "/var/lib/houfeng/attachments", "rw"), (req_dir, "/request", "rw"), (binaries / "houfeng-record-platform-admin", "/usr/local/bin/houfeng-record-platform-admin", "readonly")])
-        namespace = json.loads(namespace_output)
-        if namespace != {"namespace_id": request["namespace_id"], "incarnation_id": request["incarnation_id"], "request_id": request["request_id"], "admission_state": "active"}:
-            raise Failure("local namespace CLI did not confirm the exact active binding")
-        command(["docker", "run", "--rm", "--network=none", "--mount", f"type=bind,src={req_dir},dst=/request,readonly", "--mount", f"type=bind,src={state / 'attachments'},dst=/blob,readonly", "--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", "test ! -e /request/request.json; test \"$(stat -f -c %t /blob)\" = 9123683e"], logs / "namespace-readback.log")
+        def sql(query, label):
+            return command(["docker", "run", "--rm", "--network=host", "--env-file", str(run_dir / "pg.env"), PG_IMAGE, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(parsed.port), "-U", "postgres", "-d", "houfeng", "-c", query], logs / (label + ".log")).decode().strip()
+        ledger = sql("select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' || count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' || count(*) filter (where name='0088_record_trash_policy.sql')::text || '|' || count(*) filter (where name like '0086\\_%' escape '\\')::text from public.schema_migrations", "ledger")
+        if ledger != "1|1|1|0": raise Failure("ordinary C88 migration ledger mismatch")
+        result["stages"]["ordinary_c88_ledger"] = True
+        container("local-namespace", "10001:10001", ["/usr/local/bin/houfeng-record-platform-admin", "deploy-local-namespace", "--scope", "compose"], [(state / "attachments", "/var/lib/houfeng/attachments", "rw"), (state / "local-namespace-init", "/var/lib/houfeng/local-namespace-init", "rw"), (state / "secrets/local-namespace-init", "/run/secrets", "ro"), (state / "maintenance", "/var/lib/houfeng-maintenance", "ro")] + binary_mounts)
+        identity_raw = command(["docker", "run", "--rm", "--user", "10001:10001", "--network=none", "--mount", f"type=bind,src={state / 'local-namespace-init'},dst=/identity,readonly", "--mount", f"type=bind,src={state / 'attachments'},dst=/blob,readonly", "--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", "test \"$(stat -f -c %t /blob)\" = 9123683e; stat -c '%d|%i' /blob; cat /identity/identity.json"], logs / "namespace-readback.log")
+        root_identity, identity_json = identity_raw.split(b"\n", 1)
+        identity = json.loads(identity_json)
+        namespace = sql("select n.namespace_id::text || '|' || n.current_incarnation_id::text || '|' || n.provision_request_id::text || '|' || n.admission_state || '|' || i.filesystem_device::text || '|' || i.root_inode::text from public.local_blob_namespaces n join public.local_blob_namespace_incarnations i on (i.namespace_id,i.incarnation_id)=(n.namespace_id,n.current_incarnation_id) where n.root_path='/var/lib/houfeng/attachments'", "namespace-db")
+        if identity.get("version") != 1 or namespace != "|".join([identity.get("namespace_id", ""), identity.get("incarnation_id", ""), identity.get("request_id", ""), "active", root_identity.decode()]):
+            raise Failure("local namespace identity and active database binding differ")
         result["stages"]["production_local_namespace"] = True
         result["stages"]["actual_blobroot_btrfs"] = True
-        result["namespace"] = {k: request[k] for k in ("namespace_id", "incarnation_id", "request_id")}
-        result["runtime"] = runtime.run(state, binaries, run_dir, parsed.port, pw["runtime"], pw["worker"], measurements)
+        result["namespace"] = dict(identity, root_device_inode=root_identity.decode())
+        result["runtime"] = runtime.run(state, binaries, run_dir, parsed.port, pw["runtime"], pw["worker"], measurements, clamdb)
     except Exception as exc:
         result["failure_class"] = type(exc).__name__
         if isinstance(exc, (Failure, runtime.RuntimeFailure)) or type(exc).__name__ == "SmokeError":
@@ -264,11 +287,17 @@ def run():
         raise
     finally:
         finish()
+    if result["status"] != "PASS":
+        raise Failure("bootstrap cleanup or required evidence failed")
     print(json.dumps(result, sort_keys=True))
 
 if __name__ == "__main__":
     def interrupted(_signal, _frame):
-        raise RuntimeError("interrupted")
+        runtime.cancelled = True
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM):
+            signal.signal(sig, signal.SIG_IGN)
+        if not runtime.cleaning:
+            raise RuntimeError("interrupted")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGALRM, interrupted)

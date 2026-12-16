@@ -17,6 +17,31 @@ The selected tests are `TestPostgresIntegrationComposeInitialize`, `TestPostgres
 
 The source fixture verifies that both mount views load the same protected configuration and guard identity, and that an exclusive lock through the host view blocks a shared lock through the container view.
 
+### Ordinary C88 HTTP and deletion smoke
+
+Run from the checkout root on Linux amd64 with the Go version in `go.mod`,
+Python 3.9 or later, OpenSSL, rootful Docker, Btrfs under `tmp/agent`, and free loopback
+ports 5432 and 16002. Use the same pinned ClamAV database as the ordinary
+recovery fixture. The local images are `postgres:16.12`, `clamav/clamav:1.4.3`
+and `linnea7171/houfeng:v1.19.0`. The last image supplies the container
+filesystem. The runner builds all four executables from the checkout and
+mounts them read-only. The `g2-http-smoke` mode of the PostgreSQL runner
+starts all four databases by the same pinned image ID used for SQL readback.
+The outer runner also owns cleanup of registered smoke containers on cancellation.
+
+```bash
+HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
+  bash scripts/g2/http_smoke/run.sh
+```
+
+The runner uses disposable PostgreSQL databases and prints the private run
+directory under `tmp/agent`. Keep the results private. The smoke interrupts
+Center during an upload, checks the partial file across restart, then uses a
+restricted driver to run deletion and replay. Both public deletion routes
+must still return `503 deletion_safety_unavailable`. The [ordinary acceptance
+contract](../spec/contracts/records/integration-recovery.md) separately
+requires interrupting the packaged Compose deletion worker during a task.
+
 ### Cold upgrades and proxy cutover
 
 Use `scripts/test-ordinary-cold-upgrade.sh` from the checkout root on a disposable
