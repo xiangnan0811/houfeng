@@ -68,7 +68,19 @@ CLI：
 - 恰好 20 个 `CapabilityKind`：9 deletion + 7 recovery + membership/witness + backup/restore。`RequiredCapabilityKinds()` 是闭合清单。
 - 构造允许不完整（空或只有 deletion）。authority 必须成对；backup 与 restore 必须成对。nil / typed-nil / 未知 / 重复 / 版本不兼容 → `ErrInvalidCapabilityRegistry`。
 - `Evaluate`：缺行、不健康、authority 关闭 → `permanent_delete=disabled`。Encode 只允许 `kind` / `family` / `healthy` / `reason` / `version` / `permanent_delete`。禁止 `note`、Health 原文、凭据、URL、内容。
-- 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。普通单机 local Compose 的 C85 及其匹配镜像，以及保留的 C84 与其匹配镜像，才可由已准入 worker 接线登记 markdown / comparison deletion：实时探针健康才为 present，接线缺失为 missing，已接线但探针失败为 unhealthy；空闲 worker 健康不证明删除发生。recovery 的 attachments 取决于适配器构造成功，activity 取决于 projection repository 和适配器构造成功；search 仅在已构造的 rebuild worker 和非 nil admission gate 同时存在时登记，表示运行时装配而非归档重放或索引覆盖证明。core replay 仅由管理协调器持有 maintenance fence 并独立校验 ledger，不在 center runtime 登记；evidence、collaboration、portability recovery 也未登记。authority 仍按 gate 决定成对接线；backup/restore 编排对保持 `missing`，`permanent_delete` 仍 disabled，两个永久删除 HTTP 路由均返回 `503 deletion_safety_unavailable`，G2/J 仍 NOT_READY。
+- **普通 local Compose 独立验收范围**：当前普通 C88、新装及其受支持升级可独立接受，不以历史来源的原生 51 场景或 C80 A/B 双部署演练为前置。专项失败记录保留，未通过的专项不能记为通过；普通验收不能代证或开放 source、受保护恢复或真实 S3。普通路径使用专项相同机制时，须独立证明适用的共同保证。普通恢复对已安装、曾停用或无法证明 birth 状态的来源继续拒绝；birth 正向恢复属于独立专项。
+- **普通路径验收条件**：冻结同一候选的源码、镜像、四个二进制、工具链、配置及输入，核对实际 Compose 打包、镜像与部署身份、真实受限 UID/角色及其准入，并覆盖新装、当前部署和支持的升级。使用现有安装、升级、备份及恢复操作流程，不增加人工步骤、凭据、权限或配置。有效已有证据仅在候选、输入和覆盖相同的范围内复用；缺失、跳过、失败或未知均不能记为通过。
+- 在该候选上以真实签发者与权限核对 project、record、lifecycle/version、auth epoch 和 fence。手动删除须二次确认，自动策略须单独验证数据库绑定的策略证据，拒绝无权、错误身份及过期请求。验证写入/发布与 purge、restore/edit 与 purge 的两种锁序、围栏和租约失效后的接管，确认迟到效果不复活记录。受限 worker 实际完成九 adapter 收据、core 最后，效果与收据原子提交或回滚，重放稳定；核对已删除状态、独占与共享数据、其他记录及配额只结算一次。
+- 通过真实进程中断及重启验证进行中义务、丢响应和终态重放、root-absent 接续及恢复；按既有普通备份恢复流程在真实身份和空目标上核对已完成删除及九项收据、附件、共享内容和配额，验证旧物理身份及应失效的旧世代凭据不能取得恢复后的权限，保持原有故障重放与应保留的会话凭据。存在 `online_purging` 操作时按现有合同拒绝发布归档；删除前的旧备份可能含原数据，不能推断其自动包含后续删除。
+- 客户端须以真实事件、目标和持久确认验证在线清理、丢 ack 重放、IDB abort 不确认、迟到保存与切换拒绝、重连 reconcile 和其他用户/记录保留；Comparison 须核对真实 A/B、认证与损坏拒绝、A 清除后 B 内容及谱系保留、丢响应不重复创建。离线浏览器副本为 unknown/null，已外发或下载副本不能撤回；不声称擦除离线设备或远端副本。
+- 同一候选隔离 smoke 须实际构建并运行 center、processor、record-platform-admin 和 deletion-smoke 四个二进制，以真实 UID 和受限角色观察上传、处理、下载/import/export、进程中断重启、stream 拒绝和排空、九 adapter core-last、共享保留、独占与临时数据清理及 fsync、quota once 和终态重放；两个永久删除 HTTP endpoint 均须实际返回 `503 deletion_safety_unavailable`。
+- 同一候选还须按[生产 Compose 合同](../platform/production-compose.md)验证镜像内独立运行的删除 worker。以 `TestWorkerComposeE2E` 的 `worker` 和 `archive-cut` 为基础，核对真实启动、受限角色、领取任务、在途进程中断、重启接管及终态重放。进程内 `RunOnce`、同进程租约接管或终态后重启均不能单独证明在途进程中断恢复。
+- 当前 Center 构造并保存 registry，尚无运行时消费者求值并发布完整 20 项矩阵。隔离环境调用生产构造函数与 `Evaluate` 可核对装配、缺项和失败关闭，不能报告为生产实时状态。真实 Compose 另核对成员准入、私有健康通道、进程停启、实际收据、归档与恢复效果及 HTTP 拒绝。
+- 普通验收不改变 20 项清单及 `Evaluate` 的关闭规则。通过不授权更改启动或运行时准入、开放 HTTP、启用生产自动清理、发行或部署。G2 和最终 J 仍须按各自完整范围独立判断。
+- 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。当前普通 C88 Compose 的 local 和 S3 均可接线。Center 须取得普通启动绑定（source generation 为 0、birth 未安装），启用 worker 接线并构造 evidence 组件，才能登记 Markdown 客户端与 Comparison 删除。两者均检查 worker 实时健康，Comparison 还须通过严格索引检查。缺接线为 `missing`，探针失败为 `unhealthy`，空闲健康不证明实际删除。旧版本及其匹配镜像的验收记录仅适用于原合同。
+- Center 登记的恢复能力只表示运行时组件已装配。附件要求恢复适配器构造成功，活动投影要求投影仓库和适配器构造成功，搜索要求同时存在重建 worker 与准入门禁。归档重放和索引覆盖须另证。核心重放由持有维护围栏、独立校验账本的管理协调器执行。Center 未登记核心、证据、协作和可移植性四项恢复能力。
+- 两项 authority 仍按 gate 成对接线。membership 和 witness 的 `present` 只证明门禁与读取器对象存在，不能作为实时成员续租或独立见证库可用的证明。backup/restore 编排对保持 `missing`。
+- Center 的 20 项矩阵、内部 V2 签发和对外开放分别核对。当前预览与执行未接入应用服务，均返回 `503 deletion_safety_unavailable`；生产不启动回收站自动清理任务。内部策略的九项删除适配器检查不代替完整矩阵。`permanent_delete` 仍为 `disabled`，G2/J 仍为 `NOT_READY`。
 - Manifest format `houfeng-record-backup/v1`。Create 先 stage database 再 objects，最后发布 manifest。未知 `min_reader_version` → `ErrUnknownManifestVersion`；篡改 completion / database digest → `ErrTamperedManifest`。失败 cutpoint 出 cleanup receipt，失败 Create 不发布 manifest。
 - Artifact kind 闭合：`postgres_dump` / `record_attachments` / `record_evidence` / `record_portability` / `manifest`。
 - Restore 顺序：空目标 → 校验 manifest/build/migration/ACL → stage → DB → objects → replay deletions → search rebuild → activity rebuild → APP ACL → verify → readiness。非空目标 → `ErrTargetNotEmpty`。不兼容 digest → `ErrIncompatibleRestore`。缺 artifact → `ErrMissingArtifact`。`PurgedKinds` 非空且目标在 replay 后仍有该 kind（或没有 `ArtifactPresence`）→ `ErrResurrectionBlocked`。重试必须换全新空目标。
@@ -210,7 +222,7 @@ CLI：
 // Wrong: 生产打开永久删除，即使 markdown/comparison 缺失。
 handlers.RecordDeletions(liveRegistry)
 
-// Correct: 矩阵未全绿前保持关闭。
+// Correct: 当前保持关闭；矩阵健康或普通路径验收本身不授权开放。
 handlers.RecordDeletions(nil)
 ```
 

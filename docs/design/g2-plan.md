@@ -16,11 +16,11 @@ C81 已合并并成为不可回写的前驱；已发行迁移保留原字节。�
 
 先使用已保存失败取证归因 UID SETTLE：selection146/build150 为 **0 PASS / 1 FAIL / 50 NOT_RUN**，已观察到 `RELEASE_RETURN`，等待 `OBJECT_REMOVAL`。取证 `COMPLETE` 只说明失败证据完整，不是场景 PASS；delivery/timeliness 为 `UNKNOWN`，holder 为 `UNRESOLVED`。有界诊断组件及 readback 的阶段接受不能证明 stall 已解决。
 
-取得新运行授权并解决归因后，实际接受 registration/WATCH 顺序、held launcher→target、两个 owner probe 的单次只读 bind 与 retired grants、后续 realm registration，以及 pinned-runc OCI 和 broker-kill。按实际合同完成全 51 场景，最终须 **51 PASS / 0 FAIL / 0 NOT_RUN**；只复用输入与候选未变且覆盖相同的有效证据。
+这 51 场景是相关历史来源流程的专项要求，不是普通 local Compose 独立验收的前置；涉及普通路径共用机制的保证仍须在普通验收中独立证明。专项若要宣称通过，须取得新运行授权并解决归因，实际接受 registration/WATCH 顺序、held launcher→target、两个 owner probe 的单次只读 bind 与 retired grants、后续 realm registration，以及 pinned-runc OCI 和 broker-kill。按实际合同完成全 51 场景，须 **51 PASS / 0 FAIL / 0 NOT_RUN**；只复用输入与候选未变且覆盖相同的有效证据。
 
 ## M1：签发、客户端与 Comparison
 
-对应 **G2-01/05/06、D1/D2**。已有授权、C81、客户端和 comparison 局部实现；下一步通过真实 source-bound issuer 与受限角色闭合三票，而非以 subset、prepare-gate 旁路或声明代替九 adapter 注册和 receipt。真实权限及二次确认须绑定 project、record、lifecycle/version、auth epoch 和 fence；错误 issuer/worker、过期 operation 拒绝，root-independent gate 持久，租约到期只允许接管。验证 restore/edit 两锁序、fresh 与 predecessor/successor admission、漂移拒绝、失败回滚、exact replay、重启读回和冻结资产保护。
+对应 **G2-01/05/06、D1/D2**。已有授权、C81、客户端和 comparison 局部实现；普通路径须通过真实签发者与受限角色闭合三票，source 专项另须验证真实 source-bound issuer；均不能以 subset、prepare-gate 旁路或声明代替九 adapter 注册和 receipt。真实权限及二次确认须绑定 project、record、lifecycle/version、auth epoch 和 fence；错误 issuer/worker、过期 operation 拒绝，root-independent gate 持久，租约到期只允许接管。验证 restore/edit 两锁序、fresh 与 predecessor/successor admission、漂移拒绝、失败回滚、exact replay、重启读回和冻结资产保护。
 
 客户端以真实 event/target/receipt 和效果原子提交，root 消失后仍可送达。两 context/两 tab 验证在线关闭、丢 ack 重放、IDB abort 不 ack、迟到 save/unmount/切换拒绝、logout 清当前用户而 401 不删、其他用户/记录保留，以及启动 TTL 和重连 reconcile；离线副本为 unknown/null，不承诺擦除远端设备。无权 record 不可枚举。
 
@@ -30,7 +30,7 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 ## 全 writer 与九 adapter 的物理闭合
 
-对应 **G2-02/03/04、D3–D6、P1–P5**；依赖 M1/source 准入。已有九 adapter continuation、local I/O 和 S3 exact-version GC 等切片，仍须核对完整候选的真实接线和接受，不把历史切片当作整票完成，也不从头重迁既有 adapter。
+对应 **G2-02/03/04、D3–D6、P1–P5**；依赖各路径的 M1 与实际准入，source 专项另依赖 source 准入。已有九 adapter continuation、local I/O 和 S3 exact-version GC 等切片，仍须核对完整候选的真实接线和接受，不把历史切片当作整票完成，也不从头重迁既有 adapter。
 
 物理 I/O、能力关闭和 GC 按[交付原语](../spec/contracts/platform/delivery-primitives.md)；外发与 artifact 的具体责任按[协作通知](../spec/contracts/records/collaboration-notifications.md)和[可移植性](../spec/contracts/records/portability.md)。
 
@@ -57,8 +57,14 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 ## J：联合接受、隔离 smoke 与 OLD
 
-相关 source、M1、全 writer、产品和 K 前置闭合后，冻结完整源码、产品、工具链、配置与输入，在同一候选上联合接受；冻结后不并发写产品。验证 same APP/RID 多 generation、C81 fresh/dual carriers/systemd、三 normal/recovery、source handoff/V1 reconcile、birth/namespace/跨 RID、root-absent/late I/O/quota-once，以及 D1–D7；未知真实 provider 义务须独立关闭。包含 Begin-only/ready disposition、C80 A retirement、W1 common head、C80 B Preview/Execute、join/refence、C81 convergence 和 C81 A refusal/B mutation。缺失、skip、失败或未知不能记为通过。
+普通 local Compose 可独立完成范围内的最终验收：覆盖当前 C88、新装及受支持升级；冻结完整源码、产品、工具链、配置与输入，在同一候选上按[普通路径验收合同](../spec/contracts/records/integration-recovery.md#3-contracts)验证真实打包与身份、M1、全 writer、恢复及 D1–D7 中适用的共同保证，冻结后不并发写产品。普通恢复拒绝已安装、曾停用或无法证明 birth 状态的来源。已安装 birth 的连续性恢复属于独立专项。普通 C83 归档前向恢复到精确 C84 目标的既有合同保持不变，不扩展为直接恢复到 C88。真实 S3 和受保护 source 各自验收，普通结果不开放其他路径。删除完成后的同镜像归档恢复只证明恢复点内的终态，不能代替全部普通路径验收。
 
-隔离 smoke 须构建并运行 center、processor、record-platform-admin 和 deletion-smoke 四个 binary，使用真实 UID 与受限角色；实际观察 HTTP 上传→processor→下载/import/export、中断重启、stream 拒绝与排空、九 adapter core-last、共享内容保留、独占及临时数据清理与 fsync、quota once、终态重放，以及两个永久删除 endpoint 的真实 503。该 smoke 不开放生产 HTTP。
+历史 source 专项继续验证 same APP/RID 多 generation、C81 fresh/dual carriers/systemd、三 normal/recovery、source handoff/V1 reconcile、birth/namespace/跨 RID，以及适用的 root-absent/late I/O/quota-once 和 D1–D7；未知真实 provider 义务须独立关闭。C80 A/B 双部署演练仍是相关历史来源流程的专项，包含 Begin-only/ready disposition、C80 A retirement、W1 common head、C80 B Preview/Execute、join/refence、C81 convergence 和 C81 A refusal/B mutation。普通路径使用相同机制时，须独立证明相应安全保证，不能以不适用的专项场景代替。缺失、跳过、失败或未知均不能记为通过。专项未通过不阻止普通路径独立验收。
+
+普通路径验收、专项验收与整体 J/G2 分别报告。普通验收通过本身不授权改变启动或 runtime 准入、不开放永久删除 HTTP、不启用生产自动清理，也不授权发行或部署；整体 J/G2 仍须按其适用范围及独立专项分别闭合。
+
+普通路径的同一候选隔离 smoke 须构建并运行 center、processor、record-platform-admin 和 deletion-smoke 四个 binary，使用真实 UID 与受限角色；实际观察 HTTP 上传→processor→下载/import/export、中断重启、stream 拒绝与排空、九 adapter core-last、共享内容保留、独占及临时数据清理与 fsync、quota once、终态重放，以及两个永久删除 endpoint 的真实 503。该 smoke 不开放生产 HTTP。驱动进程内调用 `RunOnce` 不能代替同一候选的[普通 Compose 删除 worker 验收](../spec/contracts/platform/production-compose.md)。
+
+普通路径先核对验收工具的初始化、角色和成员身份与 C88 一致，再验证实际打包的 worker 在任务进行中被中断、重启及接管。随后在同一候选上串联客户端、Comparison、写入并发和恢复证据。能力登记、实际业务效果和对外开放分别判定。
 
 OLD 的 **51 项未证明等价**不是 51 个已确认缺陷。J 前逐项对照当前 caller、测试和 spec，证明覆盖，或补回缺失行为/测试，或经合同修订处置；不能以名称或行匹配代证。[固定修订中的 OLD 文件范围](https://github.com/xiangnan0811/houfeng/blob/ad460e207bf6d2f7b58e6e08a7c2389b8454ee70/docs/design/g2-plan.md#old-工作区未解差异)保留逐文件可发现性；原内容及索引另有私有归档，不是 clean checkout 运行依赖。

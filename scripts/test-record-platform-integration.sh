@@ -5,6 +5,7 @@ usage() {
   printf 'usage: %s postgres -- <command> [args...]\n' "$0" >&2
   printf '       %s postgres-v2-locks -- <command> [args...]\n' "$0" >&2
   printf '       %s pg16-catalog -- <command> [args...]\n' "$0" >&2
+  printf '       %s g2-http-smoke -- <command> [args...]\n' "$0" >&2
 }
 
 if [ "$#" -lt 3 ] || [ "$2" != "--" ]
@@ -17,6 +18,10 @@ mode=$1
 case "$mode" in
   postgres|postgres-v2-locks)
     postgres_image=postgres:16-alpine
+    ;;
+  g2-http-smoke)
+    # The HTTP smoke also uses this exact PostgreSQL 16.12 image for SQL readback.
+    postgres_image=sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610
     ;;
   pg16-catalog)
     if [ -z "${3-}" ]
