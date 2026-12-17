@@ -258,7 +258,7 @@ print(json.dumps({"action":"complete","status":"PASS","checks":["browser-check"]
             if "{{.State.ExitCode}}" in args: return b"0"
             if log and log.name == "namespace-readback.log":
                 return b"11|22\n" + json.dumps(identity).encode()
-            if log and log.name == "ledger.log": return b"1|1|1|0"
+            if log and log.name == "ledger.log": return b"1|1|1|1|0"
             if log and log.name == "namespace-db.log": return b"n|i|r|active|11|22"
             return b""
         with mock.patch.object(bootstrap, "CHECKOUT", self.checkout), \

@@ -70,8 +70,8 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Chmod(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed}
+	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed, targetC89: !mixed}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed}
 	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
 	if !mixed {
 		recoveryAssertC87Source(t, ctx, source, sourceImage)
@@ -84,6 +84,7 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	discardDraft, discardAttachment, discardContent := recoveryCreateRecord(t, source, subjectID, "# Restored draft to discard", "discard", false)
 	sourceDB := recoveryDatabase(t, source)
 	var continuity recoveryAgentContinuity
+	var sourceTrashPolicy map[string]any
 	var agentDir, agentSession, agentToken string
 	var agentQueue []byte
 	if mixed {
@@ -94,6 +95,8 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 		ordinaryAssertPackagedPrograms(t, source)
 		ordinaryAssertWorkerCapabilityTransition(t, source, recordID)
 		ordinaryAssertManifestInvalidation(t, source, recordID)
+		p8ManualAndOutage(t, source, subjectID)
+		sourceTrashPolicy = p8AutomaticAndRestoreSource(t, source, subjectID, sourceDB)
 	}
 	var pending recoveryPendingTask
 	var beforeSnapshot func(*os.File)
@@ -350,8 +353,9 @@ commit;`)))
 	target.waitHTTP(t)
 	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 	if !mixed {
+		p8AssertRestoredOff(t, target, sourceTrashPolicy)
 		ordinaryWaitCapability(t, target, ordinaryCenterID(t, target), 0, true, "")
-		ordinaryAssertPublicDeletionClosed(t, target, recordID)
+		ordinaryAssertPublicDeletionAvailable(t, target, recordID)
 	}
 	recoveryAssertReadableComparison(t, target, recordID, comparisonRevision, body, attachmentID)
 	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
@@ -360,20 +364,15 @@ commit;`)))
 	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+discardAttachment+"/content", nil, nil), discardContent) {
 		t.Fatal("restored draft attachment differs from source")
 	}
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		response := target.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, response), "code") != "deletion_safety_unavailable" || bytes.Contains(response, []byte("drt1_")) {
-			t.Fatal("permanent deletion is not closed and redacted")
-		}
-	}
 	if mixed {
+		recoveryAssertDeletionClosed(t, target, recordID)
 		recoveryAssertSchema(t, ctx, targetDB, true)
 		forwardProof.assertRestored(t, ctx, target)
 		if priorBeforeSnapshot != nil {
 			pending.assertSettled(t, ctx, target)
 		}
 	} else {
-		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88)
+		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89)
 		retained.assertRestored(t, ctx, target, targetDB)
 		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
 	}
@@ -559,8 +558,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
 	if !mixed {
 		var predecessor ordinaryTargetContract
-		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC88 {
-			t.Fatal("managed same-build fixture requires the C84 predecessor and C88 target contracts")
+		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC89 {
+			t.Fatal("managed same-build fixture requires the C84 predecessor and C89 target contracts")
 		}
 	}
 	if mixed {
@@ -617,7 +616,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed}
 	t.Cleanup(func() { target.cleanup(t) })
 	if mode == "network" {
 		target.proxyNetwork = target.project + "-proxy"
@@ -634,6 +633,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	recordBody := "# Managed recovery\n" + coldRandom(t, 16)
 	recordID, attachmentID, content := recoveryCreateRecord(t, source, subject, recordBody, "managed", true)
 	var continuity recoveryAgentContinuity
+	var sourceTrashPolicy map[string]any
 	var agentDir, session, token string
 	var queue []byte
 	if mixed {
@@ -642,7 +642,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		continuity = recoveryPrepareAgentContinuity(t, source, parent, subject, sourceDB)
 		agentDir, session, token, queue = continuity.dir, continuity.session, continuity.token, continuity.queue
 		ordinaryWaitCapability(t, source, ordinaryCenterID(t, source), 0, true, "")
-		ordinaryAssertPublicDeletionClosed(t, source, recordID)
+		ordinaryAssertPublicDeletionAvailable(t, source, recordID)
+		sourceTrashPolicy = p8Toggle(t, source, true)
 	}
 	omittedSubject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery omitted agent", "lifecycle_status": "active"}, nil)), "vps_id")
 	omittedParent := filepath.Join(parent, "omitted-agent")
@@ -880,8 +881,9 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	target.waitHTTP(t)
 	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 	if !mixed {
+		p8AssertRestoredOff(t, target, sourceTrashPolicy)
 		ordinaryWaitCapability(t, target, ordinaryCenterID(t, target), 0, true, "")
-		ordinaryAssertPublicDeletionClosed(t, target, recordID)
+		ordinaryAssertPublicDeletionAvailable(t, target, recordID)
 	}
 	record := coldJSON(t, target.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
 	current, ok := record["current"].(map[string]any)
@@ -893,7 +895,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		recoveryAssertSchema(t, ctx, targetDB, true)
 		forwardProof.assertRestored(t, ctx, target)
 	} else {
-		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88)
+		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89)
 	}
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("managed restore did not create an independent database")
@@ -913,7 +915,9 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		recoveryReplayAgent(t, target, targetDB, omittedToken, omittedEntries[0].Request)
 		t.Log("explicitly omitted Agent retained its original valid session")
 	}
-	recoveryAssertDeletionClosed(t, target, recordID)
+	if mixed {
+		recoveryAssertDeletionClosed(t, target, recordID)
+	}
 	target.login(t)
 	recoveryCreateRecord(t, target, subject, "# New managed restored attachment\n"+coldRandom(t, 8), "managed-after", true)
 }
@@ -1350,18 +1354,22 @@ func recoveryAssertC87Source(t *testing.T, ctx context.Context, source *ordinary
 	if len(ids) != 1 || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", ids[0]))) != image {
 		t.Fatal("recovery source is not running the candidate image")
 	}
-	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source), source.targetC88)
+	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source), source.targetC88, source.targetC89)
 }
 
-func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targetC88 bool) {
+func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targetC88, targetC89 bool) {
 	t.Helper()
 	query := `select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' ||
 		count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' ||
 		count(*) filter (where name='0088_record_trash_policy.sql')::text || '|' ||
+		count(*) filter (where name='0089_record_trash_policy_opt_in.sql')::text || '|' ||
 		count(*) filter (where name like '0086\_%' escape '\')::text from public.schema_migrations`
-	want := "1|1|0|0"
+	want := "1|1|0|0|0"
 	if targetC88 {
-		want = "1|1|1|0"
+		want = "1|1|1|0|0"
+	}
+	if targetC89 {
+		want = "1|1|1|1|0"
 	}
 	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != want {
 		t.Fatalf("recovery database does not contain the expected ordinary ledger: %s", got)

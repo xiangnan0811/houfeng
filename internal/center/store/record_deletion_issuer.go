@@ -27,13 +27,14 @@ import (
 // PostgresRecordDeletionIssuer binds preview and execution to the admitted APP
 // repository. Its optional source witness is needed for enrolled source lineages.
 type PostgresRecordDeletionIssuer struct {
-	repository   *PostgresRecordDeletionRepository
-	deploymentID recordplatform.DeploymentID
-	birth        *recordbirth.Coordinator
-	backup       recorddeletion.DeletionBackupInventorySource
-	options      recorddeletion.ServiceOptions
-	readiness    DeletionReadiness
-	witness      atomic.Pointer[sourceretirement.Authority]
+	repository      *PostgresRecordDeletionRepository
+	deploymentID    recordplatform.DeploymentID
+	birth           *recordbirth.Coordinator
+	backup          recorddeletion.DeletionBackupInventorySource
+	options         recorddeletion.ServiceOptions
+	readiness       DeletionReadiness
+	trashProtection bool
+	witness         atomic.Pointer[sourceretirement.Authority]
 }
 
 func NewPostgresRecordDeletionIssuer(repository *PostgresRecordDeletionRepository, deploymentID recordplatform.DeploymentID, birth *recordbirth.Coordinator, backup recorddeletion.DeletionBackupInventorySource, options recorddeletion.ServiceOptions) (*PostgresRecordDeletionIssuer, error) {
@@ -44,6 +45,12 @@ func NewPostgresRecordDeletionIssuer(repository *PostgresRecordDeletionRepositor
 		return nil, recorddeletion.ErrDeletionSafetyUnavailable
 	}
 	return &PostgresRecordDeletionIssuer{repository: repository, deploymentID: deploymentID, birth: birth, backup: backup, options: options}, nil
+}
+
+// ConfigureTrashProtection enables the successor policy's protection query.
+// Call during setup before the issuer is shared with request handlers.
+func (issuer *PostgresRecordDeletionIssuer) ConfigureTrashProtection() {
+	issuer.trashProtection = true
 }
 
 // ConfigureWitness installs the source authority used for subsequent requests.
@@ -77,16 +84,18 @@ func (issuer *PostgresRecordDeletionIssuer) authorizationSource() (*PostgresCurr
 }
 
 type issuerPreparation struct {
-	proof         []byte
-	observation   recordbirth.Observation
-	authorization *preparedCurrentRecordAuthorization
-	backup        recorddeletion.BackupInventorySnapshot
-	readiness     issuerReadinessProof
+	proof           []byte
+	observation     recordbirth.Observation
+	authorization   *preparedCurrentRecordAuthorization
+	backup          recorddeletion.BackupInventorySnapshot
+	readiness       issuerReadinessProof
+	trashProtection bool
 }
 
 func (issuer *PostgresRecordDeletionIssuer) prepare(ctx context.Context, object recordplatform.ObjectRef) (issuerPreparation, error) {
 	var prepared issuerPreparation
 	var err error
+	prepared.trashProtection = issuer.trashProtection
 	prepared.proof, err = issuer.birth.ReadContinuity(ctx)
 	if err != nil {
 		return prepared, err
@@ -314,6 +323,10 @@ type issuerSnapshot struct {
 }
 
 func readIssuerSnapshot(ctx context.Context, tx pgx.Tx, actor recordauth.ActorScope, object recordplatform.ObjectRef, prepared issuerPreparation) (issuerSnapshot, error) {
+	return readIssuerSnapshotWithBasis(ctx, tx, actor, object, prepared, nil)
+}
+
+func readIssuerSnapshotWithBasis(ctx context.Context, tx pgx.Tx, actor recordauth.ActorScope, object recordplatform.ObjectRef, prepared issuerPreparation, basis *recorddeletion.TrashPreviewBasis) (issuerSnapshot, error) {
 	var result issuerSnapshot
 	if err := lockIssuerActorSources(ctx, tx, actor, prepared.authorization, object.ObjectID); err != nil {
 		return result, err
@@ -341,6 +354,37 @@ func readIssuerSnapshot(ctx context.Context, tx pgx.Tx, actor recordauth.ActorSc
 		Visibility: current.Evidence.Visibility, Sources: current.Evidence.Sources}
 	if err := recordauth.Authorize(actor, recordauth.CapabilityRecordPermanentDelete, scope); err != nil {
 		return result, err
+	}
+	if basis != nil {
+		var trashedAt *time.Time
+		if err := tx.QueryRow(ctx, `select trashed_at from public.records where project_id='default' and record_id=$1`, object.ObjectID).Scan(&trashedAt); err != nil {
+			return result, err
+		}
+		if current.Lifecycle != records.LifecycleTrashed || current.CurrentRevisionID != basis.CurrentRevisionID || current.LockVersion != basis.LockVersion || current.AuthorizationEpoch != basis.AuthorizationEpoch || trashedAt == nil || !trashedAt.Equal(basis.TrashedAt) {
+			return result, recorddeletion.ErrDeletionPreviewStale
+		}
+	}
+	if current.Lifecycle == records.LifecycleArchived {
+		return result, recorddeletion.ErrDeletionArchived
+	}
+	if prepared.trashProtection {
+		var protection struct {
+			Protected *bool `json:"protected"`
+		}
+		var protectionJSON []byte
+		protectionCommand, err := json.Marshal(map[string]any{"op": "protected", "record_id": object.ObjectID})
+		if err != nil {
+			return result, err
+		}
+		if err := tx.QueryRow(ctx, `select public.record_trash_policy($1::jsonb)`, protectionCommand).Scan(&protectionJSON); err != nil {
+			return result, fmt.Errorf("%w: protected record lookup: %w", recorddeletion.ErrDeletionSafetyUnavailable, err)
+		}
+		if err := json.Unmarshal(protectionJSON, &protection); err != nil || protection.Protected == nil {
+			return result, recorddeletion.ErrDeletionSafetyUnavailable
+		}
+		if *protection.Protected {
+			return result, recorddeletion.ErrDeletionProtected
+		}
 	}
 	if _, _, err := lockAttachmentQuotaAccount(ctx, tx, "default"); err != nil {
 		return result, err
@@ -487,6 +531,22 @@ func issuerError(err error) error {
 	return err
 }
 
+// Status does not depend on live issuance readiness or the continued existence
+// of the purged record. The session supplies the current authenticated actor.
+func (issuer *PostgresRecordDeletionIssuer) Status(ctx context.Context, request recorddeletion.StatusRequest) (recorddeletion.DeletionOperation, error) {
+	if issuer == nil || issuer.repository == nil {
+		return recorddeletion.DeletionOperation{}, recorddeletion.ErrDeletionStatusUnavailable
+	}
+	operation, err := recorddeletion.ResolveAuthorizedStatus(ctx, issuer.repository, request)
+	if err != nil {
+		return operation, err
+	}
+	if operation.ContractVersion != recorddeletion.DeletionContractV2 {
+		return recorddeletion.DeletionOperation{}, recorddeletion.ErrDeletionStatusUnavailable
+	}
+	return operation, nil
+}
+
 func (issuer *PostgresRecordDeletionIssuer) Preview(ctx context.Context, request recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
 	var wait issuerContentionWait
 	for {
@@ -531,7 +591,7 @@ func (issuer *PostgresRecordDeletionIssuer) previewAttempt(ctx context.Context, 
 		if err := prepared.readiness.lockPrefix(ctx, tx); err != nil {
 			return err
 		}
-		snapshot, err := readIssuerSnapshot(ctx, tx, actor, object, prepared)
+		snapshot, err := readIssuerSnapshotWithBasis(ctx, tx, actor, object, prepared, request.TrashBasis)
 		if err != nil {
 			return err
 		}

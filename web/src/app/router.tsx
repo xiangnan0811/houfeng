@@ -56,6 +56,9 @@ const recordComparisonPage = lazy(() =>
 const recordSearchPage = lazy(() =>
   import('../pages/records/RecordSearchPage').then((module) => ({ default: module.RecordSearchPage })),
 )
+const recordTrashPage = lazy(() =>
+  import('../pages/records/trash/RecordTrashPage').then((module) => ({ default: module.RecordTrashPage })),
+)
 const recordDraftsPage = lazy(() =>
   import('../pages/records/RecordDraftsPage').then((module) => ({ default: module.RecordDraftsPage })),
 )
@@ -153,6 +156,7 @@ export const appRoutes: RouteObject[] = [
           { path: 'record-inbox', element: guardedRecordsRoute(recordInboxPage, '正在加载记录通知') },
           { path: 'records', element: guardedRecordsRoute(recordSearchPage, '正在加载运维记录') },
           { path: 'records/drafts', element: guardedRecordsRoute(recordDraftsPage, '正在加载记录草稿') },
+          { path: 'records/trash', element: guardedRecordsRoute(recordTrashPage, '正在加载回收站') },
           { path: 'records/new', element: guardedRecordsRoute(recordNewPage, '正在加载新建记录') },
           { path: 'records/compare', element: guardedRecordsRoute(recordComparisonPage, '正在加载横向比较', 'comparison') },
           { path: 'records/:recordId/edit', element: guardedRecordsRoute(recordEditPage, '正在加载记录编辑') },

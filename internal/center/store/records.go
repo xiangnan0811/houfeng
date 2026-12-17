@@ -640,6 +640,7 @@ func (repository *PostgresRecordRepository) CommitRecordLifecycle(
 			activityKind,
 			nextLockVersion,
 			nextAuthorizationEpoch,
+			changedAt,
 		); err != nil {
 			return err
 		}
@@ -1197,13 +1198,15 @@ func updateRecordLifecycle(
 ) (time.Time, error) {
 	var changedAt time.Time
 	err := tx.QueryRow(ctx, `
+		with stamp as (select clock_timestamp() as now_at)
 		update public.records
 		set lifecycle = $2,
-		    archived_at = case when $2 = 'archived' then transaction_timestamp() else null end,
-		    trashed_at = case when $2 = 'trashed' then transaction_timestamp() else null end,
+		    archived_at = case when $2 = 'archived' then stamp.now_at else null end,
+		    trashed_at = case when $2 = 'trashed' then stamp.now_at else null end,
 		    lock_version = $3,
 		    authorization_epoch = $4,
-		    updated_at = transaction_timestamp()
+		    updated_at = stamp.now_at
+		from stamp
 		where record_id = $1
 		  and lifecycle = $5
 		  and current_revision_id = $6
@@ -1268,6 +1271,7 @@ func insertRecordLifecycleActivity(
 	activityKind records.DomainActivityKind,
 	lockVersion uint64,
 	authorizationEpoch uint64,
+	changedAt time.Time,
 ) (time.Time, error) {
 	var eventAt time.Time
 	err := tx.QueryRow(ctx, `
@@ -1275,7 +1279,7 @@ func insertRecordLifecycleActivity(
 			activity_id, project_id, record_id, revision_id, event_kind,
 			source_event_id, source_version, actor_id, authorization_epoch,
 			record_lock_version, event_at
-		) values ($1, $2, $3, $4, $5, $1, 1, $6, $7, $8, transaction_timestamp())
+		) values ($1, $2, $3, $4, $5, $1, 1, $6, $7, $8, $9)
 		returning event_at`,
 		activityID,
 		recordplatform.ProjectIDDefault,
@@ -1285,6 +1289,7 @@ func insertRecordLifecycleActivity(
 		command.Actor.UserID,
 		int64(authorizationEpoch),
 		int64(lockVersion),
+		changedAt,
 	).Scan(&eventAt)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("insert record lifecycle activity: %w", err)

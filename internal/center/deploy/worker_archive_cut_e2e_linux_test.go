@@ -739,12 +739,6 @@ func (c *workerArchiveCut) restore(t *testing.T, state workerE2EState, workerPas
 	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+c.attachment+"/content", nil, nil), c.content) {
 		t.Fatal("restored survivor is unreadable")
 	}
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		body := target.requestHTTP(t, 503, "POST", "/api/records/"+state.Record+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
-			t.Fatal("restored permanent deletion HTTP did not remain closed")
-		}
-	}
 	recoveryReplayRestoredDeletion(t, ctx, target, state, workerPassword, strings.Split(snapshot, "|")[3])
 	if c.label == "worker-kill" {
 		c.assertRestoredOldOwnerDenied(t, target, state, workerPassword)

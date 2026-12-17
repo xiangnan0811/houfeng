@@ -78,7 +78,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC88Runtime(ctx, pool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC89Runtime(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordbirth.VerifyRuntimeLaunch(ctx, pool, nil, binding); err != nil {
@@ -127,7 +127,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer workerPool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC88DeletionWorker(ctx, workerPool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC89DeletionWorker(ctx, workerPool); err != nil {
 		t.Fatal(err)
 	}
 	_, err = workerPool.Exec(ctx, `select * from public.evidence_snapshots limit 1`)
@@ -509,12 +509,6 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 	record, attachment, content := recoveryCreateRecord(t, f, subject, "# Worker fixture\n"+id, "worker-"+id, true)
 	otherDraft := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/record-drafts", map[string]any{"payload": f.payload(subject, "# Guarded preview fixture\n"+id, []string{})}, nil))
 	otherRecord := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/records", map[string]any{"draft_id": coldString(t, otherDraft, "draft_id"), "draft_etag": coldString(t, otherDraft, "etag")}, map[string]string{"Idempotency-Key": "worker-guarded-" + id})), "record_id")
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		body := f.requestHTTP(t, 503, "POST", "/api/records/"+record+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
-			t.Fatal("permanent deletion HTTP did not remain closed")
-		}
-	}
 	db := recoveryDatabase(t, f)
 	var cut *workerArchiveCut
 	if archiveCut {
@@ -673,12 +667,6 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 		cut.assertLegacyClassifier(t)
 		cut.closeClassifier()
 		cut.settled(t, state.Operation, keys, workerIdentity, inspectRunning)
-		for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-			body := f.requestHTTP(t, 503, "POST", "/api/records/"+record+"/"+route, map[string]any{}, nil)
-			if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
-				t.Fatal("permanent deletion HTTP did not remain closed after takeover")
-			}
-		}
 	}
 	helper("guarded-replay")
 	if after := workerSnapshot(t, ctx, db, state.Operation); after != snapshot {
@@ -704,12 +692,7 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 	if err != nil {
 		t.Fatalf("stopped worker left the effect fence held: %v", err)
 	}
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		body := f.requestHTTP(t, 503, "POST", "/api/records/"+record+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
-			t.Fatal("permanent deletion HTTP did not remain closed while worker stopped")
-		}
-	}
+	ordinaryAssertPublicDeletionClosed(t, f, otherRecord)
 	f.compose(t, "start", "houfeng-record-deletion-worker")
 	restartedWorker := inspectRunning("houfeng-record-deletion-worker")
 	oldStart, _ := time.Parse(time.RFC3339Nano, workerIdentity[3])
@@ -730,12 +713,7 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 	if after := workerSnapshot(t, ctx, db, state.Operation); after != snapshot {
 		t.Fatal("worker restart changed terminal effects")
 	}
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		body := f.requestHTTP(t, 503, "POST", "/api/records/"+record+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
-			t.Fatal("permanent deletion HTTP did not remain closed after settlement")
-		}
-	}
+	ordinaryAssertPublicDeletionAvailable(t, f, otherRecord)
 	if cut != nil {
 		cut.restore(t, state, workerPassword, snapshot, keys, id)
 	}

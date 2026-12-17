@@ -5,7 +5,7 @@ import { Modal } from '../components/atoms/Modal'
 import { Button, TabPanel, Tabs } from '../components/atoms'
 import { PageState } from '../components/PageState'
 import { ApiError, getSettings, updateSettings } from '../lib/api'
-import { capabilityFlagsForSession, managementAccessForSession } from '../lib/auth-client'
+import { capabilityFlagsForSession, managementAccessForSession, permanentDeleteSupportedForSession } from '../lib/auth-client'
 import { useAuth } from '../lib/auth-context'
 import { AccessManagementSection } from './settings/AccessManagementSection'
 import { DeploymentSettingsSection } from './settings/DeploymentSettingsSection'
@@ -651,7 +651,7 @@ export function SettingsPage() {
         {activeTab === 'access' ? (
           <AccessManagementSection />
         ) : activeTab === 'record-trash' ? (
-          recordsEnabled ? <RecordTrashSettingsSection /> : (
+          recordsEnabled ? <RecordTrashSettingsSection permanentDeleteSupported={permanentDeleteSupportedForSession(auth)} /> : (
             <section className="settings-section" aria-labelledby="record-trash-off-title">
               <h2 className="ss-title" id="record-trash-off-title">记录功能未启用</h2>
               <p className="ss-desc">当前部署未启用运维记录，回收站策略不会打开。</p>

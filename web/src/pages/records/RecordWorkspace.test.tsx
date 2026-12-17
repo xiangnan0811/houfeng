@@ -8,6 +8,7 @@ import { applyRecordClientCleanup, type RecordCleanupAck } from '../../lib/recor
 import { ApiError } from '../../lib/apiRequest'
 import type { RecordAllocation } from '../../lib/types'
 import { memoryDraftBufferStore, type DraftBufferStore } from './draftBuffer'
+import { recordTrashInspectState } from './trash/recordTrashRoutes'
 
 const authOwner = vi.hoisted(() => ({ userId: 'usr_1' }))
 
@@ -33,6 +34,9 @@ const api = vi.hoisted(() => ({
   getAttachmentContent: vi.fn(),
   captureEvidencePreview: vi.fn(),
   getEvidenceSnapshot: vi.fn(),
+  previewRecordPermanentDeletion: vi.fn(),
+  executeRecordPermanentDeletion: vi.fn(),
+  getRecordDeletionOperation: vi.fn(),
 }))
 
 const collab = vi.hoisted(() => ({
@@ -1218,6 +1222,76 @@ describe('RecordWorkspace', () => {
     await waitFor(() => expect(canTrash
       ? screen.getByRole('button', { name: '移入回收站' })
       : screen.getByRole('heading', { name: 'Database outage' })).toHaveFocus())
+  })
+
+  it('keeps its own permanent deletion status visible after the issued cleanup clears the record content', async () => {
+    authOwner.userId = 'usr_deletioncleanup'
+    const store = memoryDraftBufferStore()
+    bufferGate.store = store
+    api.getRecord.mockResolvedValue(recordDetailFixture({
+      lifecycle: 'trashed',
+      capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: true, restore_from_trash: true },
+    }))
+    api.previewRecordPermanentDeletion.mockResolvedValue({
+      reservation_id: 'drs_cleanup', deletion_request_token: 'drt1_cleanup', expires_at: new Date(Date.now() + 600_000).toISOString(),
+      online_purge_scopes: ['record_core'], surviving_copies: [], completion_scope: 'online_only',
+      backup_inventory: { availability: 'unavailable', managed_backup: null },
+    })
+    const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
+    const accepted = deferred.withResolvers<{ operation_id: string; state: 'online_purging' }>()
+    api.executeRecordPermanentDeletion.mockReturnValue(accepted.promise)
+    api.getRecordDeletionOperation.mockResolvedValue({ operation_id: 'rpo_cleanup', state: 'online_purged' })
+    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('button', { name: '永久删除…' }))
+    const dialog = screen.getByRole('alertdialog', { name: '永久删除记录' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '获取删除预览' }))
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: '我已了解这条记录将从在线系统永久删除' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认永久删除' }))
+    expect(within(dialog).getByText('正在提交删除请求…')).toBeInTheDocument()
+
+    // 服务端签发删除时同时写入浏览器清理事件；它可能先于确认响应到达本页。
+    await act(async () => { await applyRecordClientCleanup(store, 'usr_deletioncleanup', 'browser_deletion', {
+      version: 1, cursor: '1', operation_id: 'rpo_cleanup', record_id: 'rec_001',
+      cleanup_epoch: '1', scopes: ['markdown_draft_buffer', 'markdown_workspace'],
+    }) })
+    expect(screen.queryByText('Database outage')).not.toBeInTheDocument()
+    expect(document.querySelector('.record-reading')).toBeNull()
+    expect(screen.getByText('记录不存在')).toBeInTheDocument()
+    expect(screen.getByRole('alertdialog', { name: '永久删除记录' })).toBe(dialog)
+    expect(within(dialog).queryByText('Database outage')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('rec_001')).toBeInTheDocument()
+    expect(within(dialog).getByText('正在提交删除请求…')).toBeInTheDocument()
+
+    await act(async () => { accepted.resolve({ operation_id: 'rpo_cleanup', state: 'online_purging' }) })
+    expect(within(dialog).getByText(/正在在线删除/)).toBeInTheDocument()
+    expect(await within(dialog).findByText(/已从在线系统删除/, undefined, { timeout: 4_000 })).toBeInTheDocument()
+    expect(api.executeRecordPermanentDeletion).toHaveBeenCalledTimes(1)
+    expect(api.getRecordDeletionOperation).toHaveBeenCalledWith('rpo_cleanup', expect.any(AbortSignal))
+    expect(document.body.textContent).not.toContain('drt1_cleanup')
+  })
+
+  it('returns to the parked trash review with its resume state only when opened from the trash page', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture({ lifecycle: 'trashed' }))
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/records/rec_001', state: recordTrashInspectState('/records/trash?review=activation', 'resume_1') }]}>
+        <Routes>
+          <Route path="/records/trash" element={<LocationProbe testId="trash-probe" />} />
+          <Route path="/records/:recordId" element={<WorkspaceByRecordId mode="read" />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('link', { name: '返回回收站审阅' }))
+    const probe = await screen.findByTestId('trash-probe')
+    expect(probe).toHaveTextContent('/records/trash?review=activation')
+    expect(JSON.parse(probe.getAttribute('data-state') ?? 'null')).toEqual({ recordTrashResume: 'resume_1' })
+  })
+
+  it('does not offer a trash review return without trash navigation state', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture({ lifecycle: 'trashed' }))
+    render(<MemoryRouter initialEntries={[{ pathname: '/records/rec_001', state: { recordTrashReturn: { path: '/elsewhere', resume: 'x' } } }]}><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '返回回收站审阅' })).not.toBeInTheDocument()
   })
 
   it('does not offer trash actions when older or denying detail omits the capability', async () => {

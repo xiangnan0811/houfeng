@@ -2,19 +2,35 @@ import { useId } from 'react'
 
 import { Button, Timestamp } from '../../../components/atoms'
 import type { RecordTrashPolicyStatus, RecordTrashRecordRetention } from '../../../lib/types'
-import { RECORD_TRASH_STATE_COPY } from './recordTrashPresentation'
+import {
+  RECORD_TRASH_CLEANUP_UNKNOWN,
+  RECORD_TRASH_STATE_COPY,
+  recordTrashCapacityPressure,
+  recordTrashCleanupActive,
+  recordTrashCleanupEstimate,
+} from './recordTrashPresentation'
 import { useRecordTrashPolicy } from './useRecordTrashPolicy'
 
+/** 只显示服务端给出的最早自动清理时间；没有时明确为未知，不用保留期满时间代替。 */
 function expiryText(status: RecordTrashPolicyStatus, record: RecordTrashRecordRetention) {
-  if (record.protected) return '不参与自动清理'
-  if (status.status !== 'active') return RECORD_TRASH_STATE_COPY[status.status].label
-  return record.expected_expiry_at ? <Timestamp value={record.expected_expiry_at} mode="both" /> : '暂无预计时间'
+  const estimate = recordTrashCleanupEstimate(status, record)
+  if (estimate.kind === 'protected') return '不参与自动清理'
+  if (estimate.kind === 'inactive') return RECORD_TRASH_STATE_COPY[status.status].label
+  return estimate.kind === 'known' ? <Timestamp value={estimate.at} mode="both" /> : RECORD_TRASH_CLEANUP_UNKNOWN
 }
 
 function expiryNote(status: RecordTrashPolicyStatus, record: RecordTrashRecordRetention): string {
   if (record.protected) return '这条记录含受保护的历史数据，自动清理不会删除它。'
-  if (status.status === 'active') return '按保留期限计算；回收站超出容量上限时，最早移入的记录可能提前清理。'
-  return RECORD_TRASH_STATE_COPY[status.status].description
+  if (!recordTrashCleanupActive(status)) return RECORD_TRASH_STATE_COPY[status.status].description
+  const grace = record.grace_until ? '启用自动清理时获得的宽限期结束前不会被自动删除。' : ''
+  if (recordTrashCapacityPressure(status)) {
+    const capacity = status.over_capacity_bytes === null ? '暂时无法确认回收站占用。' : '回收站当前超出容量上限。'
+    if (record.earliest_cleanup_at) return `${grace}${capacity}按容量清理时，这条记录可能在保留期满前被删除。`
+    return `${grace}${capacity}较早的记录被清理后如果仍超出上限，这条记录可能接着被清理，因此无法确定具体时间。`
+  }
+  if (!record.earliest_cleanup_at) return `${grace}暂时无法确定这条记录的自动清理时间，实际可能早于保留期满。`
+  if (grace) return `${grace}之后按保留期限或容量上限处理。`
+  return '按保留期限计算；回收站超出容量上限时，最早移入的记录可能提前清理（移入至少 24 小时后）。'
 }
 
 /**
@@ -52,6 +68,22 @@ export function RecordTrashRetentionSection({ recordId, refreshKey }: { recordId
               <dt>保护</dt>
               <dd>{record.protected ? '受保护' : '未受保护'}</dd>
             </div>
+            <div className="record-trash-facts__item">
+              <dt>保留期限</dt>
+              <dd>
+                <span>{record.overdue ? '已到期' : '未到期'}</span>
+                {/* 保留期满只是期限事实，不是清理时间；自动清理未运行或受保护时不显示。 */}
+                {recordTrashCleanupActive(status) && !record.protected && record.expected_expiry_at ? (
+                  <> · 期满 <Timestamp value={record.expected_expiry_at} mode="absolute" /></>
+                ) : null}
+              </dd>
+            </div>
+            {record.grace_until ? (
+              <div className="record-trash-facts__item">
+                <dt>宽限期至</dt>
+                <dd><Timestamp value={record.grace_until} mode="both" /></dd>
+              </div>
+            ) : null}
             <div className="record-trash-facts__item">
               <dt>预计清理</dt>
               <dd>{expiryText(status, record)}</dd>

@@ -348,7 +348,7 @@ type ordinaryColdFixture struct {
 	overlay, proxyNetwork                                                             string
 	previousOperation                                                                 string
 	targetWorker                                                                      bool
-	targetC85, targetC87, targetC88                                                   bool
+	targetC85, targetC87, targetC88, targetC89                                        bool
 }
 
 func coldCommand(t *testing.T, ctx context.Context, args ...string) []byte {
@@ -717,8 +717,9 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	}
 	f.targetWorker = contract.RecordDeletionWorker
 	f.targetC85 = contract.SchemaVersion == 85
-	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88
-	f.targetC88 = contract.SchemaVersion == 88
+	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89
+	f.targetC88 = contract.SchemaVersion == 88 || contract.SchemaVersion == 89
+	f.targetC89 = contract.SchemaVersion == 89
 	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
 		if contract.SchemaVersion != 81 {
 			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
@@ -1007,11 +1008,11 @@ func (f *ordinaryColdFixture) run(t *testing.T) {
 	if !ok || sha256.Sum256([]byte(coldString(t, current, "body_markdown"))) != oldHash {
 		t.Fatal("old record content changed after cold upgrade")
 	}
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		body := coldJSON(t, f.requestHTTP(t, 503, "POST", "/api/records/"+recordID+"/"+route, map[string]any{}, nil))
-		if coldString(t, body, "code") != "deletion_safety_unavailable" {
-			t.Fatal("unexpected permanent-delete closure")
-		}
+	if f.targetC89 {
+		ordinaryWaitCapability(t, f, ordinaryCenterID(t, f), 0, true, "")
+		ordinaryAssertPublicDeletionAvailable(t, f, recordID)
+	} else {
+		recoveryAssertDeletionClosed(t, f, recordID)
 	}
 	newBody := "# New revision after cold upgrade\n" + coldRandom(t, 16) + "\n"
 	edit := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/record-drafts", map[string]any{"record_id": recordID, "base_revision_id": coldString(t, after, "current_revision_id"), "payload": f.payload(subjectID, newBody, []string{})}, nil))
@@ -2200,7 +2201,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	if stage == "intent" || stage == "override" {
 		request, err := ordinaryReadRequestFile(f.request)
 		intent := f.coldIntent(t)
-		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent))
+		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent))
 		actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 		if err != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 			t.Fatal("exact retry did not preserve the canonical Compose override")

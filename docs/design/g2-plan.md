@@ -2,13 +2,13 @@
 
 本页安排持久删除与恢复的剩余工作；行为以[删除合同](../spec/contracts/records/deletion-recovery.md)、[集成与恢复合同](../spec/contracts/records/integration-recovery.md)、[授权合同](../spec/contracts/records/authorization.md)及其引用的现行规范为准。原编号用于追溯，不表示各项均须从头实现。
 
-**G2 NOT_READY，永久删除 HTTP CLOSED**。受限历史 V1 九 adapter continuation/portability 与 N ABI V5 有界诊断及失败 readback 已阶段接受并交付，详见 [PR #635](https://github.com/xiangnan0811/houfeng/pull/635) 和[固定修订](https://github.com/xiangnan0811/houfeng/tree/ad460e207bf6d2f7b58e6e08a7c2389b8454ee70)。这些切片不代替整体接受。
+**完整 G2 NOT_READY。普通 local C89 可独立开放，其他部署保持关闭**。受限历史 V1 九 adapter continuation/portability 与 N ABI V5 有界诊断及失败 readback 已阶段接受并交付，详见 [PR #635](https://github.com/xiangnan0811/houfeng/pull/635) 和[固定修订](https://github.com/xiangnan0811/houfeng/tree/ad460e207bf6d2f7b58e6e08a7c2389b8454ee70)。这些切片不代替整体接受。
 
 源码入口为 `scripts/g2/source/`、`scripts/g2/phase0/` 和 `scripts/g2/http_smoke/`；`phase0` 是固定输入。历史运行资产及私有归档是证据，不是 clean checkout 的运行依赖。新 VM 或 source 运行需要新增明确授权；两次已有 exact 授权均已消耗。
 
 ## 阶段合并与后继迁移
 
-C81 已合并并成为不可回写的前驱；已发行迁移保留原字节。后续 schema 或 ACL 变化须追加迁移，检查实际最大编号并使用其后的未占用序号。普通 Compose 当前为 C88，source 专用 `0086` 维持独立合同。
+C81 已合并并成为不可回写的前驱；已发行迁移保留原字节。后续 schema 或 ACL 变化须追加迁移，检查实际最大编号并使用其后的未占用序号。普通 Compose 当前为 C89，source 专用 `0086` 维持独立合同。
 
 后继 compiler 必须依据精确前驱的 migration/privilege bodies 和 PostgreSQL catalog 事实，注册 predecessor profile、精确后继 fragment/权限差量与 hardening、完整支持的链及 suffix 和独立 oracle。scoped writer 保持单个 `SERIALIZABLE` 事务整体提交或回滚，runtime 只读准入。后继验收覆盖 fresh/successor、声明的升级链、自定义角色、历史字节、repeat、升级前拒绝/后准入、漂移拒绝及失败回滚；细则见 [APP 当前迁移合同](../spec/contracts/platform/app-acl-current.md)。这些迁移不证明 G2、source 或 K 整体闭合，也不开放永久删除 HTTP。
 
@@ -45,7 +45,7 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 对应 **D7/Q1**；归档记录先恢复 active 才能移入 trash；trash 可恢复 active；active 或 trashed 的手动 purge 须二次确认，archived 不可直接 purge。验证首次请求、同 key 同 body 重放、异 body 拒绝、新 key 同状态冲突、丢响应及 restore 后旧 purge；旧请求重放不撤销后续状态、不刷新 `trashed_at`，保留既有 archive 语义。
 
-回收站策略的规则、宽限、容量统计和可信 issuer 边界见[删除合同](../spec/contracts/records/deletion-recovery.md#回收站自动策略)；HTTP 和界面分别见[传输合同](../spec/contracts/records/transport-errors.md)及 [Web 合同](../spec/contracts/records/web-surfaces.md)。自动清理依赖实际准入和内部 readiness；生产在 G2 开放前保持禁用，永久删除 HTTP 继续 503。局部实现或测试不构成 G2、部署或生产接受。联合接受仍须覆盖并发、零释放、共享、权限变化，以及独立 oracle 对逻辑占用和实际物理释放的分别复算。
+回收站策略的规则、宽限、容量统计和可信 issuer 边界见[删除合同](../spec/contracts/records/deletion-recovery.md#回收站自动策略)；HTTP 和界面分别见[传输合同](../spec/contracts/records/transport-errors.md)及 [Web 合同](../spec/contracts/records/web-surfaces.md)。自动清理依赖实际准入和内部 readiness；普通 local C89 允许通过完整能力检查后的手动确认和明确开启的自动策略。其他部署不开放。局部实现或测试不构成 G2、部署或生产接受。联合接受仍须覆盖并发、零释放、共享、权限变化，以及独立 oracle 对逻辑占用和实际物理释放的分别复算。
 
 ## K：正向物理恢复
 
@@ -57,11 +57,11 @@ Comparison 验证含 metadata-only 输入的真实 A/B、历史 canonical 校验
 
 ## J：联合接受、隔离 smoke 与 OLD
 
-普通 local Compose 可独立完成范围内的最终验收：覆盖当前 C88、新装及受支持升级；冻结完整源码、产品、工具链、配置与输入，在同一候选上按[普通路径验收合同](../spec/contracts/records/integration-recovery.md#3-contracts)验证真实打包与身份、M1、全 writer、恢复及 D1–D7 中适用的共同保证，冻结后不并发写产品。普通恢复拒绝已安装、曾停用或无法证明 birth 状态的来源。已安装 birth 的连续性恢复属于独立专项。普通 C83 归档前向恢复到精确 C84 目标的既有合同保持不变，不扩展为直接恢复到 C88。真实 S3 和受保护 source 各自验收，普通结果不开放其他路径。删除完成后的同镜像归档恢复只证明恢复点内的终态，不能代替全部普通路径验收。
+普通 local Compose 可独立完成范围内的最终验收，覆盖当前 C89、新装及受支持升级；冻结完整源码、产品、工具链、配置与输入，在同一候选上按[普通路径验收合同](../spec/contracts/records/integration-recovery.md#3-contracts)验证真实打包与身份、M1、全 writer、恢复及 D1–D7 中适用的共同保证，冻结后不并发写产品。普通恢复拒绝已安装、曾停用或无法证明 birth 状态的来源。已安装 birth 的连续性恢复属于独立专项。普通 C83 归档前向恢复到精确 C84 目标的既有合同保持不变，不扩展为直接恢复到 C88。真实 S3 和受保护 source 各自验收，普通结果不开放其他路径。删除完成后的同镜像归档恢复只证明恢复点内的终态，不能代替全部普通路径验收。
 
 历史 source 专项继续验证 same APP/RID 多 generation、C81 fresh/dual carriers/systemd、三 normal/recovery、source handoff/V1 reconcile、birth/namespace/跨 RID，以及适用的 root-absent/late I/O/quota-once 和 D1–D7；未知真实 provider 义务须独立关闭。C80 A/B 双部署演练仍是相关历史来源流程的专项，包含 Begin-only/ready disposition、C80 A retirement、W1 common head、C80 B Preview/Execute、join/refence、C81 convergence 和 C81 A refusal/B mutation。普通路径使用相同机制时，须独立证明相应安全保证，不能以不适用的专项场景代替。缺失、跳过、失败或未知均不能记为通过。专项未通过不阻止普通路径独立验收。
 
-普通路径验收、专项验收与整体 J/G2 分别报告。普通验收通过本身不授权改变启动或 runtime 准入、不开放永久删除 HTTP、不启用生产自动清理，也不授权发行或部署；整体 J/G2 仍须按其适用范围及独立专项分别闭合。
+普通路径验收、专项验收与整体 J/G2 分别报告。普通 local C89 的独立开放限符合条件的手动永久删除及默认关闭的自动清理，不改变其他来源的准入，不授权发行或部署；整体 J/G2 仍须按其适用范围及独立专项分别闭合。
 
 普通路径的同一候选隔离 smoke 须构建并运行 center、processor、record-platform-admin 和 deletion-smoke 四个 binary，使用真实 UID 与受限角色；实际观察 HTTP 上传→processor→下载/import/export、中断重启、stream 拒绝与排空、九 adapter core-last、共享内容保留、独占及临时数据清理与 fsync、quota once、终态重放，以及两个永久删除 endpoint 的真实 503。该 smoke 不开放生产 HTTP。驱动进程内调用 `RunOnce` 不能代替同一候选的[普通 Compose 删除 worker 验收](../spec/contracts/platform/production-compose.md)。
 

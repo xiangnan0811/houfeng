@@ -8,24 +8,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"houfeng/internal/center/recordbirth"
-	"houfeng/internal/center/recorddeletion"
-	"houfeng/internal/center/recordplatform"
 	"houfeng/internal/center/recordreadiness"
 	"houfeng/internal/center/store"
 )
 
 type observedPolicyFixture struct {
-	reads   int
-	updates int
-	err     error
+	reads      int
+	updates    int
+	err        error
+	observedAt *time.Time
 }
 
 func (p *observedPolicyFixture) Read(context.Context, string) (store.RecordTrashStatus, error) {
 	p.reads++
-	return store.RecordTrashStatus{Status: "disabled"}, p.err
+	return store.RecordTrashStatus{Status: "disabled", ObservedAt: p.observedAt}, p.err
 }
 
 func (p *observedPolicyFixture) Update(context.Context, string, int64, int64, int64) (store.RecordTrashStatus, error) {
@@ -44,6 +40,24 @@ type matrixLogWriter chan []byte
 func (w matrixLogWriter) Write(p []byte) (int, error) {
 	w <- append([]byte(nil), p...)
 	return len(p), nil
+}
+
+func TestMatrixObserverExpiresAndRejectsOlderObservations(t *testing.T) {
+	observer := &matrixObserver{}
+	now := time.Now()
+	observer.publish(true, now.Add(-matrixReadinessMaxAge-time.Second))
+	if observer.state(context.Background()) != "blocked" {
+		t.Fatal("expired health remained active")
+	}
+	observer.publish(true, now)
+	observer.publish(false, now.Add(-time.Second))
+	if observer.state(context.Background()) != "active" {
+		t.Fatal("older observation replaced fresh health")
+	}
+	observer.publish(false, now.Add(time.Millisecond))
+	if observer.state(context.Background()) != "blocked" {
+		t.Fatal("new unhealthy observation was ignored")
+	}
 }
 
 func TestObservedRecordTrashPolicyLogsTransitions(t *testing.T) {
@@ -74,12 +88,13 @@ func TestObservedRecordTrashPolicyLogsTransitions(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = observer.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done; slog.SetDefault(previous) })
-	fixture := &observedPolicyFixture{}
+	databaseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fixture := &observedPolicyFixture{observedAt: &databaseTime}
 	policy := newObservedRecordTrashPolicy(fixture, observer)
 	read := func(ctx context.Context) {
 		t.Helper()
 		status, err := policy.Read(ctx, "")
-		if err != nil || status.Status != "disabled" {
+		if err != nil || status.Status != "disabled" || status.ObservedAt == nil || !status.ObservedAt.Equal(databaseTime) {
 			t.Fatalf("read = %+v, %v", status, err)
 		}
 	}
@@ -122,6 +137,9 @@ func TestObservedRecordTrashPolicyLogsTransitions(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(first), &decoded); err != nil || len(decoded.Rows) != 20 {
 		t.Fatalf("invalid encoded matrix: %v", err)
+	}
+	if observer.state(context.Background()) != "blocked" {
+		t.Fatal("unhealthy observation was not published as blocked")
 	}
 	requestCtx, cancelRequest := context.WithCancel(context.Background())
 	read(requestCtx)
@@ -171,34 +189,5 @@ func TestObservedRecordTrashPolicyLogsTransitions(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("observer did not stop on shutdown")
-	}
-}
-
-func TestAdmittedTrashIssuerUsesOrdinaryEvaluator(t *testing.T) {
-	pool := birthCompositionPool(t, "app_runtime")
-	gate := store.AdmissionGateFunc(func(context.Context, pgx.Tx) error { return nil })
-	repository := store.NewPostgresRecordDeletionRepository(pool, gate)
-	birth, err := recordbirth.NewCoordinator(store.NewPostgresRecordBirthRepository(pool, gate, nil), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry, err := recordreadiness.NewRegistry(recordreadiness.RegistryInput{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	evaluator := recordreadiness.NewOrdinaryEvaluator(registry, nil, func(context.Context) ([32]byte, bool, bool) {
-		calls++
-		return [32]byte{}, false, false
-	}, nil, nil)
-	runtime, err := newRecordTrashRuntime(true, repository, recordplatform.DeploymentID(centerTestDeployment), birth, recorddeletion.UnavailableDeletionBackupInventorySource{}, nil, evaluator)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.worker.issuer.RunTrashPolicy(context.Background()); err == nil {
-		t.Fatal("unqualified policy issuer was accepted")
-	}
-	if calls == 0 {
-		t.Fatal("guard did not evaluate ordinary readiness")
 	}
 }

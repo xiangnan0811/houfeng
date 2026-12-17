@@ -1,4 +1,4 @@
-// Comparison lineage scenario for the isolated C88 browser acceptance (browser.mjs).
+// Comparison lineage scenario for the isolated C89 browser acceptance (browser.mjs).
 //
 // prepareComparison runs in an authenticated Playwright BrowserContext of the real
 // Center. Using only the product UI and its same-origin APIs it builds:

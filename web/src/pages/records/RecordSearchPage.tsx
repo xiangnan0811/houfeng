@@ -12,6 +12,7 @@ import { RecordSearchFilterDrawer } from './RecordSearchFilterDrawer'
 import { RecordSearchFilterPanel } from './RecordSearchFilterPanel'
 import { RecordSearchResultsTable } from './RecordSearchResultsTable'
 import { RecordTrashPolicySummary } from './trash/RecordTrashPolicySummary'
+import { recordTrashPagePath } from './trash/recordTrashRoutes'
 import {
   comparisonEntryHref,
   comparisonSubjectsFromRecords,
@@ -268,6 +269,7 @@ export function RecordSearchPage() {
           ) : null}
           <Link className="btn md secondary" to="/records/drafts">草稿</Link>
           <Link className="btn md secondary" to="/record-inbox">协作通知</Link>
+          {canManage ? <Link className="btn md secondary" to={recordTrashPagePath()}>回收站</Link> : null}
           {portability ? (
             <Button type="button" size="md" variant="secondary" onClick={() => setImportOpen(true)}>导入</Button>
           ) : null}

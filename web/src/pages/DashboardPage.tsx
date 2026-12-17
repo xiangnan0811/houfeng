@@ -10,6 +10,7 @@ import { useVisibleRefresh } from '../lib/useVisibleRefresh'
 import type { DashboardOverview, SubscriptionOverview, VPSAssetRecord } from '../lib/types'
 import { DashboardCommandSurface } from './dashboard/DashboardCommandSurface'
 import { buildDashboardModel } from './dashboard/dashboardModel'
+import { RecordTrashDashboardWarning } from './dashboard/RecordTrashDashboardWarning'
 import { buildRecentActivity, buildRenewalPanel, incidentTrend, notificationChannelGap } from './dashboard/dashboardPanels'
 import {
   remoteError,
@@ -210,6 +211,7 @@ export function DashboardPage() {
 
   return (
     <div className="page dashboard-page">
+      <RecordTrashDashboardWarning />
       <DashboardCommandSurface
         model={model}
         incidentTrend={overview ? incidentTrend(overview) : null}

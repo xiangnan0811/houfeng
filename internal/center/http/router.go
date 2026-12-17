@@ -18,6 +18,8 @@ type RouterOptions struct {
 	SettingsHandler                               stdhttp.Handler
 	DeploymentSettingsHandler                     stdhttp.Handler
 	RecordTrashSettingsHandler                    stdhttp.Handler
+	RecordTrashActivationHandler                  stdhttp.Handler
+	RecordTrashItemsHandler                       stdhttp.Handler
 	AccessAdminHandler                            stdhttp.Handler
 	AgentUpgradesHandler                          stdhttp.Handler
 	RecordsEnabled                                bool
@@ -211,6 +213,20 @@ func New(opts RouterOptions) stdhttp.Handler {
 	if opts.RecordTrashSettingsHandler != nil {
 		handler := protect(opts.RecordTrashSettingsHandler)
 		mux.Handle("/api/settings/record-trash", stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			handler.ServeHTTP(w, r)
+		}))
+	}
+	if opts.RecordTrashActivationHandler != nil {
+		handler := protect(opts.RecordTrashActivationHandler)
+		mux.Handle("/api/settings/record-trash/activation", stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			handler.ServeHTTP(w, r)
+		}))
+	}
+	if opts.RecordTrashItemsHandler != nil {
+		handler := protect(opts.RecordTrashItemsHandler)
+		mux.Handle("/api/settings/record-trash/items", stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
 			handler.ServeHTTP(w, r)
 		}))

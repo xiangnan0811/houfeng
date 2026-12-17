@@ -126,6 +126,25 @@ func TestRecordReadServiceTrashCapabilitiesFollowLifecycleAndAuthorization(t *te
 			if record.Capabilities != tt.want {
 				t.Fatalf("capabilities = %#v, want %#v", record.Capabilities, tt.want)
 			}
+			service.ConfigurePermanentDelete(func(context.Context, string) (bool, error) { return false, nil })
+			record, err = service.GetRecord(context.Background(), RecordGetRequest{Actor: actor, RecordID: "rec_read1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDelete := tt.role == recordauth.RoleProjectAdmin && (tt.lifecycle == LifecycleActive || tt.lifecycle == LifecycleTrashed)
+			if record.Capabilities.PermanentDelete != wantDelete {
+				t.Fatalf("permanent delete = %t, want %t", record.Capabilities.PermanentDelete, wantDelete)
+			}
+			service.ConfigurePermanentDelete(func(context.Context, string) (bool, error) { return true, nil })
+			record, err = service.GetRecord(context.Background(), RecordGetRequest{Actor: actor, RecordID: "rec_read1"})
+			if err != nil || record.Capabilities.PermanentDelete {
+				t.Fatalf("protected record capability = %t, error = %v", record.Capabilities.PermanentDelete, err)
+			}
+			service.ConfigurePermanentDelete(func(context.Context, string) (bool, error) { return false, errors.New("unavailable") })
+			record, err = service.GetRecord(context.Background(), RecordGetRequest{Actor: actor, RecordID: "rec_read1"})
+			if err != nil || record.Capabilities.PermanentDelete {
+				t.Fatalf("unavailable protection capability = %t, error = %v", record.Capabilities.PermanentDelete, err)
+			}
 		})
 	}
 }

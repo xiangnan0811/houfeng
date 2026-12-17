@@ -4,6 +4,8 @@ export interface RuntimeCapabilities {
   records: boolean
   comparison: boolean
   portability: boolean
+  /** 当前部署静态支持手动永久删除（普通本地部署）；旧服务端缺省时视为不支持，只在为 true 时出现。 */
+  permanent_delete?: true
 }
 
 /** Product-management permission. Independent of login role and runtime feature flags. */
@@ -42,6 +44,15 @@ export function capabilityFlagsForSession(session: {
     comparison: records && capabilities.comparison === true,
     portability: records && capabilities.portability === true,
   }
+}
+
+/** 当前部署是否静态支持永久删除；具体记录仍以记录详情的 capabilities.permanent_delete 为准。 */
+export function permanentDeleteSupportedForSession(session: {
+  loading: boolean
+  status: 'loading' | 'anonymous' | 'ready' | 'error'
+  user: User | null
+}): boolean {
+  return capabilityFlagsForSession(session).records && session.user?.runtime_capabilities.permanent_delete === true
 }
 
 /** True only for a ready snapshot whose persisted management flag is boolean true. */
@@ -131,7 +142,12 @@ function parseRuntimeCapabilities(value: unknown): RuntimeCapabilities | null {
     return null
   }
   if (!raw.records) return { records: false, comparison: false, portability: false }
-  return { records: true, comparison: raw.comparison, portability: raw.portability }
+  return {
+    records: true,
+    comparison: raw.comparison,
+    portability: raw.portability,
+    ...(raw.permanent_delete === true ? { permanent_delete: true as const } : {}),
+  }
 }
 
 export async function changePassword(oldPassword: string, newPassword: string): Promise<void> {

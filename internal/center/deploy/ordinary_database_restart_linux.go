@@ -63,7 +63,7 @@ func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgrade
 	if json.Unmarshal(output.Bytes(), &config) != nil {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
-	if workerDigest != "" && !ordinaryWorkerRecipeMatches(config.Services.Worker, config.Services.Center, request, continuity, ordinaryIntentC87(selected) || ordinaryIntentC88(selected)) {
+	if workerDigest != "" && !ordinaryWorkerRecipeMatches(config.Services.Worker, config.Services.Center, request, continuity, ordinaryIntentC87(selected) || ordinaryIntentC88(selected) || ordinaryIntentC89(selected)) {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	if request.ManagedLocalBoot {

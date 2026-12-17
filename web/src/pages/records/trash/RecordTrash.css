@@ -1,0 +1,129 @@
+/* 回收站与永久删除样式：工作区单条删除、回收站管理页（/records/trash）及其批量审阅、恢复与离开提醒对话框共用。
+ * 管理页表格在桌面端于自身容器内滚动，窄屏改为卡片行，页面本身不横向溢出。 */
+.record-deletion-dialog{gap:var(--space-3);min-width:0}
+.record-deletion-dialog__target{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:0;min-width:0}
+.record-deletion-dialog__target-label{color:var(--text-muted);font-size:12px}
+.record-deletion-dialog__target-title{color:var(--text-primary);font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.record-deletion-dialog__ack{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--panel-bg-muted);color:var(--text-primary);font-size:13px;line-height:1.45;cursor:pointer}
+.record-deletion-dialog__ack input{flex:0 0 auto;margin-top:2px;accent-color:var(--color-state-critical)}
+.record-deletion-dialog__ack:has(input:disabled){cursor:not-allowed;color:var(--text-muted)}
+.record-deletion-dialog__actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-2);width:100%}
+.record-deletion-dialog__progress,.record-deletion-dialog__done{margin:0;padding:10px 12px;border-radius:var(--radius-2);font-size:13px;line-height:1.5}
+.record-deletion-dialog__progress{background:var(--accent-soft);color:var(--text-primary)}
+.record-deletion-dialog__done{background:var(--badge-ok-bg);color:var(--badge-ok-c)}
+.record-deletion-dialog__progress:focus,.record-deletion-dialog__done:focus{outline:2px solid var(--accent);outline-offset:2px}
+
+.record-deletion-disclosure__warning{margin:0;padding:10px 12px;border-left:3px solid var(--color-state-critical);border-radius:var(--radius-1);background:var(--err-bg);color:var(--text-primary);font-size:13px;line-height:1.55}
+.record-deletion-disclosure{display:grid;gap:var(--space-3);min-width:0;padding:var(--space-3);border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-deletion-disclosure__block{display:grid;grid-template-columns:88px minmax(0,1fr);gap:4px var(--space-3);align-items:start}
+.record-deletion-disclosure__label{color:var(--text-muted);font-size:12px;line-height:1.6}
+.record-deletion-disclosure__scopes{display:flex;flex-wrap:wrap;gap:4px 6px;margin:0;padding:0;list-style:none}
+.record-deletion-disclosure__scopes li{padding:1px 8px;border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-pill);color:var(--text-secondary);font-size:12px;line-height:1.6}
+.record-deletion-disclosure__copies{display:grid;gap:2px;margin:0;padding-left:1.1em;color:var(--text-primary);font-size:13px;line-height:1.5}
+.record-deletion-disclosure__text{margin:0;color:var(--text-primary);font-size:13px;line-height:1.5}
+.record-deletion-disclosure__expiry{margin:0;color:var(--text-muted);font-size:12px}
+
+.record-trash-review__summary{margin:0;color:var(--text-secondary);font-size:13px}
+.record-trash-review__list{display:grid;gap:6px;max-height:min(46vh,420px);margin:0;padding:0;overflow:auto;list-style:none}
+.record-trash-review__item{display:grid;gap:6px;min-width:0;padding:8px 12px;border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-trash-review__item--preview_failed{border-color:var(--err-bd);background:var(--err-bg)}
+.record-trash-review__item-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px;min-width:0}
+.record-trash-review__title{min-width:0;color:var(--text-primary);font-size:13px;font-weight:500;overflow-wrap:anywhere}
+.record-trash-review__state{color:var(--text-secondary);font-size:12px}
+.record-trash-review__item--preview_failed .record-trash-review__state{color:var(--err)}
+.record-trash-review__details summary{color:var(--accent);font-size:12px;cursor:pointer}
+.record-trash-review__details[open] summary{margin-bottom:6px}
+
+@media (max-width:560px){
+.record-deletion-disclosure__block{grid-template-columns:minmax(0,1fr)}
+.record-deletion-dialog__actions{flex-direction:column-reverse}
+.record-deletion-dialog__actions .btn{width:100%}
+}
+
+/* 管理页 */
+.record-trash-page{display:flex;flex-direction:column;gap:var(--space-4);min-width:0;max-width:100%}
+.record-trash-page .page__head{flex-wrap:wrap;gap:var(--space-3)}
+.record-trash-page .page-sub{margin:4px 0 0}
+
+.record-trash-page__review{display:grid;gap:4px;padding:12px 16px;border:var(--border-w) solid var(--accent-border);border-left:3px solid var(--accent);border-radius:var(--radius-2);background:var(--accent-soft)}
+.record-trash-page__review-title{margin:0;color:var(--text-primary);font-size:14px;font-weight:600}
+.record-trash-page__review-text{margin:0;color:var(--text-secondary);font-size:13px;line-height:1.55}
+
+.record-trash-page__status{display:flex;flex-direction:column;gap:var(--space-2);min-width:0;padding:var(--space-3) var(--space-4);border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-trash-page__status .record-trash-facts{grid-template-columns:repeat(5,minmax(0,1fr))}
+
+.record-trash-page__progress{display:grid;gap:var(--space-2);padding:var(--space-3) var(--space-4);border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-trash-page__progress-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2)}
+.record-trash-page__progress-summary{margin:0;color:var(--text-primary);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.record-trash-page__progress-actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.record-trash-page__progress-list{display:grid;gap:4px;max-height:280px;margin:0;padding:0;overflow:auto;list-style:none}
+.record-trash-page__progress-item{display:grid;grid-template-columns:72px minmax(0,1fr) minmax(0,auto);align-items:baseline;gap:4px 12px;padding:6px 10px;border-left:3px solid var(--border-muted);border-radius:var(--radius-1);background:var(--panel-bg-muted);font-size:13px}
+.record-trash-page__progress-item--done{border-left-color:var(--ok)}
+.record-trash-page__progress-item--failed{border-left-color:var(--err)}
+.record-trash-page__progress-item--pending{border-left-color:var(--accent)}
+.record-trash-page__progress-action{color:var(--text-muted);font-size:12px}
+.record-trash-page__progress-title{min-width:0;color:var(--text-primary);overflow-wrap:anywhere}
+.record-trash-page__progress-state{color:var(--text-secondary);text-align:right}
+.record-trash-page__progress-item--failed .record-trash-page__progress-state{color:var(--err)}
+.record-trash-page__progress-item--done .record-trash-page__progress-state{color:var(--badge-ok-c)}
+
+.record-trash-page__list{display:flex;flex-direction:column;gap:var(--space-3);min-width:0}
+.record-trash-page__toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-3);min-width:0}
+.record-trash-page__toolbar .tabs{flex-wrap:wrap;max-width:100%}
+.record-trash-page__sort{display:inline-flex;align-items:center;gap:8px;color:var(--text-secondary);font-size:13px}
+.record-trash-page__sort select{min-width:0;max-width:100%}
+.record-trash-page__selection{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:8px 12px;border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface-elevated)}
+.record-trash-page__selection-count{color:var(--text-primary);font-size:13px;font-variant-numeric:tabular-nums}
+.record-trash-page__selection-spacer{flex:1 1 auto}
+
+.record-trash-page__table-wrap{max-width:100%;overflow-x:auto;border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-trash-table{width:100%;min-width:880px;border-collapse:collapse;font-size:13px}
+.record-trash-table th{position:sticky;top:0;padding:8px 12px;border-bottom:var(--border-w) solid var(--border-muted);background:var(--panel-bg-muted);color:var(--text-muted);font-size:12px;font-weight:500;text-align:left;white-space:nowrap}
+.record-trash-table td{padding:10px 12px;border-bottom:var(--border-w) solid var(--border-muted);color:var(--text-primary);vertical-align:top}
+.record-trash-table tbody tr:last-child td{border-bottom:0}
+.record-trash-table__row:hover td{background:var(--row-bg-hover)}
+.record-trash-table__row.is-selected td{background:var(--accent-soft)}
+.record-trash-table__row--imminent td:first-child{box-shadow:inset 3px 0 0 var(--color-state-critical)}
+.record-trash-table__row--soon td:first-child{box-shadow:inset 3px 0 0 var(--color-state-alert)}
+.record-trash-table__check{width:40px;text-align:center}
+.record-trash-table__check input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+.record-trash-table__title{min-width:220px;max-width:420px}
+.record-trash-table__title .text-link{overflow-wrap:anywhere}
+.record-trash-table__progress{display:block;margin-top:2px;color:var(--text-muted);font-size:12px}
+.record-trash-table__num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.record-trash-table__badges{display:flex;flex-wrap:wrap;gap:4px}
+.record-trash-table .timestamp{white-space:nowrap}
+
+.record-trash-page__pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-2);color:var(--text-secondary);font-size:13px}
+.record-trash-page__pager span{margin-right:auto}
+
+@media (max-width:960px){
+.record-trash-page__status .record-trash-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* 窄屏：表格改为卡片行，每格带字段名；不再需要横向滚动。 */
+@media (max-width:720px){
+.record-trash-page__table-wrap{overflow-x:visible;border:0;background:transparent}
+.record-trash-table{min-width:0}
+.record-trash-table .timestamp{white-space:normal;overflow-wrap:anywhere}
+.record-trash-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.record-trash-table,.record-trash-table tbody,.record-trash-table tr,.record-trash-table td{display:block;width:100%}
+.record-trash-table__row{position:relative;margin-bottom:var(--space-2);padding:10px 12px 10px 44px;border:var(--border-w) solid var(--border-muted);border-radius:var(--radius-2);background:var(--surface)}
+.record-trash-table__row.is-selected{border-color:var(--accent-border);background:var(--accent-soft)}
+.record-trash-table__row.is-selected td,.record-trash-table__row:hover td{background:transparent}
+.record-trash-table__row--imminent{border-left:3px solid var(--color-state-critical)}
+.record-trash-table__row--soon{border-left:3px solid var(--color-state-alert)}
+.record-trash-table__row--imminent td:first-child,.record-trash-table__row--soon td:first-child{box-shadow:none}
+.record-trash-table td{display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px;padding:3px 0;border:0}
+.record-trash-table td[data-label]::before{content:attr(data-label);color:var(--text-muted);font-size:12px}
+.record-trash-table td.record-trash-table__check{position:absolute;top:10px;left:12px;display:block;width:auto;padding:0}
+.record-trash-table td.record-trash-table__title{display:block;max-width:none;min-width:0;padding-bottom:6px;font-weight:500}
+.record-trash-table td.record-trash-table__title::before{content:none}
+.record-trash-table__num{text-align:left}
+.record-trash-page__progress-item{grid-template-columns:minmax(0,1fr)}
+.record-trash-page__progress-state{text-align:left}
+.record-trash-page__selection-spacer{display:none}
+.record-trash-page__sort{width:100%}
+.record-trash-page__sort select{flex:1 1 auto}
+.record-trash-page__pager span{flex:1 1 100%}
+}

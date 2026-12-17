@@ -3374,6 +3374,12 @@ export type RecordTrashRecordRetention = {
   trashed_at: string
   protected: boolean
   expected_expiry_at: string | null
+  /** 启用自动清理时冻结的宽限期截止；没有宽限期时为 null。 */
+  grace_until: string | null
+  /** 已超过保留期限（无论是否仍在宽限期内）。 */
+  overdue: boolean
+  /** 最早可能被自动清理的时间；未启用、受保护或无法确定时为 null。 */
+  earliest_cleanup_at: string | null
 }
 
 /** GET/PUT /api/settings/record-trash 的扁平响应。字节为逻辑占用（十进制），不等于物理释放。 */
@@ -3390,7 +3396,48 @@ export type RecordTrashPolicyStatus = {
   pending_count: number | null
   physical_released_bytes: number | null
   next_expiry_at: string | null
+  /** 当前部署是否支持自动清理（普通本地部署）；false 时不提供启用开关。 */
+  supported: boolean
+  /** 用户是否已启用自动清理；与当前是否可运行（status）分开。 */
+  enabled: boolean
+  enabled_at: string | null
+  /** 统计的服务端观测时间。 */
+  observed_at: string | null
+  /** 全部可自动清理记录中最早可能被清理的时间；只有 active 时提供，否则为 null。 */
+  earliest_cleanup_at: string | null
+  /** 仍在宽限期且已到期或超容量的记录最早可能被清理的时间，仅供工作台提醒；只有 active 时提供。 */
+  attention_cleanup_at: string | null
+  total_count: number | null
+  overdue_count: number | null
+  over_capacity_bytes: number | null
+  grace_count: number | null
+  /** 宽限期内仍有到期或超容量问题的可管理记录数。 */
+  attention_count: number | null
   record?: RecordTrashRecordRetention
+}
+
+/** PUT /api/settings/record-trash/activation；acknowledged 表示用户已看过当前回收站的到期/超容量情况。 */
+export type RecordTrashActivationInput = {
+  version: number
+  enabled: boolean
+  acknowledged: boolean
+}
+
+/** GET /api/settings/record-trash/items 的单行：服务端已按当前账号授权过滤的全部回收站记录。 */
+export type RecordTrashItem = {
+  record_id: string
+  title: string
+  current_revision_id: string
+  lock_version: number
+  authorization_epoch: number
+  trashed_at: string
+  logical_bytes: number
+  protected: boolean
+  overdue: boolean
+  grace_until: string | null
+  earliest_cleanup_at: string | null
+  /** 服务端建议立即处理（到期或为满足容量需要）；受保护记录永不建议。 */
+  suggested: boolean
 }
 
 export type RecordTrashPolicyUpdateInput = {
@@ -3709,33 +3756,44 @@ export type RecordDeletionManagedBackup = {
   latest_expires_at: string | null
 }
 
+/** 托管备份清单；unavailable 表示无法确认备份中是否仍有副本，不代表没有。 */
+export type RecordDeletionBackupInventory =
+  | { availability: 'available'; managed_backup: RecordDeletionManagedBackup }
+  | { availability: 'unavailable'; managed_backup: null }
+
+/** 永久删除预览（V2）：只删除在线数据，备份、下载、外部投递与离线副本可能保留。 */
 export type RecordDeletionPreview = {
   reservation_id: string
   deletion_request_token: string
   expires_at: string
   online_purge_scopes: RecordDeletionScope[]
   surviving_copies: RecordDeletionSurvivingCopy[]
-  managed_backup: RecordDeletionManagedBackup
-  ledger_health: 'healthy'
+  completion_scope: 'online_only'
+  backup_inventory: RecordDeletionBackupInventory
 }
 
+/**
+ * 回收站批量预览与重新预览时带上选中时的回收站依据；服务端在锁内核对记录仍属于同一回收周期且版本一致，
+ * 否则返回 409 deletion_preview_stale。详情页单条预览不带依据（请求体为 {}）。
+ */
+export type RecordDeletionTrashBasis = {
+  current_revision_id: string
+  lock_version: number
+  authorization_epoch: number
+  trashed_at: string
+}
+
+export type RecordDeletionPreviewInput = {
+  trash_basis?: RecordDeletionTrashBasis
+}
+
+/** 执行时原样带回预览的 reservation 与一次性令牌；令牌只放在 Idempotency-Key 头，不持久化。 */
 export type RecordDeletionExecuteInput = {
   reservation_id: string
   deletion_request_token: string
 }
 
-export type RecordDeletionState =
-  | 'provisional_fenced'
-  | 'ledger_commit_unknown'
-  | 'witness_pending'
-  | 'delete_requested'
-  | 'fence_propagating'
-  | 'read_fenced'
-  | 'online_purging'
-  | 'online_purged'
-  | 'release_pending'
-  | 'not_committed'
-  | 'retry_required'
+export type RecordDeletionState = 'online_purging' | 'online_purged'
 
 export type RecordDeletionOperation = {
   operation_id: string

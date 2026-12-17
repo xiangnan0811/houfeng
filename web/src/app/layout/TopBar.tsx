@@ -22,6 +22,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/records': '运维记录',
   '/records/compare': '横向比较',
   '/records/drafts': '记录草稿',
+  '/records/trash': '回收站',
   '/records/new': '新建记录',
   '/record-inbox': '记录通知',
   '/settings': '设置',
@@ -59,6 +60,7 @@ const ARCHIVE_CHILD_ROUTES = ['/archive/:vpsId']
 const RECORDS_CHILD_ROUTES = [
   '/record-inbox',
   '/records/drafts',
+  '/records/trash',
   '/records/new',
   '/records/compare',
   '/records/:recordId',

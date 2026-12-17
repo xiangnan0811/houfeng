@@ -18,7 +18,7 @@ import (
 // and projects the signed Compose successor in the same serializable transaction.
 // A returned receipt is usable only because the transaction has committed.
 func ProjectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte) ([]byte, error) {
-	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, nil, nil, false, false, false)
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, nil, nil, false, false, false, false)
 }
 
 // ProjectOrdinaryComposeMembershipV2 binds an exact C83 predecessor to its
@@ -27,7 +27,7 @@ func ProjectOrdinaryComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, r
 	if predecessorManifest == ([32]byte{}) {
 		return nil, fmt.Errorf("ordinary Compose inventory requires a predecessor manifest")
 	}
-	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, &predecessorManifest, nil, false, false, false)
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, &predecessorManifest, nil, false, false, false, false)
 }
 
 // SourceComposeMembershipC84 identifies the sealed source preparation and the
@@ -47,10 +47,10 @@ type SourceComposeMembershipC84 struct {
 }
 
 func ProjectSourceComposeMembershipC84(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, p SourceComposeMembershipC84) ([]byte, error) {
-	return projectComposeMembershipV2(ctx, db, roles, p.Activation, p.Rotation, &p.PredecessorManifest, &p, false, false, false)
+	return projectComposeMembershipV2(ctx, db, roles, p.Activation, p.Rotation, &p.PredecessorManifest, &p, false, false, false, false)
 }
 
-func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest *[32]byte, sourceProjection *SourceComposeMembershipC84, ordinaryC85, ordinaryC87, ordinaryC88 bool) ([]byte, error) {
+func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles platformmigrate.AppRoleSetV2, activation, rotation []byte, predecessorManifest *[32]byte, sourceProjection *SourceComposeMembershipC84, ordinaryC85, ordinaryC87, ordinaryC88, ordinaryC89 bool) ([]byte, error) {
 	if db == nil {
 		return nil, fmt.Errorf("Compose inventory has no PostgreSQL pool")
 	}
@@ -68,6 +68,9 @@ func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 	} else if ordinaryC88 {
 		migrationFS = ordinaryComposeC88MigrationFS{}
 		fragments = ordinaryComposeC88Fragments()
+	} else if ordinaryC89 {
+		migrationFS = ordinaryComposeC89MigrationFS{}
+		fragments = ordinaryComposeC89Fragments()
 	}
 	source, err := compileAppACLCurrentSourceContract(migrationFS, fragments)
 	if err != nil {
@@ -90,7 +93,7 @@ func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, appACLSchemaAdvisoryLockV1); err != nil {
 			return fmt.Errorf("lock Compose inventory schema: %w", err)
 		}
-		if ordinaryC85 || ordinaryC87 || ordinaryC88 {
+		if ordinaryC85 || ordinaryC87 || ordinaryC88 || ordinaryC89 {
 			if err := requireOrdinaryComposeC85AuthorityAbsent(ctx, tx, true); err != nil {
 				return err
 			}
@@ -135,7 +138,22 @@ func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 		if shape.kind == appACLCurrentManifestShapePredecessor {
 			return fmt.Errorf("Compose inventory requires current successor manifest")
 		}
-		if ordinaryC88 {
+		if ordinaryC89 {
+			if predecessorManifest == nil {
+				if shape.kind != appACLCurrentManifestShapeGenesis {
+					return fmt.Errorf("ordinary C89 projection requires its predecessor manifest")
+				}
+			} else if *predecessorManifest == ([32]byte{}) || shape.kind != appACLCurrentManifestShapeSuccessor ||
+				shape.transition == nil || len(snapshot.Manifests) < 2 ||
+				snapshot.Manifests[len(snapshot.Manifests)-2].ManifestDigest != *predecessorManifest ||
+				shape.latest.PreviousManifestDigest != *predecessorManifest ||
+				!(equalAppACLCurrentMigrationNames(shape.transition.successor.names, []string{ordinaryComposeC89Migration}) ||
+					equalAppACLCurrentMigrationNames(shape.transition.successor.names, []string{ordinaryComposeC88Migration, ordinaryComposeC89Migration}) ||
+					equalAppACLCurrentMigrationNames(shape.transition.successor.names, []string{ordinaryComposeC87Migration, ordinaryComposeC88Migration, ordinaryComposeC89Migration}) ||
+					equalAppACLCurrentMigrationNames(shape.transition.successor.names, []string{ordinaryComposeC85Migration, ordinaryComposeC87Migration, ordinaryComposeC88Migration, ordinaryComposeC89Migration})) {
+				return fmt.Errorf("ordinary C89 projection requires the exact C84, C85, C87 or C88 manifest edge")
+			}
+		} else if ordinaryC88 {
 			if predecessorManifest == nil {
 				if shape.kind != appACLCurrentManifestShapeGenesis {
 					return fmt.Errorf("ordinary C88 projection requires its predecessor manifest")
@@ -208,6 +226,8 @@ func projectComposeMembershipV2(ctx context.Context, db *pgxpool.Pool, roles pla
 					binder = `select record_platform_internal.bind_compose_membership_c87($1::bytea,$2::bytea,$3::bytea)`
 				} else if ordinaryC88 {
 					binder = `select record_platform_internal.bind_compose_membership_c88($1::bytea,$2::bytea,$3::bytea)`
+				} else if ordinaryC89 {
+					binder = `select record_platform_internal.bind_compose_membership_c89($1::bytea,$2::bytea,$3::bytea)`
 				}
 				if _, err := tx.Exec(ctx, binder, predecessorManifest[:], activation, rotation); err != nil {
 					return fmt.Errorf("bind ordinary Compose inventory: %w", err)

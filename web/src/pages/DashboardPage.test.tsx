@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as authContext from '../lib/auth-context'
 import { targetObservationFixture } from '../lib/targetObservationFixture'
 import { DashboardSummaryProvider } from '../lib/dashboardSummary-context'
 import { DashboardPage } from './DashboardPage'
@@ -31,6 +32,53 @@ type DashboardResponses = {
   dashboard?: ResponseFixture<DashboardOverview | { error: string }>
   vps?: ResponseFixture<VPSAssetRecord[] | { error: string }>
   subscription?: ResponseFixture<SubscriptionOverview | { error: string }>
+  recordTrash?: ResponseFixture<unknown>
+}
+
+function mockSession(manager: boolean) {
+  vi.spyOn(authContext, 'useAuth').mockReturnValue({
+    user: {
+      user_id: 'u1',
+      username: 'admin',
+      role: 'admin',
+      display_name: '',
+      runtime_capabilities: { records: true, comparison: false, portability: false },
+      management_capabilities: { access: manager },
+    },
+    loading: false,
+    status: 'ready',
+    error: null,
+    login: vi.fn(),
+    logout: vi.fn(),
+    refresh: vi.fn(),
+    retry: vi.fn(),
+  })
+}
+
+const RECORD_TRASH_ATTENTION = {
+  version: 4,
+  retention_days: 30,
+  capacity_bytes: 1_000_000,
+  status: 'active',
+  first_enabled_at: '2026-12-01T00:00:00Z',
+  managed_bytes: 2_000_000,
+  protected_bytes: 0,
+  total_bytes: 2_000_000,
+  protected_count: 0,
+  pending_count: 0,
+  physical_released_bytes: null,
+  next_expiry_at: null,
+  supported: true,
+  enabled: true,
+  enabled_at: '2026-12-01T00:00:00Z',
+  observed_at: '2026-12-15T00:00:00Z',
+  earliest_cleanup_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+  attention_cleanup_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+  total_count: 5,
+  overdue_count: 2,
+  over_capacity_bytes: 1_000_000,
+  grace_count: 5,
+  attention_count: 3,
 }
 
 function renderDashboard(responses: DashboardResponses = {}) {
@@ -57,6 +105,9 @@ function renderDashboard(responses: DashboardResponses = {}) {
     if (url === '/api/subscriptions/overview') {
       return Promise.resolve(mockJSONResponse(subscription.body, subscription.status))
     }
+    if (url === '/api/settings/record-trash' && responses.recordTrash) {
+      return Promise.resolve(mockJSONResponse(responses.recordTrash.body, responses.recordTrash.status))
+    }
     return Promise.resolve(mockJSONResponse({ error: `unhandled ${url}` }, 404))
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -78,7 +129,80 @@ async function primaryAction() {
   return links[0]
 }
 
+describe('DashboardPage record trash warning', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('warns a supervisor when grace items still need attention without blocking the dashboard', async () => {
+    mockSession(true)
+    renderDashboard({ recordTrash: { body: RECORD_TRASH_ATTENTION } })
+
+    const warning = await screen.findByTestId('record-trash-dashboard-warning')
+    expect(warning).toHaveTextContent('回收站有 3 条已到期或超出容量的记录仍在宽限期内')
+    expect(warning).toHaveTextContent('（24 小时内）')
+    expect(within(warning).getByRole('link', { name: '查看回收站' })).toHaveAttribute('href', '/records/trash?filter=grace')
+    expect(await screen.findByRole('region', { name: '今日第一步' })).toBeInTheDocument()
+  })
+
+  it('rates urgency by the attention records, not by an unrelated earlier cleanup', async () => {
+    mockSession(true)
+    renderDashboard({
+      recordTrash: {
+        body: {
+          ...RECORD_TRASH_ATTENTION,
+          earliest_cleanup_at: new Date(Date.now() + 3_600_000).toISOString(),
+          attention_cleanup_at: new Date(Date.now() + 3 * 24 * 3_600_000).toISOString(),
+        },
+      },
+    })
+
+    const warning = await screen.findByTestId('record-trash-dashboard-warning')
+    expect(warning).toHaveTextContent('（7 天内）')
+    expect(warning).not.toHaveTextContent('24 小时内')
+    expect(warning).toHaveClass('warn')
+  })
+
+  it('keeps the count but promises no time or urgency while cleanup is paused', async () => {
+    mockSession(true)
+    renderDashboard({ recordTrash: { body: { ...RECORD_TRASH_ATTENTION, status: 'blocked' } } })
+
+    const warning = await screen.findByTestId('record-trash-dashboard-warning')
+    expect(warning).toHaveTextContent('回收站有 3 条已到期或超出容量的记录仍在宽限期内')
+    expect(warning).toHaveTextContent('自动清理当前暂停')
+    expect(warning).not.toHaveTextContent('24 小时内')
+    expect(warning).not.toHaveTextContent('起可能被自动永久删除')
+    expect(warning.querySelector('.timestamp')).toBeNull()
+    expect(warning).toHaveClass('warn')
+  })
+
+  it.each([
+    ['automatic cleanup disabled', { ...RECORD_TRASH_ATTENTION, enabled: false, status: 'disabled' }],
+    ['no remaining attention', { ...RECORD_TRASH_ATTENTION, attention_count: 0 }],
+  ])('stays quiet when %s', async (_label, body) => {
+    mockSession(true)
+    const { fetchMock } = renderDashboard({ recordTrash: { body } })
+
+    await screen.findByRole('region', { name: '今日第一步' })
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/settings/record-trash')).toBe(true))
+    expect(screen.queryByTestId('record-trash-dashboard-warning')).not.toBeInTheDocument()
+  })
+
+  it('does not read the trash policy for a non-supervisor', async () => {
+    mockSession(false)
+    const { fetchMock } = renderDashboard({ recordTrash: { body: RECORD_TRASH_ATTENTION } })
+
+    await screen.findByRole('region', { name: '今日第一步' })
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/settings/record-trash'))).toBe(false)
+  })
+})
+
 describe('DashboardPage', () => {
+  beforeEach(() => {
+    mockSession(false)
+  })
+
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()

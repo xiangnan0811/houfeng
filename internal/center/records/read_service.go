@@ -165,9 +165,26 @@ type RecordRevisionListRequest struct {
 }
 
 type RecordReadService struct {
-	current   CurrentRecordAuthorizationSource
-	revisions RecordRevisionAuthorizationSource
-	store     RecordReadStore
+	current                  CurrentRecordAuthorizationSource
+	revisions                RecordRevisionAuthorizationSource
+	store                    RecordReadStore
+	permanentDeleteProtected func(context.Context, string) (bool, error)
+}
+
+// ConfigurePermanentDelete is called during setup only for a qualified runtime.
+// The lookup is display-only; the issuer rechecks protection transactionally.
+func (service *RecordReadService) ConfigurePermanentDelete(protected func(context.Context, string) (bool, error)) {
+	service.permanentDeleteProtected = protected
+}
+
+func (service *RecordReadService) permanentDeleteCapability(ctx context.Context, actor recordauth.ActorScope, current CurrentRecordAuthorization) bool {
+	if service.permanentDeleteProtected == nil ||
+		(current.Lifecycle != LifecycleActive && current.Lifecycle != LifecycleTrashed) ||
+		AuthorizeRecordResource(actor, recordauth.CapabilityRecordPermanentDelete, current.Evidence) != nil {
+		return false
+	}
+	protected, err := service.permanentDeleteProtected(ctx, current.RecordID)
+	return err == nil && !protected
 }
 
 func NewRecordReadService(
@@ -214,7 +231,9 @@ func (service *RecordReadService) GetRecord(ctx context.Context, request RecordG
 	if err := validateStoredRecordRevision(stored, current.RecordID, current.CurrentRevisionID, current.LockVersion, current.AuthorizationEpoch, current.Lifecycle); err != nil {
 		return Record{}, err
 	}
-	return recordFromStored(actor, current, stored), nil
+	result := recordFromStored(actor, current, stored)
+	result.Capabilities.PermanentDelete = service.permanentDeleteCapability(ctx, actor, current)
+	return result, nil
 }
 
 func (service *RecordReadService) ListRecords(ctx context.Context, request RecordListRequest) (RecordListResult, error) {
@@ -286,8 +305,10 @@ func (service *RecordReadService) ListRecords(ctx context.Context, request Recor
 			if validateStoredRecordRevision(stored, current.RecordID, current.CurrentRevisionID, current.LockVersion, current.AuthorizationEpoch, current.Lifecycle) != nil {
 				continue
 			}
+			record := recordFromStored(actor, current, stored)
+			record.Capabilities.PermanentDelete = service.permanentDeleteCapability(ctx, actor, current)
 			matched = append(matched, listedRecord{
-				record: recordFromStored(actor, current, stored), candidate: candidate,
+				record: record, candidate: candidate,
 			})
 			if uint64(len(matched)) > request.Limit {
 				break

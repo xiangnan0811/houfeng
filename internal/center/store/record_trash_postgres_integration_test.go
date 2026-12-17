@@ -226,6 +226,33 @@ func TestPostgresIntegrationRecordTrashConcurrencyReplayAndSearch(t *testing.T) 
 	}
 	assertPersisted(restored, nil, 2)
 
+	// A later trash cycle must retain its own timestamp without changing the
+	// exact replay results of either earlier lifecycle operation.
+	retrash := request
+	retrash.IdempotencyKey = "trash-acceptance-retrash"
+	retrash.LockVersion, retrash.AuthorizationEpoch = restored.LockVersion, restored.AuthorizationEpoch
+	retrashed, err := lifecycle.ChangeTrashState(ctx, retrash)
+	if err != nil || retrashed.Replayed || retrashed.Lifecycle != records.LifecycleTrashed || retrashed.ChangedAt.IsZero() {
+		t.Fatalf("retrash = (%#v, %v)", retrashed, err)
+	}
+	wantRetrashReplay := retrashed
+	wantRetrashReplay.Replayed = true
+	if replay, err := lifecycle.ChangeTrashState(ctx, retrash); err != nil || replay != wantRetrashReplay {
+		t.Fatalf("exact retrash replay = (%#v, %v), want %#v", replay, err, wantRetrashReplay)
+	}
+	wantRestoreReplay := restored
+	wantRestoreReplay.Replayed = true
+	if replay, err := lifecycle.ChangeTrashState(ctx, restore); err != nil || replay != wantRestoreReplay {
+		t.Fatalf("restore replay after retrash = (%#v, %v), want %#v", replay, err, wantRestoreReplay)
+	}
+	if replay, err := lifecycle.ChangeTrashState(ctx, request); err != nil || replay != wantReplay {
+		t.Fatalf("first trash replay after retrash = (%#v, %v), want %#v", replay, err, wantReplay)
+	}
+	var currentTrashAt time.Time
+	if err := fixture.Runtime.QueryRow(ctx, `select trashed_at from public.records where record_id=$1`, head.RecordID).Scan(&currentTrashAt); err != nil || !currentTrashAt.Equal(retrashed.ChangedAt) {
+		t.Fatalf("retrash timestamp = %v, want %v: %v", currentTrashAt, retrashed.ChangedAt, err)
+	}
+
 	// The original key must not bypass a subsequently revoked membership.
 	if _, err := fixture.platform.db.Exec(ctx, `update public.users set role='viewer' where user_id=$1`, actor.UserID); err != nil {
 		t.Fatal(err)
@@ -233,5 +260,7 @@ func TestPostgresIntegrationRecordTrashConcurrencyReplayAndSearch(t *testing.T) 
 	if result, err := lifecycle.ChangeTrashState(ctx, request); !errors.Is(err, recordauth.ErrDenied) || result != (records.RecordLifecycleResult{}) {
 		t.Fatalf("trash replay after actor demotion = (%#v, %v), want denied", result, err)
 	}
-	assertPersisted(restored, nil, 2)
+	if err := fixture.Runtime.QueryRow(ctx, `select trashed_at from public.records where record_id=$1`, head.RecordID).Scan(&currentTrashAt); err != nil || !currentTrashAt.Equal(retrashed.ChangedAt) {
+		t.Fatalf("denied replay changed retrash timestamp: %v, want %v: %v", currentTrashAt, retrashed.ChangedAt, err)
+	}
 }

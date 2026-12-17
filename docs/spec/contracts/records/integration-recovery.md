@@ -68,22 +68,22 @@ CLI：
 - 恰好 20 个 `CapabilityKind`：9 deletion + 7 recovery + membership/witness + backup/restore。`RequiredCapabilityKinds()` 是闭合清单。
 - 构造允许不完整（空或只有 deletion）。authority 必须成对；backup 与 restore 必须成对。nil / typed-nil / 未知 / 重复 / 版本不兼容 → `ErrInvalidCapabilityRegistry`。
 - `Evaluate`：缺行、不健康、authority 关闭 → `permanent_delete=disabled`。Encode 只允许 `kind` / `family` / `healthy` / `reason` / `version` / `permanent_delete`。禁止 `note`、Health 原文、凭据、URL、内容。
-- **普通 local Compose 独立验收范围**：当前普通 C88、新装及其受支持升级可独立接受，不以历史来源的原生 51 场景或 C80 A/B 双部署演练为前置。专项失败记录保留，未通过的专项不能记为通过；普通验收不能代证或开放 source、受保护恢复或真实 S3。普通路径使用专项相同机制时，须独立证明适用的共同保证。普通恢复对已安装、曾停用或无法证明 birth 状态的来源继续拒绝；birth 正向恢复属于独立专项。
+- **普通 local Compose 独立验收范围**：当前普通 C89、新装及其受支持升级可独立接受，不以历史来源的原生 51 场景或 C80 A/B 双部署演练为前置。专项失败记录保留，未通过的专项不能记为通过；普通验收不能代证或开放 source、受保护恢复或真实 S3。普通路径使用专项相同机制时，须独立证明适用的共同保证。普通恢复对已安装、曾停用或无法证明 birth 状态的来源继续拒绝；birth 正向恢复属于独立专项。
 - **普通路径验收条件**：冻结同一候选的源码、镜像、四个二进制、工具链、配置及输入，核对实际 Compose 打包、镜像与部署身份、真实受限 UID/角色及其准入，并覆盖新装、当前部署和支持的升级。使用现有安装、升级、备份及恢复操作流程，不增加人工步骤、凭据、权限或配置。有效已有证据仅在候选、输入和覆盖相同的范围内复用；缺失、跳过、失败或未知均不能记为通过。
 - 在该候选上以真实签发者与权限核对 project、record、lifecycle/version、auth epoch 和 fence。手动删除须二次确认，自动策略须单独验证数据库绑定的策略证据，拒绝无权、错误身份及过期请求。验证写入/发布与 purge、restore/edit 与 purge 的两种锁序、围栏和租约失效后的接管，确认迟到效果不复活记录。受限 worker 实际完成九 adapter 收据、core 最后，效果与收据原子提交或回滚，重放稳定；核对已删除状态、独占与共享数据、其他记录及配额只结算一次。
 - 通过真实进程中断及重启验证进行中义务、丢响应和终态重放、root-absent 接续及恢复；按既有普通备份恢复流程在真实身份和空目标上核对已完成删除及九项收据、附件、共享内容和配额，验证旧物理身份及应失效的旧世代凭据不能取得恢复后的权限，保持原有故障重放与应保留的会话凭据。存在 `online_purging` 操作时按现有合同拒绝发布归档；删除前的旧备份可能含原数据，不能推断其自动包含后续删除。
 - 客户端须以真实事件、目标和持久确认验证在线清理、丢 ack 重放、IDB abort 不确认、迟到保存与切换拒绝、重连 reconcile 和其他用户/记录保留；Comparison 须核对真实 A/B、认证与损坏拒绝、A 清除后 B 内容及谱系保留、丢响应不重复创建。离线浏览器副本为 unknown/null，已外发或下载副本不能撤回；不声称擦除离线设备或远端副本。
-- 普通 C88 使用 `bash scripts/g2/http_smoke/run.sh --browser` 在隔离 APP 上运行当前 Web 构建和真实 Chromium。须核对 WebSocket 事件、原浏览器登记、IndexedDB 提交与数据库确认的对应关系。Comparison 保存成功响应丢失时，原请求重试只能形成一个结果；清除来源后按其他所有者的独立快照计数，保留结果的正文、证据及复制谱系。`TestPostgresIntegrationC88ComparisonDamage` 在独立临时数据库验证认证失败及证据损坏时的拒绝。普通 HTTP smoke 和模拟路由的浏览器测试各自保留，均不能代替上述实跑。
+- 普通部署的非打包入口使用 `bash scripts/g2/http_smoke/run.sh --browser` 在隔离 APP 上运行当前 Web 构建和真实 Chromium。须核对 WebSocket 事件、原浏览器登记、IndexedDB 提交与数据库确认的对应关系。Comparison 保存成功响应丢失时，原请求重试只能形成一个结果；清除来源后按其他所有者的独立快照计数，保留结果的正文、证据及复制谱系。`TestPostgresIntegrationC88ComparisonDamage` 在独立临时数据库验证认证失败及证据损坏时的拒绝。普通 HTTP smoke 和模拟路由的浏览器测试各自保留，均不能代替上述实跑。
 - 同一候选隔离 smoke 须实际构建并运行 center、processor、record-platform-admin 和 deletion-smoke 四个二进制，以真实 UID 和受限角色观察上传、处理、下载/import/export、进程中断重启、stream 拒绝和排空、九 adapter core-last、共享保留、独占与临时数据清理及 fsync、quota once 和终态重放；两个永久删除 HTTP endpoint 均须实际返回 `503 deletion_safety_unavailable`。
 - 同一候选还须按[生产 Compose 合同](../platform/production-compose.md)验证镜像内独立运行的删除 worker。`TestWorkerComposeE2E` 分别验证常规执行（`worker`）、同进程结算回滚与接管（`archive-cut`）和在途进程强制中断后接管（`worker-kill`）。进程内 `RunOnce`、同进程租约接管或终态后重启均不能单独证明在途进程中断恢复。
-- 普通 local C88 的 Center 按需求值当前 20 项能力。主管读取回收站设置后异步触发观察。Center 内部日志只记录矩阵编码的变化或观察不可用，恢复后重新报告。设置响应不等待探针，不增加字段。内部 `permanent_delete=enabled` 仅代表本次观察的能力齐备。读取、保存、启动和健康检查都不能激活清理或开放永久删除。隔离构造测试只证明装配，真实 Compose 另核对运行中 Center 的实际观察、成员准入、私有健康通道、进程停启、收据、归档与恢复及 HTTP 拒绝。
-- 普通验收不改变 20 项清单及 `Evaluate` 的关闭规则。通过不授权更改启动或运行时准入、开放 HTTP、启用生产自动清理、发行或部署。G2 和最终 J 仍须按各自完整范围独立判断。
-- 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。当前普通 C88 Compose 的 local 和 S3 均可接线。Center 须取得普通启动绑定（source generation 为 0、birth 未安装），启用 worker 接线并构造 evidence 组件，才能登记 Markdown 客户端与 Comparison 删除。两者均检查 worker 实时健康，Comparison 还须通过严格索引检查。缺接线为 `missing`，探针失败为 `unhealthy`，空闲健康不证明实际删除。旧版本及其匹配镜像的验收记录仅适用于原合同。
+- 普通 local C89 的 Center 每 30 秒观察 20 项能力，主管读取回收站设置也会异步触发观察。展示用的健康结果超过一分钟即失效，策略响应中的 `observed_at` 使用数据库计算期限时的时间。Center 内部日志只记录矩阵编码的变化或观察不可用，恢复后重新报告。设置响应不等待探针，也不公开矩阵内部信息。内部 `permanent_delete=enabled` 仅代表本次观察的能力齐备。读取、保存、启动和健康检查都不能激活清理或授权签发。隔离构造测试只证明装配，真实 Compose 另核对运行中 Center 的实际观察、成员准入、私有健康通道、进程停启、收据、归档与恢复及 HTTP 准入和拒绝。
+- 普通验收不改变 20 项清单及 `Evaluate` 的关闭规则。仅合格的普通 local C89 按现行合同开放，验收本身不改变用户选择，也不授权发行或部署。G2 和最终 J 仍须按各自完整范围独立判断。
+- 生产 registry 包装已有 deletion（core / attachments / search / activity / collaboration / portability；evidence 仅在对应 composition 存在时登记）。当前普通 C89 Compose 的 local 和 S3 均可接线。Center 须取得普通启动绑定（source generation 为 0、birth 未安装），启用 worker 接线并构造 evidence 组件，才能登记 Markdown 客户端与 Comparison 删除。两者均检查 worker 实时健康，Comparison 还须通过严格索引检查。缺接线为 `missing`，探针失败为 `unhealthy`，空闲健康不证明实际删除。旧版本及其匹配镜像的验收记录仅适用于原合同。
 - 普通部署按当前构建与当前部署共同核验恢复能力。可信镜像内的程序清单覆盖 Center、processor、删除 worker、管理程序、备份和恢复工具。核对实物、已准入启动绑定、数据库、附件物理世代和本次开机，托管部署还须匹配当前操作与启动凭证。新装无需先运行备份、恢复或启用托管启动。升级、重新开机或空目标恢复须按新身份重新核验，不能继承前一实例的成功判断。
 - 备份和恢复编排成对判断。核心、证据、协作和导入导出由匹配构建的私有恢复参与者校验。附件还须核对实际本地存储，活动投影和搜索还须核对当前依赖。Center 不获得宿主管理权限、Docker 访问权、迁移凭据或恢复私钥。能力证明只覆盖当前部署可用的程序和依赖，不证明任意宿主副本、备份库存、离线密钥或特定归档可恢复。实际归档和恢复仍执行完整校验，历史账本重放仍须由原管理协调器持维护围栏独立核验。
 - 附件恢复库存按字节序核对本地责任表名，数据库默认排序规则不同不得导致合法空库存或非空库存被拒绝。表集合、列、行及身份仍须完整且符合原合同，保留没有业务所有者的责任。数据库快照中的 `physical_evidence` 仍为 `not_observed`，实际文件及挂载身份由恢复流程另行核验。
-- 两项 authority 成对接线。普通 local C88 复核当前启动、部署成员身份和有效期。见证按[来源授权合同](authorization.md)核对明确未登记且没有矛盾历史的普通路径，不宣称已连接独立 W2。登记过的来源、身份冲突、无法读取或无法证明时不得按普通路径放行。成员心跳不能证明处理进程实际存活。未提供外部能力证明的基础装配仍缺四项恢复和两项编排，门禁和读取器的存在不构成实际授权。
-- Center 的 20 项矩阵、内部 V2 签发和对外开放分别核对。公开预览与执行均返回 `503 deletion_safety_unavailable`，状态查询即使使用已有终态操作 ID 也返回 `503 deletion_status_unavailable`。生产不启动回收站自动清理任务。内部策略的九项删除适配器检查不代替完整矩阵。G2/J 仍为 `NOT_READY`。
+- 两项 authority 成对接线。普通 local C89 复核当前启动、部署成员身份和有效期。见证按[来源授权合同](authorization.md)核对明确未登记且没有矛盾历史的普通路径，不宣称已连接独立 W2。登记过的来源、身份冲突、无法读取或无法证明时不得按普通路径放行。成员心跳不能证明处理进程实际存活。未提供外部能力证明的基础装配仍缺四项恢复和两项编排，门禁和读取器的存在不构成实际授权。
+- Center 的 20 项矩阵、内部 V2 签发和对外开放分别核对。只有普通 local C89 的合格打包部署开放受保护 V2 接口。非打包的四程序验收及不支持的部署保持预览和执行 `503 deletion_safety_unavailable`、状态 `503 deletion_status_unavailable`。自动策略须有主管的持久明确授权。普通归档恢复到新目标时，在发布前关闭自动清理并使原开启版本失效，规则继续保留。内部策略的九项删除适配器检查不代替完整矩阵。G2/J 仍为 `NOT_READY`。
 - `TestPostgresIntegrationC88ProductionCapabilities` 用普通 C88 受限角色检查未接线、worker 离线、正常、Comparison 已清除索引但清理尚未完成、终态重放五种状态下的全部 20 项。检查显式人工确认与策略授权不可互换，核对进行中、完成后及恢复后的内部操作状态。两次 APP 转储恢复分别核对有数据的来源及删除完成的切点，验证搜索重建、活动重新投影、幸存协作审计与导入来源事实、已删除记录缺失及收据不变。数据库转储回归不能代证主机归档编排，也不赋予 Center 维护权限。
 - Manifest format `houfeng-record-backup/v1`。Create 先 stage database 再 objects，最后发布 manifest。未知 `min_reader_version` → `ErrUnknownManifestVersion`；篡改 completion / database digest → `ErrTamperedManifest`。失败 cutpoint 出 cleanup receipt，失败 Create 不发布 manifest。
 - Artifact kind 闭合：`postgres_dump` / `record_attachments` / `record_evidence` / `record_portability` / `manifest`。
@@ -91,8 +91,8 @@ CLI：
 - 普通 local Compose 走独立封装与主机编排。源端预拷贝附件并短暂停止业务效果，在运行时与管理围栏内排空并导出 PostgreSQL 快照，将同点附件差量、实际部署资产、签名 authority、命名空间日志、凭据和所需 Agent 状态封存。认证读取仍可使用租约和会话续期；采集期间 Agent 应保留可重试批次。
 - 普通 Compose 的 `create` 允许 `CLEAN` 和与运行来源一致的 `COMMITTED_READY_FOR_RESTART`。已提交操作须绑定同一工作目录、Compose 项目、Houfeng 镜像和保留的数据库容器。托管部署还须持有当前开机的准入及对应操作的就绪凭证，且该操作尚未交接给后继操作。`ACTIVE` 和未完成的托管启动或升级继续拒绝备份。
 - 新拓扑将 deletion worker 纳入原效果围栏，live recipe 精确选择旧双参与者或新三参与者；验证新 worker 的镜像、进程、网络、mount、fence 和 staged secret，并保留已有数据库排空。快照中只要存在尚处于 `online_purging` 的 V2 永久删除 operation，restore classifier 即拒绝，包括附件清理准备前和清理结算后、operation 完成前；create 不发布归档，待 operation 完成后重新备份。既有未完成写入、发布和删除计数诊断保持优先。C83→C84 前向恢复在验证普通来源与授权后、发布目标 launch 前同样执行该检查。已结算 V2 终态 receipt 和 quota 须随普通同构建恢复保留。
-- 普通 C88 的隔离 worker 与恢复验收使用 `HOUFENG_WORKER_COMPOSE_E2E=1` 的 `scripts/test-ordinary-compose-recovery.sh`，在同一次运行中以同一候选镜像和测试二进制先执行上述三个 worker 场景，再执行 clean 普通 network 同镜像恢复。worker 使用隔离 syslog 接收器，clean 恢复使用普通日志驱动。两组及三个 worker 子场景均须实际 RUN/PASS，分别保留证据。跳过、失败或本次资源清理失败均不能记为通过。原普通 clean/managed 与 managed 专用选择路径各自保留。
-- 同一脚本的 `HOUFENG_WORKER_COMPOSE_E2E=lifecycle` 使用同一候选镜像和测试二进制，分别验证 host、network 下普通新装和托管部署的同构建恢复，以及 host 下普通 C84、C85、C87 到 C88 的冷升级和已托管 C88 到候选的同合同升级。各场景单独保留证据，跳过、失败或清理失败均不能记为通过。冷升级须保留历史迁移、签名成员、数据库和附件物理身份；空目标恢复须保留逻辑归属并拒绝旧物理身份。原 Agent 会话的队列重放不得重复写入。托管启动仅覆盖同次开机，不能代证宿主重启或受保护 source 复服。
+- 普通 C89 的隔离 worker 与恢复验收使用 `HOUFENG_WORKER_COMPOSE_E2E=1` 的 `scripts/test-ordinary-compose-recovery.sh`，在同一次运行中以同一候选镜像和测试二进制先执行上述三个 worker 场景，再执行 clean 普通 network 同镜像恢复。worker 使用隔离 syslog 接收器，clean 恢复使用普通日志驱动。两组及三个 worker 子场景均须实际 RUN/PASS，分别保留证据。跳过、失败或本次资源清理失败均不能记为通过。原普通 clean/managed 与 managed 专用选择路径各自保留。
+- 同一脚本的 `HOUFENG_WORKER_COMPOSE_E2E=lifecycle` 使用同一候选镜像和测试二进制，分别验证 host、network 下普通新装和托管部署的同构建恢复，以及 host 下普通 C84、C85、C87 和已托管 C88 到当前 C89 的冷升级。各场景单独保留证据，跳过、失败或清理失败均不能记为通过。冷升级须保留历史迁移、签名成员、数据库和附件物理身份；空目标恢复须保留逻辑归属并拒绝旧物理身份。原 Agent 会话的队列重放不得重复写入。托管启动仅覆盖同次开机，不能代证宿主重启或受保护 source 复服。
 - `HOUFENG_WORKER_COMPOSE_E2E=joint` 在上述生命周期矩阵后，用同一镜像和测试程序在独立断网宿主执行三个打包 worker 场景。新装、升级和恢复后的检查按实际运行构建判断，历史前驱不要求提供新版本的能力证明。任一场景跳过、失败或清理不完整均不得计为联合验收通过。
 - `worker-kill` 在独占附件已从磁盘移除、数据库结算尚未提交时强制终止实际 worker。须确认进程死亡、事务回滚、原清理义务仍未结算，且 Center 和处理器未重启。原容器中的新进程须在旧租约自然到期后接管同一任务，保留原义务和对象身份，完成九类收据并只结算一次配额。核对终态重放及归档恢复后的同一结算证据。恢复后用受限 worker 和当前启动身份提交中断前的原租约续期请求，须拒绝并保持终态不变。不得通过改写租约时间或重新签发替代接管。
 - 此验收只覆盖恢复点已包含的 V2 终态及其收据、配额和附件事实。删除之前的备份可能仍含该记录；没有独立且权威的后续删除事实时，不能据此推断普通恢复会重放后来发生的删除或自动抑制旧内容。该局部验收不改变产品行为、永久删除 HTTP 的关闭状态，也不证明生产恢复或 K/J/G2 readiness。
@@ -101,9 +101,9 @@ CLI：
 - 默认要求每个未结束 Agent 会话的凭据和 v2 队列。`plan` 和 `create` 可显式允许缺少整个会话目录。已提供的凭据与队列必须成对并通过身份、重放水位和回执校验。加密清单记录缺少文件的未结束会话，相关命令输出已包含和缺失的会话 ID。恢复在发布前对照实际归档文件及恢复后的数据库核验覆盖范围。数据库保留所有登记和已提交数据，恢复交接目录只包含已验证的文件对。
 - 空目标恢复先验证完整归档及源镜像内的 Compose 资产，在隔离网络内恢复 PostgreSQL、附件与 authority，并校验源构建的 manifest、实际 ACL、签名与未决工作。登记一个新物理 incarnation，并读回附着关系、marker 和旧世代来源后才发布。发布前不连接外部代理、通知或真实 Agent。持久恢复记录绑定归档清单，部分恢复使用新空目标。旧 `maintenance/`、旧容器身份和同机启动证明不从归档回写。
 - 默认按归档镜像同构建恢复。普通 V2 可显式在 `plan` 和 `apply` 传同一个本地不可变 `--target-image-id`，支持 v1.32.1 的精确 C83 合同直接恢复到支持本流程的 C84 构建。备份源、目标和 PostgreSQL 镜像必须与归档平台一致，CLI 取自目标镜像。`plan` 验证归档与镜像合同，`apply` 另在私有数据库内核验真实前驱，重绑后追加 C84 迁移与原签名投影的后继授权，核验并开放与目标二进制对应的 launch，保留原 authority、记录、附件和 Agent 证明。恢复保留原代理配置、公开地址及会话密钥，发布资产与目标镜像一致。
-- 普通 local Compose 的历史 C85 合同及同构建归档保持原有验证与恢复；C84 归档默认使用归档中的匹配镜像恢复。普通 C83→C84 前向恢复仍限原有精确 C84 目标，不扩展至 C85。当前普通 Compose 的 C88 及其升级合同见 [APP 当前迁移合同](../platform/app-acl-current.md)。source 恢复的独立 C85 与普通 C85 不同，资格如下；installed-birth 和其他部署不由此扩展。
+- 普通 local Compose 的历史 C85 合同及同构建归档保持原有验证与恢复；C84 归档默认使用归档中的匹配镜像恢复。普通 C83→C84 前向恢复仍限原有精确 C84 目标，不扩展至 C85。当前普通 Compose 的 C89 及其升级合同见 [APP 当前迁移合同](../platform/app-acl-current.md)。source 恢复的独立 C85 与普通 C85 不同，资格如下；installed-birth 和其他部署不由此扩展。
 - 普通混版本结果的 `identity.build` 为归档源镜像，`target_image_id` 为独立选定的恢复镜像。`verify` 从持久记录取得目标镜像，并核对密封的停止态目标和原归档。精确重跑 `apply` 使用原目标选择，已发布目标只做读回。未知版本边、降级、source 或 birth、非空目标和身份漂移均拒绝普通恢复发布。
-- 当前普通 local C88 恢复在目标发布前，以既有迁移角色在同一私有事务内执行证据恢复和业务一致性校验。核对归档切点的 V2 清除终态、九类收据和清理责任，检查协作审计、投递关联与交接，以及导入来源、映射、共享归档和导出文件的归属。矛盾时回滚本事务的证据修复与清理，拒绝发布目标。`legacy-incomplete` 仍保留证据内容，也须通过业务校验。允许合法的未完成业务、历史交付事实及共享引用，不用恢复时的到期状态重新裁决历史删除，不补发通知或追溯清除旧备份。
+- 当前普通 local C89 恢复在目标发布前，以既有迁移角色在同一私有事务内执行证据恢复和业务一致性校验。核对归档切点的 V2 清除终态、九类收据和清理责任，检查协作审计、投递关联与交接，以及导入来源、映射、共享归档和导出文件的归属。矛盾时回滚本事务的证据修复与清理，拒绝发布目标。`legacy-incomplete` 仍保留证据内容，也须通过业务校验。允许合法的未完成业务、历史交付事实及共享引用，不用恢复时的到期状态重新裁决历史删除，不补发通知或追溯清除旧备份。
 - 支持证据恢复的目标镜像在普通 Compose 私有数据库内、发布前执行[证据恢复校验与清理](../evidence-snapshot.md#36-deletionexport-与-recovery)。结果与原归档、恢复操作及停止态目标一起核验；早期恢复凭证继续按其原合同读取。已正向识别不含该命令的历史 admin 时，该步骤不执行、操作无 evidence outcome，历史 evidence 不由此步骤改写；`legacy-incomplete` 则表示恢复步骤已执行但来源证明不足。
 - 普通同镜像 C84/C85 恢复可使用新的可信 restore CLI，仅在所选归档镜像的 admin 经正向识别确实不含证据恢复命令时例外于匹配 CLI 要求；归档源、目标镜像和部署资产不变，操作绑定该控制器的摘要，精确 `apply` 重跑必须使用同一控制器。独立 `verify` 必须使用能读取该新版操作凭证的 restore CLI，可以使用同一二进制，也可以使用摘要不同的兼容二进制。支持证据恢复的目标在 `plan` 和 `apply` 仍要求匹配 CLI；既有 C83→C84 前向恢复仍使用匹配的 C84 目标 CLI，若其 admin 经正向识别不含该命令，保留无 outcome 的历史操作语义。其他同构建及受保护路径不因该例外扩展；无需新增输入、凭据或人工步骤。
 - 对 source-enrolled 部署，普通 restore 顺序不是重新准入的充分证明：独立 W2 与外部 maintenance guard 不属于 APP/attachments/signed authority 恢复单元，必须证明 source reconciliation、APP/W2 当前 generation、completed handoff 和 activated enrollment；W2 active 或恢复快照中的 active 均不足以单独放行。通用 restore 缺真实依赖时继续 fail closed，不得用空 adapter 声称 readiness。
@@ -201,7 +201,7 @@ CLI：
 
 ## 5. Good / Base / Bad Cases
 
-- Good：仅完整健康矩阵可报告内部 `permanent_delete=enabled`；任一项失败都拒绝新签发，公开路由和生产自动清理保持关闭。
+- Good：仅完整健康矩阵可报告内部 `permanent_delete=enabled`。任一项失败都拒绝新签发，禁止把健康状态当作用户确认或自动清理授权。
 - Good：Create 只在全部 artifact 发布后写 manifest；Apply 失败永不 ready。
 - Good：S3 runner 在 create 前登记 owner-derived volume candidate，create 后核验三 labels，cleanup 按 immutable container ID 删除；real gate 返回后本次 label/TMPDIR 均为空。
 - Base：裸程序、非普通部署和缺少编排证明的构造测试不能以局部组件健康代替完整矩阵。

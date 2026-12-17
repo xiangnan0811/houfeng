@@ -48,14 +48,58 @@ func (issuer *PostgresRecordDeletionIssuer) selectTrashPolicy(ctx context.Contex
 func (issuer *PostgresRecordDeletionIssuer) selectTrashPolicyWithProof(ctx context.Context, op string, proof issuerReadinessProof) (trashPolicySelection, error) {
 	var selection trashPolicySelection
 	err := issuer.runIssuerTransaction(ctx, proof, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
-		if op == "activate" {
-			if err := proof.lockPrefix(ctx, transaction.tx); err != nil {
-				return err
-			}
-		}
 		return trashPolicyCommand(ctx, transaction.tx, map[string]any{"op": op}, &selection)
 	})
 	return selection, err
+}
+
+// SetTrashEnabled serializes consent with lifecycle and issuance decisions.
+func (issuer *PostgresRecordDeletionIssuer) SetTrashEnabled(ctx context.Context, actorID string, version int64, enabled, acknowledged bool) (RecordTrashStatus, error) {
+	if ctx == nil || issuer == nil || issuer.repository == nil || issuer.repository.platform == nil || issuer.repository.pool == nil {
+		return RecordTrashStatus{}, recorddeletion.ErrDeletionSafetyUnavailable
+	}
+	var wait issuerContentionWait
+	for {
+		attemptCtx, cancelAttempt := wait.context(ctx)
+		var proof issuerReadinessProof
+		var readinessErr error
+		if enabled {
+			proof, readinessErr = issuer.requireNewDeletion(attemptCtx)
+		}
+		writeCtx, cancel := proof.transactionContext(attemptCtx)
+		var result struct {
+			RecordTrashStatus
+			Conflict          bool `json:"conflict"`
+			ReadinessRequired bool `json:"readiness_required"`
+		}
+		err := issuer.runIssuerTransaction(writeCtx, proof, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+			if err := proof.lockPrefix(ctx, transaction.tx); err != nil {
+				return err
+			}
+			return trashPolicyCommand(ctx, transaction.tx, map[string]any{"op": "toggle", "actor_id": actorID, "version": version, "enabled": enabled, "acknowledged": acknowledged, "same_state_only": readinessErr != nil}, &result)
+		})
+		cancel()
+		cancelAttempt()
+		if waitErr := wait.wait(ctx, issuer, err); waitErr != nil {
+			return RecordTrashStatus{}, waitErr
+		}
+		if isIssuerDecisionContention(err) {
+			continue
+		}
+		if err != nil {
+			return RecordTrashStatus{}, issuerError(err)
+		}
+		if result.Conflict {
+			return RecordTrashStatus{}, ErrRecordTrashConflict
+		}
+		if result.ReadinessRequired {
+			if readinessErr != nil {
+				return RecordTrashStatus{}, readinessErr
+			}
+			return RecordTrashStatus{}, recorddeletion.ErrDeletionSafetyUnavailable
+		}
+		return result.RecordTrashStatus, nil
+	}
 }
 
 // RunTrashPolicy performs one internally admitted policy sweep. Production must
@@ -64,27 +108,22 @@ func (issuer *PostgresRecordDeletionIssuer) RunTrashPolicy(ctx context.Context) 
 	if ctx == nil || issuer == nil || issuer.repository == nil || issuer.repository.platform == nil || issuer.repository.pool == nil {
 		return recorddeletion.ErrDeletionSafetyUnavailable
 	}
-	var wait issuerContentionWait
-	for {
-		attemptCtx, cancelAttempt := wait.context(ctx)
-		proof, err := issuer.requireNewDeletion(attemptCtx)
-		if err != nil {
-			cancelAttempt()
-			return err
-		}
-		activationCtx, cancel := proof.transactionContext(attemptCtx)
-		_, err = issuer.selectTrashPolicyWithProof(activationCtx, "activate", proof)
-		cancel()
-		cancelAttempt()
-		if waitErr := wait.wait(ctx, issuer, err); waitErr != nil {
-			return waitErr
-		}
-		if !isIssuerDecisionContention(err) {
-			if err != nil {
-				return err
-			}
-			break
-		}
+	var enabled struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := issuer.runIssuerTransaction(ctx, issuerReadinessProof{}, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+		return trashPolicyCommand(ctx, transaction.tx, map[string]any{"op": "enabled"}, &enabled)
+	}); err != nil {
+		return err
+	}
+	if enabled.Enabled == nil {
+		return recorddeletion.ErrDeletionSafetyUnavailable
+	}
+	if !*enabled.Enabled {
+		return nil
+	}
+	if _, err := issuer.requireNewDeletion(ctx); err != nil {
+		return err
 	}
 	attempted := make(map[trashPolicyCandidate]bool)
 	var failures []error

@@ -10,11 +10,20 @@ import (
 	"houfeng/internal/center/recordplatform"
 )
 
-// These observations use the signed C88 fixture's actual restricted Center
-// login. Mutations use only its isolated bootstrap connection.
+// These observations use each signed fixture's restricted Center login.
+// Mutations use only its isolated bootstrap connection.
 func TestPostgresIntegrationC88OrdinaryAuthority(t *testing.T) {
 	ctx := context.Background()
-	fixture := newC88RecordTrashFixture(t, ctx)
+	testOrdinaryAuthority(t, ctx, newC88RecordTrashFixture(t, ctx))
+}
+
+func TestPostgresIntegrationC89OrdinaryAuthority(t *testing.T) {
+	ctx := context.Background()
+	testOrdinaryAuthority(t, ctx, newC89RecordTrashFixture(t, ctx))
+}
+
+func testOrdinaryAuthority(t *testing.T, ctx context.Context, fixture *ClientCapabilityFixture) {
+	t.Helper()
 	deployment := fixture.Binding.DeploymentID
 	reader, err := NewWitnessedRecordSubjectTombstoneReader(recordplatform.DeploymentID(deployment), recordauth.ProjectIDDefault, nil, fixture.Data.Runtime)
 	if err != nil {

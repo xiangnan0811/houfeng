@@ -35,11 +35,11 @@ G2 当前路线与剩余接受条件见 [G2 计划](../../../design/g2-plan.md)�
 
 #### 回收站自动策略
 
-- 策略默认保留 30 天、容量 1,000,000,000 bytes；天数为 1–36500 的整数，容量按十进制 MB 设置（1 MB = 1,000,000 bytes），范围 1–1,000,000,000 MB。规则保存以版本 CAS 防止覆盖并发修改。数据库时间决定期限。首次实际准入的自动 sweep 才激活策略并冻结现有回收站记录的完整配置宽限期；读取、保存和迁移不激活。后续修改规则不得缩短已冻结宽限，恢复后再次移入是新周期，每条新移入记录至少保留 24 小时。
+- 策略默认保留 30 天、容量 1,000,000,000 bytes；天数为 1–36500 的整数，容量按十进制 MB 设置（1 MB = 1,000,000 bytes），范围 1–1,000,000,000 MB。规则保存以版本 CAS 防止覆盖并发修改。数据库时间决定期限。普通 local C89 新装和从旧版升级时自动清理默认关闭。只有主管主动开启并通过完整能力检查，才能为当时已在回收站的记录冻结一个完整配置期限的宽限期。每次主动关闭后再开启均按当时规则重新给予宽限，取同一周期已有期限和新期限中的较晚者。读取、保存、重复开启、重启、升级或故障复服不会重新计时。记录恢复后再次移入是新周期，每条新移入记录至少保留 24 小时才可自动清理。手动预览并确认的记录可以提前删除。
 - 历史上传责任的两类 C87 不可变保护各自排除，不能因规则或统计变化解除。共享对象同时属于保护和可管理记录时归保护容量。统计包含所有保留的正式 revision 的 UTF-8 正文字节、精确原件和预览对象及 canonical evidence，按身份去重，不计草稿。总量跨类别去重，`managed_bytes = total_bytes - protected_bytes`。
 - 物理释放只据 worker 回执统计。所有目标均因共享引用而保留时，已完成操作可确认释放 0 字节。若本地或 S3 接管时只能确认对象已不存在（`already_absent`），无法判定前次中断前实际释放了多少空间，合计返回 `null`，界面显示「未知」。
 - 到期独立于容量；逐条处理时单条失败不能饿死其他已到期记录。超容量时按 `trashed_at`、记录 ID 的 C 字节序选择最老完整记录，每次决策最多一条容量候选，暂时失败不得跳过最老记录；gate 后重新计算，未完成的物理清理不能预先抵扣容量。selection 与 issuance 之间在既有生命周期锁序下重新核验当前 supervisor、权限、规则版本、引用、资格及最老顺序。策略使用可信 V2 issuer 与独立 `public.record_deletion_policy_issue(bytea)` 命令，以同一签发事务内数据库验证并绑定的策略证据授权 `retention_replay`；命令不携带 `confirmed`，不伪造用户二次确认。原手动签发与解析合同不变，手动路径不得重放策略 operation。
-- 状态为 `disabled`、`active`、`blocked` 或 `unavailable`。只有 active 才报告最早可管理记录的预计到期时间；不可用时指标可为 null。普通 Compose 以现有身份与权限承载策略，不引入新的环境变量、凭据、角色或操作步骤。生产在 G2 开放之前始终禁用自动销毁，配置不能绕过；现有永久删除 HTTP 继续返回 503，其他不受支持的平台不可用。
+- 状态为 `disabled`、`active`、`blocked` 或 `unavailable`。只有 active 才报告预计清理时间。`earliest_cleanup_at` 取所有可清理记录的最早时间，`attention_cleanup_at` 仅取仍在宽限期且已到期或超量的建议处理记录的最早时间。汇总时比较各条独立到期时间和当前最老可管理记录的容量清理时间。逐条估算还须考虑排在前面的记录清理后是否仍超量。无法确定时返回 `null`，列表与详情提示时间不确定，不以保留期限代替。暂停时保留宽限期事实，不显示预计清理时间或紧急程度。不可用时指标可为 null。普通 Compose 以现有身份与权限承载策略，不引入新的环境变量、凭据、角色或操作步骤。开关和规则共用版本。关闭不要求删除 worker 健康，关闭先提交则旧选择不得签发，已签发的操作仍须完成。归档恢复到空目标时保留规则并在发布前关闭自动清理。其他部署不提供启用入口或公开永久删除。
 - 验证须覆盖首次激活与宽限、规则变更与重移入、两类 legacy 保护、跨记录共享去重、全部正式历史与证据、到期和容量优先级、失败不饿死到期记录、最老容量候选暂时失败、并发 restore/授权与引用变化、gate 后重算，以及 pending 物理清理和真实 worker receipt。独立 oracle 分别核对逻辑字节与物理释放；这些要求不表示相关验收已经通过。
 
 以下 ledger/witness 服务与恢复条款继续约束既有 V1 路径；新 issuer 的备份披露合同单列于本节末尾，不将 V1 token 或历史 operation 重新解释为 V2 授权。
@@ -688,7 +688,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 
 #### 新 issuer 的备份库存披露与绑定
 
-- 普通 local C88 的内部签发在新预览、未绑定确认和策略激活前按[完整能力矩阵](integration-recovery.md)重新求值。外部检查在业务锁之外完成，事务内仍执行原授权、成员准入、九项适配器和库存校验。未绑定的确认必须来自同一部署、构建及物理世代，身份变化须重新预览。决策锁被占用时须放弃本次观察，在取得新证明前不得沿用等待前的结果写入。不得用以前的健康结果替代本次判断。已绑定请求的精确重放、提交结果不明的核对、状态读取及 worker 接管不受新签发检查阻断，仍须通过各自的身份、权限和围栏校验。
+- 普通 local C89 的受保护签发在新预览、未绑定确认和策略激活前按[完整能力矩阵](integration-recovery.md)重新求值。外部检查在业务锁之外完成，事务内仍执行原授权、成员准入、九项适配器和库存校验。未绑定的确认必须来自同一部署、构建及物理世代，身份变化须重新预览。决策锁被占用时须放弃本次观察，在取得新证明前不得沿用等待前的结果写入。不得用以前的健康结果替代本次判断。已绑定请求的精确重放、提交结果不明的核对、状态读取及 worker 接管不受新签发检查阻断，仍须通过各自的身份、权限和围栏校验。
 
 - `BackupInventorySnapshot` 的 `available` 必须有非零 digest 和通过原
   `ManagedBackupSummary.Validate` 的 summary。只有成功枚举的空集合才使用
@@ -706,7 +706,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
   obligation inventory 后编码 availability；available 为1及 digest/原 count/days/
   expiry framing，unavailable 为2且不带这些值，最后编码固定 completion scope。
   二次计算出现 availability、digest 或 retention 漂移返回 ErrDeletionPreviewStale。
-- `NewPostgresRecordDeletionIssuer` 实现内部 V2 `Preview` 与 `Execute`，不挂 HTTP（永久删除 HTTP 继续关闭）。`record_deletion_previews` 包含不可变、唯一非空 `reservation_id`；`record_deletion_preview_create` 保存该身份，`record_deletion_preview_lock` 按 `{reservation_id, actor_id, record_id}` 锁定并返回持久 commitment，由 `Execute` 以 `Token.MatchesCommitment` 常量时间比对后再调用 `record_deletion_issue`（禁止把 raw token 送入 SQL 或日志）。
+- `NewPostgresRecordDeletionIssuer` 提供底层 V2 签发，普通 local C89 的公开入口和自动策略共用 `NewGuardedRecordDeletionIssuer`，只允许通过完整资格检查的新签发。`record_deletion_previews` 包含不可变、唯一非空 `reservation_id`；`record_deletion_preview_create` 保存该身份，`record_deletion_preview_lock` 按 `{reservation_id, actor_id, record_id}` 锁定并返回持久 commitment，由 `Execute` 以 `Token.MatchesCommitment` 常量时间比对后再调用 `record_deletion_issue`（禁止把 raw token 送入 SQL 或日志）。
 - issuer 在 APP 事务前完成外部 birth continuity/certification 与 backup 观察，在 READ COMMITTED 事务内按固定锁序执行：admission → graph shared + comparison writer →（Execute 时）preview_lock → Rank 10 actor/group/membership/source → reservation/epoch/deletion_fence/object_content_lease/gate → Rank 55 `record_birth_continuity_assert` → root 与 `record_birth_certification`（certifiable `rec2_`）及当前授权校验 → quota → Rank 73 `blob_objects` 与 `attachment_upload_parts` 的 `SHARE ROW EXCLUSIVE` → Rank 74 `record_deletion_inventory_lock` → 同事务无二次 SQL 的九 adapter health/preview 与三份有序 inventory（`HOUFENG-DELETION-GRAPH-V2`、`HOUFENG-DELETION-PROCESSOR-V2`、`HOUFENG-DELETION-OBLIGATION-V2`）。
 - live serving lease 阻止 `Execute` 并映射 `ErrObjectContentLeaseLive`（保留 PostgreSQL cause 且不改 epoch/gate）；排空后若库存未漂移可直接确认原 preview，漂移返回 `ErrDeletionPreviewStale`。签发后旧 serving token 的 Renew/Assert 返回 `ErrLostOwnerLease`，新 Acquire 在 live fence 阶段返回 `ErrDeletionFenceLeaseLive`，core 删除 epoch 后返回 `ErrContentDeliveryEpochMissing`。已绑定 operation 的 exact replay 在 root 删除后仍可验证当前 enabled admin、token commitment 与持久绑定并幂等读回原 operation。
 
@@ -732,7 +732,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 
 - `NewMarkdownClientAdapter` 与 `NewComparisonAdapter` 提供实际库存的 health/preview
   和 V2 purge/verify，已纳入普通单机 local Compose 独立 worker 的九 adapter
-  接续装配，只消费已签发工作；永久删除 HTTP 仍关闭。单个 adapter health 成功不证明
+  接续装配，worker 只消费已签发工作。单个 adapter health 成功不证明
   完整 dependency graph、source handoff、writer fence 或删除签发已就绪。
 - 两者的 purge/verify 共用严格八字段 JSON 命令：`operation_id`、`record_id`、
   `reservation_id`、`fence_epoch`、`owner_id`、`owner_generation`、`owner_expires_at`、
@@ -800,7 +800,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 
 - Good：delete commit 已 witness，worker 先永久 fence，再逐 adapter purge/verify；core receipt 不含 record/revision ID 或任何业务内容，最终 operation 为 `online_purged`。
 - Good：ledger 明确证明 delete 未提交，worker 追加并见证 `attempt_not_committed` 后释放 provisional fence；record 内容完全保留，同 token replay 仍返回同一 `not_committed` operation。
-- Base：普通本地 Compose 在 APP 精确准入及健康探针通过时登记 `record_markdown_client` 与 `record_comparison`。接线缺失为 `missing`，已接线但探针失败为 `unhealthy`。永久删除仍为关闭模式，两条 HTTP 路由均返回 `503 deletion_safety_unavailable`，G2/J 仍 `NOT_READY`。空闲 worker 的健康检查只报告当前接线和运行状态。
+- Base：普通本地 Compose 在 APP 精确准入及健康探针通过时登记 `record_markdown_client` 与 `record_comparison`。接线缺失为 `missing`，已接线但探针失败为 `unhealthy`。未通过资格检查的新签发返回 `503 deletion_safety_unavailable`，完整 G2/J 仍 `NOT_READY`。空闲 worker 的健康检查只报告当前接线和运行状态。
 - Base：应用投影丢失后 recovery 从连续 ledger cursor 重建 terminal projection；重复 replay 不重复 receipt/audit，也不跳过未知 entry。
 - Good：operation A 已终态后 operation B 建立新 fence；A 的幂等或延迟 replay 不更新 B 的 fence，B 继续让 Records read 返回 reserved。
 - Bad：以“后续表当前为空”省略 adapter，收到 ledger timeout 就释放 fence，或仅凭 `record_purge_operations` 无 row 返回 404；这些都会把未知状态误当作安全结论。

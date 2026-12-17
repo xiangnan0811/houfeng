@@ -33,6 +33,8 @@ type RecordWorkspaceHeaderProps = {
   /** 归档状态待重查：不再提供基于旧详情的编辑与生命周期动作。 */
   lifecycleBlocked?: boolean
   onLifecycle?: (action: RecordLifecycleAction) => void
+  /** 打开手动永久删除；只在服务端给出 permanent_delete 能力的在用 / 回收站记录上显示。 */
+  onPermanentDelete?: () => void
   lifecycleButtonRef?: RefObject<HTMLButtonElement | null>
   trashButtonRef?: RefObject<HTMLButtonElement | null>
   headingRef?: RefObject<HTMLHeadingElement | null>
@@ -83,6 +85,7 @@ export function RecordWorkspaceHeader({
   onImport,
   lifecycleBlocked = false,
   onLifecycle,
+  onPermanentDelete,
   lifecycleButtonRef,
   trashButtonRef,
   headingRef,
@@ -104,6 +107,8 @@ export function RecordWorkspaceHeader({
   const inactive = (mode === 'read' || mode === 'revision') && state.record?.lifecycle !== 'active'
   const currentActions = mode === 'read' && Boolean(recordId) && !lifecycleBlocked
   const lifecycleActions = currentActions && onLifecycle ? availableLifecycleActions(state.record) : []
+  const permanentDelete = currentActions && onPermanentDelete && state.record?.capabilities.permanent_delete === true
+    && (state.record.lifecycle === 'active' || state.record.lifecycle === 'trashed')
   const subjectReturn = subjectReturnHref ? (
     <Link className="text-link" to={subjectReturnHref} state={subjectReturnState}>返回主体</Link>
   ) : (
@@ -214,6 +219,9 @@ export function RecordWorkspaceHeader({
             {{ archive: '归档', restore: '取消归档', trash: '移入回收站', restore_from_trash: '从回收站恢复' }[action]}
           </Button>
         ))}
+        {permanentDelete ? (
+          <Button size="md" variant="danger" onClick={onPermanentDelete}>永久删除…</Button>
+        ) : null}
         {currentActions && state.record?.lifecycle === 'active' && state.record.capabilities.update ? (
           <Link className="btn md primary" to={recordHref(`/records/${recordId}/edit`)} state={location.state}>编辑</Link>
         ) : null}

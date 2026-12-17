@@ -1530,6 +1530,17 @@ describe('SettingsPage', () => {
         pending_count: 0,
         physical_released_bytes: null,
         next_expiry_at: null,
+        supported: true,
+        enabled: false,
+        enabled_at: null,
+        observed_at: '2026-12-15T00:00:00Z',
+        earliest_cleanup_at: null,
+        attention_cleanup_at: null,
+        total_count: 0,
+        overdue_count: 0,
+        over_capacity_bytes: 0,
+        grace_count: 0,
+        attention_count: 0,
       }))
       : Promise.resolve(mockJSONResponse({ error: `unexpected ${url}` }, 500)))
     vi.stubGlobal('fetch', fetchMock)

@@ -38,6 +38,7 @@ type OrdinaryComposeAppACLSnapshot struct {
 	LegacyC84 bool
 	LegacyC85 bool
 	LegacyC87 bool
+	LegacyC88 bool
 }
 
 // ReadAppACLMaintenanceSnapshot admits only exact C80 or the compiled current
@@ -200,6 +201,34 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 			selected = c84
 		}
 	}
+	if isOrdinaryComposeC89(source) {
+		c88, err := ordinaryComposeC89Base(source)
+		if err != nil {
+			return result, err
+		}
+		c87, err := ordinaryComposeC88Base(c88)
+		if err != nil {
+			return result, err
+		}
+		c85, err := ordinaryComposeC87Base(c87)
+		if err != nil {
+			return result, err
+		}
+		c84, _, err := ordinaryComposeC85Predecessor(c85)
+		if err != nil {
+			return result, err
+		}
+		switch {
+		case bytes.Equal(latest.CanonicalMigrationSet, c88.sources.canonicalSet):
+			selected = c88
+		case bytes.Equal(latest.CanonicalMigrationSet, c87.sources.canonicalSet):
+			selected = c87
+		case bytes.Equal(latest.CanonicalMigrationSet, c85.sources.canonicalSet):
+			selected = c85
+		case bytes.Equal(latest.CanonicalMigrationSet, c84.sources.canonicalSet):
+			selected = c84
+		}
+	}
 	if isOrdinaryComposeC88(source) {
 		c87, err := ordinaryComposeC88Base(source)
 		if err != nil {
@@ -271,6 +300,11 @@ func readAppACLMaintenanceSnapshotInTransaction(ctx context.Context, tx pgx.Tx, 
 				return result, fmt.Errorf("APP maintenance requires current APP")
 			}
 			result.LegacyC87 = true
+		case appACLCurrentProfileP88:
+			if !allowP81 {
+				return result, fmt.Errorf("APP maintenance requires current APP")
+			}
+			result.LegacyC88 = true
 		default:
 			return result, fmt.Errorf("APP maintenance requires exact C80 or current APP")
 		}

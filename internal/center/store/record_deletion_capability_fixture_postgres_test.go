@@ -53,6 +53,7 @@ type ClientCapabilityFixture struct {
 	localBlob            *attachments.LocalBlobStore
 	s3Blob               *attachments.S3BlobStore
 	c88                  bool
+	c89                  bool
 	productionSocket     string
 	productionProbeReady func() error
 	productionProbeStop  func() error
@@ -78,13 +79,17 @@ func NewS3PhysicalFixture(t *testing.T, ctx context.Context, blob *attachments.S
 }
 
 func newClientCapabilityFixture(t *testing.T, ctx context.Context, s3Blob *attachments.S3BlobStore) *ClientCapabilityFixture {
-	return newClientCapabilityFixtureProfile(t, ctx, s3Blob, false)
+	return newClientCapabilityFixtureProfile(t, ctx, s3Blob, false, false)
 }
 
 // newC88RecordTrashFixture uses the signed ordinary C88 profile and real
 // launch-bound runtime and worker identities without changing older fixtures.
 func newC88RecordTrashFixture(t *testing.T, ctx context.Context) *ClientCapabilityFixture {
-	return newClientCapabilityFixtureProfile(t, ctx, nil, true)
+	return newClientCapabilityFixtureProfile(t, ctx, nil, true, false)
+}
+
+func newC89RecordTrashFixture(t *testing.T, ctx context.Context) *ClientCapabilityFixture {
+	return newClientCapabilityFixtureProfile(t, ctx, nil, false, true)
 }
 
 // NewC88ComparisonFixture exposes the same signed ordinary fixture to the
@@ -93,7 +98,7 @@ func NewC88ComparisonFixture(t *testing.T, ctx context.Context) *ClientCapabilit
 	return newC88RecordTrashFixture(t, ctx)
 }
 
-func newClientCapabilityFixtureProfile(t *testing.T, ctx context.Context, s3Blob *attachments.S3BlobStore, c88 bool) *ClientCapabilityFixture {
+func newClientCapabilityFixtureProfile(t *testing.T, ctx context.Context, s3Blob *attachments.S3BlobStore, c88, c89 bool) *ClientCapabilityFixture {
 	t.Helper()
 	importAttachmentAuthorityMu.Lock()
 	t.Cleanup(importAttachmentAuthorityMu.Unlock)
@@ -162,7 +167,11 @@ func newClientCapabilityFixtureProfile(t *testing.T, ctx context.Context, s3Blob
 	platform.passwords[authorityRole] = state.DatabasePassword()
 	platform.dropRole(t, authorityRole)
 	migrator := platform.openDirectRolePool(t, ctx, platform.migrator, "capability-migrator", 1)
-	if c88 {
+	if c89 {
+		if _, err := storemigrate.ConvergeOrdinaryComposeC89(ctx, migrator, platform.runtime, platform.admin, platform.deletionWorker, [32]byte{}); err != nil {
+			t.Fatalf("converge ordinary Compose C89: %v", err)
+		}
+	} else if c88 {
 		if _, err := storemigrate.ConvergeOrdinaryComposeC88(ctx, migrator, platform.runtime, platform.admin, platform.deletionWorker, [32]byte{}); err != nil {
 			t.Fatalf("converge ordinary Compose C88: %v", err)
 		}
@@ -182,7 +191,9 @@ func newClientCapabilityFixtureProfile(t *testing.T, ctx context.Context, s3Blob
 		t.Fatalf("marshal V2 rotation: %v", err)
 	}
 	var receipt []byte
-	if c88 {
+	if c89 {
+		receipt, err = storemigrate.ProjectOrdinaryComposeC89MembershipV2(ctx, migrator, roles, activation, rotation, nil)
+	} else if c88 {
 		receipt, err = storemigrate.ProjectOrdinaryComposeC88MembershipV2(ctx, migrator, roles, activation, rotation, nil)
 	} else if s3Blob == nil {
 		receipt, err = storemigrate.ProjectOrdinaryComposeC85MembershipV2(ctx, migrator, roles, activation, rotation, nil)
@@ -277,7 +288,7 @@ func newClientCapabilityFixtureProfile(t *testing.T, ctx context.Context, s3Blob
 		runtimeURL: contentProcessorCrashDatabaseURL(platform.directRoleConfig(t, platform.runtime, "capability-probe-runtime")),
 		workerURL:  contentProcessorCrashDatabaseURL(platform.directRoleConfig(t, platform.deletionWorker, "capability-probe-worker")),
 		runID:      runID, ownerID: ownerID, owner: t, stateRoot: stateRoot, state: state,
-		blobRoot: blobRoot, namespace: originalNamespace, measured: measured, s3Blob: s3Blob, c88: c88,
+		blobRoot: blobRoot, namespace: originalNamespace, measured: measured, s3Blob: s3Blob, c88: c88, c89: c89,
 		activation: activation, rotation: rotation, receipt: receipt, activationDigest: activationDigest,
 	}
 	t.Cleanup(func() { f.closeClientResources(t) })
@@ -364,7 +375,11 @@ func (f *ClientCapabilityFixture) openClientResources(t *testing.T, ctx context.
 	t.Helper()
 	platform := f.Data.platform
 	f.Data.Runtime = f.openClientPool(t, ctx, platform.runtime, "capability-runtime", oid, true)
-	if f.c88 {
+	if f.c89 {
+		if err := storemigrate.AdmitOrdinaryComposeC89Runtime(ctx, f.Data.Runtime); err != nil {
+			t.Fatalf("admit C89 runtime: %v", err)
+		}
+	} else if f.c88 {
 		if err := storemigrate.AdmitOrdinaryComposeC88Runtime(ctx, f.Data.Runtime); err != nil {
 			t.Fatalf("admit C88 runtime: %v", err)
 		}
@@ -376,7 +391,11 @@ func (f *ClientCapabilityFixture) openClientResources(t *testing.T, ctx context.
 		t.Fatalf("admit C87 runtime: %v", err)
 	}
 	f.Worker = f.openClientPool(t, ctx, platform.deletionWorker, "capability-worker", oid, true)
-	if f.c88 {
+	if f.c89 {
+		if err := storemigrate.AdmitOrdinaryComposeC89DeletionWorker(ctx, f.Worker); err != nil {
+			t.Fatalf("admit C89 deletion worker: %v", err)
+		}
+	} else if f.c88 {
 		if err := storemigrate.AdmitOrdinaryComposeC88DeletionWorker(ctx, f.Worker); err != nil {
 			t.Fatalf("admit C88 deletion worker: %v", err)
 		}
@@ -477,12 +496,14 @@ func (f *ClientCapabilityFixture) restoreClientDatabase(t *testing.T, ctx contex
 		t.Fatalf("begin restored ACL snapshot: %v", err)
 	}
 	var snapshot storemigrate.OrdinaryComposeAppACLSnapshot
-	if f.c88 {
+	if f.c89 {
+		snapshot, err = storemigrate.ReadOrdinaryComposeC89SnapshotInTransaction(ctx, read)
+	} else if f.c88 {
 		snapshot, err = storemigrate.ReadOrdinaryComposeC88SnapshotInTransaction(ctx, read)
 	} else {
 		snapshot, err = storemigrate.ReadOrdinaryComposeC85SnapshotInTransaction(ctx, read)
 	}
-	if err != nil || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || snapshot.LegacyC84 || (f.c88 && (snapshot.LegacyC85 || snapshot.LegacyC87)) || snapshot.Manifest.Head == nil {
+	if err != nil || snapshot.LegacyC80 || snapshot.LegacyC81 || snapshot.LegacyC82 || snapshot.LegacyC83 || snapshot.LegacyC84 || ((f.c88 || f.c89) && (snapshot.LegacyC85 || snapshot.LegacyC87)) || (f.c89 && snapshot.LegacyC88) || snapshot.Manifest.Head == nil {
 		_ = read.Rollback(ctx)
 		t.Fatal("restored ACL snapshot invalid")
 	}
@@ -494,7 +515,7 @@ func (f *ClientCapabilityFixture) restoreClientDatabase(t *testing.T, ctx contex
 		t.Fatalf("begin restored evidence recovery: %v", err)
 	}
 	recoverRecords := RecoverRestoredEvidence
-	if f.c88 {
+	if f.c88 || f.c89 {
 		recoverRecords = RecoverOrdinaryRestoredRecords
 	}
 	complete, err := recoverRecords(ctx, tx)
@@ -515,7 +536,9 @@ func (f *ClientCapabilityFixture) CheckReadiness(t *testing.T, ctx context.Conte
 	t.Helper()
 	f.Data.RefreshHeartbeat()
 	contract := "c85"
-	if f.c88 {
+	if f.c89 {
+		contract = "c89"
+	} else if f.c88 {
 		contract = "c88"
 	} else if f.s3Blob != nil {
 		contract = "c87"
@@ -731,10 +754,10 @@ func (f *ClientCapabilityFixture) CheckReadiness(t *testing.T, ctx context.Conte
 			matrixLines++
 		}
 	}
-	if successLines != 1 || pass != 1 || (f.c88 && (matrixCounts[phase] == "" || matrixLines != 1)) {
+	if successLines != 1 || pass != 1 || ((f.c88 || f.c89) && (matrixCounts[phase] == "" || matrixLines != 1)) {
 		t.Fatalf("Center capability probe %q did not produce its required evidence", phase)
 	}
-	if f.c88 {
+	if f.c88 || f.c89 {
 		t.Log(expectedMatrix)
 	}
 }

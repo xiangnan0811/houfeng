@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { authSnapshotError, capabilityFlagsForSession, isAuthSnapshotError, login, logout, managementAccessForSession, me, changePassword, type RuntimeCapabilities, type User } from './auth-client'
+import { authSnapshotError, capabilityFlagsForSession, isAuthSnapshotError, login, logout, managementAccessForSession, me, changePassword, permanentDeleteSupportedForSession, type RuntimeCapabilities, type User } from './auth-client'
 
 const enabledCapabilities: RuntimeCapabilities = {
   records: true,
@@ -289,6 +289,31 @@ describe('capabilityFlagsForSession', () => {
     expect(capabilityFlagsForSession({ loading: false, status: 'anonymous', user: null })).toEqual(closed)
     expect(capabilityFlagsForSession({ loading: false, status: 'ready', user: null })).toEqual(closed)
     expect(capabilityFlagsForSession({ loading: false, status: 'error', user: retainedUser })).toEqual(closed)
+  })
+})
+
+describe('permanentDeleteSupportedForSession', () => {
+  function snapshot(runtime: unknown) {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      user_id: 'u1',
+      username: 'admin',
+      runtime_capabilities: runtime,
+      management_capabilities: closedManagement,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    return me()
+  }
+
+  it('treats an absent or non-true historical flag as unsupported and closes it with records', async () => {
+    const supported = await snapshot({ records: true, comparison: false, portability: false, permanent_delete: true })
+    const historical = await snapshot({ records: true, comparison: false, portability: false })
+    const stringy = await snapshot({ records: true, comparison: false, portability: false, permanent_delete: 'true' })
+    const closed = await snapshot({ records: false, comparison: false, portability: false, permanent_delete: true })
+
+    expect(permanentDeleteSupportedForSession({ loading: false, status: 'ready', user: supported })).toBe(true)
+    expect(permanentDeleteSupportedForSession({ loading: false, status: 'ready', user: historical })).toBe(false)
+    expect(permanentDeleteSupportedForSession({ loading: false, status: 'ready', user: stringy })).toBe(false)
+    expect(permanentDeleteSupportedForSession({ loading: false, status: 'ready', user: closed })).toBe(false)
+    expect(permanentDeleteSupportedForSession({ loading: true, status: 'loading', user: supported })).toBe(false)
   })
 })
 

@@ -133,7 +133,7 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 }
 
 func ordinaryStageIntentComposeOverride(operationDir int, request ordinaryUpgradeRequest, intent ordinaryUpgradeIntent, continuity bool) error {
-	return ordinaryStageComposeOverride(operationDir, request, intent.Recipe.OverrideSHA256, continuity, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent))
+	return ordinaryStageComposeOverride(operationDir, request, intent.Recipe.OverrideSHA256, continuity, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent))
 }
 
 func ordinaryStageComposeOverride(operationDir int, request ordinaryUpgradeRequest, digest string, continuity ...bool) error {
@@ -234,6 +234,6 @@ func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...
 	if len(continuity) >= 1 {
 		selected = continuity[0]
 	}
-	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent))
+	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent))
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }

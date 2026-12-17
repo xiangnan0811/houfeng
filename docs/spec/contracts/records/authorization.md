@@ -10,6 +10,8 @@
 - `internal/center/recordauth` 是唯一的 v1 授权模型和 `Policy`，只能导入 Go 标准库；不得反向依赖 `auth`、HTTP、`store`、数据库驱动或未来业务包。
 - Records API/store/worker 已接入可信 session、只读 group repository 与可复用 policy；所有调用方必须复用本 policy，不能各自重述 visibility。将 `recordauth.ErrDenied` 转换为不暴露资源存在性的 opaque 404。生产路由装配见 `cmd/houfeng-center/bootstrap.go`。
 
+- 普通 local 的永久删除预览和确认使用当前 session 的 actor 及记录授权。回收站设置、策略开关和清单要求有效主管，清单逐条核对当前读取权限和移入周期，不得仅凭主管身份返回受限记录。批量操作不授予额外权限。已绑定请求在记录消失后仍须核对原令牌和当前身份，状态查询仅限原发起者或获授权的项目管理员。
+
 ### 2. Signatures
 
 ```go

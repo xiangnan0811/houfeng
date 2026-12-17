@@ -28,6 +28,7 @@ type appACLCurrentConvergenceDependencies struct {
 	ordinaryC85             bool
 	ordinaryC87             bool
 	ordinaryC88             bool
+	ordinaryC89             bool
 	ordinaryPredecessor     *[32]byte
 	sourceRecovery          bool
 	lockLedger              func(context.Context, pgx.Tx) error
@@ -257,7 +258,7 @@ func convergeAppACLCurrentInTx(
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
-	if dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 {
+	if dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 || dependencies.ordinaryC89 {
 		if err := requireOrdinaryComposeC85AuthorityAbsent(ctx, tx, true); err != nil {
 			return AppACLManifestPersistedV1{}, err
 		}
@@ -270,7 +271,7 @@ func convergeAppACLCurrentInTx(
 		if dependencies.sourceRecovery {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("source recovery requires the exact C80 predecessor")
 		}
-		if (dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88) && dependencies.ordinaryPredecessor != nil {
+		if (dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 || dependencies.ordinaryC89) && dependencies.ordinaryPredecessor != nil {
 			return AppACLManifestPersistedV1{}, fmt.Errorf("ordinary predecessor cannot authorize a fresh database")
 		}
 		if dependencies.sourcePredecessor != nil {
@@ -344,7 +345,7 @@ func verifyExactAppACLCurrentInTx(
 	if err != nil {
 		return AppACLManifestPersistedV1{}, err
 	}
-	if dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 {
+	if dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 || dependencies.ordinaryC89 {
 		switch shape.kind {
 		case appACLCurrentManifestShapePredecessor:
 			if dependencies.ordinaryPredecessor == nil || shape.latest.ManifestDigest != *dependencies.ordinaryPredecessor {
@@ -420,7 +421,7 @@ func verifyExactAppACLCurrentInTx(
 		}
 	}
 	if shape.kind == appACLCurrentManifestShapeSuccessor {
-		if dependencies.ordinaryC87 || dependencies.ordinaryC88 {
+		if dependencies.ordinaryC87 || dependencies.ordinaryC88 || dependencies.ordinaryC89 {
 			if err := requireOrdinaryComposeC87ReplayLaunch(ctx, tx, manifests[len(manifests)-2], shape.latest); err != nil {
 				return AppACLManifestPersistedV1{}, err
 			}
@@ -436,7 +437,7 @@ func verifyExactAppACLCurrentInTx(
 		}
 		return shape.latest, nil
 	}
-	if dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 {
+	if dependencies.ordinaryC85 || dependencies.ordinaryC87 || dependencies.ordinaryC88 || dependencies.ordinaryC89 {
 		if err := requireOrdinaryComposeC85ClosedPredecessor(ctx, tx, shape.latest); err != nil {
 			return AppACLManifestPersistedV1{}, err
 		}

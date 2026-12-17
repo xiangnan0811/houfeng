@@ -536,17 +536,31 @@ The stack contains these services:
   tmpfs. It reads its launch and deployment ID through the read-only public
   `center-config` mount. Worker claim, renewal and completion require its own
   live membership at effect time; heartbeat renewal alone does not prove liveness;
-- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C88
+- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C89
   Compose with a read-only root and dropped capabilities. It consumes already-issued
   V2 operations using its existing restricted database login. Its private health
   channels do not expose deletion APIs. S3 cleanup requires the original storage
   binding, exact object version and proof that writes have finished. An unresolved
   presigned upload blocks cleanup even if its temporary version has been removed.
 
-The trash retention and capacity settings can be saved without enabling automatic
-permanent deletion. Production automatic deletion stays disabled until G2 opens;
-the permanent-delete HTTP endpoints continue to return 503. The policy adds no
-operator setting, credential or setup step. See the
+On a qualified ordinary local installation, review the deletion preview and
+confirm to permanently delete an active or trashed record. Unarchive archived
+records first. This removes online data only. Older backups, exported copies
+and offline devices can still contain the data.
+
+Automatic trash cleanup starts off on new installations and when upgrading
+from C88. Saving retention or capacity rules does not enable cleanup. Turn it
+on in the trash settings. Each explicit activation gives existing trash a
+full retention period, preserving any longer grace already granted. Over the
+capacity limit, records can be removed before their retention deadline once
+grace and the 24-hour minimum have elapsed. You can review and manually
+confirm selected records earlier. Turning cleanup off stops new automatic
+requests. Already issued deletions finish. Restarts and ordinary upgrades
+preserve the setting. Restoring an archive to a new target keeps the rules
+and turns cleanup off until you explicitly enable it again.
+
+S3 and protected source installations keep public permanent deletion closed.
+No additional deployment setting, credential or service is required. See the
 [trash policy contract](../spec/contracts/records/deletion-recovery.md#回收站自动策略)
 for protected historical data and accounting.
 

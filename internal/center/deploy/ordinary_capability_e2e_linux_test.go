@@ -137,10 +137,17 @@ func ordinaryWaitCapability(t *testing.T, f *ordinaryColdFixture, center string,
 
 func ordinaryAssertPublicDeletionClosed(t *testing.T, f *ordinaryColdFixture, record string) {
 	t.Helper()
-	recoveryAssertDeletionClosed(t, f, record)
-	response := f.requestHTTP(t, 503, "GET", "/api/record-deletions/rpo_httpcontract", nil, nil)
-	if coldString(t, coldJSON(t, response), "code") != "deletion_status_unavailable" {
-		t.Fatal("public deletion status is not closed")
+	response := f.requestHTTP(t, 503, "POST", "/api/records/"+record+"/permanent-delete-preview", map[string]any{}, nil)
+	if coldString(t, coldJSON(t, response), "code") != "deletion_safety_unavailable" {
+		t.Fatal("new deletion was not refused during outage")
+	}
+}
+
+func ordinaryAssertPublicDeletionAvailable(t *testing.T, f *ordinaryColdFixture, record string) {
+	t.Helper()
+	preview := coldJSON(t, f.requestHTTP(t, 200, "POST", "/api/records/"+record+"/permanent-delete-preview", map[string]any{}, nil))
+	if coldString(t, preview, "reservation_id") == "" || coldString(t, preview, "deletion_request_token") == "" || preview["completion_scope"] != "online_only" {
+		t.Fatal("ordinary deletion preview did not return its online-only reservation")
 	}
 }
 
@@ -175,7 +182,7 @@ func ordinaryAssertWorkerCapabilityTransition(t *testing.T, f *ordinaryColdFixtu
 	t.Helper()
 	center := ordinaryCenterID(t, f)
 	before := ordinaryWaitCapability(t, f, center, 0, true, "")
-	ordinaryAssertPublicDeletionClosed(t, f, record)
+	ordinaryAssertPublicDeletionAvailable(t, f, record)
 	f.compose(t, "stop", "houfeng-record-deletion-worker")
 	restart := true
 	defer func() {
@@ -194,7 +201,7 @@ func ordinaryAssertWorkerCapabilityTransition(t *testing.T, f *ordinaryColdFixtu
 	f.compose(t, "start", "houfeng-record-deletion-worker")
 	restart = false
 	ordinaryWaitCapability(t, f, center, stopped, true, "")
-	ordinaryAssertPublicDeletionClosed(t, f, record)
+	ordinaryAssertPublicDeletionAvailable(t, f, record)
 }
 
 // The same Center must remeasure a repaired package. A subsequent restart
@@ -232,6 +239,6 @@ func ordinaryAssertManifestInvalidation(t *testing.T, f *ordinaryColdFixture, re
 		t.Fatal("Center restart lost earlier transition logs")
 	}
 	ordinaryWaitCapability(t, f, center, afterRestart, true, "")
-	ordinaryAssertPublicDeletionClosed(t, f, record)
+	ordinaryAssertPublicDeletionAvailable(t, f, record)
 	t.Log(fmt.Sprintf("packaged proof invalidation and process requalification observed for %s", f.project))
 }
