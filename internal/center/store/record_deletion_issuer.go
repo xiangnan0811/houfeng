@@ -32,6 +32,7 @@ type PostgresRecordDeletionIssuer struct {
 	birth        *recordbirth.Coordinator
 	backup       recorddeletion.DeletionBackupInventorySource
 	options      recorddeletion.ServiceOptions
+	readiness    DeletionReadiness
 	witness      atomic.Pointer[sourceretirement.Authority]
 }
 
@@ -80,6 +81,7 @@ type issuerPreparation struct {
 	observation   recordbirth.Observation
 	authorization *preparedCurrentRecordAuthorization
 	backup        recorddeletion.BackupInventorySnapshot
+	readiness     issuerReadinessProof
 }
 
 func (issuer *PostgresRecordDeletionIssuer) prepare(ctx context.Context, object recordplatform.ObjectRef) (issuerPreparation, error) {
@@ -114,6 +116,10 @@ func (issuer *PostgresRecordDeletionIssuer) prepare(ctx context.Context, object 
 	prepared.authorization, ok = resolver.(*preparedCurrentRecordAuthorization)
 	if !ok || prepared.authorization == nil {
 		return prepared, recorddeletion.ErrDeletionSafetyUnavailable
+	}
+	prepared.readiness, err = issuer.requireNewDeletion(ctx)
+	if err != nil {
+		return prepared, err
 	}
 	return prepared, nil
 }
@@ -482,6 +488,21 @@ func issuerError(err error) error {
 }
 
 func (issuer *PostgresRecordDeletionIssuer) Preview(ctx context.Context, request recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
+	var wait issuerContentionWait
+	for {
+		attemptCtx, cancel := wait.context(ctx)
+		result, err := issuer.previewAttempt(attemptCtx, request)
+		cancel()
+		if waitErr := wait.wait(ctx, issuer, err); waitErr != nil {
+			return result, waitErr
+		}
+		if !isIssuerDecisionContention(err) {
+			return result, err
+		}
+	}
+}
+
+func (issuer *PostgresRecordDeletionIssuer) previewAttempt(ctx context.Context, request recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
 	var result recorddeletion.IssuerPreviewResult
 	actor, object, err := issuerRequest(ctx, issuer, request.Actor, request.RecordID)
 	if err != nil {
@@ -503,9 +524,11 @@ func (issuer *PostgresRecordDeletionIssuer) Preview(ctx context.Context, request
 	if err != nil {
 		return result, err
 	}
-	err = issuer.repository.platform.runRecordPlatformTransaction(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+	writeCtx, cancel := prepared.readiness.transactionContext(ctx)
+	defer cancel()
+	err = issuer.runIssuerTransaction(writeCtx, prepared.readiness, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
 		tx := transaction.tx
-		if err := lockIssuerPrefix(ctx, tx); err != nil {
+		if err := prepared.readiness.lockPrefix(ctx, tx); err != nil {
 			return err
 		}
 		snapshot, err := readIssuerSnapshot(ctx, tx, actor, object, prepared)
@@ -516,6 +539,7 @@ func (issuer *PostgresRecordDeletionIssuer) Preview(ctx context.Context, request
 		if err != nil {
 			return err
 		}
+		bindingDigest = prepared.readiness.bind(bindingDigest)
 		fingerprint, err := issuerFingerprint(issuer.deploymentID, actor, object, bindingDigest)
 		if err != nil {
 			return err
@@ -693,6 +717,21 @@ func (issuer *PostgresRecordDeletionIssuer) replayBound(ctx context.Context, act
 }
 
 func (issuer *PostgresRecordDeletionIssuer) Execute(ctx context.Context, request recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error) {
+	var wait issuerContentionWait
+	for {
+		attemptCtx, cancel := wait.context(ctx)
+		operation, err := issuer.executeAttempt(attemptCtx, request)
+		cancel()
+		if waitErr := wait.wait(ctx, issuer, err); waitErr != nil {
+			return operation, waitErr
+		}
+		if !isIssuerDecisionContention(err) {
+			return operation, err
+		}
+	}
+}
+
+func (issuer *PostgresRecordDeletionIssuer) executeAttempt(ctx context.Context, request recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error) {
 	var operation recorddeletion.DeletionOperation
 	actor, object, err := issuerRequest(ctx, issuer, request.Actor, request.RecordID)
 	if err != nil {
@@ -734,9 +773,11 @@ func (issuer *PostgresRecordDeletionIssuer) Execute(ctx context.Context, request
 		}
 	}
 	issued := false
-	err = issuer.repository.platform.runRecordPlatformTransaction(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+	writeCtx, cancel := prepared.readiness.transactionContext(ctx)
+	defer cancel()
+	err = issuer.runIssuerTransaction(writeCtx, prepared.readiness, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
 		tx := transaction.tx
-		if err := lockIssuerPrefix(ctx, tx); err != nil {
+		if err := prepared.readiness.lockPrefix(ctx, tx); err != nil {
 			return err
 		}
 		stored, err := lockIssuerPreview(ctx, tx, actor, object, request.ReservationID)
@@ -759,7 +800,7 @@ func (issuer *PostgresRecordDeletionIssuer) Execute(ctx context.Context, request
 			if err != nil {
 				return err
 			}
-			if err := recorddeletion.CheckIssuerPreviewBinding(stored.binding, snapshot.binding); err != nil {
+			if err := prepared.readiness.checkBinding(stored.binding, snapshot.binding); err != nil {
 				return err
 			}
 			if string(snapshot.authorizationEvidence) != string(stored.authorization) {
@@ -774,6 +815,12 @@ func (issuer *PostgresRecordDeletionIssuer) Execute(ctx context.Context, request
 	})
 	if err == nil {
 		return operation, nil
+	}
+	if !bound && !issued && !isIssuerDecisionContention(err) {
+		replayed, found, replayErr := issuer.replayBound(ctx, actor, object, request)
+		if found && replayErr == nil {
+			return replayed, nil
+		}
 	}
 	if issued {
 		var resolved recorddeletion.DeletionOperation

@@ -95,11 +95,28 @@ from ordinary C84, C85 and C87. The C88 case enrolls the released v1.40.0
 build first, then upgrades the managed installation to the candidate without
 repeating enrollment. Keep each case's logs and restore reports private.
 
+The clean restore cases require an authenticated archive containing a
+contradictory notification audit to fail before target publication. They also
+check that incomplete legacy evidence remains intact and corrupt payloads block
+publication. Run the two database cuts and rollback checks separately with
+
+```bash
+HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
+  bash scripts/test-record-platform-integration.sh pg16-catalog -- \
+  go test -count=1 -v ./internal/center/store -run '^TestPostgresIntegration(C88ProductionCapabilities|RecordTrashPolicyIssuer)$'
+```
+
 The managed startup checks run within one Linux boot. A cold upgrade preserves
 the physical database and attachment namespace. An empty-target restore must
 admit the new physical identity, reject the old one and accept the original
 Agent session's queued data exactly once. The separate `HOUFENG_WORKER_COMPOSE_E2E=1`
 run covers interruption and takeover of work by the packaged deletion worker.
+
+Set `HOUFENG_WORKER_COMPOSE_E2E=joint` in the lifecycle command to run the
+packaged worker cases as well. The runner reuses the exact candidate image and
+test executable on a separate isolated Docker host with the worker log driver.
+Check the per-case runtime files, test logs and final `acceptance.txt` together.
+A healthy internal matrix leaves public deletion and automatic cleanup disabled.
 
 ### Cold upgrades and proxy cutover
 

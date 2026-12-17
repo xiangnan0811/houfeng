@@ -45,7 +45,18 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuer, err := NewPostgresRecordDeletionIssuer(NewPostgresRecordDeletionRepository(data.Runtime, data.Gate), recordsPostgresActiveDeletionDeployment(t, ctx, data.platform), birth, recorddeletion.UnavailableDeletionBackupInventorySource{}, recorddeletion.ServiceOptions{OwnerID: "trash_policy", OwnerLeaseDuration: time.Second})
+	readiness := &guardedIssuerTestReadiness{identity: [32]byte{1}}
+	repo := NewPostgresRecordDeletionRepository(data.Runtime, data.Gate)
+	deployment := recordsPostgresActiveDeletionDeployment(t, ctx, data.platform)
+	backup := recorddeletion.UnavailableDeletionBackupInventorySource{}
+	options := recorddeletion.ServiceOptions{OwnerID: "trash_policy", OwnerLeaseDuration: time.Second}
+	var nilReadiness *guardedIssuerTestReadiness
+	for _, missing := range []DeletionReadiness{nil, nilReadiness} {
+		if _, err := NewGuardedRecordDeletionIssuer(repo, deployment, birth, backup, options, missing); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+			t.Fatalf("guarded issuer accepted missing readiness: %v", err)
+		}
+	}
+	issuer, err := NewGuardedRecordDeletionIssuer(repo, deployment, birth, backup, options, readiness)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +151,25 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 			t.Fatalf("%s quota logical=%d physical=%d; want %d/%d error=%v", stage, gotLogical, gotPhysical, logical, physical, err)
 		}
 	}
-	if _, err := issuer.selectTrashPolicy(ctx, "activate"); err != nil {
-		t.Fatal(err)
+	var firstEnabledBefore, firstEnabledAfter string
+	if err := data.platform.db.QueryRow(ctx, `select coalesce(first_enabled_at::text,'') from record_platform_internal.record_trash_policy_settings`).Scan(&firstEnabledBefore); err != nil || firstEnabledBefore != "" {
+		t.Fatalf("policy fixture already activated: first_enabled_at=%q error=%v", firstEnabledBefore, err)
+	}
+	assertGuardedDecisionLockRefusal(t, ctx, f, issuer, func(ctx context.Context, locked *PostgresRecordDeletionIssuer) error {
+		return locked.RunTrashPolicy(ctx)
+	})
+	assertGuardedPolicyRowContention(t, ctx, f, issuer, true)
+	readiness.err = errors.New("test: policy readiness closed")
+	if err := issuer.RunTrashPolicy(ctx); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+		t.Fatalf("closed policy activation: %v", err)
+	}
+	if err := data.platform.db.QueryRow(ctx, `select coalesce(first_enabled_at::text,'') from record_platform_internal.record_trash_policy_settings`).Scan(&firstEnabledAfter); err != nil || firstEnabledAfter != firstEnabledBefore {
+		t.Fatalf("closed policy activation changed first_enabled_at: before=%q after=%q error=%v", firstEnabledBefore, firstEnabledAfter, err)
+	}
+	readiness.err = nil
+	assertGuardedPolicyRowContention(t, ctx, f, issuer, false)
+	if err := data.platform.db.QueryRow(ctx, `select coalesce(first_enabled_at::text,'') from record_platform_internal.record_trash_policy_settings`).Scan(&firstEnabledAfter); err != nil || firstEnabledAfter == "" {
+		t.Fatalf("healthy policy did not activate: first_enabled_at=%q error=%v", firstEnabledAfter, err)
 	}
 	// Advance fixture clock facts, not the server clock, to exercise the actual
 	// DB-time expiry decision without waiting for the mandatory grace period.
@@ -154,6 +182,44 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	selection, err := issuer.selectTrashPolicy(ctx, "select")
 	if err != nil || len(selection.Candidates) != 2 || selection.Candidates[0].RecordID != first {
 		t.Fatalf("expired selection: %+v %v", selection, err)
+	}
+	policyPreview, err := issuer.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyToken, err := recordplatform.ParseDeletionRequestTokenTransportV1(policyPreview.Token.Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyRequest := recorddeletion.ExecuteRequest{Actor: actor, RecordID: first, ReservationID: policyPreview.ReservationID, Token: policyToken}
+	assertGuardedDecisionLockRefusal(t, ctx, f, issuer, func(ctx context.Context, locked *PostgresRecordDeletionIssuer) error {
+		return locked.issueTrashPolicyPreview(ctx, actor, selection.Version, selection.Candidates[0], policyRequest)
+	})
+	var previewsBefore, previewsAfter int
+	if err := data.platform.db.QueryRow(ctx, `select count(*) from public.record_deletion_previews where record_id=$1`, first).Scan(&previewsBefore); err != nil {
+		t.Fatal(err)
+	}
+	readiness.err = errors.New("test: candidate readiness closed")
+	if err := issuer.issueTrashPolicyCandidate(ctx, actor, selection.Version, selection.Candidates[0]); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+		t.Fatalf("closed policy candidate: %v", err)
+	}
+	readiness.err = nil
+	if err := data.platform.db.QueryRow(ctx, `select count(*) from public.record_deletion_previews where record_id=$1`, first).Scan(&previewsAfter); err != nil || previewsAfter != previewsBefore {
+		t.Fatalf("closed policy candidate changed previews: before=%d after=%d error=%v", previewsBefore, previewsAfter, err)
+	}
+	readiness.failAt = readiness.calls + 2
+	if err := issuer.issueTrashPolicyCandidate(ctx, actor, selection.Version, selection.Candidates[0]); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+		t.Fatalf("policy candidate accepted readiness failure after preview: %v", err)
+	}
+	readiness.failAt = 0
+	readiness.changeAt = readiness.calls + 2
+	if err := issuer.issueTrashPolicyCandidate(ctx, actor, selection.Version, selection.Candidates[0]); !errors.Is(err, recorddeletion.ErrDeletionPreviewStale) {
+		t.Fatalf("policy candidate accepted generation change: %v", err)
+	}
+	readiness.changeAt = 0
+	var premature int
+	if err := data.platform.db.QueryRow(ctx, `select (select count(*) from public.record_deletion_gates where record_id=$1) + (select count(*) from record_platform_internal.record_trash_policy_bindings where record_id=$1)`, first).Scan(&premature); err != nil || premature != 0 {
+		t.Fatalf("closed policy candidate created gate or binding: count=%d error=%v", premature, err)
 	}
 	if _, err := NewPostgresRecordTrashPolicy(data.Runtime).Update(ctx, actor.UserID, selection.Version, 29, 1_000_000_000); err != nil {
 		t.Fatal(err)
@@ -180,11 +246,12 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		if err != nil || dropped {
 			return tx, err
 		}
-		return &trashPolicyCommitLossTx{Tx: tx, recordID: second, dropped: &dropped}, nil
+		return &trashPolicyCommitLossTx{Tx: tx, recordID: second, dropped: &dropped, onDrop: func() { readiness.err = errors.New("test: readiness closed after policy commit") }}, nil
 	}
 	err = issuer.RunTrashPolicy(ctx)
 	issuer.repository.platform.beginTx = begin
-	if err == nil || !dropped {
+	readiness.err = nil
+	if !errors.Is(err, recordplatform.ErrObjectContentLeaseLive) || errors.Is(err, errTestPolicyCommitLost) || !dropped {
 		t.Fatalf("expected first lease failure and recovered second commit, dropped=%t error=%v", dropped, err)
 	}
 	var firstCount, secondCount int
@@ -345,6 +412,36 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		t.Fatalf("physical release after worker: %+v error=%v", status.PhysicalReleasedBytes, err)
 	}
 	assertAccounting("completed capacity", youngerBody, protectedUsage, 0, exclusiveBytes, 2*sharedBytes, sharedBytes)
+	t.Run("restored_deleted_task_size", func(t *testing.T) {
+		tx, err := data.platform.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := validateRestoredPurgeReceipts(ctx, tx); err != nil {
+			t.Fatalf("valid task rejected: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `set local session_replication_role=replica`); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := tx.Exec(ctx, `update public.blob_gc_deletions set size_bytes=size_bytes+1
+			where operation_id=$1 and blob_key=$2 and object_version=$3
+			  and physical_delete_result='deleted' and size_bytes=$4`, firstOperation, exclusive.Version.Key, exclusive.Version.VersionID, exclusiveBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed.RowsAffected() != 1 {
+			t.Fatalf("size damage affected %d tasks", changed.RowsAffected())
+		}
+		var oldProof bool
+		if err := tx.QueryRow(ctx, `select record_platform_internal.c85_local_completed_task_proof(g)
+			from public.blob_gc_deletions g where g.operation_id=$1 and g.blob_key=$2`, firstOperation, exclusive.Version.Key).Scan(&oldProof); err != nil || !oldProof {
+			t.Fatalf("size-only damage must retain C85 task proof: valid=%t error=%v", oldProof, err)
+		}
+		if err := validateRestoredPurgeReceipts(ctx, tx); !errors.Is(err, ErrRecordDeletionStoreUnavailable) {
+			t.Fatalf("altered physical release size accepted: %v", err)
+		}
+	})
 	if err := issuer.RunTrashPolicy(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -406,6 +503,30 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 	if err != nil || status.PhysicalReleasedBytes != nil {
 		t.Fatalf("ambiguous absent release must be unknown: %+v error=%v", status.PhysicalReleasedBytes, err)
 	}
+
+	// This cut includes actual retained, deleted and already-absent tasks.
+	t.Run("restored_task_inventory", func(t *testing.T) {
+		tx, err := data.platform.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if complete, err := RecoverOrdinaryRestoredRecords(ctx, tx); err != nil || !complete {
+			t.Fatalf("valid policy cut: complete=%t error=%v", complete, err)
+		}
+		if _, err := tx.Exec(ctx, `set local session_replication_role=replica`); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := tx.Exec(ctx, `update public.blob_gc_deletions
+			set inventory_digest=set_byte(inventory_digest,0,get_byte(inventory_digest,0) # 1)
+			where operation_id=$1 and blob_key=$2 and physical_delete_result='retained_referenced'`, secondOperation, shared.Version.Key)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("damage retained task: rows=%d error=%v", changed.RowsAffected(), err)
+		}
+		if err := validateRestoredPurgeReceipts(ctx, tx); !errors.Is(err, ErrRecordDeletionStoreUnavailable) {
+			t.Fatalf("damaged task inventory: %v", err)
+		}
+	})
 
 	runTrashPolicyIssuerRaces(t, ctx, f, issuer, actor, createTrash)
 }
@@ -609,10 +730,13 @@ func (tx *trashPolicyRaceTx) Commit(ctx context.Context) error {
 	return tx.Tx.Commit(ctx)
 }
 
+var errTestPolicyCommitLost = errors.New("test: policy issue committed but response lost")
+
 type trashPolicyCommitLossTx struct {
 	pgx.Tx
 	recordID string
 	dropped  *bool
+	onDrop   func()
 }
 
 func (tx *trashPolicyCommitLossTx) Commit(ctx context.Context) error {
@@ -625,7 +749,10 @@ func (tx *trashPolicyCommitLossTx) Commit(ctx context.Context) error {
 	}
 	if committed && !*tx.dropped {
 		*tx.dropped = true
-		return errors.New("test: policy issue committed but response lost")
+		if tx.onDrop != nil {
+			tx.onDrop()
+		}
+		return errTestPolicyCommitLost
 	}
 	return nil
 }

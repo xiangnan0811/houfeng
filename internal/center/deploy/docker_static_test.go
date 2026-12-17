@@ -141,7 +141,7 @@ func TestAttachmentRuntimeDeploymentIsPersistentAndIsolated(t *testing.T) {
 	for _, required := range []string{
 		"-o /out/houfeng-content-processor ./cmd/houfeng-content-processor",
 		"poppler-utils",
-		"/out/houfeng-content-processor /usr/local/bin/houfeng-content-processor",
+		"/out/houfeng-center /out/houfeng-content-processor /out/houfeng-record-deletion-worker /out/houfeng-record-platform-admin /out/houfeng-backup /out/houfeng-restore /usr/local/bin/",
 	} {
 		if !strings.Contains(dockerfile, required) {
 			t.Fatalf("Dockerfile must contain attachment processor runtime contract %q", required)

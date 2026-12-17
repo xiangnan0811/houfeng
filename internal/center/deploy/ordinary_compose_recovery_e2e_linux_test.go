@@ -91,7 +91,9 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	} else {
 		continuity = recoveryPrepareAgentContinuity(t, source, parent, subjectID, sourceDB)
 		agentDir, agentSession, agentToken, agentQueue = continuity.dir, continuity.session, continuity.token, continuity.queue
-		recoveryAssertDeletionClosed(t, source, recordID)
+		ordinaryAssertPackagedPrograms(t, source)
+		ordinaryAssertWorkerCapabilityTransition(t, source, recordID)
+		ordinaryAssertManifestInvalidation(t, source, recordID)
 	}
 	var pending recoveryPendingTask
 	var beforeSnapshot func(*os.File)
@@ -108,6 +110,10 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	var retained recoveryRetainedProof
 	if !mixed {
 		retained = recoveryPrepareRetainedProof(t, ctx, source, sourceDB, subjectID, workerPassword)
+		// The normal archive and the damaged one carry the same audit identity.
+		recoveryFixtureSQL(t, ctx, sourceDB, fmt.Sprintf(`insert into public.record_notification_audit_summaries
+			(notification_id,record_id,event_kind,subject_kind,source_version,event_at,recipient_count,delivery_count,sent_count,unknown_count,permanent_failed_count,record_fence_epoch)
+			values ('rnt_'||repeat('9',64),'%s','action_completed','action',1,now(),0,0,0,0,0,0)`, recordID))
 	}
 	if mixed {
 		recoveryAssertSchema(t, ctx, sourceDB, false)
@@ -175,6 +181,9 @@ commit;`)))
 	recoveryCaptureWithLiveReads(t, ctx, source, attachmentID, content, backup, "backup-create", createArgs, beforeSnapshot)
 	recoveryCLI(t, ctx, "backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
 	if !mixed {
+		t.Run("corrupt collaboration audit refuses publication", func(t *testing.T) {
+			recoveryCorruptCollaborationArchive(t, ctx, source, sourceDB, recordID, parent, backup, restore, backupArgs, identity.Recipient().String(), keyPath)
+		})
 		recoveryEvidenceBoundaryCases(t, ctx, source, sourceDB, parent, mode, backup, restore, backupArgs, identity.Recipient().String(), keyPath, orphanDigest, compressed)
 	}
 	if mixed {
@@ -324,6 +333,10 @@ commit;`)))
 	if !mixed {
 		recoveryAssertNamespaceRebound(t, ctx, target, targetDB, namespace)
 		recoveryAssertPurgedRecordAbsent(t, ctx, targetDB, retained.state.Record)
+		if strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select count(*) from public.record_notification_audit_summaries
+			where notification_id='rnt_'||repeat('9',64) and record_id='%s' and event_kind='action_completed' and subject_kind='action'`, recordID)))) != "1" {
+			t.Fatal("valid collaboration audit did not survive restore")
+		}
 	}
 	proof := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select (select count(*) from public.evidence_payloads where payload_digest=decode('%x','hex'))::text || '|' || (select count(*) from public.evidence_payload_gc_receipts where payload_version_digest=decode('%x','hex'))::text`, orphanDigest, orphanVersion))))
 	if proof != "0|1" {
@@ -336,6 +349,10 @@ commit;`)))
 	target.compose(t, "up", "-d")
 	target.waitHTTP(t)
 	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	if !mixed {
+		ordinaryWaitCapability(t, target, ordinaryCenterID(t, target), 0, true, "")
+		ordinaryAssertPublicDeletionClosed(t, target, recordID)
+	}
 	recoveryAssertReadableComparison(t, target, recordID, comparisonRevision, body, attachmentID)
 	if !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
 		t.Fatal("restored attachment differs from source")
@@ -624,7 +641,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	} else {
 		continuity = recoveryPrepareAgentContinuity(t, source, parent, subject, sourceDB)
 		agentDir, session, token, queue = continuity.dir, continuity.session, continuity.token, continuity.queue
-		recoveryAssertDeletionClosed(t, source, recordID)
+		ordinaryWaitCapability(t, source, ordinaryCenterID(t, source), 0, true, "")
+		ordinaryAssertPublicDeletionClosed(t, source, recordID)
 	}
 	omittedSubject := coldString(t, coldJSON(t, source.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "managed recovery omitted agent", "lifecycle_status": "active"}, nil)), "vps_id")
 	omittedParent := filepath.Join(parent, "omitted-agent")
@@ -861,6 +879,10 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	target.compose(t, "up", "-d")
 	target.waitHTTP(t)
 	target.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
+	if !mixed {
+		ordinaryWaitCapability(t, target, ordinaryCenterID(t, target), 0, true, "")
+		ordinaryAssertPublicDeletionClosed(t, target, recordID)
+	}
 	record := coldJSON(t, target.requestHTTP(t, 200, "GET", "/api/records/"+recordID, nil, nil))
 	current, ok := record["current"].(map[string]any)
 	if !ok || coldString(t, current, "body_markdown") != recordBody || !bytes.Equal(target.requestHTTP(t, 200, "GET", "/api/attachments/"+attachmentID+"/content", nil, nil), content) {
@@ -1191,6 +1213,36 @@ returning snapshot_id; commit;`,
 		t.Fatalf("fixture revision changed before atomic evidence update: %v", got)
 	}
 	return revisionID
+}
+
+// The authenticated archive contains an audit row whose individual values pass
+// the schema, but whose event and subject cannot belong together.
+func recoveryCorruptCollaborationArchive(t *testing.T, ctx context.Context, source *ordinaryColdFixture, db, recordID, parent, backup, restore string, backupArgs []string, recipient, keyPath string) {
+	t.Helper()
+	id := coldRandom(t, 8)
+	setEvent := func(from, to string) {
+		t.Helper()
+		changed := recoveryFixtureSQL(t, ctx, db, fmt.Sprintf(`begin; set local session_replication_role=replica;
+			with changed as (update public.record_notification_audit_summaries set event_kind='%s'
+			where notification_id='rnt_'||repeat('9',64) and record_id='%s' and event_kind='%s' and subject_kind='action' returning 1)
+			select count(*) from changed; commit;`, to, recordID, from))
+		if strings.TrimSpace(string(changed)) != "1" {
+			t.Fatal("could not change the single fixture audit event")
+		}
+	}
+	setEvent("action_completed", "record_owner_changed")
+	defer setEvent("record_owner_changed", "action_completed")
+	archive := filepath.Join(parent, "corrupt-collaboration-"+id+".age")
+	createArgs := append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", recipient)
+	recoveryCLI(t, ctx, "corrupt-collaboration-backup", true, backup, createArgs...)
+	recoveryCLI(t, ctx, "corrupt-collaboration-backup-verify", true, backup, "verify", "--project-directory", source.work, "--archive", archive, "--identity-file", keyPath)
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "corrupt-collaboration-"+id), project: "hfcorruptcollab" + id, operation: "corruptcollab" + id, overlay: source.overlay}
+	defer target.cleanup(t)
+	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", keyPath}
+	recoveryCLIFailure(t, ctx, "corrupt-collaboration-apply", "restore evidence recovery failed", restore, append([]string{"apply"}, args...)...)
+	if _, err := os.Lstat(target.work); !os.IsNotExist(err) {
+		t.Fatal("archive with incompatible collaboration audit published a target")
+	}
 }
 
 // Create ordinary authenticated archives from the same source with incomplete

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"houfeng/internal/center/activity"
 	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/evidence"
@@ -123,16 +125,22 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 	}
 
 	fixture := f.Data.platform
+	readiness := &guardedIssuerTestReadiness{identity: [32]byte{1}}
 	newIssuer := func(t *testing.T) *PostgresRecordDeletionIssuer {
 		t.Helper()
 		birth, err := recordbirth.NewCoordinator(NewPostgresRecordBirthRepository(f.Data.Runtime, f.Data.Gate, nil), nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		issuer, err := NewPostgresRecordDeletionIssuer(NewPostgresRecordDeletionRepository(f.Data.Runtime, f.Data.Gate),
-			recordsPostgresActiveDeletionDeployment(t, ctx, f.Data.platform), birth,
-			recorddeletion.UnavailableDeletionBackupInventorySource{},
-			recorddeletion.ServiceOptions{OwnerID: "capability_issuer", OwnerLeaseDuration: time.Second})
+		repository := NewPostgresRecordDeletionRepository(f.Data.Runtime, f.Data.Gate)
+		deployment := recordsPostgresActiveDeletionDeployment(t, ctx, f.Data.platform)
+		options := recorddeletion.ServiceOptions{OwnerID: "capability_issuer", OwnerLeaseDuration: time.Second}
+		var issuer *PostgresRecordDeletionIssuer
+		if f.c88 {
+			issuer, err = NewGuardedRecordDeletionIssuer(repository, deployment, birth, recorddeletion.UnavailableDeletionBackupInventorySource{}, options, readiness)
+		} else {
+			issuer, err = NewPostgresRecordDeletionIssuer(repository, deployment, birth, recorddeletion.UnavailableDeletionBackupInventorySource{}, options)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,10 +206,64 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 		t.Fatal(err)
 	}
 	request := recorddeletion.ExecuteRequest{Actor: actor, RecordID: recordID, ReservationID: preview.ReservationID, Token: token, ReasonCode: recorddeletion.DeletionReasonUserConfirmed}
+	if f.c88 {
+		before := issuerDeletionSnapshot(t, ctx, fixture, recordID, preview.ReservationID)
+		var previewsBefore int
+		if err := fixture.db.QueryRow(ctx, `select count(*) from public.record_deletion_previews where record_id=$1`, recordID).Scan(&previewsBefore); err != nil {
+			t.Fatal(err)
+		}
+		assertGuardedDecisionLockRefusal(t, ctx, f, issuer, func(ctx context.Context, locked *PostgresRecordDeletionIssuer) error {
+			_, err := locked.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: recordID})
+			return err
+		})
+		assertGuardedDecisionLockRefusal(t, ctx, f, issuer, func(ctx context.Context, locked *PostgresRecordDeletionIssuer) error {
+			_, err := locked.Execute(ctx, request)
+			return err
+		})
+		readiness.err = errors.New("test: readiness closed")
+		if _, err := issuer.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: recordID}); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+			t.Fatalf("closed guarded preview: %v", err)
+		}
+		if _, err := issuer.Execute(ctx, request); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+			t.Fatalf("closed guarded execute: %v", err)
+		}
+		readiness.err = nil
+		readiness.identity = [32]byte{}
+		if _, err := issuer.Execute(ctx, request); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+			t.Fatalf("zero readiness identity: %v", err)
+		}
+		readiness.identity = [32]byte{2}
+		if _, err := newIssuer(t).Execute(ctx, request); !errors.Is(err, recorddeletion.ErrDeletionPreviewStale) {
+			t.Fatalf("successor generation accepted old preview: %v", err)
+		}
+		readiness.identity = [32]byte{1}
+		var previewsAfter int
+		if err := fixture.db.QueryRow(ctx, `select count(*) from public.record_deletion_previews where record_id=$1`, recordID).Scan(&previewsAfter); err != nil || previewsAfter != previewsBefore {
+			t.Fatalf("guard refusal changed previews: before=%d after=%d error=%v", previewsBefore, previewsAfter, err)
+		}
+		if after := issuerDeletionSnapshot(t, ctx, fixture, recordID, preview.ReservationID); after != before {
+			t.Fatal("guard refusal changed deletion state")
+		}
+	}
 	if f.c88 && recovery {
 		checkC88ManualConfirmation(t, ctx, f, issuer, request)
 	}
+	var dropped bool
+	begin := issuer.repository.platform.beginTx
+	if f.c88 {
+		issuer.repository.platform.beginTx = func(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+			tx, err := begin(ctx, options)
+			if err != nil || dropped {
+				return tx, err
+			}
+			return &guardedIssuerCommitLossTx{Tx: tx, reservationID: preview.ReservationID, readiness: readiness, dropped: &dropped}, nil
+		}
+	}
 	operation, err := issuer.Execute(ctx, request)
+	issuer.repository.platform.beginTx = begin
+	if f.c88 && !dropped {
+		t.Fatal("guarded lost-commit recovery was not exercised")
+	}
 	if err != nil || operation.Validate() != nil || operation.ContractVersion != recorddeletion.DeletionContractV2 || operation.State != recorddeletion.DeletionStateOnlinePurging || operation.ReservationID != preview.ReservationID || operation.Object.ObjectID != recordID {
 		t.Fatalf("issuer execute failed: %v", err)
 	}
@@ -412,6 +474,13 @@ func ExerciseClientCapabilities(t *testing.T, ctx context.Context, f *ClientCapa
 		}
 		if f.c88 {
 			checkC88OperationStatus(t, ctx, f, actor, terminalOperation)
+			testRestoredCoreDamage(t, ctx, f, recordID)
+			testRestoredReceiptDamage(t, ctx, f, recordID)
+			testRestoredCollaborationDamage(t, ctx, f, neighborID)
+			testRestoredPortabilityDamage(t, ctx, f, neighborID)
+			t.Run("business_failure_rolls_back_evidence_sweep", func(t *testing.T) {
+				testOrdinaryRestoreRollback(t, ctx, f, neighborID)
+			})
 		}
 	}
 }

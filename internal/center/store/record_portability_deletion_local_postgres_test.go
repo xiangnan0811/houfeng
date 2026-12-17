@@ -87,6 +87,11 @@ func TestPostgresIntegrationLocalPortabilitySharedArchiveHandoff(t *testing.T) {
 	if _, err := fixture.db.Exec(ctx, `update public.record_import_jobs set job_state='applied' where import_job_id='rij_localshared'`); err != nil {
 		t.Fatal(err)
 	}
+	// Model the durable bindings written with the applied import's revisions.
+	if _, err := fixture.db.Exec(ctx, `update public.record_write_obligation_targets set record_epoch=0,bound_at=clock_timestamp()
+		where obligation_id=$1`, written.ObligationID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := fixture.db.Exec(ctx, `insert into public.blob_objects(blob_key,sha256_digest,object_version,size_bytes,backend_kind,namespace_id)
 		values($1,$2,$3,$4,'local',$5)`, written.Version.Key, digest[:], written.Version.VersionID, len(content), blob.Namespace().NamespaceID); err != nil {
 		t.Fatal(err)
@@ -160,7 +165,7 @@ func TestPostgresIntegrationLocalPortabilitySharedArchiveHandoff(t *testing.T) {
 			t.Fatalf("surviving export bytes=%q read=%v close=%v", body, readErr, closeErr)
 		}
 	}
-	firstOrigin := sha256.Sum256([]byte("first local archive origin"))
+	firstOrigin := digest
 	lastOrigin := sha256.Sum256([]byte("last local archive origin"))
 	for index, recordID := range []string{first.RecordID, last.RecordID} {
 		originDigest := [][32]byte{firstOrigin, lastOrigin}[index]
@@ -222,6 +227,36 @@ func TestPostgresIntegrationLocalPortabilitySharedArchiveHandoff(t *testing.T) {
 	if _, err := repository.PurgeRecordPortability(ctx, wrong, surface); err == nil {
 		t.Fatal("wrong operation owner purged archive")
 	}
+	checkRestore := func(wantValid bool, damage string, args ...any) {
+		t.Helper()
+		tx, err := fixture.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if damage != "" {
+			if _, err := tx.Exec(ctx, damage, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = validateRestoredPortability(ctx, tx)
+		if wantValid != (err == nil) {
+			t.Fatalf("portability restore valid=%t: %v", wantValid, err)
+		}
+	}
+	// A preexisting tombstone can coexist with the origin; before any handoff
+	// it cannot substitute for the origin atomically written by an apply.
+	checkRestore(true, "")
+	checkRestore(false, `delete from public.record_origins where origin_id='ror_localsharedfirst'`)
+	checkRestore(false, `update public.record_origins set origin_digest=decode(repeat('02',32),'hex') where origin_id='ror_localsharedfirst'`)
+	// A partially planned import has not committed an origin yet.
+	checkRestore(true, `with job as (update public.record_import_jobs set job_state='planned' where import_job_id='rij_localshared'),
+		bindings as (update public.record_write_obligation_targets set record_epoch=null,bound_at=null where obligation_id=$1)
+		delete from public.record_origins where origin_id='ror_localsharedfirst'`, written.ObligationID)
+	// Older applied data without bound target evidence cannot establish the
+	// current atomic-finish contract.
+	checkRestore(true, `with bindings as (update public.record_write_obligation_targets set record_epoch=null,bound_at=null where obligation_id=$1)
+		delete from public.record_origins where origin_id='ror_localsharedfirst'`, written.ObligationID)
 	firstReceipt, err := repository.PurgeRecordPortability(ctx, firstTarget, surface)
 	if err != nil {
 		t.Fatal(err)
@@ -236,6 +271,25 @@ func TestPostgresIntegrationLocalPortabilitySharedArchiveHandoff(t *testing.T) {
 	}
 	assertOrigins(1)
 	assertExports()
+	var earlierTombstone bool
+	if err := fixture.db.QueryRow(ctx, `select exists(select 1 from public.record_origin_tombstones
+		where origin_digest=$1 and ledger_sequence=11 and operation_id is null)`, digest[:]).Scan(&earlierTombstone); err != nil || !earlierTombstone {
+		t.Fatalf("earlier archive tombstone retained=%t err=%v", earlierTombstone, err)
+	}
+	// The first handoff leaves the archive owned by the second record, and
+	// retains the earlier tombstone rather than replacing its ledger sequence.
+	checkRestore(true, "")
+	checkRestore(false, `delete from public.record_origin_tombstones where origin_digest=$1`, digest[:])
+	// Even a surviving origin does not replace the tombstone of a purged owner.
+	checkRestore(false, `with restored_origin as (
+		insert into public.record_origins(origin_id,origin_kind,origin_digest,source_record_id)
+		values('ror_restoredarchive','import',$1,$2))
+		delete from public.record_origin_tombstones where origin_digest=$1`, digest[:], last.RecordID)
+	checkRestore(false, `update public.record_import_jobs set archive_digest=decode(repeat('00',32),'hex') where import_job_id='rij_localshared'`)
+	checkRestore(false, `update public.record_write_obligation_targets set handed_off_at=null where obligation_id=$1 and record_id=$2`, written.ObligationID, first.RecordID)
+	checkRestore(false, `update public.record_write_obligation_targets set plan_digest=decode(repeat('00',32),'hex') where obligation_id=$1 and record_id=$2`, written.ObligationID, last.RecordID)
+	checkRestore(false, `insert into public.record_import_entity_mappings(import_plan_id,entity_kind,source_id,source_identity_digest,target_id,owner_target_record_id)
+		values('rip_localshared','attachment','missingowner',decode(repeat('01',32),'hex'),'att_missingowner','rec2_00000000000000000000000000000000')`)
 	reader, err := blob.Open(ctx, written.Version, attachments.FullByteRange())
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +352,10 @@ func TestPostgresIntegrationLocalPortabilitySharedArchiveHandoff(t *testing.T) {
 	}
 	assertOrigins(0)
 	assertExports()
+	// The final operation may own the settled obligation while the earlier
+	// operation retains its own target handoff and immutable tombstone.
+	checkRestore(true, "")
+	checkRestore(false, `delete from public.record_origin_tombstones where origin_digest=$1`, digest[:])
 }
 
 // v1LocalCrashFixture starts with a real processor workspace and a separately

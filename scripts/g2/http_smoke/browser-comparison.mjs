@@ -127,7 +127,9 @@ const idempotencyKey = (purpose) => `p64-cmp-${purpose}-${randomBytes(12).toStri
 const errorCode = (response) => (typeof response.json?.code === 'string' && /^[a-z0-9_]{1,64}$/.test(response.json.code) ? response.json.code : null)
 
 function instrument(page, origin, recordsURL) {
-  const doc = { posts: [], evaluations: [], evalPending: 0, recordOutcomes: [], pageErrors: 0 }
+  // Chromium can abort a response after its headers arrive. Both requestfailed
+  // and the body reader then finish the same request. Count it only once.
+  const doc = { posts: [], evaluations: [], evalPending: new Set(), recordOutcomes: [], pageErrors: 0 }
   page.on('dialog', (dialog) => {
     void (dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()).catch(() => undefined)
   })
@@ -136,12 +138,12 @@ function instrument(page, origin, recordsURL) {
     const url = new URL(request.url())
     if (url.origin !== origin || request.method() !== 'POST') return
     doc.posts.push({ t: Date.now(), path: url.pathname })
-    if (url.pathname === '/api/evidence/comparisons') doc.evalPending += 1
+    if (url.pathname === '/api/evidence/comparisons') doc.evalPending.add(request)
   })
   page.on('requestfailed', (request) => {
     const url = new URL(request.url())
     if (url.origin !== origin || request.method() !== 'POST') return
-    if (url.pathname === '/api/evidence/comparisons') doc.evalPending -= 1
+    if (url.pathname === '/api/evidence/comparisons') doc.evalPending.delete(request)
     if (request.url() === recordsURL) doc.recordOutcomes.push({ t: Date.now(), status: null, failed: true })
   })
   page.on('response', (response) => {
@@ -151,7 +153,7 @@ function instrument(page, origin, recordsURL) {
     if (url.pathname === '/api/evidence/comparisons') {
       const entry = { t: Date.now(), status: response.status(), json: null }
       doc.evaluations.push(entry)
-      void response.json().then((json) => { entry.json = json }, () => { entry.json = {} }).finally(() => { doc.evalPending -= 1 })
+      void response.json().then((json) => { entry.json = json }, () => { entry.json = {} }).finally(() => { doc.evalPending.delete(response.request()) })
     }
   })
   return doc
@@ -380,13 +382,19 @@ export async function prepareComparison({ context, base, actorId, check }) {
   // The latest settled evaluation of this view is the one whose intent a save sends.
   const settledEvaluation = (doc, since) => {
     const last = doc.evaluations.filter((item) => item.t >= since).at(-1)
-    return doc.evalPending === 0 && last?.json && last.status === 200 && last.json.save_eligibility?.eligible === true
+    return doc.evalPending.size === 0 && last?.json && last.status === 200 && last.json.save_eligibility?.eligible === true
       && typeof last.json.comparison_intent?.token === 'string' && last
   }
   async function openWorkbench(page, doc, label, items) {
     const opened = Date.now()
     await page.goto(`${origin}${compareHref(items, window)}`)
-    await waitFor(`${label}-evaluation-eligible`, () => settledEvaluation(doc, opened), SAVE_MS)
+    try {
+      await waitFor(`${label}-evaluation-eligible`, () => settledEvaluation(doc, opened), SAVE_MS)
+    } catch (error) {
+      const last = doc.evaluations.at(-1)
+      ok(false, `${label}-eval-n${doc.evaluations.length}-p${doc.evalPending.size}-s${last?.status ?? 0}-e${doc.pageErrors}`)
+      throw error
+    }
     const section = page.getByRole('region', { name: '结论与另存' })
     await section.waitFor({ state: 'visible', timeout: STEP_MS })
     return { section, opened }

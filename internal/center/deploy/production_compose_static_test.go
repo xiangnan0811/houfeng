@@ -14,12 +14,11 @@ func TestProductionImageIncludesDatabaseInitializer(t *testing.T) {
 	dockerfile := readText(t, filepath.Join(repoRoot(t), "Dockerfile"))
 	for _, required := range []string{
 		"-o /out/houfeng-record-platform-admin ./cmd/houfeng-record-platform-admin",
-		"/out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin",
 		"-o /out/houfeng-record-deletion-worker ./cmd/houfeng-record-deletion-worker",
-		"/out/houfeng-record-deletion-worker /usr/local/bin/houfeng-record-deletion-worker",
 		"-o /out/houfeng-backup ./cmd/houfeng-backup",
 		"-o /out/houfeng-restore ./cmd/houfeng-restore",
-		"/out/houfeng-backup /out/houfeng-restore /usr/local/bin/",
+		"/out/houfeng-center /out/houfeng-content-processor /out/houfeng-record-deletion-worker /out/houfeng-record-platform-admin /out/houfeng-backup /out/houfeng-restore /usr/local/bin/",
+		"/out/ordinary-programs.sha256 /usr/share/houfeng/ordinary-programs.sha256",
 		"COPY --chmod=0644 compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml /usr/share/houfeng/compose/",
 	} {
 		if !strings.Contains(dockerfile, required) {

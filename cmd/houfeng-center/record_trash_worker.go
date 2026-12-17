@@ -24,35 +24,28 @@ type recordTrashRuntime struct {
 // The caller supplies a process-internal admission decision, never a setting.
 // Closed production installs no worker. An admitted runtime uses the same
 // issuer and worker-adapter health proofs as the permanent-deletion path.
-func newRecordTrashRuntime(admitted bool, repository *store.PostgresRecordDeletionRepository, deploymentID recordplatform.DeploymentID, birth *recordbirth.Coordinator, backup recorddeletion.DeletionBackupInventorySource, witness *sourceretirement.Authority, adapters []recorddeletion.Adapter) (recordTrashRuntime, error) {
+func newRecordTrashRuntime(admitted bool, repository *store.PostgresRecordDeletionRepository, deploymentID recordplatform.DeploymentID, birth *recordbirth.Coordinator, backup recorddeletion.DeletionBackupInventorySource, witness *sourceretirement.Authority, readiness store.DeletionReadiness) (recordTrashRuntime, error) {
 	if !admitted {
 		return recordTrashRuntime{}, nil
 	}
-	registry, err := recorddeletion.NewRegistry(adapters)
-	if err != nil {
-		return recordTrashRuntime{}, err
-	}
-	issuer, err := store.NewPostgresRecordDeletionIssuer(repository, deploymentID, birth, backup, recorddeletion.ServiceOptions{OwnerID: "record_trash_policy", OwnerLeaseDuration: time.Minute})
+	issuer, err := store.NewGuardedRecordDeletionIssuer(repository, deploymentID, birth, backup, recorddeletion.ServiceOptions{OwnerID: "record_trash_policy", OwnerLeaseDuration: time.Minute}, readiness)
 	if err != nil {
 		return recordTrashRuntime{}, err
 	}
 	if err := issuer.ConfigureWitness(witness); err != nil {
 		return recordTrashRuntime{}, err
 	}
-	return newAdmittedRecordTrashRuntime(issuer, func(ctx context.Context) error { _, err := registry.RequireReady(ctx); return err }), nil
+	return newAdmittedRecordTrashRuntime(issuer, func(ctx context.Context) error { _, err := readiness.RequireNewDeletion(ctx); return err }), nil
 }
 
 func newAdmittedRecordTrashRuntime(issuer recordTrashIssuer, ready func(context.Context) error) recordTrashRuntime {
 	worker := &recordTrashWorker{issuer: issuer, ready: ready, interval: time.Hour}
-	return recordTrashRuntime{
-		worker: worker,
-		readiness: func(ctx context.Context) string {
-			if worker.issuer == nil || worker.ready == nil || worker.ready(ctx) != nil {
-				return "blocked"
-			}
-			return "active"
-		},
-	}
+	return recordTrashRuntime{worker: worker, readiness: func(ctx context.Context) string {
+		if worker.issuer == nil || worker.ready == nil || worker.ready(ctx) != nil {
+			return "blocked"
+		}
+		return "active"
+	}}
 }
 
 type recordTrashWorker struct {

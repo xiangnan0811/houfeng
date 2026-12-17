@@ -42,10 +42,14 @@ func trashPolicyCommand(ctx context.Context, tx pgx.Tx, command any, result any)
 }
 
 func (issuer *PostgresRecordDeletionIssuer) selectTrashPolicy(ctx context.Context, op string) (trashPolicySelection, error) {
+	return issuer.selectTrashPolicyWithProof(ctx, op, issuerReadinessProof{})
+}
+
+func (issuer *PostgresRecordDeletionIssuer) selectTrashPolicyWithProof(ctx context.Context, op string, proof issuerReadinessProof) (trashPolicySelection, error) {
 	var selection trashPolicySelection
-	err := issuer.repository.platform.runRecordPlatformTransaction(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+	err := issuer.runIssuerTransaction(ctx, proof, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
 		if op == "activate" {
-			if err := lockIssuerPrefix(ctx, transaction.tx); err != nil {
+			if err := proof.lockPrefix(ctx, transaction.tx); err != nil {
 				return err
 			}
 		}
@@ -60,8 +64,27 @@ func (issuer *PostgresRecordDeletionIssuer) RunTrashPolicy(ctx context.Context) 
 	if ctx == nil || issuer == nil || issuer.repository == nil || issuer.repository.platform == nil || issuer.repository.pool == nil {
 		return recorddeletion.ErrDeletionSafetyUnavailable
 	}
-	if _, err := issuer.selectTrashPolicy(ctx, "activate"); err != nil {
-		return err
+	var wait issuerContentionWait
+	for {
+		attemptCtx, cancelAttempt := wait.context(ctx)
+		proof, err := issuer.requireNewDeletion(attemptCtx)
+		if err != nil {
+			cancelAttempt()
+			return err
+		}
+		activationCtx, cancel := proof.transactionContext(attemptCtx)
+		_, err = issuer.selectTrashPolicyWithProof(activationCtx, "activate", proof)
+		cancel()
+		cancelAttempt()
+		if waitErr := wait.wait(ctx, issuer, err); waitErr != nil {
+			return waitErr
+		}
+		if !isIssuerDecisionContention(err) {
+			if err != nil {
+				return err
+			}
+			break
+		}
 	}
 	attempted := make(map[trashPolicyCandidate]bool)
 	var failures []error
@@ -121,6 +144,25 @@ func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyCandidate(ctx contex
 		return err
 	}
 	request := recorddeletion.ExecuteRequest{Actor: actor, RecordID: candidate.RecordID, ReservationID: preview.ReservationID, Token: token}
+	return issuer.issueTrashPolicyPreview(ctx, actor, version, candidate, request)
+}
+
+func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyPreview(ctx context.Context, actor recordauth.ActorScope, version int64, candidate trashPolicyCandidate, request recorddeletion.ExecuteRequest) error {
+	var wait issuerContentionWait
+	for {
+		attemptCtx, cancel := wait.context(ctx)
+		err := issuer.issueTrashPolicyPreviewAttempt(attemptCtx, actor, version, candidate, request)
+		cancel()
+		if waitErr := wait.wait(ctx, issuer, err); waitErr != nil {
+			return waitErr
+		}
+		if !isIssuerDecisionContention(err) {
+			return err
+		}
+	}
+}
+
+func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyPreviewAttempt(ctx context.Context, actor recordauth.ActorScope, version int64, candidate trashPolicyCandidate, request recorddeletion.ExecuteRequest) error {
 	actor, object, err := issuerRequest(ctx, issuer, actor, candidate.RecordID)
 	if err != nil {
 		return err
@@ -134,12 +176,14 @@ func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyCandidate(ctx contex
 		return err
 	}
 	issued := false
-	err = issuer.repository.platform.runRecordPlatformTransaction(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
+	writeCtx, cancel := prepared.readiness.transactionContext(ctx)
+	defer cancel()
+	err = issuer.runIssuerTransaction(writeCtx, prepared.readiness, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
 		tx := transaction.tx
-		if err := lockIssuerPrefix(ctx, tx); err != nil {
+		if err := prepared.readiness.lockPrefix(ctx, tx); err != nil {
 			return err
 		}
-		stored, err := lockIssuerPreview(ctx, tx, actor, object, preview.ReservationID)
+		stored, err := lockIssuerPreview(ctx, tx, actor, object, request.ReservationID)
 		if err != nil {
 			return err
 		}
@@ -153,7 +197,7 @@ func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyCandidate(ctx contex
 		if err != nil {
 			return err
 		}
-		if err := recorddeletion.CheckIssuerPreviewBinding(stored.binding, snapshot.binding); err != nil {
+		if err := prepared.readiness.checkBinding(stored.binding, snapshot.binding); err != nil {
 			return err
 		}
 		if string(snapshot.authorizationEvidence) != string(stored.authorization) {
@@ -163,7 +207,7 @@ func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyCandidate(ctx contex
 			"record_id": candidate.RecordID, "trashed_at": candidate.TrashedAt, "reason": candidate.Reason, "operation_id": operationID}, nil); err != nil {
 			return err
 		}
-		_, err = issuer.issueWithPolicyLocked(ctx, tx, actor, object, preview.ReservationID, operationID, stored, true)
+		_, err = issuer.issueWithPolicyLocked(ctx, tx, actor, object, request.ReservationID, operationID, stored, true)
 		issued = err == nil
 		return err
 	})
@@ -177,7 +221,7 @@ func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyCandidate(ctx contex
 		if err := lockIssuerPrefix(ctx, tx); err != nil {
 			return err
 		}
-		stored, err := lockIssuerPreview(ctx, tx, actor, object, preview.ReservationID)
+		stored, err := lockIssuerPreview(ctx, tx, actor, object, request.ReservationID)
 		if err != nil {
 			return err
 		}
@@ -190,7 +234,7 @@ func (issuer *PostgresRecordDeletionIssuer) issueTrashPolicyCandidate(ctx contex
 		if err := lockIssuerActorSources(ctx, tx, actor, nil, object.ObjectID); err != nil {
 			return err
 		}
-		_, err = issuer.issueWithPolicyLocked(ctx, tx, actor, object, preview.ReservationID, operationID, stored, true)
+		_, err = issuer.issueWithPolicyLocked(ctx, tx, actor, object, request.ReservationID, operationID, stored, true)
 		return err
 	})
 	if resolveErr == nil {

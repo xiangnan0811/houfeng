@@ -119,11 +119,14 @@ func (registry *Registry) Evaluate(ctx context.Context) (StatusMatrix, error) {
 	if ctx == nil || registry == nil {
 		return StatusMatrix{}, ErrReadinessUnavailable
 	}
+	return evaluateMatrix(ctx, registry.evaluateKind)
+}
 
+func evaluateMatrix(ctx context.Context, evaluate func(context.Context, CapabilityKind) CapabilityStatus) (StatusMatrix, error) {
 	rows := make([]CapabilityStatus, 0, len(requiredCapabilityKinds))
 	enabled := true
 	for _, kind := range requiredCapabilityKinds {
-		row := registry.evaluateKind(ctx, kind)
+		row := evaluate(ctx, kind)
 		if !row.healthy || row.reason != CapabilityReasonPresent {
 			enabled = false
 		}
