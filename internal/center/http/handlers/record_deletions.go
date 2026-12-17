@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -19,7 +20,7 @@ import (
 const recordDeletionRetryAfter = "1"
 
 type recordDeletionHandlerApplication interface {
-	Preview(context.Context, recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error)
+	Preview(context.Context, recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error)
 	Execute(context.Context, recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error)
 	Status(context.Context, recorddeletion.StatusRequest) (recorddeletion.DeletionOperation, error)
 }
@@ -76,9 +77,36 @@ func handleRecordDeletionPreview(
 	recordID string,
 	application recordDeletionHandlerApplication,
 ) {
+	var input *struct {
+		TrashBasis json.RawMessage `json:"trash_basis"`
+	}
+	if !decodeRecordsRequestJSON(w, request, &input) {
+		return
+	}
+	if input == nil {
+		writeRecordError(w, http.StatusBadRequest, "invalid_request", "invalid deletion request", nil)
+		return
+	}
+	var basis *recorddeletion.TrashPreviewBasis
+	if input.TrashBasis != nil {
+		var supplied *struct {
+			CurrentRevisionID  string     `json:"current_revision_id"`
+			LockVersion        uint64     `json:"lock_version"`
+			AuthorizationEpoch uint64     `json:"authorization_epoch"`
+			TrashedAt          *time.Time `json:"trashed_at"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(string(input.TrashBasis)))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&supplied); err != nil || supplied == nil || supplied.CurrentRevisionID == "" || supplied.LockVersion == 0 || supplied.AuthorizationEpoch == 0 || supplied.TrashedAt == nil || supplied.TrashedAt.IsZero() {
+			writeRecordError(w, http.StatusBadRequest, "invalid_request", "invalid deletion request", nil)
+			return
+		}
+		basis = &recorddeletion.TrashPreviewBasis{CurrentRevisionID: supplied.CurrentRevisionID, LockVersion: supplied.LockVersion, AuthorizationEpoch: supplied.AuthorizationEpoch, TrashedAt: *supplied.TrashedAt}
+	}
 	result, err := application.Preview(request.Context(), recorddeletion.PreviewRequest{
-		Actor:    actor,
-		RecordID: recordID,
+		Actor:      actor,
+		RecordID:   recordID,
+		TrashBasis: basis,
 	})
 	if err != nil {
 		writeRecordDeletionApplicationError(w, err, false)
@@ -115,10 +143,18 @@ func handleRecordDeletionPreview(
 			CopyCount:   copyCount,
 		}
 	}
-	var latestBackupExpiry *time.Time
-	if !result.Summary.ManagedBackup.LatestExpiresAt.IsZero() {
-		utc := result.Summary.ManagedBackup.LatestExpiresAt.UTC()
-		latestBackupExpiry = &utc
+	var managedBackup *recordDeletionManagedBackupResponse
+	if backup := result.Summary.BackupInventory.ManagedBackup; backup != nil {
+		var latestBackupExpiry *time.Time
+		if !backup.LatestExpiresAt.IsZero() {
+			utc := backup.LatestExpiresAt.UTC()
+			latestBackupExpiry = &utc
+		}
+		managedBackup = &recordDeletionManagedBackupResponse{
+			RetainedCopyCount:    backup.RetainedCopyCount,
+			MaximumRetentionDays: backup.MaximumRetentionDays,
+			LatestExpiresAt:      latestBackupExpiry,
+		}
 	}
 	writeJSON(w, http.StatusOK, recordDeletionPreviewResponse{
 		ReservationID:        result.ReservationID,
@@ -126,17 +162,17 @@ func handleRecordDeletionPreview(
 		ExpiresAt:            result.ExpiresAt.UTC(),
 		OnlinePurgeScopes:    onlinePurgeScopes,
 		SurvivingCopies:      survivingCopies,
-		ManagedBackup: recordDeletionManagedBackupResponse{
-			RetainedCopyCount:    result.Summary.ManagedBackup.RetainedCopyCount,
-			MaximumRetentionDays: result.Summary.ManagedBackup.MaximumRetentionDays,
-			LatestExpiresAt:      latestBackupExpiry,
+		CompletionScope:      result.Summary.CompletionScope,
+		BackupInventory: recordDeletionBackupInventoryResponse{
+			Availability:  string(result.Summary.BackupInventory.Availability),
+			ManagedBackup: managedBackup,
 		},
-		LedgerHealth: string(result.Summary.LedgerHealth),
 	})
 }
 
 type recordDeletionExecuteRequest struct {
 	ReservationID string `json:"reservation_id"`
+	Confirmed     bool   `json:"confirmed"`
 }
 
 func handleRecordDeletionExecute(
@@ -150,7 +186,7 @@ func handleRecordDeletionExecute(
 	if !decodeRecordsRequestJSON(w, request, &input) {
 		return
 	}
-	if !validPrefixedTransportID(input.ReservationID, "drs_") {
+	if !validPrefixedTransportID(input.ReservationID, "drs_") || !input.Confirmed {
 		writeRecordError(w, http.StatusBadRequest, "invalid_request", "invalid deletion request", nil)
 		return
 	}
@@ -197,8 +233,13 @@ type recordDeletionPreviewResponse struct {
 	ExpiresAt            time.Time                             `json:"expires_at"`
 	OnlinePurgeScopes    []string                              `json:"online_purge_scopes"`
 	SurvivingCopies      []recordDeletionSurvivingCopyResponse `json:"surviving_copies"`
-	ManagedBackup        recordDeletionManagedBackupResponse   `json:"managed_backup"`
-	LedgerHealth         string                                `json:"ledger_health"`
+	CompletionScope      string                                `json:"completion_scope"`
+	BackupInventory      recordDeletionBackupInventoryResponse `json:"backup_inventory"`
+}
+
+type recordDeletionBackupInventoryResponse struct {
+	Availability  string                               `json:"availability"`
+	ManagedBackup *recordDeletionManagedBackupResponse `json:"managed_backup"`
 }
 
 // recordDeletionSurvivingCopyResponse is identity-free. Known copies carry a
@@ -222,13 +263,12 @@ type recordDeletionOperationResponse struct {
 }
 
 func writeRecordDeletionOperation(w http.ResponseWriter, operation recorddeletion.DeletionOperation, execute bool) {
-	if operation.Validate() != nil {
+	if operation.Validate() != nil || operation.ContractVersion != recorddeletion.DeletionContractV2 {
 		writeRecordInternalError(w)
 		return
 	}
 	status := http.StatusAccepted
-	if operation.State == recorddeletion.DeletionStateNotCommitted ||
-		(!execute && operation.State == recorddeletion.DeletionStateOnlinePurged) {
+	if !execute && operation.State == recorddeletion.DeletionStateOnlinePurged {
 		status = http.StatusOK
 	} else {
 		w.Header().Set("Retry-After", recordDeletionRetryAfter)
@@ -251,9 +291,16 @@ func writeRecordDeletionApplicationError(w http.ResponseWriter, err error, statu
 	switch {
 	case errors.Is(err, recordauth.ErrDenied),
 		errors.Is(err, records.ErrRecordNotFound),
+		errors.Is(err, records.ErrRecordDeletionReserved),
 		errors.Is(err, recorddeletion.ErrDeletionPreviewNotFound),
 		errors.Is(err, recorddeletion.ErrDeletionOperationNotFound):
 		writeRecordNotFound(w)
+	case errors.Is(err, recorddeletion.ErrDeletionArchived):
+		writeRecordError(w, http.StatusConflict, "deletion_record_archived", "restore archived record before permanent deletion", nil)
+	case errors.Is(err, recorddeletion.ErrDeletionProtected):
+		writeRecordError(w, http.StatusConflict, "deletion_record_protected", "record is protected from permanent deletion", nil)
+	case errors.Is(err, recordplatform.ErrObjectContentLeaseLive):
+		writeRecordError(w, http.StatusConflict, "deletion_lease_live", "record deletion is temporarily busy", nil)
 	case errors.Is(err, recorddeletion.ErrDeletionPreviewStale):
 		writeRecordError(w, http.StatusConflict, "deletion_preview_stale", "deletion preview is stale", nil)
 	case errors.Is(err, recorddeletion.ErrDeletionRequestTokenReused):

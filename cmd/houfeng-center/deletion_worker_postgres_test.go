@@ -86,6 +86,9 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	case "c88":
 		admitRuntime = migrate.AdmitOrdinaryComposeC88Runtime
 		admitWorkerACL = migrate.AdmitOrdinaryComposeC88DeletionWorker
+	case "c89":
+		admitRuntime = migrate.AdmitOrdinaryComposeC89Runtime
+		admitWorkerACL = migrate.AdmitOrdinaryComposeC89DeletionWorker
 	default:
 		t.Fatal("capability probe contract")
 	}
@@ -93,14 +96,14 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 		t.Fatal("capability probe runtime admission")
 	}
 	// Exercise the actual production default against each immutable catalog.
-	// It must admit the current C88 catalog and reject older generations.
-	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC88
+	// It must admit the current C89 catalog and reject older generations.
+	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC89
 	defaultErr := defaultAdmission(ctx, pgxPostgresDB{pool: runtime})
-	if input.Contract == "c88" && defaultErr != nil {
-		t.Fatal("production C88 runtime admission failed")
+	if input.Contract == "c89" && defaultErr != nil {
+		t.Fatal("production C89 runtime admission failed")
 	}
-	if input.Contract != "c88" && defaultErr == nil {
-		t.Fatalf("production C88 runtime admission accepted %s catalog", input.Contract)
+	if input.Contract != "c89" && defaultErr == nil {
+		t.Fatalf("production C89 runtime admission accepted %s catalog", input.Contract)
 	}
 	if err := admitWorkerACL(ctx, worker); err != nil {
 		t.Fatal("capability probe worker admission")
@@ -131,7 +134,7 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	if err := admitWorker(ctx); err != nil {
 		t.Fatal("capability probe worker membership")
 	}
-	witness, err := newProductionWitnessedRecordSubjectTombstoneSource(cfg, runtime, nil)
+	witness, _, err := newProductionWitnessedRecordSubjectTombstoneSource(cfg, runtime, nil)
 	if err != nil {
 		t.Fatal("capability probe witness")
 	}
@@ -268,7 +271,8 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 		}
 	}
 	var search *recordsearch.RebuildWorker
-	if input.Contract == "c88" {
+	checkMatrix := input.Contract == "c88" || input.Contract == "c89"
+	if checkMatrix {
 		search, err = recordsearch.NewRebuildWorker(store.NewPostgresRecordSearchRebuildStore(runtime, centerGate), recordsearch.RebuildWorkerOptions{
 			OwnerID: "rso_readiness_test", OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,
 			BatchSize: recordsearch.DefaultRebuildBatchSize, PollInterval: recordsearch.DefaultRebuildPollInterval,
@@ -309,7 +313,7 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatal("capability probe missing readiness row")
 	}
-	if input.Contract == "c88" {
+	if checkMatrix {
 		assertC88CapabilityMatrix(t, input.Phase, matrix, markdownReason, comparisonReason)
 	}
 	if input.Phase == "real_worker_ready" && !t.Failed() {

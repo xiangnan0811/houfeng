@@ -30,6 +30,8 @@ var (
 	ErrDeletionRequestTokenReused = errors.New("record deletion request token reused")
 	ErrDeletionOperationNotFound  = errors.New("record deletion operation not found")
 	ErrDeletionStatusUnavailable  = errors.New("record deletion status unavailable")
+	ErrDeletionArchived           = errors.New("archived record must be restored before deletion")
+	ErrDeletionProtected          = errors.New("record is protected from permanent deletion")
 )
 
 type DeletionReasonCode string
@@ -404,9 +406,17 @@ func NewService(
 	}, nil
 }
 
+type TrashPreviewBasis struct {
+	CurrentRevisionID  string
+	LockVersion        uint64
+	AuthorizationEpoch uint64
+	TrashedAt          time.Time
+}
+
 type PreviewRequest struct {
-	Actor    recordauth.ActorScope
-	RecordID string
+	Actor      recordauth.ActorScope
+	RecordID   string
+	TrashBasis *TrashPreviewBasis
 }
 
 type PreviewResult struct {
@@ -597,7 +607,18 @@ type StatusRequest struct {
 }
 
 func (service *Service) Status(ctx context.Context, request StatusRequest) (DeletionOperation, error) {
-	if ctx == nil || service == nil || nilDeletionServiceDependency(service.repository) {
+	if service == nil {
+		return DeletionOperation{}, ErrInvalidDeletionService
+	}
+	return ResolveAuthorizedStatus(ctx, service.repository, request)
+}
+
+// ResolveAuthorizedStatus uses the durable operation projection, which remains
+// available after the record itself has been purged.
+func ResolveAuthorizedStatus(ctx context.Context, repository interface {
+	ResolveOperationStatus(context.Context, recordplatform.ProjectID, string) (DeletionOperationStatus, error)
+}, request StatusRequest) (DeletionOperation, error) {
+	if ctx == nil || nilDeletionServiceDependency(repository) {
 		return DeletionOperation{}, ErrInvalidDeletionService
 	}
 	if err := ctx.Err(); err != nil {
@@ -607,7 +628,7 @@ func (service *Service) Status(ctx context.Context, request StatusRequest) (Dele
 	if err != nil || !validDeletionOperationID(request.OperationID) {
 		return DeletionOperation{}, fmt.Errorf("%w: actor or operation", ErrInvalidDeletionOperation)
 	}
-	status, err := service.repository.ResolveOperationStatus(
+	status, err := repository.ResolveOperationStatus(
 		ctx,
 		recordplatform.ProjectID(actor.ProjectID),
 		request.OperationID,

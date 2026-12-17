@@ -27,9 +27,14 @@ import type {
   EvidenceSnapshotRead,
   PatchRecordDraftInput,
   PublishRecordRevisionInput,
+  RecordDeletionBackupInventory,
   RecordDeletionExecuteInput,
   RecordDeletionOperation,
   RecordDeletionPreview,
+  RecordDeletionScope,
+  RecordDeletionSurvivingCopy,
+  RecordDeletionTrashBasis,
+  RecordSurvivingCopyKind,
   RecordDetail,
   RecordExportPreview,
   RecordExportPreviewInput,
@@ -423,27 +428,152 @@ export function discardRecordDraft(draftId: string): Promise<void> {
   return requestEmpty(`/api/record-drafts/${encoded(draftId)}`, { method: 'DELETE' })
 }
 
-export function previewRecordPermanentDeletion(recordId: string): Promise<RecordDeletionPreview> {
-  return requestJSON<RecordDeletionPreview>(
-    `/api/records/${encoded(recordId)}/permanent-delete-preview`,
-    { method: 'POST' },
-  )
+const RECORD_DELETION_SCOPES: Record<RecordDeletionScope, true> = {
+  record_core: true,
+  record_attachments: true,
+  record_evidence: true,
+  record_markdown_client: true,
+  record_search: true,
+  record_activity_projection: true,
+  record_comparison: true,
+  record_collaboration: true,
+  record_portability: true,
+}
+const RECORD_SURVIVING_COPY_KINDS: Record<RecordSurvivingCopyKind, true> = {
+  other_record: true,
+  delivered_export: true,
+  delivered_notification: true,
+  offline_browser_buffer: true,
+  possible_external_delivery: true,
 }
 
+function malformedDeletion(): ApiError {
+  return new ApiError(503, '永久删除响应无效', { code: 'record_deletion_malformed' })
+}
+
+function deletionObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw malformedDeletion()
+  return value as Record<string, unknown>
+}
+
+function deletionText(value: unknown): string {
+  if (typeof value !== 'string' || value === '') throw malformedDeletion()
+  return value
+}
+
+function deletionTime(value: unknown): string {
+  if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) throw malformedDeletion()
+  return value
+}
+
+function deletionCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw malformedDeletion()
+  return value
+}
+
+function deletionScope(value: unknown): RecordDeletionScope {
+  if (typeof value !== 'string' || !Object.hasOwn(RECORD_DELETION_SCOPES, value)) throw malformedDeletion()
+  return value as RecordDeletionScope
+}
+
+function parseSurvivingCopy(raw: unknown): RecordDeletionSurvivingCopy {
+  const value = deletionObject(raw)
+  const scope = deletionScope(value.scope)
+  if (typeof value.kind !== 'string' || !Object.hasOwn(RECORD_SURVIVING_COPY_KINDS, value.kind)) throw malformedDeletion()
+  const kind = value.kind as RecordSurvivingCopyKind
+  if (value.count_status === 'known') return { scope, kind, count_status: 'known', copy_count: deletionCount(value.copy_count) }
+  // 只有 Markdown 客户端的离线浏览器缓冲可能无法计数。
+  if (value.count_status === 'unknown' && value.copy_count === null && scope === 'record_markdown_client' && kind === 'offline_browser_buffer') {
+    return { scope, kind, count_status: 'unknown', copy_count: null }
+  }
+  throw malformedDeletion()
+}
+
+function parseBackupInventory(raw: unknown): RecordDeletionBackupInventory {
+  const value = deletionObject(raw)
+  if (value.availability === 'unavailable' && value.managed_backup === null) {
+    return { availability: 'unavailable', managed_backup: null }
+  }
+  if (value.availability !== 'available') throw malformedDeletion()
+  const backup = deletionObject(value.managed_backup)
+  return {
+    availability: 'available',
+    managed_backup: {
+      retained_copy_count: deletionCount(backup.retained_copy_count),
+      maximum_retention_days: deletionCount(backup.maximum_retention_days),
+      latest_expires_at: backup.latest_expires_at === null ? null : deletionTime(backup.latest_expires_at),
+    },
+  }
+}
+
+/** 严格解析 V2 预览：字段缺失、未知范围或非“仅在线”完成范围时整体拒绝，界面不展示猜测的披露。 */
+export function parseRecordDeletionPreview(raw: unknown): RecordDeletionPreview {
+  const value = deletionObject(raw)
+  if (value.completion_scope !== 'online_only') throw malformedDeletion()
+  if (!Array.isArray(value.online_purge_scopes) || value.online_purge_scopes.length === 0) throw malformedDeletion()
+  if (!Array.isArray(value.surviving_copies)) throw malformedDeletion()
+  return {
+    reservation_id: deletionText(value.reservation_id),
+    deletion_request_token: deletionText(value.deletion_request_token),
+    expires_at: deletionTime(value.expires_at),
+    online_purge_scopes: value.online_purge_scopes.map(deletionScope),
+    surviving_copies: value.surviving_copies.map(parseSurvivingCopy),
+    completion_scope: 'online_only',
+    backup_inventory: parseBackupInventory(value.backup_inventory),
+  }
+}
+
+/** 删除任务只公开 operation_id 与 online_purging / online_purged 两种状态。 */
+export function parseRecordDeletionOperation(raw: unknown): RecordDeletionOperation {
+  const value = deletionObject(raw)
+  const state = value.state
+  if (state !== 'online_purging' && state !== 'online_purged') throw malformedDeletion()
+  return { operation_id: deletionText(value.operation_id), state }
+}
+
+/**
+ * 获取永久删除预览。详情页不带依据（空对象）；回收站批量预览与重新预览必须带上选择时的 trashBasis，
+ * 记录在选中后被恢复或再次移入回收站时服务端返回 409 deletion_preview_stale。
+ */
+export function previewRecordPermanentDeletion(
+  recordId: string,
+  signal?: AbortSignal,
+  trashBasis?: RecordDeletionTrashBasis,
+): Promise<RecordDeletionPreview> {
+  const init = jsonBodyInit('POST', trashBasis
+    ? {
+        trash_basis: {
+          current_revision_id: trashBasis.current_revision_id,
+          lock_version: trashBasis.lock_version,
+          authorization_epoch: trashBasis.authorization_epoch,
+          trashed_at: trashBasis.trashed_at,
+        },
+      }
+    : {})
+  return requestJSON<unknown>(
+    `/api/records/${encoded(recordId)}/permanent-delete-preview`,
+    signal ? { ...init, signal } : init,
+  ).then(parseRecordDeletionPreview)
+}
+
+/** 明确确认后执行；重试必须原样复用同一预览令牌与 reservation，不会自动重新预览。 */
 export function executeRecordPermanentDeletion(
   recordId: string,
   input: RecordDeletionExecuteInput,
 ): Promise<RecordDeletionOperation> {
-  return requestJSON<RecordDeletionOperation>(
+  return requestJSON<unknown>(
     `/api/records/${encoded(recordId)}/permanent-delete`,
-    jsonBodyInit('POST', { reservation_id: input.reservation_id }, {
+    jsonBodyInit('POST', { reservation_id: input.reservation_id, confirmed: true }, {
       'Idempotency-Key': input.deletion_request_token,
     }),
-  )
+  ).then(parseRecordDeletionOperation)
 }
 
-export function getRecordDeletionOperation(operationId: string): Promise<RecordDeletionOperation> {
-  return requestJSON<RecordDeletionOperation>(`/api/record-deletions/${encoded(operationId)}`)
+export function getRecordDeletionOperation(operationId: string, signal?: AbortSignal): Promise<RecordDeletionOperation> {
+  return requestJSON<unknown>(
+    `/api/record-deletions/${encoded(operationId)}`,
+    signal ? { signal } : undefined,
+  ).then(parseRecordDeletionOperation)
 }
 
 const ACTIVITY_GLOBAL_HEAD_KEYS = [

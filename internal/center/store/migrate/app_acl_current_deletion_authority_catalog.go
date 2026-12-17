@@ -10,7 +10,7 @@ import (
 // The installed authority must remain immutable, and recovery must defer only
 // its receipt's operation FK while rebuilding a missing terminal projection.
 func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
-	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88, requiresRecovery := false, false, false, false, false, false, false
+	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88, requiresC89, requiresRecovery := false, false, false, false, false, false, false, false
 	for _, object := range input.Contract.ManagedObjects {
 		if object.ObjectClass == AppACLObjectClassTable && object.SchemaName == appACLManagedInternalSchemaR1 {
 			requiresC82 = requiresC82 || object.ObjectIdentity == "compose_membership_c82_binding"
@@ -19,6 +19,7 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 			requiresC85 = requiresC85 || object.ObjectIdentity == "compose_membership_c85_binding"
 			requiresC87 = requiresC87 || object.ObjectIdentity == "s3_purge_preparations"
 			requiresC88 = requiresC88 || object.ObjectIdentity == "compose_membership_c88_binding"
+			requiresC89 = requiresC89 || object.ObjectIdentity == "compose_membership_c89_binding"
 			requiresRecovery = requiresRecovery || object.ObjectIdentity == "source_compose_recovery_anchor"
 		}
 	}
@@ -58,6 +59,17 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 	}
 	if requiresC88 {
 		migration, err := ordinaryComposeC88Bytes()
+		if err != nil {
+			return err
+		}
+		body, err := composeMembershipSQLBody(string(migration), "record_platform_internal.compose_membership_matches_manifest")
+		if err != nil {
+			return err
+		}
+		c85.membershipMatcher = composeMembershipBodyHash(body)
+	}
+	if requiresC89 {
+		migration, err := ordinaryComposeC89Bytes()
 		if err != nil {
 			return err
 		}
@@ -371,7 +383,12 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		}
 	}
 	if requiresC88 {
-		return verifyOrdinaryComposeC88Catalog(ctx, tx, input.MigratorRole)
+		if err := verifyOrdinaryComposeC88CatalogWithSuccessor(ctx, tx, input.MigratorRole, requiresC89); err != nil {
+			return err
+		}
+	}
+	if requiresC89 {
+		return verifyOrdinaryComposeC89Catalog(ctx, tx, input.MigratorRole)
 	}
 	if requiresRecovery {
 		return verifySourceRecoveryCatalog(ctx, tx, input.MigratorRole)

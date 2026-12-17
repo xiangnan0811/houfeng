@@ -371,6 +371,31 @@ func TestServiceStatusAllowsInitiatorAndProjectAdminWithoutPreviewDependencies(t
 	}
 }
 
+func TestResolveAuthorizedStatusV2AfterPurge(t *testing.T) {
+	operation := deletionTestOperation(DeletionStateOnlinePurged)
+	operation.ContractVersion = DeletionContractV2
+	operation.LedgerSequence = 0
+	operation.LedgerEntryHash = [32]byte{}
+	repository := &deletionPreviewRepositoryStub{status: DeletionOperationStatus{
+		Operation: operation, InitiatorActorID: "usr_bbbbbbbbbbbbbbbbbbbbbbbb",
+	}}
+	request := StatusRequest{Actor: deletionTestActor(t, "usr_aaaaaaaaaaaaaaaaaaaaaaaa"), OperationID: operation.OperationID}
+	got, err := ResolveAuthorizedStatus(context.Background(), repository, request)
+	if err != nil || got != operation {
+		t.Fatalf("authorized V2 status = %#v, error = %v", got, err)
+	}
+	request.Actor = deletionTestActorWithRole(t, "usr_cccccccccccccccccccccccc", recordauth.RoleViewer)
+	if _, err := ResolveAuthorizedStatus(context.Background(), repository, request); !errors.Is(err, ErrDeletionOperationNotFound) {
+		t.Fatalf("unauthorized V2 status error = %v", err)
+	}
+	operation.ReceiptDigest = [32]byte{}
+	repository.status.Operation = operation
+	request.Actor = deletionTestActor(t, "usr_aaaaaaaaaaaaaaaaaaaaaaaa")
+	if _, err := ResolveAuthorizedStatus(context.Background(), repository, request); !errors.Is(err, ErrDeletionStatusUnavailable) {
+		t.Fatalf("invalid V2 receipt status error = %v", err)
+	}
+}
+
 func TestServiceStatusReturnsOpaqueNotFoundForUnauthorizedOrMissingOperation(t *testing.T) {
 	t.Parallel()
 

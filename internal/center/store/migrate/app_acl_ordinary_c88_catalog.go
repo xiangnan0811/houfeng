@@ -117,6 +117,10 @@ func ordinaryC88PolicyIssuerBody() (string, error) {
 }
 
 func verifyOrdinaryComposeC88Catalog(ctx context.Context, tx pgx.Tx, owner string) error {
+	return verifyOrdinaryComposeC88CatalogWithSuccessor(ctx, tx, owner, false)
+}
+
+func verifyOrdinaryComposeC88CatalogWithSuccessor(ctx context.Context, tx pgx.Tx, owner string, successor bool) error {
 	sql, err := ordinaryComposeC88Bytes()
 	if err != nil {
 		return err
@@ -130,6 +134,9 @@ func verifyOrdinaryComposeC88Catalog(ctx context.Context, tx pgx.Tx, owner strin
 		{appACLManagedInternalSchemaR1, "record_trash_policy_candidates", "", "pg_catalog.record", "sql", "s", true},
 		{appACLManagedPublicSchemaR1, "record_trash_policy", "command jsonb", "pg_catalog.jsonb", "plpgsql", "v", false},
 	} {
+		if successor && (function.name == "record_trash_policy_candidates" || function.name == "record_trash_policy") {
+			continue
+		}
 		body, err := composeMembershipSQLBody(string(sql), function.schema+"."+function.name)
 		if err != nil {
 			return err

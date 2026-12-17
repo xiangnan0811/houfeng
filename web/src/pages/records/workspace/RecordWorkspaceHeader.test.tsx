@@ -155,6 +155,44 @@ describe('RecordWorkspaceHeader', () => {
     expect(screen.queryByRole('button', { name: '导入' })).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['active', true, true],
+    ['trashed', true, true],
+    ['archived', true, false],
+    ['active', false, false],
+  ] as const)('offers permanent deletion for a %s record with capability=%s: %s', (lifecycle, capability, shown) => {
+    const record = recordDetailFixture({
+      lifecycle,
+      capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: capability },
+    })
+    const onPermanentDelete = vi.fn()
+    render(
+      <MemoryRouter>
+        <RecordWorkspaceHeader
+          state={workspaceState({ record, revision: record.current, payload: payloadFromRevision(record.current) })}
+          recordId="rec_001"
+          recordHref={(path) => path}
+          subjectReturnHref={null}
+          subjectReturnState={null}
+          ownerLabel=""
+          onSave={vi.fn()}
+          onPublish={vi.fn()}
+          onExport={vi.fn()}
+          onImport={vi.fn()}
+          onPermanentDelete={onPermanentDelete}
+        />
+      </MemoryRouter>,
+    )
+
+    const button = screen.queryByRole('button', { name: '永久删除…' })
+    if (!shown) {
+      expect(button).not.toBeInTheDocument()
+      return
+    }
+    button!.click()
+    expect(onPermanentDelete).toHaveBeenCalledTimes(1)
+  })
+
   it('offers only replay or explicit discard while a new-record publication is unresolved', () => {
     const payload = { ...emptyRecordDraftPayload('usr_1'), title: '待确认的记录标题' }
     const callbacks = renderHeader(workspaceState({ mode: 'new', publicationPending: true, payload, message: '上次发布结果尚未确认' }))

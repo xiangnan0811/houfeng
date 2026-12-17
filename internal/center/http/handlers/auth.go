@@ -28,9 +28,10 @@ type loginRequest struct {
 
 // RuntimeCapabilities describes the effective routes enabled by this Center.
 type RuntimeCapabilities struct {
-	Records     bool `json:"records"`
-	Comparison  bool `json:"comparison"`
-	Portability bool `json:"portability"`
+	Records         bool `json:"records"`
+	Comparison      bool `json:"comparison"`
+	Portability     bool `json:"portability"`
+	PermanentDelete bool `json:"permanent_delete"`
 }
 
 type meResponse struct {
@@ -309,6 +310,7 @@ func Logout(svc AuthService) http.HandlerFunc {
 
 // Me handles GET /api/auth/me.
 func Me(svc AuthService, capabilities RuntimeCapabilities) http.HandlerFunc {
+	capabilities.PermanentDelete = capabilities.Records && capabilities.PermanentDelete
 	capabilities.Comparison = capabilities.Records && capabilities.Comparison
 	capabilities.Portability = capabilities.Records && capabilities.Portability
 	return func(w http.ResponseWriter, r *http.Request) {

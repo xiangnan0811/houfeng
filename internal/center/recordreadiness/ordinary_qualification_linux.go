@@ -103,10 +103,50 @@ func (q *OrdinaryQualification) Observe(ctx context.Context) ([32]byte, error) {
 			return [32]byte{}, err
 		}
 	}
+	processorDigest, err := q.checkPackage()
+	if err != nil {
+		return [32]byte{}, err
+	}
+	physical, err := json.Marshal(struct {
+		Namespace attachments.LocalNamespace            `json:"namespace"`
+		Boot      string                                `json:"boot"`
+		Operation string                                `json:"operation"`
+		Admission attachments.ManagedLocalBootAdmission `json:"admission"`
+	}{namespace, boot, operation, admission})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	hash := sha256.New()
+	_, _ = hash.Write([]byte("houfeng-ordinary-qualification/v1\x00"))
+	_, _ = hash.Write(q.binding.LaunchSHA256[:])
+	_, _ = hash.Write(processorDigest[:])
+	_, _ = hash.Write(q.image.manifest)
+	_, _ = hash.Write(physical)
+	var result [32]byte
+	copy(result[:], hash.Sum(nil))
+	return result, nil
+}
+
+// Installed selects the ordinary local application at bootstrap. Transient
+// worker or membership outages must not remove status and bound replay routes.
+// New issuance always requires a separate live evaluation.
+func (q *OrdinaryQualification) Installed() bool {
+	if q == nil || q.local == nil || q.local.Namespace().SourceRecoveryID != nil {
+		return false
+	}
+	q.gate <- struct{}{}
+	defer func() { <-q.gate }()
+	_, err := q.checkPackage()
+	return err == nil
+}
+
+// checkPackage runs with the qualification gate held.
+func (q *OrdinaryQualification) checkPackage() ([32]byte, error) {
 	image := q.image
 	if image == nil || !image.unchanged() {
 		// Repairs of the same build can recover without restarting Center.
 		// Never adopt a different package under a running launch.
+		var err error
 		image, err = measureOrdinaryImage()
 		if err != nil {
 			return [32]byte{}, err
@@ -131,25 +171,8 @@ func (q *OrdinaryQualification) Observe(ctx context.Context) ([32]byte, error) {
 	if !image.unchanged() {
 		return [32]byte{}, errOrdinaryQualification
 	}
-	physical, err := json.Marshal(struct {
-		Namespace attachments.LocalNamespace            `json:"namespace"`
-		Boot      string                                `json:"boot"`
-		Operation string                                `json:"operation"`
-		Admission attachments.ManagedLocalBootAdmission `json:"admission"`
-	}{namespace, boot, operation, admission})
-	if err != nil {
-		return [32]byte{}, err
-	}
-	hash := sha256.New()
-	_, _ = hash.Write([]byte("houfeng-ordinary-qualification/v1\x00"))
-	_, _ = hash.Write(q.binding.LaunchSHA256[:])
-	_, _ = hash.Write(processorDigest[:])
-	_, _ = hash.Write(image.manifest)
-	_, _ = hash.Write(physical)
-	var result [32]byte
-	copy(result[:], hash.Sum(nil))
 	q.image = image
-	return result, nil
+	return processorDigest, nil
 }
 
 // protectedOrdinaryFile opens a fixed path without following symlinks and

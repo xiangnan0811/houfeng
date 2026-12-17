@@ -12,15 +12,16 @@ func TestRecordTrashPolicyReportsSchedulerReadiness(t *testing.T) {
 		gate, stored, want string
 		dates              bool
 	}{
-		{"disabled", "active", "disabled", false},
+		{"disabled", "active", "blocked", false},
 		{"blocked", "active", "blocked", false},
 		{"active", "active", "active", true},
 		{"active", "disabled", "disabled", false},
+		{"active", "unavailable", "unavailable", false},
 	} {
 		expiry := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		input := RecordTrashStatus{Status: tc.stored, NextExpiryAt: &expiry, Record: &RecordTrashRecordStatus{ExpectedExpiryAt: &expiry}}
+		input := RecordTrashStatus{Status: tc.stored, Enabled: tc.stored == "active", NextExpiryAt: &expiry, EarliestCleanupAt: &expiry, AttentionCleanupAt: &expiry, Record: &RecordTrashRecordStatus{ExpectedExpiryAt: &expiry, EarliestCleanupAt: &expiry, GraceUntil: &expiry}}
 		result := recordTrashStatusWithReadiness(input, tc.gate)
-		if result.Status != tc.want || (result.NextExpiryAt != nil) != tc.dates || (result.Record.ExpectedExpiryAt != nil) != tc.dates {
+		if result.Status != tc.want || (result.NextExpiryAt != nil) != tc.dates || (result.EarliestCleanupAt != nil) != tc.dates || (result.AttentionCleanupAt != nil) != tc.dates || (result.Record.ExpectedExpiryAt != nil) != tc.dates || (result.Record.EarliestCleanupAt != nil) != tc.dates || result.Record.GraceUntil == nil {
 			t.Fatalf("gate=%q stored=%q result=%+v record=%+v", tc.gate, tc.stored, result, result.Record)
 		}
 	}

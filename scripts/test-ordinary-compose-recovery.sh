@@ -10,8 +10,9 @@ set -euo pipefail
 # Signed v1.36.0 C84 to current ordinary target with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
 # Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
 # Direct v1.37.2 S3 (C84) to C87 with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
-# Ordinary C88 lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
+# Ordinary C89 lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
 # Add packaged worker interruption on the very same build with HOUFENG_WORKER_COMPOSE_E2E=joint.
+# Packaged Chromium against the isolated ordinary fixture: HOUFENG_WORKER_COMPOSE_E2E=browser.
 if [ "$#" -eq 0 ]; then
   deadline=180m
   case ${HOUFENG_WORKER_COMPOSE_E2E:-0} in lifecycle|joint) deadline=960m ;; esac
@@ -53,9 +54,14 @@ worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
 lifecycle_cases=(network-clean network-managed host-clean host-managed from-c84 from-c85 from-c87 from-c88)
 case "$worker_e2e" in
   joint) worker_e2e=lifecycle; lifecycle_cases+=(worker) ;;
-  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle) ;;
+  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle|browser) ;;
   *) printf 'recovery: invalid worker fixture mode\n' >&2; exit 1 ;;
 esac
+if [ "$worker_e2e" = browser ]; then
+  command -v python3 >/dev/null && command -v node >/dev/null || { printf 'recovery: browser fixture requires python3 and node\n' >&2; exit 1; }
+  [ "$(node -p 'process.versions.node.split(".")[0]')" = 22 ] || { printf 'recovery: browser fixture requires Node 22\n' >&2; exit 1; }
+  (cd "$root" && node -e 'const p=require("./web/node_modules/playwright/package.json"); if(p.version!=="1.61.1") process.exit(1)') || { printf 'recovery: browser fixture requires installed Playwright 1.61.1\n' >&2; exit 1; }
+fi
 packaged=0
 if [[ "$worker_e2e" = managed-c87 || "$worker_e2e" = s3-c87 ]]; then packaged=1; fi
 [ "$mixed" = 0 ] || { printf 'recovery: C83-to-C84 mixed recovery requires the matching C84 verification checkout; do not use the current candidate\n' >&2; exit 1; }
@@ -381,6 +387,9 @@ if [ "$worker_e2e" = lifecycle ]; then
     printf 'PASS lifecycle %s\n' "$case_name"
   done
   rm -- "$workspace/images.tar"
+elif [ "$worker_e2e" = browser ]; then
+  printf 'RUN packaged ordinary Chromium e2e\n'
+  python3 -B "$root/scripts/g2/http_smoke/p8_browser_host.py" "$container_id" "$image" "$workspace" "$root"
 elif [ "$worker_e2e" = 1 ]; then
   printf 'RUN isolated stock Compose deletion worker e2e\n'
   run_worker_cases "$workspace/test.log"

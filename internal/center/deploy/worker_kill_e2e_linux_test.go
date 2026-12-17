@@ -309,7 +309,7 @@ func TestWorkerRestoredOldOwnerHelper(t *testing.T) {
 		t.Fatal("open restored runtime pool")
 	}
 	defer runtimePool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC88Runtime(ctx, runtimePool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC89Runtime(ctx, runtimePool); err != nil {
 		t.Fatal("restored runtime admission failed")
 	}
 	if err := recordbirth.VerifyRuntimeLaunch(ctx, runtimePool, nil, binding); err != nil {
@@ -325,7 +325,7 @@ func TestWorkerRestoredOldOwnerHelper(t *testing.T) {
 		t.Fatal("open restored worker pool")
 	}
 	defer workerPool.Close()
-	if err := storemigrate.AdmitOrdinaryComposeC88DeletionWorker(ctx, workerPool); err != nil {
+	if err := storemigrate.AdmitOrdinaryComposeC89DeletionWorker(ctx, workerPool); err != nil {
 		t.Fatal("restored worker admission failed")
 	}
 	_, err = workerPool.Exec(ctx, `select * from public.record_deletion_renew_v2($1)`, []byte(command))

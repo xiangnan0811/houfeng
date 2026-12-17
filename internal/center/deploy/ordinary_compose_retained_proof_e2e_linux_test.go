@@ -47,12 +47,7 @@ func recoveryPrepareRetainedProof(t *testing.T, ctx context.Context, source *ord
 		t.Fatal("missing fixture quota")
 	}
 	actor := coldString(t, coldJSON(t, source.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)), "user_id")
-	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
-		response := source.requestHTTP(t, 503, "POST", "/api/records/"+record+"/"+route, map[string]any{}, nil)
-		if coldString(t, coldJSON(t, response), "code") != "deletion_safety_unavailable" || bytes.Contains(response, []byte("drt1_")) {
-			t.Fatal("permanent deletion HTTP did not remain closed and redacted")
-		}
-	}
+	ordinaryAssertPublicDeletionAvailable(t, source, record)
 	centers := strings.Fields(string(source.compose(t, "ps", "--quiet", "houfeng")))
 	if len(centers) != 1 {
 		t.Fatal("expected one running Center")

@@ -26,15 +26,15 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 	expiresAt := time.Date(2026, time.August, 3, 23, 10, 0, 0, time.UTC)
 	backupExpiresAt := time.Date(2026, time.September, 2, 23, 10, 0, 0, time.UTC)
 	application := &recordDeletionHandlerApplicationStub{
-		preview: func(_ context.Context, request recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error) {
+		preview: func(_ context.Context, request recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
 			if !reflect.DeepEqual(request.Actor, actor) || request.RecordID != "rec_httpcontract" {
 				t.Fatalf("Preview() request = %#v", request)
 			}
-			return recorddeletion.PreviewResult{
+			return recorddeletion.IssuerPreviewResult{
 				ReservationID: "drs_httpcontract",
 				Token:         token,
 				ExpiresAt:     expiresAt,
-				Summary: recorddeletion.PreviewSummary{
+				Summary: recorddeletion.IssuerPreviewSummary{
 					OnlinePurgeScopes: recorddeletion.RequiredAdapterNames(),
 					SurvivingCopies: []recorddeletion.SurvivingCopySummary{
 						recorddeletion.KnownSurvivingCopySummary(
@@ -47,12 +47,14 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 							recorddeletion.SurvivingCopyKindOfflineBrowserBuffer,
 						),
 					},
-					ManagedBackup: recorddeletion.ManagedBackupSummary{
-						RetainedCopyCount:    1,
-						MaximumRetentionDays: 30,
-						LatestExpiresAt:      backupExpiresAt,
+					BackupInventory: recorddeletion.BackupInventorySnapshot{
+						Availability:    recorddeletion.BackupInventoryAvailable,
+						InventoryDigest: func() *[32]byte { d := recordDeletionHandlerDigest(1); return &d }(),
+						ManagedBackup: &recorddeletion.ManagedBackupSummary{
+							RetainedCopyCount: 1, MaximumRetentionDays: 30, LatestExpiresAt: backupExpiresAt,
+						},
 					},
-					LedgerHealth: recorddeletion.LedgerHealthHealthy,
+					CompletionScope: recorddeletion.IssuerCompletionScopeOnlineOnly,
 				},
 			}, nil
 		},
@@ -78,8 +80,8 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 		recorder.Body.Bytes(),
 		"deletion_request_token",
 		"expires_at",
-		"ledger_health",
-		"managed_backup",
+		"completion_scope",
+		"backup_inventory",
 		"online_purge_scopes",
 		"reservation_id",
 		"surviving_copies",
@@ -89,7 +91,7 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 		t.Fatalf("decode response: %v", err)
 	}
 	if response.ReservationID != "drs_httpcontract" || response.DeletionRequestToken != token.Transport() ||
-		!response.ExpiresAt.Equal(expiresAt) || response.LedgerHealth != "healthy" ||
+		!response.ExpiresAt.Equal(expiresAt) || response.CompletionScope != "online_only" ||
 		!reflect.DeepEqual(response.OnlinePurgeScopes, []string{
 			"record_core",
 			"record_attachments",
@@ -100,9 +102,10 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 			"record_comparison",
 			"record_collaboration",
 			"record_portability",
-		}) || response.ManagedBackup.RetainedCopyCount != 1 ||
-		response.ManagedBackup.MaximumRetentionDays != 30 || response.ManagedBackup.LatestExpiresAt == nil ||
-		!response.ManagedBackup.LatestExpiresAt.Equal(backupExpiresAt) {
+		}) || response.BackupInventory.Availability != "available" || response.BackupInventory.ManagedBackup == nil ||
+		response.BackupInventory.ManagedBackup.RetainedCopyCount != 1 ||
+		response.BackupInventory.ManagedBackup.MaximumRetentionDays != 30 || response.BackupInventory.ManagedBackup.LatestExpiresAt == nil ||
+		!response.BackupInventory.ManagedBackup.LatestExpiresAt.Equal(backupExpiresAt) {
 		t.Fatalf("preview response = %#v", response)
 	}
 	if raw := mustRecordDeletionJSONField(t, recorder.Body.Bytes(), "surviving_copies"); string(raw) !=
@@ -110,7 +113,9 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 			`{"scope":"record_markdown_client","kind":"offline_browser_buffer","count_status":"unknown","copy_count":null}]` {
 		t.Fatalf("surviving_copies JSON = %s", raw)
 	}
-	assertRecordDeletionJSONKeys(t, mustRecordDeletionJSONField(t, recorder.Body.Bytes(), "managed_backup"), "latest_expires_at", "maximum_retention_days", "retained_copy_count")
+	backupInventory := mustRecordDeletionJSONField(t, recorder.Body.Bytes(), "backup_inventory")
+	assertRecordDeletionJSONKeys(t, backupInventory, "availability", "managed_backup")
+	assertRecordDeletionJSONKeys(t, mustRecordDeletionJSONField(t, backupInventory, "managed_backup"), "latest_expires_at", "maximum_retention_days", "retained_copy_count")
 	for _, forbidden := range []string{
 		"binding_digest",
 		"dependency_digest",
@@ -129,21 +134,63 @@ func TestRecordDeletionsHandlerPreviewsWithTrustedActorAndAllowlistedToken(t *te
 	}
 }
 
+func TestRecordDeletionsHandlerTrashBasis(t *testing.T) {
+	actor := mustRecordsHandlerActor(t)
+	trashedAt := time.Date(2026, time.August, 3, 23, 10, 0, 123000000, time.UTC)
+	var seen []*recorddeletion.TrashPreviewBasis
+	handler := RecordDeletions(&recordDeletionHandlerApplicationStub{
+		preview: func(_ context.Context, request recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
+			seen = append(seen, request.TrashBasis)
+			return recorddeletion.IssuerPreviewResult{}, recorddeletion.ErrDeletionPreviewStale
+		},
+	})
+	for _, body := range []string{
+		`{}`,
+		`{"trash_basis":{"current_revision_id":"rrv_selected","lock_version":3,"authorization_epoch":4,"trashed_at":"2026-08-03T23:10:00.123Z"}}`,
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, recordDeletionHandlerRequest(t, actor, http.MethodPost, "/api/records/rec_httpcontract/permanent-delete-preview", body))
+		if recorder.Code != http.StatusConflict {
+			t.Fatalf("body %s: status=%d response=%s", body, recorder.Code, recorder.Body.String())
+		}
+		assertRecordDeletionError(t, recorder, "deletion_preview_stale")
+	}
+	if len(seen) != 2 || seen[0] != nil || seen[1] == nil || seen[1].CurrentRevisionID != "rrv_selected" || seen[1].LockVersion != 3 || seen[1].AuthorizationEpoch != 4 || !seen[1].TrashedAt.Equal(trashedAt) {
+		t.Fatalf("forwarded bases = %#v", seen)
+	}
+	for _, body := range []string{
+		`{"trash_basis":null}`,
+		`{"trash_basis":{}}`,
+		`{"trash_basis":{"current_revision_id":"rrv_selected","lock_version":3,"authorization_epoch":4,"trashed_at":null}}`,
+		`{"trash_basis":{"current_revision_id":"rrv_selected","lock_version":3,"authorization_epoch":4,"trashed_at":"2026-08-03T23:10:00Z","extra":true}}`,
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, recordDeletionHandlerRequest(t, actor, http.MethodPost, "/api/records/rec_httpcontract/permanent-delete-preview", body))
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("body %s: status=%d response=%s", body, recorder.Code, recorder.Body.String())
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("invalid basis reached application: %#v", seen)
+	}
+}
+
 func TestRecordDeletionsHandlerPreviewSerializesEmptySurvivorsAndNoBackup(t *testing.T) {
 	t.Parallel()
 
 	actor := mustRecordsHandlerActor(t)
 	token := mustRecordDeletionHandlerToken(t)
 	application := &recordDeletionHandlerApplicationStub{
-		preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error) {
-			return recorddeletion.PreviewResult{
+		preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
+			return recorddeletion.IssuerPreviewResult{
 				ReservationID: "drs_httpcontract",
 				Token:         token,
 				ExpiresAt:     time.Date(2026, time.August, 3, 23, 10, 0, 0, time.UTC),
-				Summary: recorddeletion.PreviewSummary{
+				Summary: recorddeletion.IssuerPreviewSummary{
 					OnlinePurgeScopes: recorddeletion.RequiredAdapterNames(),
 					SurvivingCopies:   []recorddeletion.SurvivingCopySummary{},
-					LedgerHealth:      recorddeletion.LedgerHealthHealthy,
+					BackupInventory:   recorddeletion.BackupInventorySnapshot{Availability: recorddeletion.BackupInventoryUnavailable},
+					CompletionScope:   recorddeletion.IssuerCompletionScopeOnlineOnly,
 				},
 			}, nil
 		},
@@ -170,15 +217,15 @@ func TestRecordDeletionsHandlerPreviewSerializesEmptySurvivorsAndNoBackup(t *tes
 	if response.SurvivingCopies == nil || len(response.SurvivingCopies) != 0 {
 		t.Fatalf("surviving_copies = %#v, want []", response.SurvivingCopies)
 	}
-	if response.ManagedBackup != (recordDeletionManagedBackupResponse{}) {
-		t.Fatalf("managed_backup = %#v, want zero counts and null expiry", response.ManagedBackup)
+	if response.BackupInventory.Availability != "unavailable" || response.BackupInventory.ManagedBackup != nil {
+		t.Fatalf("backup_inventory = %#v, want unavailable and null backup", response.BackupInventory)
 	}
 	if raw := mustRecordDeletionJSONField(t, recorder.Body.Bytes(), "surviving_copies"); string(raw) != "[]" {
 		t.Fatalf("surviving_copies JSON = %s, want []", raw)
 	}
-	managedBackup := mustRecordDeletionJSONField(t, recorder.Body.Bytes(), "managed_backup")
-	if raw := mustRecordDeletionJSONField(t, managedBackup, "latest_expires_at"); string(raw) != "null" {
-		t.Fatalf("latest_expires_at JSON = %s, want null", raw)
+	backupInventory := mustRecordDeletionJSONField(t, recorder.Body.Bytes(), "backup_inventory")
+	if raw := mustRecordDeletionJSONField(t, backupInventory, "managed_backup"); string(raw) != "null" {
+		t.Fatalf("managed_backup JSON = %s, want null", raw)
 	}
 }
 
@@ -219,15 +266,16 @@ func TestRecordDeletionsHandlerRejectsInvalidPreviewSafetySummary(t *testing.T) 
 			actor := mustRecordsHandlerActor(t)
 			token := mustRecordDeletionHandlerToken(t)
 			application := &recordDeletionHandlerApplicationStub{
-				preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error) {
-					return recorddeletion.PreviewResult{
+				preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
+					return recorddeletion.IssuerPreviewResult{
 						ReservationID: "drs_httpcontract",
 						Token:         token,
 						ExpiresAt:     time.Date(2026, time.August, 3, 23, 10, 0, 0, time.UTC),
-						Summary: recorddeletion.PreviewSummary{
+						Summary: recorddeletion.IssuerPreviewSummary{
 							OnlinePurgeScopes: recorddeletion.RequiredAdapterNames(),
 							SurvivingCopies:   tt.copies,
-							LedgerHealth:      recorddeletion.LedgerHealthHealthy,
+							BackupInventory:   recorddeletion.BackupInventorySnapshot{Availability: recorddeletion.BackupInventoryUnavailable},
+							CompletionScope:   recorddeletion.IssuerCompletionScopeOnlineOnly,
 						},
 					}, nil
 				},
@@ -261,7 +309,7 @@ func TestRecordDeletionsHandlerExecutesCanonicalTokenAndReplaysSameOperation(t *
 
 	actor := mustRecordsHandlerActor(t)
 	token := mustRecordDeletionHandlerToken(t)
-	operation := recordDeletionHandlerOperation(recorddeletion.DeletionStateWitnessPending)
+	operation := recordDeletionHandlerOperation(recorddeletion.DeletionStateOnlinePurging)
 	calls := 0
 	application := &recordDeletionHandlerApplicationStub{
 		execute: func(_ context.Context, request recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error) {
@@ -305,7 +353,7 @@ func TestRecordDeletionsHandlerExecutesCanonicalTokenAndReplaysSameOperation(t *
 	}
 }
 
-func TestRecordDeletionsHandlerExecuteReturnsNotCommittedAsTerminal200(t *testing.T) {
+func TestRecordDeletionsHandlerRejectsLegacyOperation(t *testing.T) {
 	t.Parallel()
 
 	actor := mustRecordsHandlerActor(t)
@@ -329,11 +377,11 @@ func TestRecordDeletionsHandlerExecuteReturnsNotCommittedAsTerminal200(t *testin
 
 	handler.ServeHTTP(recorder, request)
 
-	if recorder.Code != http.StatusOK || recorder.Header().Get("Retry-After") != "" {
-		t.Fatalf("status=%d retry-after=%q body=%s", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 	assertRecordDeletionNoStore(t, recorder)
-	assertRecordDeletionJSONKeys(t, recorder.Body.Bytes(), "operation_id", "state")
+	assertRecordDeletionError(t, recorder, "internal_error")
 }
 
 func TestRecordDeletionsHandlerMapsOperationStatesToPendingAndTerminalHTTP(t *testing.T) {
@@ -346,11 +394,7 @@ func TestRecordDeletionsHandlerMapsOperationStatesToPendingAndTerminalHTTP(t *te
 		wantStatus int
 		wantRetry  string
 	}{
-		{name: "provisional fenced", state: recorddeletion.DeletionStateProvisionalFenced, wantStatus: http.StatusAccepted, wantRetry: "1"},
-		{name: "ledger unknown", state: recorddeletion.DeletionStateLedgerCommitUnknown, wantStatus: http.StatusAccepted, wantRetry: "1"},
-		{name: "release pending", state: recorddeletion.DeletionStateReleasePending, wantStatus: http.StatusAccepted, wantRetry: "1"},
-		{name: "retry required", state: recorddeletion.DeletionStateRetryRequired, wantStatus: http.StatusAccepted, wantRetry: "1"},
-		{name: "not committed", state: recorddeletion.DeletionStateNotCommitted, wantStatus: http.StatusOK},
+		{name: "online purging", state: recorddeletion.DeletionStateOnlinePurging, wantStatus: http.StatusAccepted, wantRetry: "1"},
 		{name: "online purged", state: recorddeletion.DeletionStateOnlinePurged, wantStatus: http.StatusOK},
 	}
 	for _, tt := range tests {
@@ -414,6 +458,9 @@ func TestRecordDeletionsHandlerMapsOpaqueConflictAndUnavailableErrors(t *testing
 		{name: "preview missing", path: "/api/records/rec_httpcontract/permanent-delete-preview", method: http.MethodPost, previewErr: recorddeletion.ErrDeletionPreviewNotFound, wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
 		{name: "preview unavailable", path: "/api/records/rec_httpcontract/permanent-delete-preview", method: http.MethodPost, previewErr: recorddeletion.ErrDeletionSafetyUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: "deletion_safety_unavailable"},
 		{name: "preview authorization source unavailable", path: "/api/records/rec_httpcontract/permanent-delete-preview", method: http.MethodPost, previewErr: store.ErrRecordSubjectUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: "deletion_safety_unavailable"},
+		{name: "preview archived", path: "/api/records/rec_httpcontract/permanent-delete-preview", method: http.MethodPost, previewErr: recorddeletion.ErrDeletionArchived, wantStatus: http.StatusConflict, wantCode: "deletion_record_archived"},
+		{name: "preview protected", path: "/api/records/rec_httpcontract/permanent-delete-preview", method: http.MethodPost, previewErr: recorddeletion.ErrDeletionProtected, wantStatus: http.StatusConflict, wantCode: "deletion_record_protected"},
+		{name: "execute live lease", path: "/api/records/rec_httpcontract/permanent-delete", method: http.MethodPost, body: validRecordDeletionExecuteBody(), executeErr: recordplatform.ErrObjectContentLeaseLive, wantStatus: http.StatusConflict, wantCode: "deletion_lease_live"},
 		{name: "execute stale", path: "/api/records/rec_httpcontract/permanent-delete", method: http.MethodPost, body: validRecordDeletionExecuteBody(), executeErr: recorddeletion.ErrDeletionPreviewStale, wantStatus: http.StatusConflict, wantCode: "deletion_preview_stale"},
 		{name: "execute token reused", path: "/api/records/rec_httpcontract/permanent-delete", method: http.MethodPost, body: validRecordDeletionExecuteBody(), executeErr: recorddeletion.ErrDeletionRequestTokenReused, wantStatus: http.StatusConflict, wantCode: "deletion_request_token_reused"},
 		{name: "execute unavailable", path: "/api/records/rec_httpcontract/permanent-delete", method: http.MethodPost, body: validRecordDeletionExecuteBody(), executeErr: recorddeletion.ErrDeletionSafetyUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: "deletion_safety_unavailable"},
@@ -426,8 +473,8 @@ func TestRecordDeletionsHandlerMapsOpaqueConflictAndUnavailableErrors(t *testing
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			application := &recordDeletionHandlerApplicationStub{
-				preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error) {
-					return recorddeletion.PreviewResult{}, tt.previewErr
+				preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
+					return recorddeletion.IssuerPreviewResult{}, tt.previewErr
 				},
 				execute: func(context.Context, recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error) {
 					return recorddeletion.DeletionOperation{}, tt.executeErr
@@ -465,9 +512,9 @@ func TestRecordDeletionsHandlerRejectsInvalidTransportBeforeApplication(t *testi
 	actor := mustRecordsHandlerActor(t)
 	calls := 0
 	application := &recordDeletionHandlerApplicationStub{
-		preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error) {
+		preview: func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error) {
 			calls++
-			return recorddeletion.PreviewResult{}, nil
+			return recorddeletion.IssuerPreviewResult{}, nil
 		},
 		execute: func(context.Context, recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error) {
 			calls++
@@ -492,6 +539,10 @@ func TestRecordDeletionsHandlerRejectsInvalidTransportBeforeApplication(t *testi
 		{name: "unknown subtree", method: http.MethodGet, path: "/api/record-deletions/rpo_httpcontract/secret", wantStatus: http.StatusNotFound, wantCode: "resource_not_found"},
 		{name: "wrong method", method: http.MethodGet, path: "/api/records/rec_httpcontract/permanent-delete-preview", wantStatus: http.StatusMethodNotAllowed, wantCode: "method_not_allowed"},
 		{name: "malformed JSON", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete", body: `{`, idempotencyKeys: []string{mustRecordDeletionHandlerToken(t).Transport()}, wantStatus: http.StatusBadRequest, wantCode: "invalid_json"},
+		{name: "preview unknown field", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete-preview", body: `{"extra":true}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_json"},
+		{name: "preview null", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete-preview", body: `null`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
+		{name: "missing confirmation", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete", body: `{"reservation_id":"drs_httpcontract"}`, idempotencyKeys: []string{mustRecordDeletionHandlerToken(t).Transport()}, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
+		{name: "false confirmation", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete", body: `{"reservation_id":"drs_httpcontract","confirmed":false}`, idempotencyKeys: []string{mustRecordDeletionHandlerToken(t).Transport()}, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
 		{name: "token is header only", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete", body: `{"reservation_id":"drs_httpcontract","deletion_request_token":"` + mustRecordDeletionHandlerToken(t).Transport() + `"}`, idempotencyKeys: []string{mustRecordDeletionHandlerToken(t).Transport()}, wantStatus: http.StatusBadRequest, wantCode: "invalid_json"},
 		{name: "missing idempotency header", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete", body: validRecordDeletionExecuteBody(), wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
 		{name: "invalid idempotency header", method: http.MethodPost, path: "/api/records/rec_httpcontract/permanent-delete", body: validRecordDeletionExecuteBody(), idempotencyKeys: []string{"drt1_invalid"}, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
@@ -564,7 +615,7 @@ func TestRecordDeletionsHandlerFailsClosedWithoutActorOrApplication(t *testing.T
 }
 
 type recordDeletionHandlerApplicationStub struct {
-	preview func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.PreviewResult, error)
+	preview func(context.Context, recorddeletion.PreviewRequest) (recorddeletion.IssuerPreviewResult, error)
 	execute func(context.Context, recorddeletion.ExecuteRequest) (recorddeletion.DeletionOperation, error)
 	status  func(context.Context, recorddeletion.StatusRequest) (recorddeletion.DeletionOperation, error)
 }
@@ -572,9 +623,9 @@ type recordDeletionHandlerApplicationStub struct {
 func (application *recordDeletionHandlerApplicationStub) Preview(
 	ctx context.Context,
 	request recorddeletion.PreviewRequest,
-) (recorddeletion.PreviewResult, error) {
+) (recorddeletion.IssuerPreviewResult, error) {
 	if application.preview == nil {
-		return recorddeletion.PreviewResult{}, errors.New("unexpected preview call")
+		return recorddeletion.IssuerPreviewResult{}, errors.New("unexpected preview call")
 	}
 	return application.preview(ctx, request)
 }
@@ -607,6 +658,9 @@ func recordDeletionHandlerRequest(
 	body string,
 ) *http.Request {
 	t.Helper()
+	if strings.HasSuffix(path, "/permanent-delete-preview") && body == "" {
+		body = `{}`
+	}
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	return request.WithContext(sessionctx.WithActorScope(request.Context(), actor))
 }
@@ -621,11 +675,11 @@ func mustRecordDeletionHandlerToken(t *testing.T) recordplatform.IssuedDeletionR
 }
 
 func validRecordDeletionExecuteBody() string {
-	return `{"reservation_id":"drs_httpcontract"}`
+	return `{"reservation_id":"drs_httpcontract","confirmed":true}`
 }
 
 func recordDeletionHandlerOperation(state recorddeletion.DeletionState) recorddeletion.DeletionOperation {
-	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV1, OperationID: "rpo_httpcontract", ReservationID: "drs_httpcontract",
+	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV2, OperationID: "rpo_httpcontract", ReservationID: "drs_httpcontract",
 		Object: recordplatform.ObjectRef{
 			ProjectID:  string(recordplatform.ProjectIDDefault),
 			ObjectKind: "record",
@@ -635,19 +689,10 @@ func recordDeletionHandlerOperation(state recorddeletion.DeletionState) recordde
 		State:      state,
 		FenceEpoch: 7}
 	switch state {
-	case recorddeletion.DeletionStateWitnessPending,
-		recorddeletion.DeletionStateDeleteRequested,
-		recorddeletion.DeletionStateFencePropagating,
-		recorddeletion.DeletionStateReadFenced,
-		recorddeletion.DeletionStateOnlinePurging,
-		recorddeletion.DeletionStateRetryRequired:
-		operation.LedgerSequence = 11
-		operation.LedgerEntryHash = recordDeletionHandlerDigest(0x21)
 	case recorddeletion.DeletionStateOnlinePurged:
-		operation.LedgerSequence = 11
-		operation.LedgerEntryHash = recordDeletionHandlerDigest(0x21)
 		operation.ReceiptDigest = recordDeletionHandlerDigest(0x22)
-	case recorddeletion.DeletionStateReleasePending, recorddeletion.DeletionStateNotCommitted:
+	case recorddeletion.DeletionStateNotCommitted:
+		operation.ContractVersion = recorddeletion.DeletionContractV1
 		operation.LedgerSequence = 12
 		operation.LedgerEntryHash = recordDeletionHandlerDigest(0x23)
 		operation.ReleaseEpoch = 3

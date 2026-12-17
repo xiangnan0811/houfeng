@@ -17,8 +17,8 @@ type recordTrashIssuer interface {
 }
 
 type recordTrashRuntime struct {
-	worker    *recordTrashWorker
-	readiness func(context.Context) string
+	worker *recordTrashWorker
+	issuer *store.PostgresRecordDeletionIssuer
 }
 
 // The caller supplies a process-internal admission decision, never a setting.
@@ -35,23 +35,28 @@ func newRecordTrashRuntime(admitted bool, repository *store.PostgresRecordDeleti
 	if err := issuer.ConfigureWitness(witness); err != nil {
 		return recordTrashRuntime{}, err
 	}
-	return newAdmittedRecordTrashRuntime(issuer, func(ctx context.Context) error { _, err := readiness.RequireNewDeletion(ctx); return err }), nil
+	issuer.ConfigureTrashProtection()
+	return recordTrashRuntime{worker: newRecordTrashWorker(issuer), issuer: issuer}, nil
 }
 
-func newAdmittedRecordTrashRuntime(issuer recordTrashIssuer, ready func(context.Context) error) recordTrashRuntime {
-	worker := &recordTrashWorker{issuer: issuer, ready: ready, interval: time.Hour}
-	return recordTrashRuntime{worker: worker, readiness: func(ctx context.Context) string {
-		if worker.issuer == nil || worker.ready == nil || worker.ready(ctx) != nil {
-			return "blocked"
-		}
-		return "active"
-	}}
+func newRecordTrashWorker(issuer recordTrashIssuer) *recordTrashWorker {
+	return &recordTrashWorker{issuer: issuer, interval: time.Hour, wake: make(chan struct{}, 1)}
 }
 
 type recordTrashWorker struct {
 	issuer   recordTrashIssuer
-	ready    func(context.Context) error
 	interval time.Duration
+	wake     chan struct{}
+}
+
+func (worker *recordTrashWorker) request() {
+	if worker == nil {
+		return
+	}
+	select {
+	case worker.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (worker *recordTrashWorker) Run(ctx context.Context) error {
@@ -65,17 +70,16 @@ func (worker *recordTrashWorker) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if worker.issuer != nil && worker.ready != nil {
-			if err := worker.ready(ctx); err == nil {
-				if err := worker.issuer.RunTrashPolicy(ctx); err != nil && ctx.Err() == nil {
-					slog.Error("record trash policy sweep failed", "error", err)
-				}
+		if worker.issuer != nil {
+			if err := worker.issuer.RunTrashPolicy(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("record trash policy sweep failed", "error", err)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+		case <-worker.wake:
 		}
 	}
 }

@@ -479,9 +479,11 @@ def run(state, binaries, run_dir, db_port, runtime_password, worker_password, me
                 or headers.get("Cache-Control") != "private, no-store"):
             raise RuntimeFailure("deletion status disclosed a terminal operation")
         _, policy = client.json(200, "GET", "/api/settings/record-trash")
-        if policy.get("status") != "disabled" or policy["first_enabled_at"] is not None or policy["next_expiry_at"] is not None:
-            raise RuntimeFailure("automatic deletion became active")
-        events.append({"stage": "closed-after-replay", "status_http": 503, "automatic_deletion": "disabled"})
+        if (policy.get("status") != "disabled" or policy.get("supported") is not False
+                or policy.get("enabled") is not False or policy["first_enabled_at"] is not None
+                or policy["next_expiry_at"] is not None):
+            raise RuntimeFailure("unqualified automatic deletion was not disabled and unsupported")
+        events.append({"stage": "closed-after-replay", "status_http": 503, "automatic_deletion": "disabled", "supported": False})
         browser_result = None
         if browser_enabled:
             browser_private.mkdir(mode=0o700)

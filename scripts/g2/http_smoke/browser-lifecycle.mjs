@@ -1,4 +1,4 @@
-// Client lifecycle cases for the isolated C88 browser acceptance (browser.mjs), M1 client clause:
+// Client lifecycle cases for the isolated C89 browser acceptance (browser.mjs), M1 client clause:
 //   auth  an ended server session yields genuine Center 401s; the unsynced draft and the user's
 //         generation survive the sign-in gate and come back after the same user signs in again.
 //   ttl   startup expiry: the app's own draft writes are stamped through Playwright's browser

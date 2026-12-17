@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
 import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
 import { Button } from '../../components/atoms'
@@ -7,7 +7,7 @@ import { RecordActionPanel } from '../../components/RecordActionPanel'
 import { RecordCommentThread } from '../../components/RecordCommentThread'
 import { RecordWatchControl } from '../../components/RecordWatchControl'
 import { PageState } from '../../components/PageState'
-import { managementAccessForSession } from '../../lib/auth-client'
+import { managementAccessForSession, permanentDeleteSupportedForSession } from '../../lib/auth-client'
 import { useAuth } from '../../lib/auth-context'
 import { decodeRenderModelStatusV1, insertMaterialToken } from '../../lib/documentMarkdown'
 import { AttachmentPreviewDialog } from './attachments/AttachmentPreview'
@@ -38,7 +38,9 @@ import { RecordEditorAside } from './workspace/RecordEditorAside'
 import { RecordEditorPanel, type RecordEditorLayout } from './workspace/RecordEditorPanel'
 import { RecordReadingAside } from './workspace/RecordReadingAside'
 import { RecordToolDialogs, type RecordTool } from './workspace/RecordToolDialogs'
+import { RecordPermanentDeletionDialog } from './trash/RecordPermanentDeletionDialog'
 import { RecordTrashRetentionSection } from './trash/RecordTrashRetentionSection'
+import { recordTrashReturnFromState } from './trash/recordTrashRoutes'
 import { RecordWorkspaceHeader } from './workspace/RecordWorkspaceHeader'
 import { useRecordCollaboration } from './workspace/useRecordCollaboration'
 import './RecordWorkspace.css'
@@ -127,6 +129,8 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
   const auth = useAuth()
   const { user } = auth
   const canManageTrash = managementAccessForSession(auth)
+  const permanentDeleteSupported = permanentDeleteSupportedForSession(auth)
+  const [permanentDeleteOpen, setPermanentDeleteOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
@@ -530,18 +534,33 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
     button.focus()
   }, [discardingReservation, previewReady, reservationBusy, state.status])
 
+  // 永久删除弹窗是每个渲染分支的同一位置兄弟节点，不在记录正文子树内：自己的删除触发清理事件、正文换成状态页时，
+  // 弹窗不被卸载，内存中的请求与任务状态继续显示到完成；正文（含标题）照常收起，弹窗只剩记录 ID。
+  // onSecurityClose 有意不关闭它。
+  const deletionDialog = permanentDeleteOpen && recordId && mode === 'read' ? (
+    <RecordPermanentDeletionDialog
+      recordId={recordId}
+      recordTitle={state.record?.current.title ?? ''}
+      canManageTrash={canManageTrash}
+      contentCleared={state.status === 'empty' || state.status === 'revoked'}
+      onClose={() => setPermanentDeleteOpen(false)}
+    />
+  ) : null
+  const withDeletionDialog = (content: ReactNode) => <>{content}{deletionDialog}</>
+  const trashReturn = mode === 'read' ? recordTrashReturnFromState(location.state) : null
+
   if (mode === 'new' && (state.status === 'empty' || state.status === 'revoked')) {
-    return <PageState kind="empty" title="当前新建记录已收起" description="当前内容已收起，可返回记录列表重新新建。" action={(
+    return withDeletionDialog(<PageState kind="empty" title="当前新建记录已收起" description="当前内容已收起，可返回记录列表重新新建。" action={(
       <Button variant="secondary" size="lg" onClick={() => navigate('/records')}>返回记录列表</Button>
-    )} />
+    )} />)
   }
 
-  if (state.status === 'empty') return <PageState kind="empty" title="记录不存在" description="没有可打开的记录。" />
-  if (state.status === 'revoked') return <PageState kind="empty" title="记录访问已撤销" description="当前内容已收起。" titleRef={accessHeadingRef} />
-  if (state.status === 'error') return <PageState kind="error" title="记录工作区暂不可用" description={state.message} />
+  if (state.status === 'empty') return withDeletionDialog(<PageState kind="empty" title="记录不存在" description="没有可打开的记录。" />)
+  if (state.status === 'revoked') return withDeletionDialog(<PageState kind="empty" title="记录访问已撤销" description="当前内容已收起。" titleRef={accessHeadingRef} />)
+  if (state.status === 'error') return withDeletionDialog(<PageState kind="error" title="记录工作区暂不可用" description={state.message} />)
   if (mode === 'new' && !previewReady && previewReservationNotice) {
-    if (!previewReservationNotice.canDiscard) return <PageState kind="error" title="记录预留暂不可用" description={previewReservationNotice.message} />
-    return (
+    if (!previewReservationNotice.canDiscard) return withDeletionDialog(<PageState kind="error" title="记录预留暂不可用" description={previewReservationNotice.message} />)
+    return withDeletionDialog(
       <PageState kind="error" title="记录预留待确认" description={previewReservationNotice.message} action={(
         <>
           <Button variant="secondary" size="lg" disabled={reservationBusy || discardingReservation} onClick={() => {
@@ -562,11 +581,11 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
     )
   }
   if (lifecycle?.hidden && lifecycle.phase === 'recheck') {
-    return <PageState kind="error" title="记录访问待确认" description={lifecycle.message} action={(
+    return withDeletionDialog(<PageState kind="error" title="记录访问待确认" description={lifecycle.message} action={(
       <Button ref={recheckButtonRef} variant="secondary" size="lg" onClick={commands.recheckLifecycle}>重查状态</Button>
-    )} />
+    )} />)
   }
-  if (state.status === 'loading') return <PageState kind="loading" title="正在读取运维记录" titleRef={accessHeadingRef} />
+  if (state.status === 'loading') return withDeletionDialog(<PageState kind="loading" title="正在读取运维记录" titleRef={accessHeadingRef} />)
 
   const showsPublishedRevision = mode === 'read' || mode === 'revision'
   const previewModel = showsPublishedRevision ? state.revision?.render_model : undefined
@@ -591,8 +610,13 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
     </div>
   ) : null
 
-  return (
+  return withDeletionDialog(
     <div className="page record-page">
+      {trashReturn ? (
+        <p>
+          <Link className="text-link" to={trashReturn.to} state={trashReturn.state}>返回回收站审阅</Link>
+        </p>
+      ) : null}
       <RecordWorkspaceHeader
         state={state}
         recordId={recordId}
@@ -653,6 +677,7 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
         onImport={() => setTool('import')}
         lifecycleBlocked={lifecycleUnsettled}
         onLifecycle={commands.openLifecycle}
+        onPermanentDelete={() => setPermanentDeleteOpen(true)}
         lifecycleButtonRef={lifecycleButtonRef}
         trashButtonRef={trashButtonRef}
         headingRef={headingRef}
@@ -758,6 +783,9 @@ function RecordWorkspaceSession({ mode, recordId, revisionId }: RecordWorkspaceP
               busy={collaboration.busy}
               onChange={collaboration.setWatchPreference}
             />
+          ) : null}
+          {mode === 'read' && recordId && permanentDeleteSupported && state.record?.lifecycle === 'archived' && !lifecycleUnsettled ? (
+            <p className="record-muted record-deletion-archived-note">已归档记录不能直接永久删除；如需永久删除，请先取消归档。</p>
           ) : null}
           {mode === 'read' && recordId && canManageTrash && state.record?.lifecycle === 'trashed' && !lifecycleUnsettled ? (
             <RecordTrashRetentionSection

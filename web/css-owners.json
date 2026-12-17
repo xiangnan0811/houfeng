@@ -37,6 +37,7 @@
       "src/index.css",
       "src/pages/LoginPage.css",
       "src/pages/records/RecordWorkspace.css",
+      "src/pages/records/trash/RecordTrash.css",
       "src/styles/modernize.css",
       "src/styles/partials/atoms.css",
       "src/styles/partials/base.css",

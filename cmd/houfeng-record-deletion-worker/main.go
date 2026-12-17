@@ -144,7 +144,7 @@ func bootstrap(ctx context.Context, database workerDatabase) (*workerService, fu
 			pool.Close()
 		}
 	}()
-	if err = storemigrate.AdmitOrdinaryComposeC88DeletionWorker(ctx, pool); err != nil {
+	if err = storemigrate.AdmitOrdinaryComposeC89DeletionWorker(ctx, pool); err != nil {
 		return nil, nil, err
 	}
 	gate, err := store.NewDeploymentMembershipAdmissionGate(store.DeploymentMembershipIdentity{

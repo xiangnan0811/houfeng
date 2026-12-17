@@ -14,11 +14,15 @@ import {
   type RecordTrashDraftErrors,
 } from '../records/trash/recordTrashPresentation'
 import { useRecordTrashPolicy } from '../records/trash/useRecordTrashPolicy'
+import { RecordTrashActivation, type RecordTrashActivationReread } from './RecordTrashActivation'
 
 type DraftSlot = { version: number; draft: RecordTrashDraft }
 
-/** 回收站保留规则：以读取到的 version 保存，冲突时载入最新规则而不静默覆盖。 */
-export function RecordTrashSettingsSection() {
+/**
+ * 回收站保留规则：以读取到的 version 保存，冲突时载入最新规则而不静默覆盖。
+ * permanentDeleteSupported 来自会话的部署能力，只影响不支持自动清理时的指引。
+ */
+export function RecordTrashSettingsSection({ permanentDeleteSupported }: { permanentDeleteSupported: boolean }) {
   const headingId = useId()
   const daysHintId = useId()
   const capacityHintId = useId()
@@ -29,6 +33,8 @@ export function RecordTrashSettingsSection() {
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null)
   // 保存冲突时的旧状态对象；只有之后成功读取到新的状态才算载入了最新规则。
   const [conflict, setConflict] = useState<RecordTrashPolicyStatus | null>(null)
+  // 切换自动清理遇到 409 或结果不确定时的旧状态；重读成功前不能再次切换。
+  const [activationReread, setActivationReread] = useState<{ previous: RecordTrashPolicyStatus; reason: RecordTrashActivationReread } | null>(null)
   const daysRef = useRef<HTMLInputElement>(null)
   const capacityRef = useRef<HTMLInputElement>(null)
 
@@ -70,7 +76,10 @@ export function RecordTrashSettingsSection() {
       : load.phase === 'error'
         ? '规则已被其他会话修改，最新规则读取失败。重新读取成功前不能保存。'
         : '规则已被其他会话修改，正在载入最新规则…'
-  const locked = saving || conflictPending
+  const activationPending = activationReread !== null && !(load.phase === 'ready' && load.status !== activationReread.previous)
+  // 结果不确定时旧状态不再可信：重读成功前不显示旧的状态徽标。
+  const activationUnconfirmed = activationPending && activationReread?.reason === 'unconfirmed'
+  const locked = saving || conflictPending || activationPending
 
   function patch(next: Partial<RecordTrashDraft>) {
     setSlot({ version: currentStatus.version, draft: { ...(draft ?? baseline), ...next } })
@@ -116,16 +125,34 @@ export function RecordTrashSettingsSection() {
       <section className="settings-section" aria-labelledby={headingId} aria-busy={load.phase === 'loading'}>
         <div className="record-trash-summary__head">
           <h2 className="ss-title record-trash-settings__title" id={headingId}>回收站保留</h2>
-          <Badge variant="state" tone={copy.tone} withDot>{copy.label}</Badge>
+          {activationUnconfirmed ? null : <Badge variant="state" tone={copy.tone} withDot>{copy.label}</Badge>}
         </div>
-        <p className="ss-desc">{copy.description}</p>
+        <p className="ss-desc">{activationUnconfirmed ? '正在核对自动清理的实际状态…' : copy.description}</p>
         {load.phase === 'error' ? (
           <div className="record-trash-summary__error">
             <p className="settings-save-footer__message settings-save-footer__message--error" role="alert">{load.message}</p>
             <button type="button" className="btn sm secondary" onClick={reload}>重试</button>
           </div>
         ) : null}
-        <RecordTrashPolicyFacts status={status} />
+        {activationUnconfirmed ? null : <RecordTrashPolicyFacts status={status} />}
+        <RecordTrashActivation
+          status={status}
+          locked={locked || load.phase === 'loading'}
+          permanentDeleteSupported={permanentDeleteSupported}
+          onActivated={(previous, updated) => {
+            replace(updated)
+            setActivationReread(null)
+            // 开关与规则相互独立：规则未变时，未保存的规则草稿随新版本保留。
+            setSlot((current) => current && current.version === previous.version
+              && updated.retention_days === previous.retention_days && updated.capacity_bytes === previous.capacity_bytes
+              ? { version: updated.version, draft: current.draft }
+              : current)
+          }}
+          onReread={(reason) => {
+            setActivationReread({ previous: currentStatus, reason })
+            reload()
+          }}
+        />
       </section>
 
       <section className="settings-section" aria-labelledby={`${headingId}-rules`}>

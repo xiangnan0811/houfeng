@@ -17,7 +17,7 @@ The selected tests are `TestPostgresIntegrationComposeInitialize`, `TestPostgres
 
 The source fixture verifies that both mount views load the same protected configuration and guard identity, and that an exclusive lock through the host view blocks a shared lock through the container view.
 
-### Ordinary C88 HTTP and deletion smoke
+### Ordinary HTTP and deletion smoke
 
 Run from the checkout root on Linux amd64 with the Go version in `go.mod`,
 Python 3.9 or later, OpenSSL, rootful Docker, Btrfs under `tmp/agent`, and free loopback
@@ -42,7 +42,7 @@ must still return `503 deletion_safety_unavailable`. The [ordinary acceptance
 contract](../spec/contracts/records/integration-recovery.md) separately
 requires interrupting the packaged Compose deletion worker during a task.
 
-### Ordinary C88 browser cleanup and Comparison
+### Ordinary browser cleanup and Comparison
 
 For the combined run use the same offline inputs and free ports as the HTTP
 smoke, the Node version in `.node-version`, the locked dependencies under `web/`
@@ -74,9 +74,9 @@ HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
 ```
 
 These checks cannot establish erasure of offline devices or downloaded copies.
-The public permanent deletion routes stay closed.
+These unqualified fixtures keep the public permanent deletion routes closed.
 
-### Ordinary C88 installation, managed upgrades and recovery
+### Ordinary C89 installation, managed upgrades and recovery
 
 Use the Linux amd64, rootful Docker and offline ClamAV setup above with
 `docker:29-dind`, `postgres:16.12` and `clamav/clamav:1.4.3`. Keep the published
@@ -116,7 +116,14 @@ Set `HOUFENG_WORKER_COMPOSE_E2E=joint` in the lifecycle command to run the
 packaged worker cases as well. The runner reuses the exact candidate image and
 test executable on a separate isolated Docker host with the worker log driver.
 Check the per-case runtime files, test logs and final `acceptance.txt` together.
-A healthy internal matrix leaves public deletion and automatic cleanup disabled.
+The packaged local cases exercise real V2 confirmation and worker completion.
+The unqualified four-program smoke still checks refusal. Automatic cleanup
+requires explicit opt-in and stays off on an empty-target archive restore.
+
+Use `HOUFENG_WORKER_COMPOSE_E2E=browser` with the same offline inputs and the
+local Web toolchain to test the qualified packaged application in Chromium.
+Keep all fixture data private. This check exercises destructive actions only
+inside the disposable deployment.
 
 ### Cold upgrades and proxy cutover
 
@@ -167,5 +174,4 @@ historical C81→C82 path. The v1.33.2 production run separately verified a mana
 same-migration C83 successor and exact request replay on the same boot. Neither
 run establishes acceptance for a different candidate or consecutive real
 systemd boots. Arm64 cold-path evidence is cross-build only, and lost-commit and
-pre-lock backend cases have component coverage only. G2 remains NOT_READY and
-permanent-deletion HTTP remains CLOSED.
+pre-lock backend cases have component coverage only. Overall G2 remains NOT_READY.

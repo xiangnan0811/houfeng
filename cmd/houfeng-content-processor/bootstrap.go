@@ -257,7 +257,7 @@ func (dependencies processorBootstrapDeps) withDefaults() processorBootstrapDeps
 		dependencies.verifyRuntimeLaunch = recordbirth.VerifyRuntimeLaunch
 	}
 	if dependencies.admitOrdinaryC87 == nil {
-		dependencies.admitOrdinaryC87 = migrate.AdmitOrdinaryComposeC88Runtime
+		dependencies.admitOrdinaryC87 = migrate.AdmitOrdinaryComposeC89Runtime
 	}
 	if dependencies.newAttachmentRepository == nil {
 		dependencies.newAttachmentRepository = newProcessorAttachmentRepository

@@ -23,13 +23,13 @@ import (
 	"houfeng/internal/center/recordsearch"
 )
 
-// RunV2TrashPolicyIssuer exercises actual C88 policy selection, admitted V2
+// RunV2TrashPolicyIssuer exercises actual C89 policy selection, admitted V2
 // issuance, uncertain commit recovery and the real V2 purge worker.
 func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeletionRepository) (recorddeletion.Adapter, error)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	f := newC88RecordTrashFixture(t, ctx)
+	f := newC89RecordTrashFixture(t, ctx)
 	for _, phase := range []string{"missing_wiring", "wired_worker_offline", "live_worker_ready"} {
 		f.CheckReadiness(t, ctx, phase)
 	}
@@ -156,18 +156,25 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		t.Fatalf("policy fixture already activated: first_enabled_at=%q error=%v", firstEnabledBefore, err)
 	}
 	assertGuardedDecisionLockRefusal(t, ctx, f, issuer, func(ctx context.Context, locked *PostgresRecordDeletionIssuer) error {
-		return locked.RunTrashPolicy(ctx)
+		_, err := locked.SetTrashEnabled(ctx, actor.UserID, 1, true, true)
+		return err
 	})
-	assertGuardedPolicyRowContention(t, ctx, f, issuer, true)
 	readiness.err = errors.New("test: policy readiness closed")
-	if err := issuer.RunTrashPolicy(ctx); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+	callsBefore := readiness.calls
+	if err := issuer.RunTrashPolicy(ctx); err != nil || readiness.calls != callsBefore {
+		t.Fatalf("disabled sweep consulted readiness: calls=%d->%d error=%v", callsBefore, readiness.calls, err)
+	}
+	if _, err := issuer.SetTrashEnabled(ctx, actor.UserID, 1, true, true); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
 		t.Fatalf("closed policy activation: %v", err)
 	}
 	if err := data.platform.db.QueryRow(ctx, `select coalesce(first_enabled_at::text,'') from record_platform_internal.record_trash_policy_settings`).Scan(&firstEnabledAfter); err != nil || firstEnabledAfter != firstEnabledBefore {
 		t.Fatalf("closed policy activation changed first_enabled_at: before=%q after=%q error=%v", firstEnabledBefore, firstEnabledAfter, err)
 	}
 	readiness.err = nil
-	assertGuardedPolicyRowContention(t, ctx, f, issuer, false)
+	status, err := issuer.SetTrashEnabled(ctx, actor.UserID, 1, true, true)
+	if err != nil || !status.Enabled {
+		t.Fatalf("explicit opt-in failed: %+v %v", status, err)
+	}
 	if err := data.platform.db.QueryRow(ctx, `select coalesce(first_enabled_at::text,'') from record_platform_internal.record_trash_policy_settings`).Scan(&firstEnabledAfter); err != nil || firstEnabledAfter == "" {
 		t.Fatalf("healthy policy did not activate: first_enabled_at=%q error=%v", firstEnabledAfter, err)
 	}
@@ -260,7 +267,7 @@ func RunV2TrashPolicyIssuer(t *testing.T, portability func(*PostgresRecordDeleti
 		t.Fatalf("policy issue first=%d second=%d reason=%q error=%v", firstCount, secondCount, reason, err)
 	}
 	checkC88PolicyManualReplay(t, ctx, f, issuer, actor, second)
-	status, err := NewPostgresRecordTrashPolicy(data.Runtime).Read(ctx, "")
+	status, err = NewPostgresRecordTrashPolicy(data.Runtime).Read(ctx, "")
 	if err != nil || status.PhysicalReleasedBytes != nil || status.PendingCount == nil || *status.PendingCount != 1 {
 		t.Fatalf("pending expiry before worker: %+v error=%v", status, err)
 	}

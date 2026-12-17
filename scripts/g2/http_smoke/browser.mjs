@@ -1,4 +1,4 @@
-// Real Chromium acceptance for ordinary C88 client cleanup (integration-recovery.md, client clause).
+// Real Chromium acceptance for ordinary C89 client cleanup (integration-recovery.md, client clause).
 //
 // Run only by browser_host.py: `node browser.mjs` with cwd = the private run directory and a
 // minimal environment. Private JSONL over stdin/stdout, nothing else on stdout:

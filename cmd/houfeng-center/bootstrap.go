@@ -49,6 +49,7 @@ import (
 	"houfeng/internal/center/retention"
 	"houfeng/internal/center/runtimefacts"
 	centersettings "houfeng/internal/center/settings"
+	"houfeng/internal/center/sourceretirement"
 	"houfeng/internal/center/store"
 	"houfeng/internal/center/store/migrate"
 	"houfeng/internal/center/subscriptioncosts"
@@ -70,7 +71,7 @@ type bootstrapDeps struct {
 	openPostgres                func(context.Context, string) (postgresDB, error)
 	applyMigrations             func(context.Context, postgresDB) error
 	admitRuntime                func(context.Context, postgresDB) error
-	admitOrdinaryC88            func(context.Context, postgresDB) error
+	admitOrdinaryC89            func(context.Context, postgresDB) error
 	loadRuntimeLaunch           func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch         func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
 	newRecordAdmissionGate      func(config.CenterConfig) (store.AdmissionGate, error)
@@ -218,7 +219,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	case config.RecordPlatformModeRuntimeAdmission:
 		admit := deps.admitRuntime
 		if deletionWorkerWired(os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED"), cfg.Attachment.BlobBackend, launch) {
-			admit = deps.admitOrdinaryC88
+			admit = deps.admitOrdinaryC89
 		}
 		if err := admit(ctx, db); err != nil {
 			return nil, nil, fmt.Errorf("admit app runtime: %w", err)
@@ -435,6 +436,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 			return nil, nil, fmt.Errorf("create records handlers: %w", err)
 		}
 		closeBlob = collaborationRuntime.closeBlob
+		runtimeCapabilities.PermanentDelete = collaborationRuntime.trashPolicy.issuer != nil
 		subjectActivityHandler, err = deps.newSubjectActivityHandler(
 			db.Pool(),
 			vpsAssetRepo,
@@ -464,7 +466,18 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		return nil, nil, fmt.Errorf("create vps overview handler: %w", err)
 	}
 
-	matrixObserver := newMatrixObserver(collaborationRuntime.ordinaryReadiness)
+	var matrixObserver *matrixObserver
+	var readiness func(context.Context) string
+	if collaborationRuntime.trashPolicy.issuer != nil {
+		matrixObserver = newMatrixObserver(collaborationRuntime.ordinaryReadiness)
+		readiness = matrixObserver.state
+	}
+	trashPolicy := store.NewPostgresRecordTrashPolicyWithReadiness(db.Pool(), readiness)
+	observedPolicy := &observedRecordTrashPolicy{policy: trashPolicy, observer: matrixObserver, worker: collaborationRuntime.trashPolicy.worker}
+	var activation handlers.RecordTrashActivationControl
+	if collaborationRuntime.trashPolicy.issuer != nil {
+		activation = &recordTrashActivationControl{issuer: collaborationRuntime.trashPolicy.issuer, policy: trashPolicy, worker: collaborationRuntime.trashPolicy.worker, observer: matrixObserver}
+	}
 	router := deps.newRouter(centerhttp.RouterOptions{
 		Version:                                   version,
 		WebDistDir:                                cfg.WebDistDir,
@@ -474,7 +487,9 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		IncidentsHandler:                          handlers.Incidents(incidentRepo),
 		SettingsHandler:                           handlers.Settings(settingsRepo, exchangeRateWorker, deploymentDefaults),
 		DeploymentSettingsHandler:                 handlers.DeploymentSettings(accessAdminSvc, cfg.DeploymentSettings),
-		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, newObservedRecordTrashPolicy(store.NewPostgresRecordTrashPolicyWithReadiness(db.Pool(), collaborationRuntime.trashPolicy.readiness), matrixObserver), collaborationRuntime.trashReader),
+		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, observedPolicy, collaborationRuntime.trashReader),
+		RecordTrashActivationHandler:              handlers.RecordTrashActivation(accessAdminSvc, activation),
+		RecordTrashItemsHandler:                   handlers.RecordTrashItems(accessAdminSvc, trashPolicy, collaborationRuntime.trashReader),
 		AgentUpgradesHandler:                      handlers.AgentUpgrades(upgradeSvc, cfg.PublicBaseURL, version, os.Getenv("HOUFENG_AGENT_RELEASE_REPO")),
 		AgentUpgradeSetupHandler:                  handlers.AgentUpgradeSetup(upgradeSvc, cfg.PublicBaseURL),
 		RecordsEnabled:                            runtimeCapabilities.Records,
@@ -819,17 +834,18 @@ func newProductionWitnessedRecordSubjectTombstoneSource(
 	cfg config.CenterConfig,
 	local *pgxpool.Pool,
 	witness *pgxpool.Pool,
-) (*store.WitnessedRecordSubjectTombstoneReader, error) {
+) (*store.WitnessedRecordSubjectTombstoneReader, *sourceretirement.Authority, error) {
 	authority, err := configuredSourceAuthority(local, witness)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return store.NewWitnessedRecordSubjectTombstoneReader(
+	reader, err := store.NewWitnessedRecordSubjectTombstoneReader(
 		recordplatform.DeploymentID(strings.TrimSpace(cfg.RecordDeploymentID)),
 		recordauth.ProjectIDDefault,
 		authority,
 		optionalRecordSubjectQueryer(local),
 	)
+	return reader, authority, err
 }
 
 func optionalRecordSubjectQueryer(pool *pgxpool.Pool) *pgxpool.Pool {
@@ -945,7 +961,7 @@ func newRecordsHTTPHandlers(
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create record subject registry: %w", err)
 	}
-	witness, err := newProductionWitnessedRecordSubjectTombstoneSource(cfg, pool, tombstoneWitness)
+	witness, sourceAuthority, err := newProductionWitnessedRecordSubjectTombstoneSource(cfg, pool, tombstoneWitness)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, err
 	}
@@ -1248,11 +1264,15 @@ func newRecordsHTTPHandlers(
 	}
 	searchHealth, activityHealth := ordinaryProjectionHealth(pool, effectiveGate, collaborationRuntime.searchRebuildWorker)
 	collaborationRuntime.ordinaryReadiness = recordreadiness.NewOrdinaryEvaluator(readiness, qualification, authority, searchHealth, activityHealth)
-	// G2 remains closed. Any admitted internal policy uses the same fresh
-	// full-matrix evaluator that guards manual issuance.
-	collaborationRuntime.trashPolicy, err = newRecordTrashRuntime(false, deletionRepository, recordplatform.DeploymentID(cfg.RecordDeploymentID), birthCoordinator, recorddeletion.UnavailableDeletionBackupInventorySource{}, nil, collaborationRuntime.ordinaryReadiness)
+	// Static support requires the admitted ordinary local package. Live health
+	// is checked separately for every new issuance.
+	supported := qualification != nil && qualification.Installed() && effectiveGate != nil && evidenceComposition != nil
+	collaborationRuntime.trashPolicy, err = newRecordTrashRuntime(supported, deletionRepository, recordplatform.DeploymentID(cfg.RecordDeploymentID), birthCoordinator, recorddeletion.UnavailableDeletionBackupInventorySource{}, sourceAuthority, collaborationRuntime.ordinaryReadiness)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create trash policy runtime: %w", err)
+	}
+	if supported {
+		readService.ConfigurePermanentDelete(store.NewPostgresRecordTrashPolicy(pool).Protected)
 	}
 	if workerBinding != nil && evidenceComposition != nil {
 		collaborationRuntime.comparisonHealthWorker = comparisonHealthServer{
@@ -1331,9 +1351,13 @@ func newRecordsHTTPHandlers(
 		collaborationRuntime.closeBlob = func() { _ = local.Close() }
 	}
 	keepBlob = true
+	deletionsHandler := handlers.RecordDeletions(nil)
+	if collaborationRuntime.trashPolicy.issuer != nil {
+		deletionsHandler = handlers.RecordDeletions(collaborationRuntime.trashPolicy.issuer)
+	}
 	return handlers.RecordsWithOptions(application, recordOptions),
 		handlers.RecordSearch(searchService),
-		handlers.RecordActions(actionApplication), handlers.RecordComments(commentApplication), handlers.RecordDrafts(application), handlers.RecordDeletions(nil), evidenceHandler,
+		handlers.RecordActions(actionApplication), handlers.RecordComments(commentApplication), handlers.RecordDrafts(application), deletionsHandler, evidenceHandler,
 		handlers.AttachmentUploads(uploadService), handlers.AttachmentsWithOptions(downloadService), collaborationRuntime, evidenceWorker, nil
 }
 
@@ -1536,9 +1560,9 @@ func (d bootstrapDeps) withDefaults() bootstrapDeps {
 			return migrate.AdmitAppACLCurrentRuntime(ctx, db.Pool())
 		}
 	}
-	if d.admitOrdinaryC88 == nil {
-		d.admitOrdinaryC88 = func(ctx context.Context, db postgresDB) error {
-			return migrate.AdmitOrdinaryComposeC88Runtime(ctx, db.Pool())
+	if d.admitOrdinaryC89 == nil {
+		d.admitOrdinaryC89 = func(ctx context.Context, db postgresDB) error {
+			return migrate.AdmitOrdinaryComposeC89Runtime(ctx, db.Pool())
 		}
 	}
 	if d.ensureSearchGeneration == nil {

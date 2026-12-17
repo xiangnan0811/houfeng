@@ -350,12 +350,12 @@ func TestMeHandlerRuntimeCapabilities(t *testing.T) {
 		},
 		{
 			name:       "all enabled",
-			configured: RuntimeCapabilities{Records: true, Comparison: true, Portability: true},
-			want:       RuntimeCapabilities{Records: true, Comparison: true, Portability: true},
+			configured: RuntimeCapabilities{Records: true, Comparison: true, Portability: true, PermanentDelete: true},
+			want:       RuntimeCapabilities{Records: true, Comparison: true, Portability: true, PermanentDelete: true},
 		},
 		{
 			name:       "children without records normalized",
-			configured: RuntimeCapabilities{Comparison: true, Portability: true},
+			configured: RuntimeCapabilities{Comparison: true, Portability: true, PermanentDelete: true},
 			want:       RuntimeCapabilities{},
 		},
 	}

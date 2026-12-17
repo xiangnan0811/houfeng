@@ -8,10 +8,13 @@ import { expectNoDocumentOverflow } from './support/geometry'
 
 const POLICY_KEY = apiRouteKey('GET', '/api/settings/record-trash')
 const POLICY_PUT_KEY = apiRouteKey('PUT', '/api/settings/record-trash')
+const ACTIVATION_PUT_KEY = apiRouteKey('PUT', '/api/settings/record-trash/activation')
 const RECORD_POLICY_KEY = apiRouteKey('GET', '/api/settings/record-trash?record_id=rec_e2e001')
+const TRASH_ITEMS_KEY = apiRouteKey('GET', '/api/settings/record-trash/items')
 const RECORD_KEY = apiRouteKey('GET', '/api/records/rec_e2e001')
 const TRASH_SEARCH_KEY = apiRouteKey('GET', '/api/records/search?lifecycle=trashed')
 const POLICY_BODY_KEYS = ['version', 'retention_days', 'capacity_bytes'] as const
+const ACTIVATION_BODY_KEYS = ['version', 'enabled', 'acknowledged'] as const
 const NO_STORE = { 'Cache-Control': 'private, no-store' }
 
 const ACTIVE_POLICY = {
@@ -27,11 +30,26 @@ const ACTIVE_POLICY = {
   pending_count: 2,
   physical_released_bytes: 151_000_000,
   next_expiry_at: '2026-12-19T06:30:00Z',
+  supported: true,
+  enabled: true,
+  enabled_at: '2026-12-01T02:00:00Z',
+  observed_at: '2026-12-14T04:00:00Z',
+  earliest_cleanup_at: '2026-12-19T06:30:00Z',
+  attention_cleanup_at: null,
+  total_count: 12,
+  overdue_count: 0,
+  over_capacity_bytes: 0,
+  grace_count: 0,
+  attention_count: 0,
 }
 
 const DISABLED_POLICY = {
   ...ACTIVE_POLICY,
   status: 'disabled',
+  enabled: false,
+  enabled_at: null,
+  earliest_cleanup_at: null,
+  attention_cleanup_at: null,
   first_enabled_at: null,
   physical_released_bytes: null,
   next_expiry_at: null,
@@ -182,7 +200,7 @@ test('blocked over-capacity policy and protected record render their states', as
     [RECORD_POLICY_KEY]: {
       status: 200,
       headers: NO_STORE,
-      body: { ...blocked, record: { trashed_at: '2026-12-11T03:00:00Z', protected: true, expected_expiry_at: null } },
+      body: { ...blocked, record: { trashed_at: '2026-12-11T03:00:00Z', protected: true, expected_expiry_at: null, grace_until: null, overdue: false, earliest_cleanup_at: null } },
     },
   }))
   await page.goto('/settings?tab=record-trash')
@@ -190,6 +208,8 @@ test('blocked over-capacity policy and protected record render their states', as
   const facts = page.getByLabel('回收站规则与占用')
   await expect(facts.getByText('已超出上限')).toBeVisible()
   await expect(facts.getByText('最早到期')).toHaveCount(0)
+  // 暂停时即使响应仍带有日期也不承诺清理时间。
+  await expect(facts.getByText('最早可能自动清理')).toHaveCount(0)
   await page.locator('.record-trash-settings').screenshot({ path: testInfo.outputPath('settings-blocked-over-capacity.png') })
 
   await page.setViewportSize({ width: 390, height: 844 })
@@ -200,6 +220,100 @@ test('blocked over-capacity policy and protected record render their states', as
   await retention.scrollIntoViewIfNeeded()
   await expectNoDocumentOverflow(page)
   await retention.screenshot({ path: testInfo.outputPath('record-retention-protected-mobile.png') })
+})
+
+test('a lost activation response re-reads the saved switch instead of claiming the old state', async ({ api, page }) => {
+  const initial = supervisorProfile({ [POLICY_KEY]: { status: 200, body: DISABLED_POLICY, headers: NO_STORE } })
+  api.useProfile(initial)
+  await page.goto('/settings?tab=record-trash')
+  const toggle = page.getByRole('switch', { name: '自动清理回收站' })
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+  // 启用已提交但响应丢失：网关返回 502，之后读取到的是已启用的状态。
+  api.useProfile({
+    ...initial,
+    [POLICY_KEY]: { status: 200, body: { ...ACTIVE_POLICY, version: 4 }, headers: NO_STORE },
+    [ACTIVATION_PUT_KEY]: { status: 502, body: { error: 'bad gateway' }, headers: NO_STORE, expectedBodyKeys: ACTIVATION_BODY_KEYS },
+  })
+  await toggle.click()
+
+  await expect(page.getByTestId('record-trash-activation-unconfirmed')).toContainText('自动清理当前已启用')
+  await expect(page.getByRole('switch', { name: '自动清理回收站' })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByText('自动清理运行中')).toBeVisible()
+  await expect(page.getByText('切换自动清理失败，请重试。')).toHaveCount(0)
+  expect(api.requestCount('PUT', '/api/settings/record-trash/activation')).toBe(1)
+  expect(api.requestCount('GET', '/api/settings/record-trash')).toBe(2)
+})
+
+test('over capacity, the record detail and trash list say an unknown cleanup time is uncertain', async ({ api, page }, testInfo) => {
+  await useDarkTheme(page)
+  const pressured = { ...ACTIVE_POLICY, managed_bytes: 1_240_000_000, over_capacity_bytes: 240_000_000 }
+  const trashItem = (recordId: string, title: string, trashedAt: string, earliest: string | null) => ({
+    record_id: recordId,
+    title,
+    current_revision_id: `rrv_${recordId}`,
+    lock_version: 5,
+    authorization_epoch: 1,
+    trashed_at: trashedAt,
+    logical_bytes: 620_000_000,
+    protected: false,
+    overdue: false,
+    grace_until: null,
+    earliest_cleanup_at: earliest,
+    suggested: earliest !== null,
+  })
+  api.useProfile(supervisorProfile({
+    ...recordDetailProfile(),
+    [POLICY_KEY]: { status: 200, body: pressured, headers: NO_STORE },
+    [TRASH_ITEMS_KEY]: {
+      status: 200,
+      headers: NO_STORE,
+      body: {
+        items: [
+          trashItem('rec_head', '最早移入的大记录', '2026-12-10T03:00:00Z', '2026-12-14T06:00:00Z'),
+          trashItem('rec_e2e001', '后移入的大记录', '2026-12-11T03:00:00Z', null),
+        ],
+      },
+    },
+    [RECORD_KEY]: { status: 200, body: trashedRecordBody() },
+    [RECORD_POLICY_KEY]: {
+      status: 200,
+      headers: NO_STORE,
+      body: {
+        ...pressured,
+        record: {
+          trashed_at: '2026-12-11T03:00:00Z',
+          protected: false,
+          expected_expiry_at: '2027-01-10T03:00:00Z',
+          grace_until: null,
+          overdue: false,
+          earliest_cleanup_at: null,
+        },
+      },
+    },
+  }))
+  await page.clock.setFixedTime(new Date('2026-12-14T04:00:00Z'))
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  await page.goto('/records/rec_e2e001')
+  const retention = page.getByRole('region', { name: '回收站保留' })
+  await expect(retention.getByText('预计清理').locator('xpath=following-sibling::dd')).toHaveText('时间无法确定')
+  await expect(retention.getByText(/回收站当前超出容量上限/)).toContainText('因此无法确定具体时间')
+  await retention.scrollIntoViewIfNeeded()
+  await expectNoDocumentOverflow(page)
+  await retention.screenshot({ path: testInfo.outputPath('record-retention-capacity-unknown-mobile.png') })
+
+  await page.goto('/records/trash')
+  await expect(page.getByTestId('record-trash-capacity-note')).toContainText('后面的记录可能接着被清理，具体时间无法确定')
+  const table = page.getByRole('table', { name: '回收站记录' })
+  const unknownRow = table.getByRole('row').filter({ has: page.getByRole('link', { name: '后移入的大记录' }) })
+  await expect(unknownRow.locator('[data-label="最早自动清理"]')).toHaveText('时间无法确定')
+  await expect(unknownRow.getByText(/内清理$/)).toHaveCount(0)
+  expect(await table.locator('td .timestamp').evaluateAll((nodes) => nodes.length > 0 && nodes.every((node) => node.scrollWidth <= node.clientWidth))).toBe(true)
+  await unknownRow.scrollIntoViewIfNeeded()
+  await unknownRow.screenshot({ path: testInfo.outputPath('trash-row-390.png') })
+  await expectNoDocumentOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath('trash-capacity-unknown-mobile.png'), fullPage: true })
 })
 
 test('invalid capacity stays local and is announced on the field', async ({ api, page }) => {
@@ -263,7 +377,17 @@ for (const viewport of VIEWPORTS) {
       [RECORD_POLICY_KEY]: {
         status: 200,
         headers: NO_STORE,
-        body: { ...ACTIVE_POLICY, record: { trashed_at: '2026-12-11T03:00:00Z', protected: false, expected_expiry_at: '2027-01-10T03:00:00Z' } },
+        body: {
+          ...ACTIVE_POLICY,
+          record: {
+            trashed_at: '2026-12-11T03:00:00Z',
+            protected: false,
+            expected_expiry_at: '2027-01-10T03:00:00Z',
+            grace_until: null,
+            overdue: false,
+            earliest_cleanup_at: '2027-01-10T03:00:00Z',
+          },
+        },
       },
     }))
     await page.clock.setFixedTime(new Date('2026-12-14T04:00:00Z'))

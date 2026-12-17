@@ -1333,16 +1333,12 @@ describe('Records API transport', () => {
         count_status: 'unknown',
         copy_count: null,
       }],
-      managed_backup: {
-        retained_copy_count: 0,
-        maximum_retention_days: 0,
-        latest_expires_at: null,
-      },
-      ledger_health: 'healthy',
+      completion_scope: 'online_only',
+      backup_inventory: { availability: 'unavailable', managed_backup: null },
     } satisfies RecordDeletionPreview
     const operation = {
       operation_id: 'rpo_contract',
-      state: 'witness_pending',
+      state: 'online_purging',
     } satisfies RecordDeletionOperation
     const executeInput = {
       reservation_id: preview.reservation_id,
@@ -1353,14 +1349,19 @@ describe('Records API transport', () => {
       .mockResolvedValueOnce(mockResponse(202, operation))
       .mockResolvedValueOnce(mockResponse(202, operation))
 
-    await previewRecordPermanentDeletion('rec /contract')
-    await executeRecordPermanentDeletion('rec /contract', executeInput)
+    await expect(previewRecordPermanentDeletion('rec /contract')).resolves.toEqual(preview)
+    await expect(executeRecordPermanentDeletion('rec /contract', executeInput)).resolves.toEqual(operation)
     await getRecordDeletionOperation('rpo /contract')
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       '/api/records/rec%20%2Fcontract/permanent-delete-preview',
-      { ...requestDefaults, method: 'POST' },
+      {
+        ...requestDefaults,
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: '{}',
+      },
     )
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
@@ -1373,7 +1374,7 @@ describe('Records API transport', () => {
           'Content-Type': 'application/json',
           'Idempotency-Key': preview.deletion_request_token,
         },
-        body: JSON.stringify({ reservation_id: preview.reservation_id }),
+        body: JSON.stringify({ reservation_id: preview.reservation_id, confirmed: true }),
       },
     )
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -1381,6 +1382,58 @@ describe('Records API transport', () => {
       '/api/record-deletions/rpo%20%2Fcontract',
       requestDefaults,
     )
+  })
+
+  it.each([
+    ['legacy ledger-health preview', { completion_scope: undefined, ledger_health: 'healthy' }],
+    ['unknown purge scope', { online_purge_scopes: ['record_core', 'record_backups'] }],
+    ['available inventory without a summary', { backup_inventory: { availability: 'available', managed_backup: null } }],
+    ['uncountable copy outside the offline buffer', { surviving_copies: [{ scope: 'record_attachments', kind: 'other_record', count_status: 'unknown', copy_count: null }] }],
+  ])('rejects a malformed deletion preview: %s', async (_label, override) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(200, {
+      reservation_id: 'drs_1',
+      deletion_request_token: 'drt1_1',
+      expires_at: '2026-08-03T10:20:00Z',
+      online_purge_scopes: ['record_core'],
+      surviving_copies: [],
+      completion_scope: 'online_only',
+      backup_inventory: { availability: 'unavailable', managed_backup: null },
+      ...override,
+    }))
+    await expect(previewRecordPermanentDeletion('rec_1')).rejects.toMatchObject({ status: 503, code: 'record_deletion_malformed' })
+  })
+
+  it('binds a batch preview to only the selected trash basis and surfaces drift as stale', async () => {
+    const selected = {
+      record_id: 'rec_1',
+      title: '回收站记录',
+      current_revision_id: 'rrv_1',
+      lock_version: 3,
+      authorization_epoch: 2,
+      trashed_at: '2026-11-01T00:00:00Z',
+      logical_bytes: 100,
+      protected: false,
+    }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(409, {
+      code: 'deletion_preview_stale',
+      message: 'deletion preview is stale',
+      field_errors: [],
+    }))
+
+    await expect(previewRecordPermanentDeletion('rec_1', undefined, selected)).rejects.toMatchObject({ status: 409, code: 'deletion_preview_stale' })
+    expect(fetchMock).toHaveBeenCalledWith('/api/records/rec_1/permanent-delete-preview', {
+      ...requestDefaults,
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trash_basis: { current_revision_id: 'rrv_1', lock_version: 3, authorization_epoch: 2, trashed_at: '2026-11-01T00:00:00Z' },
+      }),
+    })
+  })
+
+  it('rejects a legacy operation state instead of treating it as progress', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(200, { operation_id: 'rpo_1', state: 'witness_pending' }))
+    await expect(getRecordDeletionOperation('rpo_1')).rejects.toMatchObject({ code: 'record_deletion_malformed' })
   })
 
   it('surfaces stable 404, conflict recovery and unavailable codes', async () => {

@@ -188,8 +188,8 @@ func composeRestoreVerifyCurrent(ctx context.Context, pool *pgxpool.Pool, state 
 	if err := composeBackupImportSnapshot(ctx, tx, snapshotID); err != nil {
 		return err
 	}
-	snapshot, err := migrate.ReadOrdinaryComposeC88SnapshotInTransaction(ctx, tx)
-	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 {
+	snapshot, err := migrate.ReadOrdinaryComposeC89SnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 {
 		return errors.New("restore APP catalog differs from current build")
 	}
 	var proof ordinaryUpgradeIntent
@@ -539,6 +539,8 @@ func restoreComposeLocalNamespace(ctx context.Context, pool *pgxpool.Pool, root,
 	if err = composeRestoreQualify(ctx, tx, intent); err != nil {
 		return err
 	}
+	// composeRestoreVerifyCurrent already checked the signed C89 catalog in
+	// its read-only snapshot. Recheck the deployment under the rebind locks.
 	if !verify {
 		if _, err = tx.Exec(ctx, `lock table public.local_blob_namespaces,public.local_blob_namespace_incarnations,public.local_blob_key_anchors,public.record_write_obligations,public.local_blob_restore_provenance,public.local_blob_gc_obligations,public.blob_gc_deletions,public.blob_objects,public.attachment_upload_parts,public.blob_publication_intents,public.record_import_artifacts,public.record_export_artifacts,public.record_purge_operations,public.source_authority_admission,record_platform_internal.record_birth_lineage in share row exclusive mode nowait`); err != nil {
 			return fmt.Errorf("restore fence: %w", err)
@@ -583,6 +585,10 @@ func restoreComposeLocalNamespace(ctx context.Context, pool *pgxpool.Pool, root,
 		}
 	}
 	if verify {
+		var disabled bool
+		if err := tx.QueryRow(ctx, `select not enabled from record_platform_internal.record_trash_automation where singleton`).Scan(&disabled); err != nil || !disabled {
+			return errors.New("restore trash automation must be disabled")
+		}
 		receipt, err := composeRestoreReadReceipt(identityDir)
 		if err != nil {
 			return err
@@ -641,6 +647,20 @@ func restoreComposeLocalNamespace(ctx context.Context, pool *pgxpool.Pool, root,
 	command, err := json.Marshal(newNamespace)
 	if err != nil {
 		return err
+	}
+	// The restored database is private and qualified; preserve frozen grace and
+	// invalidate stale settings versions when disabling an enabled policy.
+	var wasEnabled bool
+	if err = tx.QueryRow(ctx, `select enabled from record_platform_internal.record_trash_automation where singleton for update`).Scan(&wasEnabled); err != nil {
+		return errors.New("restore trash automation update failed")
+	}
+	if wasEnabled {
+		if _, err = tx.Exec(ctx, `update record_platform_internal.record_trash_automation set enabled=false where singleton`); err != nil {
+			return errors.New("restore trash automation update failed")
+		}
+		if _, err = tx.Exec(ctx, `update record_platform_internal.record_trash_policy_settings set version=version+1 where singleton`); err != nil {
+			return errors.New("restore trash policy update failed")
+		}
 	}
 	_, err = tx.Exec(ctx, `update public.local_blob_namespaces set current_incarnation_id=$2,provision_request_id=$3,provision_command=$4,admission_state='active',admitted_at=clock_timestamp() where namespace_id=$1 and current_incarnation_id=$5`, n.NamespaceID, newID, request, command, n.IncarnationID)
 	if err != nil {
