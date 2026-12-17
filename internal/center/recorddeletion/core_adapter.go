@@ -209,10 +209,6 @@ func (purger *RegistryPurger) PurgeOnline(ctx context.Context, target PurgeTarge
 	if _, err := purger.registry.RequireReady(ctx); err != nil {
 		return OnlinePurgeReceipt{}, err
 	}
-	payload := make([]byte, 0, 1024)
-	payload = appendLengthPrefixed(payload, onlinePurgeDigestDomainV1)
-	payload = appendUint64(payload, 1)
-	payload = appendLengthPrefixed(payload, operation.OperationID)
 	receipts := make(map[AdapterName]AdapterPurgeReceipt, len(requiredAdapterNames))
 	// Readiness and receipt encoding keep the closed root-first order. Purge runs
 	// in reverse so dependent child surfaces release their restrictive references
@@ -242,13 +238,33 @@ func (purger *RegistryPurger) PurgeOnline(ctx context.Context, target PurgeTarge
 		}
 		receipts[name] = receipt
 	}
+	digest, err := OnlinePurgeReceiptDigest(operation.OperationID, receipts)
+	if err != nil {
+		return OnlinePurgeReceipt{}, err
+	}
+	return OnlinePurgeReceipt{OperationID: operation.OperationID, ReceiptDigest: digest}, nil
+}
+
+// OnlinePurgeReceiptDigest encodes the closed root-first adapter receipt set.
+// Callers must validate the individual receipt material separately.
+func OnlinePurgeReceiptDigest(operationID string, receipts map[AdapterName]AdapterPurgeReceipt) ([sha256.Size]byte, error) {
+	if !validDeletionOperationID(operationID) || len(receipts) != len(requiredAdapterNames) {
+		return [sha256.Size]byte{}, ErrDeletionSafetyUnavailable
+	}
+	payload := make([]byte, 0, 1024)
+	payload = appendLengthPrefixed(payload, onlinePurgeDigestDomainV1)
+	payload = appendUint64(payload, 1)
+	payload = appendLengthPrefixed(payload, operationID)
 	for _, name := range requiredAdapterNames {
-		receipt := receipts[name]
+		receipt, ok := receipts[name]
+		if !ok || receipt.AdapterName != name || receipt.OperationID != operationID {
+			return [sha256.Size]byte{}, ErrDeletionSafetyUnavailable
+		}
 		payload = appendLengthPrefixed(payload, string(name))
 		payload = append(payload, receipt.SurfaceDigest[:]...)
 		payload = append(payload, receipt.ReceiptDigest[:]...)
 	}
-	return OnlinePurgeReceipt{OperationID: operation.OperationID, ReceiptDigest: sha256.Sum256(payload)}, nil
+	return sha256.Sum256(payload), nil
 }
 
 func digestAdapterSurfaces(descriptor AdapterDescriptor) [sha256.Size]byte {

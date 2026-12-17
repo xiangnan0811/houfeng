@@ -38,6 +38,7 @@ RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-record-deletion-worker .
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-record-platform-admin ./cmd/houfeng-record-platform-admin
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-backup ./cmd/houfeng-backup
 RUN go build -trimpath -ldflags "-s -w" -o /out/houfeng-restore ./cmd/houfeng-restore
+RUN cd /out && sha256sum houfeng-center houfeng-content-processor houfeng-record-deletion-worker houfeng-record-platform-admin houfeng-backup houfeng-restore > ordinary-programs.sha256
 
 FROM debian:bookworm-slim AS runtime
 
@@ -57,11 +58,8 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 ENV HOUFENG_HTTP_ADDR=:16001
 ENV HOUFENG_WEB_DIST_DIR=/app/web/dist
 
-COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-center /usr/local/bin/houfeng-center
-COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-content-processor /usr/local/bin/houfeng-content-processor
-COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-record-deletion-worker /usr/local/bin/houfeng-record-deletion-worker
-COPY --from=go-build --chown=houfeng:houfeng /out/houfeng-record-platform-admin /usr/local/bin/houfeng-record-platform-admin
-COPY --from=go-build /out/houfeng-backup /out/houfeng-restore /usr/local/bin/
+COPY --from=go-build --chmod=0755 /out/houfeng-center /out/houfeng-content-processor /out/houfeng-record-deletion-worker /out/houfeng-record-platform-admin /out/houfeng-backup /out/houfeng-restore /usr/local/bin/
+COPY --from=go-build --chmod=0444 /out/ordinary-programs.sha256 /usr/share/houfeng/ordinary-programs.sha256
 COPY --chmod=0644 compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml /usr/share/houfeng/compose/
 COPY --from=web-build --chown=houfeng:houfeng /src/web/dist/ /app/web/dist/
 COPY scripts/docker-entrypoint.sh /usr/local/bin/houfeng-docker-entrypoint

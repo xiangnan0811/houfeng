@@ -688,6 +688,8 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 
 #### 新 issuer 的备份库存披露与绑定
 
+- 普通 local C88 的内部签发在新预览、未绑定确认和策略激活前按[完整能力矩阵](integration-recovery.md)重新求值。外部检查在业务锁之外完成，事务内仍执行原授权、成员准入、九项适配器和库存校验。未绑定的确认必须来自同一部署、构建及物理世代，身份变化须重新预览。决策锁被占用时须放弃本次观察，在取得新证明前不得沿用等待前的结果写入。不得用以前的健康结果替代本次判断。已绑定请求的精确重放、提交结果不明的核对、状态读取及 worker 接管不受新签发检查阻断，仍须通过各自的身份、权限和围栏校验。
+
 - `BackupInventorySnapshot` 的 `available` 必须有非零 digest 和通过原
   `ManagedBackupSummary.Validate` 的 summary。只有成功枚举的空集合才使用
   `retained_copy_count=0`；原 summary 的数值/保留期语义不变。

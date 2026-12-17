@@ -493,7 +493,11 @@ func (f *ClientCapabilityFixture) restoreClientDatabase(t *testing.T, ctx contex
 	if err != nil {
 		t.Fatalf("begin restored evidence recovery: %v", err)
 	}
-	complete, err := RecoverRestoredEvidence(ctx, tx)
+	recoverRecords := RecoverRestoredEvidence
+	if f.c88 {
+		recoverRecords = RecoverOrdinaryRestoredRecords
+	}
+	complete, err := recoverRecords(ctx, tx)
 	if err != nil || !complete {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("recover restored evidence complete=%t: %v", complete, err)

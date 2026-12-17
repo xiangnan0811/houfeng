@@ -788,8 +788,9 @@ func (f *ordinaryColdFixture) extractImageBinary(t *testing.T, image, name, dest
 	if err != nil || header.Name != name || header.Typeflag != tar.TypeReg || header.Linkname != "" {
 		t.Fatalf("image %s executable %s is not one regular archive entry", image, name)
 	}
-	if header.Uid != 10001 || header.Gid != 10001 || header.Mode&0o7777 != 0o755 {
-		t.Fatalf("image %s executable %s owner/mode %d:%d %#o differs from production 10001:10001 0755", image, name, header.Uid, header.Gid, header.Mode&0o7777)
+	// Released predecessor images used the service UID; current images use root.
+	if !((header.Uid == 10001 && header.Gid == 10001) || (header.Uid == 0 && header.Gid == 0)) || header.Mode&0o7777 != 0o755 {
+		t.Fatalf("image %s executable %s has unexpected owner/mode %d:%d %#o", image, name, header.Uid, header.Gid, header.Mode&0o7777)
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, header.Size+1))
 	if err != nil || int64(len(body)) != header.Size {

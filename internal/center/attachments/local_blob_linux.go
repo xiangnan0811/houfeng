@@ -21,16 +21,17 @@ import (
 const localMaterializationAttribute = "user.houfeng.blob-materialization"
 
 type LocalBlobStore struct {
-	root           string
-	namespace      LocalNamespace
-	repository     LocalNamespaceRepository
-	continuity     LocalBootContinuity
-	readContinuity func() (LocalBootContinuity, error)
-	managedBoot    bool
-	files          localBlobDescriptors
-	lifecycle      sync.RWMutex
-	closed         bool
-	hooks          localBlobHooks
+	root             string
+	namespace        LocalNamespace
+	repository       LocalNamespaceRepository
+	continuity       LocalBootContinuity
+	readContinuity   func() (LocalBootContinuity, error)
+	managedBoot      bool
+	checkManagedBoot func() error
+	files            localBlobDescriptors
+	lifecycle        sync.RWMutex
+	closed           bool
+	hooks            localBlobHooks
 }
 
 var _ BlobStore = (*LocalBlobStore)(nil)
@@ -45,11 +46,26 @@ func NewLocalBlobStore(ctx context.Context, root string, repository LocalNamespa
 // NewComposeLocalBlobStore accepts only the controller's fixed proof for an ordinary namespace.
 func NewComposeLocalBlobStore(ctx context.Context, root string, repository LocalNamespaceRepository, deploymentID string) (*LocalBlobStore, error) {
 	if os.Getenv(ManagedLocalBootEnv) == "true" {
+		operation := os.Getenv(ManagedLocalBootOperationEnv)
 		admission, err := ReadManagedLocalBootRuntime(deploymentID)
 		if err != nil {
 			return nil, errors.Join(ErrLocalIdentityChanged, err)
 		}
-		return newLocalBlobStoreWithAdmission(ctx, root, repository, localBlobHooks{}, LocalBootContinuity{}, nil, &admission)
+		store, err := newLocalBlobStoreWithAdmission(ctx, root, repository, localBlobHooks{}, LocalBootContinuity{}, nil, &admission)
+		if err != nil {
+			return nil, err
+		}
+		store.checkManagedBoot = func() error {
+			if os.Getenv(ManagedLocalBootEnv) != "true" || os.Getenv(ManagedLocalBootOperationEnv) != operation {
+				return ErrLocalIdentityChanged
+			}
+			current, err := ReadManagedLocalBootRuntime(deploymentID)
+			if err != nil || current != admission {
+				return errors.Join(ErrLocalIdentityChanged, err)
+			}
+			return nil
+		}
+		return store, nil
 	}
 	proof, err := ReadComposeLocalBootContinuity()
 	if err != nil {
@@ -124,6 +140,25 @@ func (store *LocalBlobStore) Close() error {
 }
 
 func (store *LocalBlobStore) Namespace() LocalNamespace { return store.namespace }
+
+// CheckIdentity revalidates the admitted namespace and its current boot proof.
+func (store *LocalBlobStore) CheckIdentity(ctx context.Context) error {
+	if store == nil || ctx == nil {
+		return ErrInvalidBlobStoreConfig
+	}
+	store.lifecycle.RLock()
+	defer store.lifecycle.RUnlock()
+	if store.closed {
+		return ErrLocalNamespaceClosed
+	}
+	if err := store.validateIdentity(ctx); err != nil {
+		return err
+	}
+	if store.checkManagedBoot != nil {
+		return store.checkManagedBoot()
+	}
+	return nil
+}
 
 func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {

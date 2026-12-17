@@ -262,6 +262,10 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	if (fixtureMode == "managed-c87" || lifecycle) && f.targetC88 {
 		f.assertDisabledTrashPolicy(t)
 	}
+	if lifecycle && fixtureMode != "from-c88" {
+		ordinaryWaitCapability(t, f, ordinaryCenterID(t, f), 0, true, "")
+		ordinaryAssertPublicDeletionClosed(t, f, predecessorRecord)
+	}
 	if fixtureMode == "managed-c87" || lifecycle {
 		root := coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/records/"+predecessorRecord, nil, nil))
 		current, ok := root["current"].(map[string]any)
@@ -608,6 +612,8 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 	if lifecycle {
+		ordinaryWaitCapability(t, f, ordinaryCenterID(t, f), 0, true, "")
+		ordinaryAssertPublicDeletionClosed(t, f, predecessorRecord)
 		successorIntent := f.coldIntent(t)
 		if successorIntent.Request.TargetImageID != successor || successorIntent.Target.WorkerSHA256 != hex.EncodeToString(successorWorkerHash[:]) || successorIntent.Predecessor.CatalogClass != ordinaryPredecessorC81 || !successorIntent.Predecessor.RegistryOpened || successorIntent.Predecessor.RegistryManifestSHA256 != priorHead || successorIntent.Previous == nil || successorIntent.Previous.OperationID != f.previousOperation || successorIntent.Previous.IntentSHA256 != ordinaryDigestHex(priorIntentBytes) || !bytes.Equal(successorIntent.Predecessor.CenterLaunch, priorIntent.Target.CenterLaunch) || !bytes.Equal(successorIntent.Predecessor.ProcessorLaunch, priorIntent.Target.ProcessorLaunch) {
 			t.Fatal("successor did not bind the previous managed operation and launch")

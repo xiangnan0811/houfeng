@@ -121,7 +121,7 @@ type recordCollaborationRuntime struct {
 	searchRebuildWorker        *recordsearch.RebuildWorker
 	activityDeletionAdapter    recorddeletion.Adapter
 	portabilityDeletionAdapter recorddeletion.Adapter
-	readiness                  *recordreadiness.Registry
+	ordinaryReadiness          *recordreadiness.OrdinaryEvaluator
 	comparisonHealthWorker     centerapp.Worker
 	trashReader                handlers.RecordTrashReader
 	trashPolicy                recordTrashRuntime
@@ -464,6 +464,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		return nil, nil, fmt.Errorf("create vps overview handler: %w", err)
 	}
 
+	matrixObserver := newMatrixObserver(collaborationRuntime.ordinaryReadiness)
 	router := deps.newRouter(centerhttp.RouterOptions{
 		Version:                                   version,
 		WebDistDir:                                cfg.WebDistDir,
@@ -473,7 +474,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		IncidentsHandler:                          handlers.Incidents(incidentRepo),
 		SettingsHandler:                           handlers.Settings(settingsRepo, exchangeRateWorker, deploymentDefaults),
 		DeploymentSettingsHandler:                 handlers.DeploymentSettings(accessAdminSvc, cfg.DeploymentSettings),
-		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, store.NewPostgresRecordTrashPolicyWithReadiness(db.Pool(), collaborationRuntime.trashPolicy.readiness), collaborationRuntime.trashReader),
+		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, newObservedRecordTrashPolicy(store.NewPostgresRecordTrashPolicyWithReadiness(db.Pool(), collaborationRuntime.trashPolicy.readiness), matrixObserver), collaborationRuntime.trashReader),
 		AgentUpgradesHandler:                      handlers.AgentUpgrades(upgradeSvc, cfg.PublicBaseURL, version, os.Getenv("HOUFENG_AGENT_RELEASE_REPO")),
 		AgentUpgradeSetupHandler:                  handlers.AgentUpgradeSetup(upgradeSvc, cfg.PublicBaseURL),
 		RecordsEnabled:                            runtimeCapabilities.Records,
@@ -622,6 +623,9 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		workers = append(workers, activityWorker)
 	}
 	fencedWorkers := centerapp.FenceWorkers(deps.backupFence, workers)
+	if matrixObserver != nil {
+		fencedWorkers = append(fencedWorkers, matrixObserver)
+	}
 	if collaborationRuntime.comparisonHealthWorker != nil {
 		// Health is read-only and must remain available while effects are frozen.
 		fencedWorkers = append(fencedWorkers, collaborationRuntime.comparisonHealthWorker)
@@ -1232,14 +1236,21 @@ func newRecordsHTTPHandlers(
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create record readiness registry: %w", err)
 	}
-	collaborationRuntime.readiness = readiness
-	deletionAdapters, err := newProductionRecordDeletionAdapters(deletionRepository, attachmentRepository, evidenceComposition, activityDeletionAdapter, portabilityDeletionAdapter, workerBinding)
-	if err != nil {
-		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create trash deletion adapters: %w", err)
+	var qualification *recordreadiness.OrdinaryQualification
+	if local, ok := blob.(*attachments.LocalBlobStore); ok && workerBinding != nil {
+		qualification = recordreadiness.NewOrdinaryQualification(*workerBinding, local)
 	}
-	// G2 is closed in production. Opening this internal admission is a source
-	// change, and must use the same issuer, worker health and backup authority.
-	collaborationRuntime.trashPolicy, err = newRecordTrashRuntime(false, deletionRepository, recordplatform.DeploymentID(cfg.RecordDeploymentID), birthCoordinator, recorddeletion.UnavailableDeletionBackupInventorySource{}, nil, deletionAdapters)
+	authority := func(ctx context.Context) ([32]byte, bool, bool) {
+		if workerBinding == nil {
+			return [32]byte{}, false, false
+		}
+		return store.ObserveOrdinaryAuthority(ctx, pool, effectiveGate, witness, workerBinding.DeploymentID, workerBinding.LaunchSHA256)
+	}
+	searchHealth, activityHealth := ordinaryProjectionHealth(pool, effectiveGate, collaborationRuntime.searchRebuildWorker)
+	collaborationRuntime.ordinaryReadiness = recordreadiness.NewOrdinaryEvaluator(readiness, qualification, authority, searchHealth, activityHealth)
+	// G2 remains closed. Any admitted internal policy uses the same fresh
+	// full-matrix evaluator that guards manual issuance.
+	collaborationRuntime.trashPolicy, err = newRecordTrashRuntime(false, deletionRepository, recordplatform.DeploymentID(cfg.RecordDeploymentID), birthCoordinator, recorddeletion.UnavailableDeletionBackupInventorySource{}, nil, collaborationRuntime.ordinaryReadiness)
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, nil, nil, nil, recordCollaborationRuntime{}, nil, fmt.Errorf("create trash policy runtime: %w", err)
 	}

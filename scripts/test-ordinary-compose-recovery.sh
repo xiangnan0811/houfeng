@@ -11,9 +11,10 @@ set -euo pipefail
 # Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
 # Direct v1.37.2 S3 (C84) to C87 with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
 # Ordinary C88 lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
+# Add packaged worker interruption on the very same build with HOUFENG_WORKER_COMPOSE_E2E=joint.
 if [ "$#" -eq 0 ]; then
   deadline=180m
-  [ "${HOUFENG_WORKER_COMPOSE_E2E:-0}" != lifecycle ] || deadline=960m
+  case ${HOUFENG_WORKER_COMPOSE_E2E:-0} in lifecycle|joint) deadline=960m ;; esac
   exec timeout --signal=TERM --kill-after=120s "$deadline" bash "$0" --deadline-child
 fi
 if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
@@ -49,7 +50,9 @@ mixed=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED:-0}
 proxy=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY:-network}
 [[ "$mixed" = 0 || "$mixed" = 1 ]] && [[ "$proxy" = network || "$proxy" = host ]] || { printf 'recovery: invalid fixture mode\n' >&2; exit 1; }
 worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
+lifecycle_cases=(network-clean network-managed host-clean host-managed from-c84 from-c85 from-c87 from-c88)
 case "$worker_e2e" in
+  joint) worker_e2e=lifecycle; lifecycle_cases+=(worker) ;;
   0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle) ;;
   *) printf 'recovery: invalid worker fixture mode\n' >&2; exit 1 ;;
 esac
@@ -139,7 +142,9 @@ cleanup() {
   if [ "$status" -eq 0 ]; then
     case "$worker_e2e" in
       1) acceptance='PASS isolated worker and clean ordinary recovery e2e' ;;
-      lifecycle) acceptance='PASS ordinary lifecycle matrix' ;;
+      lifecycle)
+        acceptance='PASS ordinary lifecycle matrix'
+        if [ "$HOUFENG_WORKER_COMPOSE_E2E" = joint ]; then acceptance='PASS joint ordinary lifecycle and worker matrix'; fi ;;
     esac
     if [ -n "$acceptance" ]; then
       if ! { printf '%s\n' "$acceptance" >"$workspace/.acceptance.tmp" && mv -- "$workspace/.acceptance.tmp" "$workspace/acceptance.txt"; }; then fail_cleanup; fi
@@ -206,9 +211,8 @@ volume_created=$(docker volume create --label "com.houfeng.records.runner=$runne
 mkdir -m 0755 "$workspace/restore-targets"
 dind_log_args=()
 fixture_host_log=restore-target-filesystem.log
-if [ "$worker_e2e" = 1 ]; then
-  dind_log_args=(--log-driver=syslog --log-opt syslog-address=udp://127.0.0.1:15146 --log-opt 'tag=hf-{{.ID}}')
-fi
+worker_log_args=(--log-driver=syslog --log-opt syslog-address=udp://127.0.0.1:15146 --log-opt 'tag=hf-{{.ID}}')
+if [ "$worker_e2e" = 1 ]; then dind_log_args=("${worker_log_args[@]}"); fi
 start_fixture_host() {
 container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" --mount "type=bind,source=$workspace/restore-targets,destination=/fixture-restores" docker:29-dind --feature=containerd-snapshotter=false "${dind_log_args[@]}")
 [[ "$container_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
@@ -257,6 +261,19 @@ for input in postgres:16.12 clamav/clamav:1.4.3; do
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$(docker image inspect --format '{{.Id}}' "$input")" ] || { printf 'recovery: loaded input image ID changed\n' >&2; exit 1; }
 done
 }
+run_worker_cases() {
+  local log=$1 test_name
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_WORKER_COMPOSE_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestWorkerComposeE2E$' >"$log" 2>&1 || { printf 'recovery: worker fixture failed; see private evidence\n' >&2; exit 1; }
+  for test_name in TestWorkerComposeE2E TestWorkerComposeE2E/worker TestWorkerComposeE2E/archive-cut TestWorkerComposeE2E/worker-kill; do
+    grep -Fxq "=== RUN   $test_name" "$log" && grep -Fq -- "--- PASS: $test_name " "$log" || { printf 'recovery: worker fixture missing RUN/PASS for %s\n' "$test_name" >&2; exit 1; }
+  done
+}
+require_recovery_cases() {
+  local log=$1 child
+  for child in legacy_incomplete_preserves_payloads corrupt_authenticated_archive_refuses_publication corrupt_collaboration_audit_refuses_publication; do
+    grep -Fxq "=== RUN   TestOrdinaryComposeRecoveryE2E/$child" "$log" && grep -Fq -- "--- PASS: TestOrdinaryComposeRecoveryE2E/$child " "$log" || { printf 'recovery: missing RUN/PASS for %s\n' "$child" >&2; exit 1; }
+  done
+}
 start_fixture_host
 printf '%s\n' "$image" >"$workspace/image-id"
 if [ "$worker_e2e" != 1 ] && [ "$worker_e2e" != lifecycle ]; then rm -- "$workspace/images.tar"; fi
@@ -268,7 +285,7 @@ if [ "$worker_e2e" = lifecycle ]; then
   test_digest=${test_digest%% *}
   printf 'c84-recipe-image=%s\n' "$release" >"$workspace/release-sources.txt"
   go version >"$workspace/go-version.txt"
-  for case_name in network-clean network-managed host-clean host-managed from-c84 from-c85 from-c87 from-c88; do
+  for case_name in "${lifecycle_cases[@]}"; do
     case_dir="$workspace/$case_name"
     mkdir -m 0700 "$case_dir"
     if [ "$case_name" != network-clean ]; then
@@ -276,6 +293,8 @@ if [ "$worker_e2e" = lifecycle ]; then
       volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
       [ "$volume_created" = "$volume" ] || exit 1
       fixture_host_log="$case_name-restore-target-filesystem.log"
+      dind_log_args=()
+      if [ "$case_name" = worker ]; then dind_log_args=("${worker_log_args[@]}"); fi
       start_fixture_host
     fi
     docker exec "$container_id" sh -ec 'docker version; docker compose version; printf "host-id="; hostname; printf "boot-id="; cat /proc/sys/kernel/random/boot_id; sha256sum /usr/local/libexec/houfeng-fixture/deploy.test' >"$case_dir/runtime.txt"
@@ -287,6 +306,7 @@ if [ "$worker_e2e" = lifecycle ]; then
       [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$input" ] || { printf 'recovery: lifecycle image ID changed: %s\n' "$input" >&2; exit 1; }
     done
     case "$case_name" in
+      worker) test_name=TestWorkerComposeE2E ;;
       network-clean|host-clean) test_name=TestOrdinaryComposeRecoveryE2E ;;
       network-managed|host-managed) test_name=TestManagedOrdinaryComposeRecoveryE2E ;;
       *) test_name=TestManagedLocalBootSameBoot ;;
@@ -294,6 +314,7 @@ if [ "$worker_e2e" = lifecycle ]; then
     printf 'RUN lifecycle %s\n' "$case_name"
     test_status=0
     case "$case_name" in
+      worker) run_worker_cases "$case_dir/test.log" ;;
       network-*|host-*)
         case_proxy=${case_name%%-*}
         docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 \
@@ -333,9 +354,7 @@ if [ "$worker_e2e" = lifecycle ]; then
       "$(wc -l <"$case_dir/remaining-containers.txt")" "$(wc -l <"$case_dir/remaining-networks.txt")" "$(wc -l <"$case_dir/remaining-volumes.txt")" >>"$case_dir/runtime.txt"
     [ "$test_status" -eq 0 ] && grep -Fxq "=== RUN   $test_name" "$case_dir/test.log" && grep -q "^--- PASS: $test_name " "$case_dir/test.log" || { printf 'recovery: lifecycle %s failed or missing RUN/PASS\n' "$case_name" >&2; exit 1; }
     if [ "$test_name" = TestOrdinaryComposeRecoveryE2E ]; then
-      for child in legacy_incomplete_preserves_payloads corrupt_authenticated_archive_refuses_publication; do
-        grep -Fxq "=== RUN   $test_name/$child" "$case_dir/test.log" && grep -Fq -- "--- PASS: $test_name/$child " "$case_dir/test.log" || { printf 'recovery: lifecycle %s missing RUN/PASS for %s\n' "$case_name" "$child" >&2; exit 1; }
-      done
+      require_recovery_cases "$case_dir/test.log"
     fi
     if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$case_dir/test.log"; then
       printf 'recovery: lifecycle %s skipped or failed\n' "$case_name" >&2; exit 1
@@ -364,10 +383,7 @@ if [ "$worker_e2e" = lifecycle ]; then
   rm -- "$workspace/images.tar"
 elif [ "$worker_e2e" = 1 ]; then
   printf 'RUN isolated stock Compose deletion worker e2e\n'
-  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_WORKER_COMPOSE_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestWorkerComposeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: worker fixture failed; see private evidence\n' >&2; exit 1; }
-  for test_name in TestWorkerComposeE2E TestWorkerComposeE2E/worker TestWorkerComposeE2E/archive-cut TestWorkerComposeE2E/worker-kill; do
-    grep -Fxq "=== RUN   $test_name" "$workspace/test.log" && grep -Fq -- "--- PASS: $test_name " "$workspace/test.log" || { printf 'recovery: worker fixture missing RUN/PASS for %s\n' "$test_name" >&2; exit 1; }
-  done
+  run_worker_cases "$workspace/test.log"
   if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/test.log"; then
     printf 'recovery: worker fixture skipped or failed\n' >&2; exit 1
   else
@@ -396,6 +412,7 @@ elif [ "$worker_e2e" = 1 ]; then
   else
     [ "$?" -eq 1 ] || { printf 'recovery: clean ordinary evidence scan failed\n' >&2; exit 1; }
   fi
+  require_recovery_cases "$workspace/ordinary-test.log"
   printf 'Verified clean ordinary same-image network recovery e2e\n'
 elif [ "$worker_e2e" = s3-c87 ]; then
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$minio")" = "$minio_id" ] || { printf 'recovery: MinIO image identity changed\n' >&2; exit 1; }
@@ -420,5 +437,6 @@ else
   printf 'RUN clean and managed ordinary Compose recovery e2e (mixed=%s proxy=%s)\n' "$mixed" "$proxy"
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COMPOSE_RECOVERY_E2E=1 -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED=$mixed" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY=$proxy" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=160m -test.run '^Test(Managed)?OrdinaryComposeRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: fixture failed; see private evidence\n' >&2; exit 1; }
   grep -q '^--- PASS: TestOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && grep -q '^--- PASS: TestManagedOrdinaryComposeRecoveryE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: fixture did not complete\n' >&2; exit 1; }
+  require_recovery_cases "$workspace/test.log"
   printf 'PASS clean and managed ordinary Compose recovery e2e (Agent replay coverage is reported in test.log)\n'
 fi

@@ -609,6 +609,7 @@ func TestPostgresIntegrationCollaborationPurgeRetainsStartedDeliveryUntilOutcome
 	if replay, err := adapter.PurgeDeletion(ctx, target); err != nil || replay != receipt {
 		t.Fatalf("replay collaboration receipt after late report: %#v, %v", replay, err)
 	}
+	checkRestoredWriterHandoff(t, ctx, harness.fixture.db, operation.OperationID, harness.claim.Event.SubjectID, harness.claim.Event.RowID)
 	select {
 	case <-entered:
 		t.Fatal("delivery was sent more than once")
@@ -845,6 +846,8 @@ func TestPostgresIntegrationCollaborationStartAndDrainLockOrder(t *testing.T) {
 			harness.created.RecordID, harness.claim.Event.SubjectID).Scan(&classification); err != nil || classification != "none" {
 			t.Fatalf("drain-first disclosure=%q error=%v", classification, err)
 		}
+		checkRestoredWriterHandoff(t, ctx, fixture.db, operation.OperationID, harness.claim.Event.SubjectID, harness.claim.Event.RowID,
+			"missing handoff", "changed unstarted identity")
 	})
 }
 
@@ -1111,6 +1114,12 @@ func TestPostgresIntegrationCollaborationDrainRoutesAndLegacyUnknown(t *testing.
 		where delivery_id=$1`, harness.claim.Event.SubjectID); err != nil {
 		t.Fatal(err)
 	}
+	// Drain and restore must retain the historical handoff even if the queue
+	// event expired before the deletion operation began.
+	if _, err := fixture.db.Exec(ctx, `update public.record_outbox set created_at=clock_timestamp()-interval '3 hours',
+		expires_at=clock_timestamp()-interval '2 hours' where outbox_row_id=$1`, harness.claim.Event.RowID); err != nil {
+		t.Fatal(err)
+	}
 	var routed []int64
 	if err := fixture.db.QueryRow(ctx, `with inserted as (
 		insert into public.record_outbox
@@ -1206,6 +1215,8 @@ func TestPostgresIntegrationCollaborationDrainRoutesAndLegacyUnknown(t *testing.
 	if err := adapter.VerifyDeletion(ctx, wrong, receipt); err == nil {
 		t.Fatal("stale owner verified a purge receipt")
 	}
+	checkRestoredWriterHandoff(t, ctx, fixture.db, operation.OperationID, harness.claim.Event.SubjectID, harness.claim.Event.RowID,
+		"changed legacy outcome")
 }
 
 func TestPostgresIntegrationCollaborationDrainRejectsUnrouteableLegacyEvent(t *testing.T) {

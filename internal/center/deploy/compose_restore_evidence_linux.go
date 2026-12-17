@@ -16,6 +16,8 @@ import (
 
 // RecoverComposeRestoredEvidence runs only in the isolated restore participant.
 // The host has verified the exact database container and the namespace readback.
+// The existing evidence outcome is published only after the other ordinary
+// record checks have passed in the same transaction.
 func RecoverComposeRestoredEvidence(ctx context.Context) (bool, error) {
 	if ctx == nil || os.Getuid() != 0 || os.Geteuid() != 0 {
 		return false, errors.New("restore participant requires root")
@@ -61,7 +63,7 @@ func RecoverComposeRestoredEvidence(ctx context.Context) (bool, error) {
 	if err = tx.QueryRow(ctx, `select exists(select 1 from pg_catalog.pg_stat_activity where backend_type='client backend' and datname=current_database() and pid<>pg_backend_pid() and state is distinct from 'idle') or exists(select 1 from pg_catalog.pg_prepared_xacts where database=current_database())`).Scan(&others); err != nil || others {
 		return false, errors.New("restore database has active clients or prepared transactions")
 	}
-	complete, err := store.RecoverRestoredEvidence(ctx, tx)
+	complete, err := store.RecoverOrdinaryRestoredRecords(ctx, tx)
 	if err != nil {
 		return false, err
 	}

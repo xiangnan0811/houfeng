@@ -38,7 +38,7 @@ func TestRecordTrashWorkerChecksHealthBeforeSweep(t *testing.T) {
 			}
 			runtime := newAdmittedRecordTrashRuntime(trashWorkerTestIssuer{calls: calls}, ready)
 			if got, want := runtime.readiness(context.Background()), map[bool]string{false: "blocked", true: "active"}[healthy]; got != want {
-				t.Fatalf("readiness %q, want %q", got, want)
+				t.Fatalf("readiness = %q, want %q", got, want)
 			}
 			<-checked
 			ctx, cancel := context.WithCancel(context.Background())

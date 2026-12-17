@@ -27,12 +27,19 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"houfeng/internal/center/activity"
+	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/deletionworker"
+	"houfeng/internal/center/evidence"
+	"houfeng/internal/center/portability"
 	"houfeng/internal/center/recordauth"
 	"houfeng/internal/center/recordbirth"
+	"houfeng/internal/center/recordcollaboration"
 	"houfeng/internal/center/recorddeletion"
 	"houfeng/internal/center/recordplatform"
+	"houfeng/internal/center/recordreadiness"
+	"houfeng/internal/center/recordsearch"
 	"houfeng/internal/center/store"
 	storemigrate "houfeng/internal/center/store/migrate"
 )
@@ -48,7 +55,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 	if phase == "" {
 		t.Skip("isolated Compose issuer helper")
 	}
-	if phase != "issue" && phase != "replay" && phase != "live" && phase != "offline" {
+	if phase != "issue" && phase != "replay" && phase != "guarded-replay" && phase != "guarded-replay-offline" && phase != "live" && phase != "offline" {
 		t.Fatal("invalid issuer phase")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -146,7 +153,7 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 	}
 	state := workerE2EState{Record: os.Getenv("HOUFENG_WORKER_E2E_RECORD"), Actor: os.Getenv("HOUFENG_WORKER_E2E_ACTOR")}
 	const statePath = "/tmp/houfeng-worker-e2e-state.json"
-	if phase == "replay" {
+	if phase == "replay" || phase == "guarded-replay" || phase == "guarded-replay-offline" {
 		raw, err := os.ReadFile(statePath)
 		if err != nil || json.Unmarshal(raw, &state) != nil {
 			t.Fatal("issuer state unavailable")
@@ -155,6 +162,16 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 	actor, err := recordauth.NormalizeActorScope(recordauth.ActorScope{UserID: state.Actor, Role: recordauth.RoleProjectAdmin, ProjectID: recordauth.ProjectIDDefault})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if phase == "guarded-replay" || phase == "guarded-replay-offline" {
+		issuer = workerGuardedIssuerWithFailedQualification(t, ctx, pool, gate, birth, binding, digest, phase == "guarded-replay-offline")
+		other := os.Getenv("HOUFENG_WORKER_E2E_OTHER_RECORD")
+		if other == "" || other == state.Record {
+			t.Fatal("guarded preview requires a separate live record")
+		}
+		if _, err := issuer.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: other}); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+			t.Fatalf("guarded preview did not refuse unavailable ordinary qualification: %v", err)
+		}
 	}
 	if phase == "issue" {
 		preview, err := issuer.Preview(ctx, recorddeletion.PreviewRequest{Actor: actor, RecordID: state.Record})
@@ -188,6 +205,212 @@ func TestWorkerComposeIssuerHelper(t *testing.T) {
 	} else if op.State != recorddeletion.DeletionStateOnlinePurged || op.OperationID != state.Operation || op.ReceiptDigest == [32]byte{} {
 		t.Fatal("terminal execute replay changed")
 	}
+}
+
+// This mirrors Center's readiness adapter and reads the actual worker socket;
+// Comparison also requires the actual strict database-backed health check.
+type workerLiveReadiness struct {
+	descriptor recorddeletion.AdapterDescriptor
+	binding    deletionworker.Binding
+	strict     deletionworker.Probe
+}
+
+func workerLiveReadinessAdapter(binding deletionworker.Binding, name recorddeletion.AdapterName, strict deletionworker.Probe) (recorddeletion.Adapter, error) {
+	var surfaces []recorddeletion.SurfaceName
+	switch name {
+	case recorddeletion.AdapterNameRecordMarkdownClient:
+		surfaces = recorddeletion.RecordMarkdownClientSurfaceNames()
+	case recorddeletion.AdapterNameRecordComparison:
+		surfaces = recorddeletion.RecordComparisonSurfaceNames()
+	default:
+		return nil, fmt.Errorf("unknown worker readiness adapter %q", name)
+	}
+	descriptor, err := recorddeletion.NewAdapterDescriptor(name, surfaces)
+	if err != nil {
+		return nil, err
+	}
+	return workerLiveReadiness{descriptor: descriptor, binding: binding, strict: strict}, nil
+}
+
+func (adapter workerLiveReadiness) Descriptor() recorddeletion.AdapterDescriptor {
+	return adapter.descriptor
+}
+
+func (adapter workerLiveReadiness) HealthSnapshot(ctx context.Context) (recorddeletion.AdapterHealthSnapshot, error) {
+	if adapter.strict != nil {
+		health, err := adapter.strict(ctx)
+		if err != nil || health.Validate() != nil || !health.Healthy() {
+			return health, err
+		}
+	}
+	return deletionworker.ReadWorker(ctx, adapter.binding, adapter.descriptor.Name())
+}
+
+// The helper is a separate executable inside the real Center container. Its
+// running digest cannot satisfy the published Center launch, even though the
+// admitted namespace and live authority are observed using the runtime login.
+func workerGuardedIssuerWithFailedQualification(t *testing.T, ctx context.Context, pool *pgxpool.Pool, gate *store.DeploymentMembershipAdmissionGate, birth *recordbirth.Coordinator, binding recordbirth.LaunchBinding, digest [32]byte, offline bool) *store.PostgresRecordDeletionIssuer {
+	t.Helper()
+	deployment := recordplatform.DeploymentID(binding.DeploymentID)
+	witness, err := store.NewWitnessedRecordSubjectTombstoneReader(deployment, recordauth.ProjectIDDefault, nil, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRepository := store.NewPostgresLocalBlobRepository(pool, witness, birth)
+	local, err := attachments.NewComposeLocalBlobStore(ctx, "/var/lib/houfeng/attachments", localRepository, binding.DeploymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := local.Close(); err != nil {
+			t.Errorf("close fixture blob store: %v", err)
+		}
+	})
+	if err := local.CheckIdentity(ctx); err != nil {
+		t.Fatalf("fixture local identity unavailable: %v", err)
+	}
+	running, err := recordbirth.DigestExecutable("/proc/self/exe")
+	if err != nil || running == binding.BinaryDigest {
+		t.Fatal("fixture executable unexpectedly matches the admitted Center")
+	}
+	qualification := recordreadiness.NewOrdinaryQualification(deletionworker.Binding{DeploymentID: binding.DeploymentID, LaunchSHA256: digest}, local)
+	if qualification == nil {
+		t.Fatal("ordinary qualification was not constructed")
+	}
+	if _, err := qualification.Observe(ctx); err == nil {
+		t.Fatal("ordinary qualification accepted the helper executable")
+	}
+	authority := func(ctx context.Context) ([32]byte, bool, bool) {
+		return store.ObserveOrdinaryAuthority(ctx, pool, gate, witness, binding.DeploymentID, digest)
+	}
+	identity, membership, witnessed := authority(ctx)
+	if identity == ([32]byte{}) || !membership || !witnessed {
+		t.Fatal("fixture ordinary authority is unavailable")
+	}
+	repository := store.NewPostgresRecordDeletionRepository(pool, gate)
+	attachmentRepository := store.NewPostgresAttachmentRepository(pool)
+	cleanup, err := attachments.NewLocalCleanupCoordinator(local, localRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attachmentRepository.ConfigureAttachmentDeletionLocalCleanup(cleanup); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.ConfigurePortabilityDeletionLocalCleanup(cleanup); err != nil {
+		t.Fatal(err)
+	}
+	core, err := recorddeletion.NewCoreAdapter(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := attachments.NewDeletionAdapter(attachmentRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidenceRepository := store.NewPostgresEvidenceRepository(pool, gate, nil)
+	evidenceDeletion, err := evidence.NewDeletionAdapter(evidenceRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search, err := recordsearch.NewDeletionAdapter(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activityDeletion, err := activity.NewDeletionAdapter(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	portabilityDeletion, err := portability.NewDeletionAdapter(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collaboration, err := recordcollaboration.NewDeletionAdapter(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channelBinding := deletionworker.Binding{DeploymentID: binding.DeploymentID, LaunchSHA256: digest}
+	markdown, err := workerLiveReadinessAdapter(channelBinding, recorddeletion.AdapterNameRecordMarkdownClient, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := workerLiveReadinessAdapter(channelBinding, recorddeletion.AdapterNameRecordComparison, evidenceRepository.RecordComparisonHealth)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := attachments.NewRecoveryAdapter(attachmentRepository); err != nil {
+		t.Fatal(err)
+	}
+	activityRepository, err := store.NewActivityProjectionRepository(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activity.NewRecoveryAdapter(activityRepository); err != nil {
+		t.Fatal(err)
+	}
+	rebuild, err := recordsearch.NewRebuildWorker(store.NewPostgresRecordSearchRebuildStore(pool, gate), recordsearch.RebuildWorkerOptions{
+		OwnerID: "rso_worker_readiness", OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,
+		BatchSize: recordsearch.DefaultRebuildBatchSize, PollInterval: recordsearch.DefaultRebuildPollInterval,
+	})
+	if err != nil || rebuild == nil {
+		t.Fatal("search rebuild assembly unavailable")
+	}
+	searchProbe := func(ctx context.Context) error {
+		generation, err := store.NewPostgresRecordSearchStore(pool, gate).PublishedGeneration(ctx)
+		if err != nil {
+			return err
+		}
+		if generation == 0 {
+			return errors.New("search projection unavailable")
+		}
+		return nil
+	}
+	activityProbe := func(ctx context.Context) error {
+		_, err := activityRepository.LoadPublishedHead(ctx)
+		return err
+	}
+	if err := searchProbe(ctx); err != nil {
+		t.Fatalf("search projection unavailable: %v", err)
+	}
+	if err := activityProbe(ctx); err != nil {
+		t.Fatalf("activity projection unavailable: %v", err)
+	}
+	registry, err := recordreadiness.NewRegistry(recordreadiness.RegistryInput{
+		DeletionAdapters: []recorddeletion.Adapter{core, attachment, evidenceDeletion, markdown, search, activityDeletion, comparison, collaboration, portabilityDeletion},
+		RecoveryAdapters: []recordreadiness.RecoveryAdapter{
+			recordreadiness.NewPresentRecovery(recordreadiness.CapabilityRecoveryRecordAttachments, recordreadiness.CapabilityContractVersionV1),
+			recordreadiness.NewPresentRecovery(recordreadiness.CapabilityRecoveryRecordSearch, recordreadiness.CapabilityContractVersionV1),
+			recordreadiness.NewPresentRecovery(recordreadiness.CapabilityRecoveryRecordActivityProjection, recordreadiness.CapabilityContractVersionV1),
+		},
+		Membership: recordreadiness.MembershipAuthority(gate), Witness: recordreadiness.WitnessAuthority(witness),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evaluator := recordreadiness.NewOrdinaryEvaluator(registry, qualification, authority, searchProbe, activityProbe)
+	matrix, err := evaluator.Evaluate(ctx)
+	if err != nil || matrix.PermanentDelete() != recordreadiness.PermanentDeleteDisabled || len(matrix.Rows()) != 20 || len(matrix.Missing()) != 0 {
+		t.Fatal("unqualified helper did not produce a complete disabled ordinary matrix")
+	}
+	for _, row := range matrix.Rows() {
+		if row.Family() == "deletion" || row.Family() == "authority" {
+			workerRow := row.Kind() == recordreadiness.CapabilityDeletionRecordMarkdownClient || row.Kind() == recordreadiness.CapabilityDeletionRecordComparison
+			if offline && workerRow {
+				if row.Healthy() || row.Reason() != recordreadiness.CapabilityReasonUnhealthy {
+					t.Fatalf("stopped worker row %s unexpectedly healthy", row.Kind())
+				}
+			} else if !row.Healthy() || row.Reason() != recordreadiness.CapabilityReasonPresent {
+				t.Fatalf("runtime capability %s is not healthy: %s", row.Kind(), row.Reason())
+			}
+		} else if row.Healthy() || row.Reason() != recordreadiness.CapabilityReasonUnhealthy {
+			t.Fatalf("unqualified capability %s did not refuse: %s", row.Kind(), row.Reason())
+		}
+	}
+	issuer, err := store.NewGuardedRecordDeletionIssuer(repository, deployment, birth, recorddeletion.UnavailableDeletionBackupInventorySource{}, recorddeletion.ServiceOptions{OwnerID: "compose_e2e_issuer", OwnerLeaseDuration: time.Second}, evaluator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issuer
 }
 
 // A local wrapper keeps failed privilege assertions from exposing credentials.
@@ -284,6 +507,8 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 	actor := coldString(t, coldJSON(t, f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)), "user_id")
 	subject := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/vps", map[string]any{"display_name": "worker fixture", "lifecycle_status": "active"}, nil)), "vps_id")
 	record, attachment, content := recoveryCreateRecord(t, f, subject, "# Worker fixture\n"+id, "worker-"+id, true)
+	otherDraft := coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/record-drafts", map[string]any{"payload": f.payload(subject, "# Guarded preview fixture\n"+id, []string{})}, nil))
+	otherRecord := coldString(t, coldJSON(t, f.requestHTTP(t, 201, "POST", "/api/records", map[string]any{"draft_id": coldString(t, otherDraft, "draft_id"), "draft_etag": coldString(t, otherDraft, "etag")}, map[string]string{"Idempotency-Key": "worker-guarded-" + id})), "record_id")
 	for _, route := range []string{"permanent-delete-preview", "permanent-delete"} {
 		body := f.requestHTTP(t, 503, "POST", "/api/records/"+record+"/"+route, map[string]any{}, nil)
 		if coldString(t, coldJSON(t, body), "code") != "deletion_safety_unavailable" || bytes.Contains(body, []byte("drt1_")) {
@@ -343,7 +568,7 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 	expectedReceipt := ""
 	helper := func(phase string) {
 		t.Helper()
-		coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "10001:10001", "--env", "HOUFENG_WORKER_E2E_HELPER="+phase, "--env", "HOUFENG_WORKER_E2E_RECORD="+record, "--env", "HOUFENG_WORKER_E2E_ACTOR="+actor, "--env", "HOUFENG_WORKER_E2E_PASSWORD="+workerPassword, "--env", "HOUFENG_WORKER_E2E_RECEIPT="+expectedReceipt, center, "/tmp/worker-e2e.test", "-test.run=^TestWorkerComposeIssuerHelper$", "-test.timeout=3m")
+		coldCommand(t, ctx, "/usr/bin/docker", "exec", "--user", "10001:10001", "--env", "HOUFENG_WORKER_E2E_HELPER="+phase, "--env", "HOUFENG_WORKER_E2E_RECORD="+record, "--env", "HOUFENG_WORKER_E2E_OTHER_RECORD="+otherRecord, "--env", "HOUFENG_WORKER_E2E_ACTOR="+actor, "--env", "HOUFENG_WORKER_E2E_PASSWORD="+workerPassword, "--env", "HOUFENG_WORKER_E2E_RECEIPT="+expectedReceipt, center, "/tmp/worker-e2e.test", "-test.run=^TestWorkerComposeIssuerHelper$", "-test.timeout=3m")
 	}
 	helper("live")
 	var state workerE2EState
@@ -455,7 +680,7 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 			}
 		}
 	}
-	helper("replay")
+	helper("guarded-replay")
 	if after := workerSnapshot(t, ctx, db, state.Operation); after != snapshot {
 		t.Fatal("terminal replay changed worker effects")
 	}
@@ -469,6 +694,10 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 		t.Fatalf("worker did not exit cleanly: %s", workerExit)
 	}
 	helper("offline")
+	helper("guarded-replay-offline")
+	if after := workerSnapshot(t, ctx, db, state.Operation); after != snapshot {
+		t.Fatal("guarded offline replay changed terminal effects")
+	}
 	cutCtx, cutCancel := context.WithTimeout(ctx, 15*time.Second)
 	err = backupfence.WithFreeze(cutCtx, filepath.Join(f.work, "maintenance/backup"), func(context.Context) error { return nil })
 	cutCancel()
@@ -497,7 +726,7 @@ func workerComposeE2E(t *testing.T, scenario string, logs *workerArchiveLogs) {
 	f.waitHTTP(t)
 	workerWaitParticipant(t, ctx, filepath.Join(f.work, "maintenance/backup/deletion-worker"))
 	helper("live")
-	helper("replay")
+	helper("guarded-replay")
 	if after := workerSnapshot(t, ctx, db, state.Operation); after != snapshot {
 		t.Fatal("worker restart changed terminal effects")
 	}
