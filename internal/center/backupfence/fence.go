@@ -2,9 +2,11 @@
 package backupfence
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -23,6 +25,10 @@ var anchors = []string{"intent", "effects", "center", "processor"}
 // Prepare atomically creates permanent anchors; an established directory is
 // validated and is never repaired or replaced.
 func Prepare(dir string) error {
+	return prepare(dir, nil)
+}
+
+func prepare(dir string, recovery *recoveryAnchor) error {
 	var renameFlags uint = unix.RENAME_NOREPLACE
 	if info, err := os.Lstat(dir); err == nil {
 		if establishedErr := validateDirectory(dir); establishedErr != nil {
@@ -39,6 +45,9 @@ func Prepare(dir string) error {
 			}
 			renameFlags = 0
 		} else {
+			if recovery != nil {
+				return validateRecoveryDirectory(dir, recovery.Binding, recovery.Device)
+			}
 			return nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -49,6 +58,16 @@ func Prepare(dir string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	if recovery != nil {
+		if err := os.Chown(tmp, 0, 0); err != nil {
+			return err
+		}
+		opened, err := openRecoveryDirectory(tmp, recovery.Binding, recovery.Device)
+		if err != nil {
+			return err
+		}
+		opened.Close()
+	}
 	if err := os.Chmod(tmp, 0755); err != nil {
 		return err
 	}
@@ -64,8 +83,15 @@ func Prepare(dir string) error {
 		}
 		info, statErr := f.Stat()
 		if statErr == nil {
-			stat := info.Sys().(*syscall.Stat_t)
-			_, statErr = fmt.Fprintf(f, "%d %d %d %d\n", dirStat.Dev, dirStat.Ino, stat.Dev, stat.Ino)
+			if recovery != nil {
+				statErr = f.Chown(0, 0)
+				if statErr == nil {
+					statErr = writeRecoveryAnchor(f, name, dirInfo, recovery.Binding, recovery.Device)
+				}
+			} else {
+				stat := info.Sys().(*syscall.Stat_t)
+				_, statErr = fmt.Fprintf(f, "%d %d %d %d\n", dirStat.Dev, dirStat.Ino, stat.Dev, stat.Ino)
+			}
 		}
 		if statErr == nil {
 			statErr = f.Chmod(0444)
@@ -92,6 +118,9 @@ func Prepare(dir string) error {
 	}
 	if err = unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dir, renameFlags); err != nil {
 		if _, exists := os.Lstat(dir); exists == nil {
+			if recovery != nil {
+				return validateRecoveryDirectory(dir, recovery.Binding, recovery.Device)
+			}
 			return validateDirectory(dir)
 		}
 		return err
@@ -109,6 +138,15 @@ func Prepare(dir string) error {
 func PrepareDeletionWorker(dir string) error {
 	if err := validateDirectory(dir); err != nil {
 		return err
+	}
+	f, err := openAnchor(dir, "intent")
+	if err != nil {
+		return err
+	}
+	body, err := readAnchorBody(f)
+	f.Close()
+	if err != nil || bytes.HasPrefix(body, []byte("{")) {
+		return errors.New("recovery backup fence does not support deletion worker")
 	}
 	directory, err := os.Lstat(dir)
 	if err != nil {
@@ -154,7 +192,7 @@ func PrepareDeletionWorker(dir string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".deletion-worker-")
+	f, err = os.CreateTemp(dir, ".deletion-worker-")
 	if err != nil {
 		return err
 	}
@@ -194,12 +232,34 @@ func validateDirectory(dir string) error {
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0755 {
 		return errors.New("invalid backup fence directory")
 	}
+	var baseline *recoveryAnchor
+	legacy := false
 	for _, name := range anchors {
 		f, err := openAnchor(dir, name)
 		if err != nil {
 			return err
 		}
+		body, readErr := readAnchorBody(f)
 		f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if !bytes.HasPrefix(body, []byte("{")) {
+			legacy = true
+			if baseline != nil {
+				return errors.New("mixed backup fence anchors")
+			}
+			continue
+		}
+		a, err := decodeRecoveryAnchor(body)
+		if err != nil || legacy {
+			return errors.New("mixed or invalid backup fence anchors")
+		}
+		if baseline == nil {
+			baseline = &a
+		} else if a.Binding != baseline.Binding || a.DirectoryDevice != baseline.DirectoryDevice || a.DirectoryInode != baseline.DirectoryInode || a.Device != baseline.Device {
+			return errors.New("mixed backup fence anchors")
+		}
 	}
 	return nil
 }
@@ -225,9 +285,30 @@ func openAnchor(dir, name string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("invalid backup fence anchor %s", name)
 	}
-	if _, err = fmt.Fscanf(f, "%d %d %d %d\n", &dirDev, &dirIno, &dev, &ino); err != nil || dirDev != uint64(dirStat.Dev) || dirIno != dirStat.Ino || dev != uint64(stat.Dev) || ino != stat.Ino {
+	var prefix [1]byte
+	if _, err := io.ReadFull(f, prefix[:]); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("backup fence identity mismatch %s", name)
+		return nil, err
+	}
+	if prefix[0] == '{' {
+		body, err := readAnchorBody(f)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if _, err := validateRecoveryAnchor(dir, dirInfo, info, name, body); err != nil {
+			f.Close()
+			return nil, err
+		}
+	} else {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if _, err = fmt.Fscanf(f, "%d %d %d %d\n", &dirDev, &dirIno, &dev, &ino); err != nil || dirDev != uint64(dirStat.Dev) || dirIno != dirStat.Ino || dev != uint64(stat.Dev) || ino != stat.Ino {
+			f.Close()
+			return nil, fmt.Errorf("backup fence identity mismatch %s", name)
+		}
 	}
 	return f, nil
 }
@@ -264,6 +345,8 @@ type Participant struct {
 	identity  *os.File
 	directory os.FileInfo
 	anchors   map[string]os.FileInfo
+	bodies    map[string][]byte
+	recovery  bool
 }
 
 // Join blocks a new process while a cut is in progress. The caller holds the
@@ -276,7 +359,10 @@ func Join(ctx context.Context, dir, name string) (*Participant, func(), error) {
 	if err != nil || !directory.IsDir() || directory.Mode()&os.ModeSymlink != 0 {
 		return nil, nil, errors.New("invalid backup fence directory")
 	}
-	p := &Participant{dir: dir, directory: directory, anchors: make(map[string]os.FileInfo)}
+	if err := validateDirectory(dir); err != nil {
+		return nil, nil, err
+	}
+	p := &Participant{dir: dir, directory: directory, anchors: make(map[string]os.FileInfo), bodies: make(map[string][]byte)}
 	participantAnchors := anchors
 	if name == "deletion-worker" {
 		participantAnchors = append(append([]string(nil), anchors...), name)
@@ -287,9 +373,18 @@ func Join(ctx context.Context, dir, name string) (*Participant, func(), error) {
 			return nil, nil, err
 		}
 		p.anchors[anchor], err = f.Stat()
+		if err == nil {
+			p.bodies[anchor], err = readAnchorBody(f)
+		}
 		f.Close()
 		if err != nil {
 			return nil, nil, err
+		}
+		isRecovery := bytes.HasPrefix(p.bodies[anchor], []byte("{"))
+		if anchor == "intent" {
+			p.recovery = isRecovery
+		} else if isRecovery != p.recovery {
+			return nil, nil, errors.New("mixed backup fence anchors")
 		}
 	}
 	intent, err := p.open("intent")
@@ -329,14 +424,31 @@ func (p *Participant) open(name string) (*os.File, error) {
 	if err != nil || !os.SameFile(p.directory, info) {
 		return nil, errors.New("backup fence directory replaced")
 	}
-	f, err := openAnchor(p.dir, name)
+	if !p.recovery {
+		f, err := openAnchor(p.dir, name)
+		if err != nil {
+			return nil, err
+		}
+		info, err = f.Stat()
+		if err != nil || !os.SameFile(p.anchors[name], info) {
+			f.Close()
+			return nil, errors.New("backup fence anchor replaced")
+		}
+		return f, nil
+	}
+	f, err := os.OpenFile(filepath.Join(p.dir, name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
 	info, err = f.Stat()
-	if err != nil || !os.SameFile(p.anchors[name], info) {
+	if err != nil || !os.SameFile(p.anchors[name], info) || !info.Mode().IsRegular() || info.Mode().Perm() != 0444 || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		f.Close()
 		return nil, errors.New("backup fence anchor replaced")
+	}
+	body, err := readAnchorBody(f)
+	if err != nil || !bytes.Equal(body, p.bodies[name]) {
+		f.Close()
+		return nil, errors.New("backup fence anchor changed")
 	}
 	return f, nil
 }
@@ -469,6 +581,9 @@ func withFreeze(ctx context.Context, dir string, participants []string, fn func(
 	if ctx == nil || fn == nil {
 		return errors.New("invalid backup freeze")
 	}
+	if err := validateDirectory(dir); err != nil {
+		return err
+	}
 	intent, err := openAnchor(dir, "intent")
 	if err != nil {
 		return err
@@ -497,6 +612,9 @@ func withFreeze(ctx context.Context, dir string, participants []string, fn func(
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateDirectory(dir); err != nil {
 		return err
 	}
 	return fn(ctx)

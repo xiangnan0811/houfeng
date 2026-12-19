@@ -89,6 +89,9 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	case "c89":
 		admitRuntime = migrate.AdmitOrdinaryComposeC89Runtime
 		admitWorkerACL = migrate.AdmitOrdinaryComposeC89DeletionWorker
+	case "c90":
+		admitRuntime = migrate.AdmitOrdinaryComposeC90Runtime
+		admitWorkerACL = migrate.AdmitOrdinaryComposeC90DeletionWorker
 	default:
 		t.Fatal("capability probe contract")
 	}
@@ -96,14 +99,14 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 		t.Fatal("capability probe runtime admission")
 	}
 	// Exercise the actual production default against each immutable catalog.
-	// It must admit the current C89 catalog and reject older generations.
-	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC89
+	// It must admit the current C90 catalog and reject older generations.
+	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC90
 	defaultErr := defaultAdmission(ctx, pgxPostgresDB{pool: runtime})
-	if input.Contract == "c89" && defaultErr != nil {
-		t.Fatal("production C89 runtime admission failed")
+	if input.Contract == "c90" && defaultErr != nil {
+		t.Fatal("production C90 runtime admission failed")
 	}
-	if input.Contract != "c89" && defaultErr == nil {
-		t.Fatalf("production C89 runtime admission accepted %s catalog", input.Contract)
+	if input.Contract != "c90" && defaultErr == nil {
+		t.Fatalf("production C90 runtime admission accepted %s catalog", input.Contract)
 	}
 	if err := admitWorkerACL(ctx, worker); err != nil {
 		t.Fatal("capability probe worker admission")
@@ -271,7 +274,7 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 		}
 	}
 	var search *recordsearch.RebuildWorker
-	checkMatrix := input.Contract == "c88" || input.Contract == "c89"
+	checkMatrix := input.Contract == "c88" || input.Contract == "c89" || input.Contract == "c90"
 	if checkMatrix {
 		search, err = recordsearch.NewRebuildWorker(store.NewPostgresRecordSearchRebuildStore(runtime, centerGate), recordsearch.RebuildWorkerOptions{
 			OwnerID: "rso_readiness_test", OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,

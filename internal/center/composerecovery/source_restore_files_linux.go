@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/deploy"
 	"houfeng/internal/center/recordauthority"
 )
@@ -18,7 +19,7 @@ import (
 // exact closed C85 stage and selected the persistent recovery credentials.
 // The input is a private bind mount, never a command argument or a log entry.
 func sourceRestoreStageFiles(ctx context.Context, p sourceRestorePrepared, readerURL string, previousCenter, previousProcessor, center, processor []byte, binding recordauthority.ComposeRecoveryCredentialBinding, authorityPassword string) error {
-	if ctx == nil || p.Version != 1 || p.RecoveryID == "" || p.TargetImage == "" || p.Summary.Source.PredecessorGeneration < 1 || binding.RecoveryID != p.RecoveryID || binding.Generation != uint64(p.Summary.Source.PredecessorGeneration+1) || binding.Application.ID != p.Application.ID || binding.Application.SystemIdentifier != p.Application.SystemIdentifier || binding.Application.DatabaseOID != p.Application.DatabaseOID || binding.Application.DatabaseName != p.Application.DatabaseName || binding.Application.Epoch != uint64(p.Application.Epoch) || binding.Witness.ID != p.Summary.Source.Witness.ID || binding.Witness.SystemIdentifier != p.Summary.Source.Witness.SystemIdentifier || binding.Witness.DatabaseOID != p.Summary.Source.Witness.DatabaseOID || binding.Witness.DatabaseName != p.Summary.Source.Witness.DatabaseName || binding.Witness.Epoch != uint64(p.Summary.Source.Witness.Epoch) || binding.ApplicationManifest == [32]byte{} || binding.CredentialManifest == [32]byte{} || readerURL == "" || authorityPassword == "" || privateRecoveryDirectory(p.directory()) != nil {
+	if ctx == nil || !p.validIdentity() || p.checkBtrfsRoots(p.deployment()) != nil || p.RecoveryID == "" || p.TargetImage == "" || p.Summary.Source.PredecessorGeneration < 1 || binding.RecoveryID != p.RecoveryID || binding.Generation != uint64(p.Summary.Source.PredecessorGeneration+1) || binding.Application.ID != p.Application.ID || binding.Application.SystemIdentifier != p.Application.SystemIdentifier || binding.Application.DatabaseOID != p.Application.DatabaseOID || binding.Application.DatabaseName != p.Application.DatabaseName || binding.Application.Epoch != uint64(p.Application.Epoch) || binding.Witness.ID != p.Summary.Source.Witness.ID || binding.Witness.SystemIdentifier != p.Summary.Source.Witness.SystemIdentifier || binding.Witness.DatabaseOID != p.Summary.Source.Witness.DatabaseOID || binding.Witness.DatabaseName != p.Summary.Source.Witness.DatabaseName || binding.Witness.Epoch != uint64(p.Summary.Source.Witness.Epoch) || binding.ApplicationManifest == [32]byte{} || binding.CredentialManifest == [32]byte{} || readerURL == "" || authorityPassword == "" || privateRecoveryDirectory(p.directory()) != nil {
 		return errSourceRestore
 	}
 	input := deploy.SourceRecoveryFilesInput{Version: 1, ReaderURL: readerURL, PreviousCenter: previousCenter, PreviousProcessor: previousProcessor, Center: center, Processor: processor, Binding: binding, AuthorityPassword: authorityPassword}
@@ -51,6 +52,11 @@ func sourceRestoreStageFiles(ctx context.Context, p sourceRestorePrepared, reade
 	maintenance := filepath.Join(p.deployment(), "maintenance")
 	data := filepath.Join(p.deployment(), "data")
 	admin := "/usr/local/bin/houfeng-record-platform-admin"
+	if p.Version == 2 {
+		if err := backupfence.PrepareRecovery(filepath.Join(maintenance, "backup"), p.Btrfs.Binding, p.Btrfs.Device); err != nil {
+			return errSourceRestore
+		}
+	}
 	if _, err = docker(ctx, "run", "--rm", "--pull=never", "--network=none", "--user=0:0", "--read-only", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--security-opt=no-new-privileges", "--mount", restoreDockerMount(maintenance, "/var/lib/houfeng-maintenance", false), "--entrypoint", admin, p.TargetImage, "deploy-prepare-storage", "--scope", "compose"); err != nil {
 		return errSourceRestore
 	}

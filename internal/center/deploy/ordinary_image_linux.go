@@ -87,7 +87,7 @@ func ordinaryDecodeTargetContract(body []byte) (ordinaryTargetContract, error) {
 }
 
 func ordinaryCurrentTargetContract() (ordinaryTargetContract, error) {
-	identity, err := migrate.CompileOrdinaryComposeC89SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
+	identity, err := migrate.CompileOrdinaryComposeC90SourceIdentity(composeDatabaseName, platformmigrate.AppRoleSetV2{
 		CenterRuntime:  composeRuntimeRole,
 		PlatformAdmin:  composeAdminRole,
 		DeletionWorker: composeDeletionWorkerRole,
@@ -101,7 +101,7 @@ func ordinaryCurrentTargetContract() (ordinaryTargetContract, error) {
 		CanonicalMigrationSet: identity.CanonicalMigrationSet,
 		CanonicalPrivilegeSet: identity.CanonicalPrivilegeSet,
 	}
-	contract.RecordDeletionWorker = identity.SchemaVersion == 89
+	contract.RecordDeletionWorker = identity.SchemaVersion == 90
 	contract.SourceIdentitySHA256 = ordinaryContractDigest(contract.CanonicalMigrationSet, contract.CanonicalPrivilegeSet)
 	return contract, nil
 }

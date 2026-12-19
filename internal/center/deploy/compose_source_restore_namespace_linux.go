@@ -14,15 +14,26 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 
 	"houfeng/internal/center/attachments"
+	"houfeng/internal/center/recoveryfs"
 )
 
 const sourceRestoreNamespaceExpectationPath = "/run/houfeng-restore/source-namespace-expectation.json"
 
 var errSourceRestoreNamespace = errors.New("source restore namespace reconciliation failed")
+
+// Legacy expectations omit all three fields. New expectations carry one
+// complete prepared attachment root identity, never a mixture of the two.
+func sourceRestorePreparedRootValid(binding recoveryfs.Binding, device, inode uint64) bool {
+	if binding == (recoveryfs.Binding{}) {
+		return device == 0 && inode == 0
+	}
+	return binding.Valid() && device != 0 && inode != 0
+}
 
 // SourceRestoreNamespaceExpectation is the controller's immutable, protected
 // request for the isolated participant. RecoveryRequest is the exact C85 begin
@@ -30,14 +41,17 @@ var errSourceRestoreNamespace = errors.New("source restore namespace reconciliat
 // The two successor IDs are allocated once by the controller before invoking
 // this participant and must be reused on every retry.
 type SourceRestoreNamespaceExpectation struct {
-	Version               int             `json:"version"`
-	DeploymentID          string          `json:"deployment_id"`
-	RecoveryRequest       json.RawMessage `json:"recovery_request"`
-	NamespaceID           string          `json:"namespace_id"`
-	PreviousIncarnationID string          `json:"previous_incarnation_id"`
-	PreviousRequestID     string          `json:"previous_request_id"`
-	IncarnationID         string          `json:"incarnation_id"`
-	RequestID             string          `json:"request_id"`
+	Version               int                `json:"version"`
+	DeploymentID          string             `json:"deployment_id"`
+	RecoveryRequest       json.RawMessage    `json:"recovery_request"`
+	NamespaceID           string             `json:"namespace_id"`
+	PreviousIncarnationID string             `json:"previous_incarnation_id"`
+	PreviousRequestID     string             `json:"previous_request_id"`
+	IncarnationID         string             `json:"incarnation_id"`
+	RequestID             string             `json:"request_id"`
+	Btrfs                 recoveryfs.Binding `json:"btrfs,omitzero"`
+	Device                uint64             `json:"device,omitempty"`
+	RootInode             uint64             `json:"root_inode,omitempty"`
 }
 
 type sourceRestoreNamespaceRequest struct {
@@ -62,6 +76,7 @@ func readSourceRestoreNamespaceExpectation() (SourceRestoreNamespaceExpectation,
 	}
 	canonical, err := json.Marshal(e)
 	if err != nil || !bytes.Equal(body, append(canonical, '\n')) || e.Version != 1 ||
+		!sourceRestorePreparedRootValid(e.Btrfs, e.Device, e.RootInode) ||
 		len(e.DeploymentID) != 67 || !strings.HasPrefix(e.DeploymentID, "dp-") {
 		return e, request, errSourceRestoreNamespace
 	}
@@ -431,6 +446,21 @@ func RestoreComposeSourceLocalNamespace(ctx context.Context) error {
 		return err
 	}
 	defer unix.Close(dir)
+	root, err := unix.Openat2(unix.AT_FDCWD, composeNamespaceRoot, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return errSourceRestoreNamespace
+	}
+	defer unix.Close(root)
+	if e.Device != 0 {
+		var stat unix.Stat_t
+		if unix.Fstat(root, &stat) != nil || stat.Ino != e.RootInode || e.Btrfs.Check(root, e.Device) != nil {
+			return errSourceRestoreNamespace
+		}
+	}
+	prepared := attachments.LocalSourcePreparedRoot{Btrfs: e.Btrfs, Device: e.Device, RootInode: e.RootInode}
 	anchors, objects, optional, pending, err := sourceRestoreNamespaceInventory(ctx, tx, previous, replay)
 	if err != nil {
 		return err
@@ -445,23 +475,46 @@ func RestoreComposeSourceLocalNamespace(ctx context.Context) error {
 		if err != nil || successor.NamespaceID != e.NamespaceID || successor.IncarnationID != e.IncarnationID || successor.RequestID != e.RequestID || successor.AdmissionState != "closed" || identity != wanted {
 			return errSourceRestoreNamespace
 		}
-		if _, err = attachments.ObserveSourceRecoveryLocalNamespace(ctx, successor); err != nil {
-			return errSourceRestoreNamespace
-		}
-		check := successor
-		check.SourceRecoveryID, check.AdmissionState = nil, "active"
-		check.Device, check.RootInode = previous.Device, previous.RootInode
 		mapped := make([]attachments.LocalAnchor, len(anchors))
 		copy(mapped, anchors)
 		for i := range mapped {
 			mapped[i].IncarnationID = successor.IncarnationID
 		}
-		inventory, err = attachments.InspectSourceCopiedLocalNamespaceWithPending(ctx, check, mapped, objects, optional, pending)
+		inventory, err = attachments.InspectSourceRecoveryLocalNamespaceWithPending(ctx, previous, successor, prepared, mapped, objects, optional, pending)
 	} else {
-		successor, inventory, err = attachments.RebindCopiedLocalNamespaceWithPending(ctx, previous, e.IncarnationID, e.RequestID, anchors, objects, optional, pending)
+		successor, inventory, err = attachments.RebindSourcePreparedLocalNamespaceWithPending(ctx, previous, prepared, e.IncarnationID, e.RequestID, anchors, objects, optional, pending)
 	}
 	if err != nil {
 		return errSourceRestoreNamespace
+	}
+	var rootStat unix.Stat_t
+	if unix.Fstat(root, &rootStat) != nil || rootStat.Ino != successor.RootInode {
+		return errSourceRestoreNamespace
+	}
+	if e.Device == 0 {
+		// Historical commands never acquire a newly observed proof.
+		if replay && successor.Btrfs != (recoveryfs.Binding{}) {
+			return errSourceRestoreNamespace
+		}
+		successor.Btrfs = recoveryfs.Binding{}
+		if uint64(rootStat.Dev) != successor.Device {
+			return errSourceRestoreNamespace
+		}
+	} else {
+		if !replay {
+			// Capture only after the prepared proof has authenticated this root.
+			if uint64(rootStat.Dev) != successor.Device {
+				return errSourceRestoreNamespace
+			}
+			successor.Btrfs, err = recoveryfs.Capture(root)
+			boot, bootErr := uuid.Parse(successor.BootID)
+			if err != nil || bootErr != nil || [16]byte(boot) != successor.Btrfs.BootID {
+				return errSourceRestoreNamespace
+			}
+		}
+		if e.Btrfs.Check(root, e.Device) != nil || !successor.Btrfs.Valid() || successor.Btrfs.Check(root, successor.Device) != nil {
+			return errSourceRestoreNamespace
+		}
 	}
 	// Only observed objects receive C83 physical provenance. An optional missing
 	// final retains its old facts and is settled later by the new guarded worker.

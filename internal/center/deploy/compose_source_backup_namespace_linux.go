@@ -24,6 +24,7 @@ import (
 	"houfeng/internal/center/recordauthority"
 	"houfeng/internal/center/recordbirth"
 	"houfeng/internal/center/recordplatform"
+	"houfeng/internal/center/recoveryfs"
 	"houfeng/internal/center/sourceretirement"
 )
 
@@ -63,6 +64,9 @@ type sourceBackupRestoreTarget struct {
 	TargetApplication         sourceNamespaceBackupDomain `json:"target_application"`
 	PredecessorManifestSHA256 string                      `json:"predecessor_manifest_sha256"`
 	InventorySHA256           string                      `json:"inventory_sha256"`
+	Btrfs                     recoveryfs.Binding          `json:"btrfs,omitzero"`
+	Device                    uint64                      `json:"device,omitempty"`
+	RootInode                 uint64                      `json:"root_inode,omitempty"`
 }
 
 func sourceBackupDigest(value string) ([32]byte, error) {
@@ -118,6 +122,9 @@ func verifyComposeSourceBackupNamespace(ctx context.Context, restored bool) erro
 		decoder := json.NewDecoder(bytes.NewReader(targetBody))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&target) != nil || decoder.Decode(new(any)) != io.EOF || target.TargetApplication.ID != expected.Application.ID || expected.Application.Epoch >= uint64(^uint64(0)>>1) || target.TargetApplication.Epoch != expected.Application.Epoch+1 || target.TargetApplication.DatabaseName != composeDatabaseName || target.TargetApplication.DatabaseOID == 0 || target.TargetApplication.SystemIdentifier == "" || target.TargetApplication.SystemIdentifier == expected.Application.SystemIdentifier || target.TargetApplication.SystemIdentifier == expected.Witness.SystemIdentifier {
+			return errSourceBackupNamespace
+		}
+		if !sourceRestorePreparedRootValid(target.Btrfs, target.Device, target.RootInode) {
 			return errSourceBackupNamespace
 		}
 		manifest, err = sourceBackupDigest(target.PredecessorManifestSHA256)
@@ -219,7 +226,13 @@ func verifyComposeSourceBackupNamespace(ctx context.Context, restored bool) erro
 	if err != nil {
 		return errSourceBackupNamespace
 	}
-	physical, err := attachments.InspectSourceCopiedLocalNamespaceWithPending(ctx, n, anchors, objects, optional, pending)
+	var physical attachments.LocalCopiedInventory
+	if restored {
+		prepared := attachments.LocalSourcePreparedRoot{Btrfs: target.Btrfs, Device: target.Device, RootInode: target.RootInode}
+		physical, err = attachments.InspectSourcePreparedLocalNamespaceWithPending(ctx, n, prepared, anchors, objects, optional, pending)
+	} else {
+		physical, err = attachments.InspectSourceCopiedLocalNamespaceWithPending(ctx, n, anchors, objects, optional, pending)
+	}
 	if err != nil {
 		return errSourceBackupNamespace
 	}

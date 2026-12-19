@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/recoveryfs"
 )
 
 func TestMaintenanceGuardProvisionAndReplay(t *testing.T) {
@@ -56,6 +58,61 @@ func TestMaintenanceGuardProvisionAndReplay(t *testing.T) {
 	}
 	if again, err := ProvisionMaintenanceGuard(root); err != nil || again != identity {
 		t.Fatalf("runtime changed permanent identity: %+v, %v", again, err)
+	}
+}
+
+func TestMaintenanceGuardTargetBindingRejectsChanges(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "guard")
+	identity, err := provisionMaintenanceGuard(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, exclusive := range []bool{false, true} {
+		if err := WithMaintenanceGuard(t.Context(), root, identity, exclusive, func() error { return nil }); err != nil {
+			t.Fatalf("original target guard: %v", err)
+		}
+	}
+
+	if identity.Btrfs.Valid() {
+		wrongDevice := identity
+		wrongDevice.DirectoryDevice++
+		wrongDevice.FileDevice++
+		if err := WithMaintenanceGuard(t.Context(), root, wrongDevice, false, func() error { return nil }); !errors.Is(err, ErrMaintenanceGuardMismatch) {
+			t.Fatalf("same-boot device drift accepted: %v", err)
+		}
+		// Simulate a record made in an earlier boot on this same subvolume.
+		wrongDevice.Btrfs.BootID[0] ^= 0xff
+		if err := WithMaintenanceGuard(t.Context(), root, wrongDevice, false, func() error { return nil }); err != nil {
+			t.Fatalf("same volume after boot device drift rejected: %v", err)
+		}
+	}
+
+	// A complete but foreign proof must fail even when the raw devices match.
+	foreign := identity
+	if foreign.Btrfs == (recoveryfs.Binding{}) {
+		foreign.Btrfs = recoveryfs.Binding{Version: 1, FSUUID: [16]byte{1}, TreeID: 5, SubvolumeUUID: [16]byte{2}, BootID: [16]byte{3}}
+	} else {
+		foreign.Btrfs.FSUUID[0] ^= 0xff
+	}
+	for _, exclusive := range []bool{false, true} {
+		called := false
+		err := WithMaintenanceGuard(t.Context(), root, foreign, exclusive, func() error { called = true; return nil })
+		if !errors.Is(err, ErrMaintenanceGuardMismatch) || called {
+			t.Fatalf("foreign target binding accepted: %v", err)
+		}
+	}
+
+	legacy := identity
+	legacy.Btrfs = recoveryfs.Binding{}
+	legacy.DirectoryDevice++
+	legacy.FileDevice++
+	if err := WithMaintenanceGuard(t.Context(), root, legacy, false, func() error { return nil }); !errors.Is(err, ErrMaintenanceGuardMismatch) {
+		t.Fatalf("legacy device drift accepted: %v", err)
+	}
+	partial := identity
+	partial.Btrfs = recoveryfs.Binding{Version: 1}
+	if err := WithMaintenanceGuard(t.Context(), root, partial, false, func() error { return nil }); !errors.Is(err, ErrMaintenanceGuardMismatch) {
+		t.Fatalf("partial target binding accepted: %v", err)
 	}
 }
 

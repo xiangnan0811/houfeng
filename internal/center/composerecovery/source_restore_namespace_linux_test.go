@@ -4,11 +4,55 @@ package composerecovery
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"houfeng/internal/center/deploy"
+	"houfeng/internal/center/recoveryfs"
 )
+
+func TestSourceRestoreNamespaceIntentReopensExactPreparedRoot(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires a root-owned recovery input")
+	}
+	binding := recoveryfs.Binding{Version: 1, FSUUID: [16]byte{1}, TreeID: 5, BootID: [16]byte{2}}
+	p := sourceRestorePrepared{Version: 2, Target: filepath.Join(t.TempDir(), "target"), Btrfs: sourceRestoreBtrfs{Binding: binding, Device: 41, AttachmentsInode: 83}}
+	if err := os.Mkdir(p.directory(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := deploy.SourceRestoreNamespaceExpectation{Version: 1, Btrfs: binding, Device: 41, RootInode: 83}
+	for _, tc := range []struct {
+		name string
+		edit func(*deploy.SourceRestoreNamespaceExpectation)
+		ok   bool
+	}{
+		{"exact", func(*deploy.SourceRestoreNamespaceExpectation) {}, true},
+		{"missing root", func(e *deploy.SourceRestoreNamespaceExpectation) { e.RootInode = 0 }, false},
+		{"different root", func(e *deploy.SourceRestoreNamespaceExpectation) { e.RootInode++ }, false},
+		{"different device", func(e *deploy.SourceRestoreNamespaceExpectation) { e.Device++ }, false},
+		{"different volume", func(e *deploy.SourceRestoreNamespaceExpectation) { e.Btrfs.FSUUID[0]++ }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectation := original
+			tc.edit(&expectation)
+			body, err := json.Marshal(expectation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := tc.name + ".json"
+			if err := os.WriteFile(filepath.Join(p.directory(), name), append(body, '\n'), 0400); err != nil {
+				t.Fatal(err)
+			}
+			_, err = sourceRestoreReadNamespaceIntent(context.Background(), nil, p, nil, name)
+			if (err == nil) != tc.ok {
+				t.Fatalf("reopen error = %v, want acceptance %v", err, tc.ok)
+			}
+		})
+	}
+}
 
 func TestSourceRestoreNamespaceIntentReopensParticipantWire(t *testing.T) {
 	if os.Geteuid() != 0 {

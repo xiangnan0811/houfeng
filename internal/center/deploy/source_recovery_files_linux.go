@@ -91,7 +91,7 @@ func RunSourceRestoreFiles(ctx context.Context) error {
 		}
 		return nil
 	}
-	config, err := ProvisionSourceMaintenanceConfig(SourceMaintenanceConfigPath, input.Binding.Witness, input.ReaderURL)
+	config, err := provisionSourceMaintenanceConfig(SourceMaintenanceConfigPath, input.Binding.Witness, input.ReaderURL, true)
 	if err != nil {
 		return errSourceRecoveryFiles
 	}

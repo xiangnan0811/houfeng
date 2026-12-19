@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"time"
+
+	"houfeng/internal/center/recoveryfs"
 )
 
 var (
@@ -19,22 +21,23 @@ var (
 // LocalNamespace binds one admitted physical incarnation. IDs, marker contents
 // and directory identities come from provisioning, never from runtime defaults.
 type LocalNamespace struct {
-	NamespaceID      string  `json:"namespace_id"`
-	IncarnationID    string  `json:"incarnation_id"`
-	RequestID        string  `json:"request_id"`
-	RootPath         string  `json:"root_path"`
-	BootID           string  `json:"boot_id"`
-	Device           uint64  `json:"device"`
-	RootInode        uint64  `json:"root_inode"`
-	DigestInode      uint64  `json:"digest_inode"`
-	LocksInode       uint64  `json:"locks_inode"`
-	MarkerInode      uint64  `json:"marker_inode"`
-	OwnerUID         uint32  `json:"owner_uid"`
-	OwnerGID         uint32  `json:"owner_gid"`
-	MarkerDigest     string  `json:"marker_digest"`
-	MarkerNonce      string  `json:"marker_nonce"`
-	SourceRecoveryID *string `json:"source_recovery_id"`
-	AdmissionState   string  `json:"-"`
+	NamespaceID      string             `json:"namespace_id"`
+	IncarnationID    string             `json:"incarnation_id"`
+	RequestID        string             `json:"request_id"`
+	RootPath         string             `json:"root_path"`
+	BootID           string             `json:"boot_id"`
+	Device           uint64             `json:"device"`
+	Btrfs            recoveryfs.Binding `json:"btrfs,omitzero"`
+	RootInode        uint64             `json:"root_inode"`
+	DigestInode      uint64             `json:"digest_inode"`
+	LocksInode       uint64             `json:"locks_inode"`
+	MarkerInode      uint64             `json:"marker_inode"`
+	OwnerUID         uint32             `json:"owner_uid"`
+	OwnerGID         uint32             `json:"owner_gid"`
+	MarkerDigest     string             `json:"marker_digest"`
+	MarkerNonce      string             `json:"marker_nonce"`
+	SourceRecoveryID *string            `json:"source_recovery_id"`
+	AdmissionState   string             `json:"-"`
 }
 
 type LocalAnchor struct {

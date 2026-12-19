@@ -26,7 +26,7 @@
 - record candidate list 必须在同一条 SQL 中以 correlated `not exists` 排除 `fenced|committed` deletion reservation，并在过滤之后应用 `order by/limit`；后续 authorization snapshot 与 revision content read 仍各自 recheck fence，以关闭查询之间的 reservation race。
 - forward `0081` 增加 `trashed` lifecycle 与 `trashed_at`：状态为 trashed 当且仅当该时间非 NULL。`Application.ChangeTrashState` 只允许 active→trashed、trashed→active；archive/unarchive 接口仍只管理原两种状态，不把旧 restore 路由变成回收站恢复入口。trash 使用 `record.delete`，恢复使用 `record.update`，两者仍经过当前资源授权。
 - 回收站请求携带原 `CurrentRevisionID/LockVersion/AuthorizationEpoch`，与 actor、记录、目标状态一起形成独立域 fingerprint，不因重试时的 current 状态变化而重算原 CAS。相同 key/body 返回原成功；不同 body 拒绝，新 key 同状态或旧 CAS 冲突。恢复后重放旧 trash 返回原事实而不再次移入回收站；重放仍需当前可访问，不能借其恢复已永久删除的 root。
-- trash/restore 不新增内容修订或改正文：同事务递增 root lock/auth epoch、更新 search lifecycle，并分别记录 `record_trashed` / `record_trash_restored` 活动。它们不打开新的 revision interval；历史内容恢复的 `record_restored` 语义不变。首次 trash 在取得策略决策锁及记录锁、完成授权后以数据库 `clock_timestamp()` 写入时间，成功重放不刷新；restore 清空 `trashed_at`，再次移入开始新的回收站周期。`record.capabilities.trash` 仅在 active 且当前资源授权 `record.delete` 时为 true，`restore_from_trash` 仅在 trashed 且授权 `record.update` 时为 true。trashed 不开放普通编辑能力。普通 local C89 的永久删除准入和自动策略见[删除合同](deletion-recovery.md#回收站自动策略)。
+- trash/restore 不新增内容修订或改正文：同事务递增 root lock/auth epoch、更新 search lifecycle，并分别记录 `record_trashed` / `record_trash_restored` 活动。它们不打开新的 revision interval；历史内容恢复的 `record_restored` 语义不变。首次 trash 在取得策略决策锁及记录锁、完成授权后以数据库 `clock_timestamp()` 写入时间，成功重放不刷新；restore 清空 `trashed_at`，再次移入开始新的回收站周期。`record.capabilities.trash` 仅在 active 且当前资源授权 `record.delete` 时为 true，`restore_from_trash` 仅在 trashed 且授权 `record.update` 时为 true。trashed 不开放普通编辑能力。普通 local C90 的永久删除准入和自动策略见[删除合同](deletion-recovery.md#回收站自动策略)。
 
 #### 出生请求与外部连续性
 
@@ -36,7 +36,7 @@
 - anchor CAS 冲突只重读当前 anchor 与已提交 proof，保留原 request/domain/allocation。较高 anchor 已覆盖当前请求时仍验证 inclusion。APP 领先 W2 可以继续；W2 anchor 不在当前 APP 链、hash 分叉、binding/key 缺失或 reader 不可用时暂停新效果，不能因 APP request 缺行就降为 ordinary。
 - never-installed 由受保护的显式启动状态证明，不由一次缺行、缺配置或缺 producer 推断。已安装且 reader/source 有效时，producer 缺省或运行时认证/网络故障允许真正新请求选择 ordinary，既有 certified pending 仍保持原域。停用后仍保留 sticky lineage 与 reader 要求；整个 W2 不可读不放宽 source 准入。具体启动及凭据边界见 [Compose authority](../platform/compose-authority.md)。
 - 已发行的受保护本地 C84 source 恢复只准入由原受保护启动状态证明的 never-installed；已安装或曾停用的 sticky lineage、无法证明的状态均拒绝。该路径另须证明 fresh C83→C84 且历史 V1 删除 ledger 从未使用，不能由缺行推断；带历史 V1 删除 ledger 的受保护 source 备份与恢复永久不支持。历史 V1 continuation/replay/cursor 和 source `0086` 的独立合同不受此限制改变。
-- 该链只覆盖可能授权 W2 birth 效果的请求前缀，不声称发现没有外部义务的 ordinary-only tail 丢失。任何 APP 物理/逻辑恢复、替换或导入旧状态（包括同 generation/key 的 APP-only restore）均要求完整离线 fence、stop/join、零旧会话/无 prepared tx，并在重开前推进 W2 generation、退休旧 proof/producer。完整 production birth 启停与恢复 ceremony 仍未完成，不能用低层 PostgreSQL 或启动文件验收代替。
+- 该链只覆盖可能授权 W2 birth 效果的请求前缀，不声称发现没有外部义务的 ordinary-only tail 丢失。已安装或曾停用的 sticky birth 正向连续性恢复永久不支持；既有安全约束仍适用：任何 APP 物理/逻辑恢复、替换或导入旧状态（包括同 generation/key 的 APP-only restore）均要求完整离线 fence、stop/join、零旧会话/无 prepared tx，并在重开前推进 W2 generation、退休旧 proof/producer。这些条件不承诺存在受支持的恢复路径。完整 production birth 启停 ceremony 仍未完成，不能用低层 PostgreSQL 或启动文件验收代替。
 
 #### Revision 事务的只读资源声明
 

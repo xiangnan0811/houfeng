@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"houfeng/internal/center/recoveryfs"
 	"houfeng/internal/center/sourceretirement"
 )
 
@@ -550,6 +551,65 @@ func TestSourceMaintenanceConfigReplacementRejectsUnsafePaths(t *testing.T) {
 				if err != nil || !bytes.Equal(data, originalData) {
 					t.Fatalf("unsafe replacement changed protected bytes: %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestSourceMaintenanceTargetGuardWire(t *testing.T) {
+	path, config := maintenanceTestConfig(t)
+	config.GuardIdentity.Btrfs = recoveryfs.Binding{Version: 1, FSUUID: [16]byte{1}, TreeID: 5, SubvolumeUUID: [16]byte{2}, BootID: [16]byte{3}}
+	if err := publishSourceMaintenanceConfig(path, config); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSourceMaintenanceConfig(path)
+	if err != nil || loaded != config {
+		t.Fatalf("target binding round trip: %v", err)
+	}
+	var object map[string]json.RawMessage
+	var guard map[string]json.RawMessage
+	var proof map[string]json.RawMessage
+	if json.Unmarshal(data, &object) != nil || json.Unmarshal(object["guard_identity"], &guard) != nil || json.Unmarshal(guard["btrfs"], &proof) != nil {
+		t.Fatal("invalid published target wire")
+	}
+	for _, tc := range []struct {
+		name, field, value string
+	}{
+		{"missing", "tree_id", ""},
+		{"zero", "version", "0"},
+		{"null", "tree_id", "null"},
+		{"short-uuid", "fs_uuid", "[1]"},
+		{"null-uuid-byte", "boot_id", "[null,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]"},
+		{"unknown", "extra", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badProof := make(map[string]json.RawMessage, len(proof))
+			for k, v := range proof {
+				badProof[k] = v
+			}
+			if tc.value == "" {
+				delete(badProof, tc.field)
+			} else {
+				badProof[tc.field] = json.RawMessage(tc.value)
+			}
+			guard["btrfs"], err = json.Marshal(badProof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			object["guard_identity"], err = json.Marshal(guard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad, err := json.Marshal(object)
+			if err != nil || os.WriteFile(path, bad, 0o600) != nil {
+				t.Fatal("write malformed target config")
+			}
+			if _, err := LoadSourceMaintenanceConfig(path); !errors.Is(err, errSourceMaintenance) {
+				t.Fatalf("malformed binding accepted: %v", err)
 			}
 		})
 	}

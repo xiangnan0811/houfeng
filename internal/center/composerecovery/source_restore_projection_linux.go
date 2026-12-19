@@ -14,11 +14,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/recordbackup"
+	"houfeng/internal/center/recoveryfs"
 	"houfeng/internal/center/sourceretirement"
 	"houfeng/internal/center/store/migrate"
 )
 
 func sourceRestoreBeginJSON(p sourceRestorePrepared, capture sourceretirement.RecoveryCapture, endpoint [32]byte) ([]byte, error) {
+	if !p.validIdentity() {
+		return nil, errSourceRestore
+	}
 	return json.Marshal(struct {
 		RecoveryID              string                           `json:"recovery_id"`
 		DeploymentID            string                           `json:"deployment_id"`
@@ -102,12 +106,28 @@ func sourceRestoreWithPreparedDB(ctx context.Context, p sourceRestorePrepared, r
 	return err
 }
 
+type sourceRestoreInventoryExpectation struct {
+	TargetApplication         recordbackup.ComposeSourceDomain `json:"target_application"`
+	PredecessorManifestSHA256 string                           `json:"predecessor_manifest_sha256"`
+	InventorySHA256           string                           `json:"inventory_sha256"`
+	Btrfs                     recoveryfs.Binding               `json:"btrfs,omitzero"`
+	Device                    uint64                           `json:"device,omitempty"`
+	RootInode                 uint64                           `json:"root_inode,omitempty"`
+}
+
+func sourceRestoreInventoryTarget(p sourceRestorePrepared) sourceRestoreInventoryExpectation {
+	return sourceRestoreInventoryExpectation{
+		TargetApplication: p.Application, PredecessorManifestSHA256: hex.EncodeToString(p.Manifest[:]),
+		InventorySHA256: p.Summary.Source.RecoveryInventorySHA256,
+		Btrfs:           p.Btrfs.Binding, Device: p.Btrfs.Device, RootInode: p.Btrfs.AttachmentsInode,
+	}
+}
+
 func sourceRestoreCheckInventory(ctx context.Context, p sourceRestorePrepared) error {
-	expected := struct {
-		TargetApplication         recordbackup.ComposeSourceDomain `json:"target_application"`
-		PredecessorManifestSHA256 string                           `json:"predecessor_manifest_sha256"`
-		InventorySHA256           string                           `json:"inventory_sha256"`
-	}{p.Application, hex.EncodeToString(p.Manifest[:]), p.Summary.Source.RecoveryInventorySHA256}
+	if p.checkBtrfsRoots(p.deployment()) != nil {
+		return errSourceRestore
+	}
+	expected := sourceRestoreInventoryTarget(p)
 	if err := restoreWriteJSON(p.directory(), "source-target.json", expected, 0400); err != nil {
 		return errSourceRestore
 	}
@@ -146,7 +166,7 @@ func readSourceRestorePreparedNotice(path string) (sourceRestorePrepared, error)
 		return prepared, errSourceRestore
 	}
 	canonical, err := json.Marshal(prepared)
-	if err != nil || !bytes.Equal(body, append(canonical, '\n')) {
+	if err != nil || !bytes.Equal(body, append(canonical, '\n')) || !prepared.validIdentity() {
 		return sourceRestorePrepared{}, errSourceRestore
 	}
 	return prepared, nil

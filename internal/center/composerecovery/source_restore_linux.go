@@ -177,7 +177,16 @@ func sourceRestoreRunLocked(ctx context.Context, o Options, r sourceRestoreReque
 		return "", errSourceRestore
 	}
 	inventory, err := witness.Inventory(ctx)
-	if err != nil || inventory.State.Generation != state.Generation {
+	if err != nil || inventory.State.Generation != state.Generation || capture.ValidateInventoryPrefix(inventory) != nil {
+		return "", errSourceRestore
+	}
+	if state.Generation == capture.Generation {
+		if inventory.State.HeadSequence != capture.TerminalSequence || inventory.State.HeadHash != capture.TerminalHash {
+			return "", errSourceRestore
+		}
+	} else if inventory.State.Generation != capture.Generation+1 ||
+		(inventory.State.Mode != "recovering" && inventory.State.Mode != "active") ||
+		inventory.State.RecoveryID != p.RecoveryID {
 		return "", errSourceRestore
 	}
 	if err := sourceRestoreCheckLegacyInventory(inventory, capture.DeploymentID); err != nil {
@@ -205,7 +214,7 @@ func sourceRestoreRunLocked(ctx context.Context, o Options, r sourceRestoreReque
 		}
 	}
 	begin, err := sourceRestoreBeginJSON(p, capture, endpoint)
-	if err != nil || sourceRestoreCheckEvidenceRecord(p, begin) != nil {
+	if err != nil || sourceRestoreCheckEvidenceRecord(p, begin) != nil || p.checkInventoryDomain(ctx, p.deployment()) != nil {
 		return "", errSourceRestore
 	}
 	recoveryPool, err := sourceRestoreRecoveryRole(ctx, bootstrap, p, credentials)
@@ -254,11 +263,14 @@ func sourceRestoreCheckLegacyInventory(inventory sourceretirement.RecoveryInvent
 }
 
 func sourceRestorePreparedMatches(p sourceRestorePrepared, r sourceRestoreRequest, intent sourceRestoreIntent, summary recordbackup.ComposeSourceBundleSummary) bool {
-	return p.Version == 1 && p.Target == r.Target && p.Project == r.Project && p.TargetImage == r.ImageID &&
+	return p.validIdentity() && p.Target == r.Target && p.Project == r.Project && p.TargetImage == r.ImageID &&
 		p.RecoveryID == intent.RecoveryID && p.EnrollmentRecoveryID == r.EnrollmentRecoveryID && reflect.DeepEqual(p.Summary, summary)
 }
 
 func sourceRestoreEndpoint(p sourceRestorePrepared, intent sourceRestoreIntent) ([32]byte, error) {
+	if !p.validIdentity() {
+		return [32]byte{}, errSourceRestore
+	}
 	body, err := json.Marshal(p)
 	if err != nil {
 		return [32]byte{}, errSourceRestore

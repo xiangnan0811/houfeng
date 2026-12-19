@@ -33,6 +33,9 @@ func classifyAppACLCurrentManifestShape(
 	if len(current.sources.names) > 0 && current.sources.names[len(current.sources.names)-1] == sourceRecoveryMigration {
 		return classifySourceRecoveryManifestShape(current, transitions, applied, manifests, head, compiledPrivileges, migratorRole, databaseName, roleBindings)
 	}
+	if isOrdinaryComposeC90(current) {
+		return classifyOrdinaryComposeC90ManifestShape(current, transitions, applied, manifests, head, migratorRole, databaseName, roleBindings)
+	}
 	if isOrdinaryComposeC89(current) {
 		return classifyOrdinaryComposeC89ManifestShape(current, transitions, applied, manifests, head, migratorRole, databaseName, roleBindings)
 	}

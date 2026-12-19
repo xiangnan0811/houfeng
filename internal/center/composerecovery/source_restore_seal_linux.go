@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,14 +38,17 @@ func sourceRestoreSeal(ctx context.Context, app *pgx.Conn, p sourceRestorePrepar
 			if _, err := sourceRestoreProjectC85(ctx, app, p, begin); err != nil {
 				return err
 			}
-			if err := sourceRestoreReconcile(ctx, app, p, witness, recovery, status.Generation); err != nil {
+			head, err := sourceRestoreReconcile(ctx, app, p, witness, recovery, capture, begin)
+			if err != nil {
 				return err
 			}
 			namespace, err := sourceRestoreNamespace(ctx, app, p, begin)
 			if err != nil {
 				return err
 			}
-			if sealed, err := recovery.SealCoverage(ctx, p.RecoveryID, namespace); err != nil || sealed.Phase != "coverage_sealed" {
+			if sealed, err := recovery.SealCoverage(ctx, p.RecoveryID, namespace); err != nil ||
+				sealed.EndpointDigest != endpoint || sourceRestoreCompareSeal(p, capture, head, sealed) != nil ||
+				*sealed.NamespaceHandoffDigest != namespace {
 				return errSourceRestore
 			}
 			continue
@@ -54,6 +58,9 @@ func sourceRestoreSeal(ctx context.Context, app *pgx.Conn, p sourceRestorePrepar
 			return err
 		}
 		if status.Phase == "coverage_sealed" {
+			if err := sourceRestoreVerifyCoverage(ctx, app, p, witness, capture, begin, status); err != nil {
+				return err
+			}
 			if err := sourceRestoreProducerRole(ctx, bootstrap, p, c, status, binding); err != nil {
 				return err
 			}
@@ -258,7 +265,7 @@ func sourceRestoreCompletedVerifier(ctx context.Context, reader *pgxpool.Pool, w
 
 func sourceRestoreCompletedCheck(p sourceRestorePrepared, capture sourceretirement.RecoveryCapture, endpoint [32]byte, credentials sourceRestoreCredentials, reader *pgxpool.Pool, witness, recovery *sourceretirement.Authority) sourceRestoreVerifyCompleted {
 	return func(ctx context.Context, app *pgx.Conn, current sourceRestorePrepared, root string) error {
-		if current.RecoveryID != p.RecoveryID || current.Application != p.Application || current.PostgresDevice != p.PostgresDevice || current.PostgresInode != p.PostgresInode {
+		if !reflect.DeepEqual(current, p) || sourceRestorePostgresAnchor(root, p) != nil {
 			return errSourceRestore
 		}
 		status, err := recovery.ReadRecovery(ctx, p.RecoveryID)

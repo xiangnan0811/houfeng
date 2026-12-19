@@ -15,6 +15,33 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestSourceRecoveryObservationUsesRegisteredDevice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "temporary")
+	content := []byte("partial")
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		t.Fatal(err)
+	}
+	registered := stat.Dev + 1
+	observations := []LocalRecoveryObservation{{ObligationID: "obligation", Temporary: true, SizeBytes: int64(len(content)), SHA256: sha256.Sum256(content), Device: registered, Inode: stat.Ino}}
+	obligation := WriteObligation{ID: "obligation", RecoveryObservations: &observations}
+	if err := verifyRecoveredLocalObservation(context.Background(), int(file.Fd()), stat, registered, obligation, true); err != nil {
+		t.Fatalf("registered observation rejected: %v", err)
+	}
+	observations[0].Device = stat.Dev
+	if err := verifyRecoveredLocalObservation(context.Background(), int(file.Fd()), stat, registered, obligation, true); !errors.Is(err, ErrLocalIdentityChanged) {
+		t.Fatalf("observation in live device domain accepted: %v", err)
+	}
+}
+
 func TestSourceRecoveryPendingTemporaryCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

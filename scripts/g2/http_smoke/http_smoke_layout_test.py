@@ -251,6 +251,34 @@ print(json.dumps({"action":"complete","status":"PASS","checks":["browser-check"]
                 with self.assertRaises(runtime.RuntimeFailure):
                     runtime.stage_clamdb(self.root)
 
+    def test_missing_pdf_cleanup_migration_rejects_before_runtime(self):
+        commands = []
+        def command(args, log=None, timeout=300):
+            commands.append(args)
+            if args[:2] == ["docker", "create"]: return b"a" * 64
+            if "{{.State.ExitCode}}" in args: return b"0"
+            if log and log.name == "ledger.log":
+                self.assertIn("0090_record_pdf_cleanup.sql", args[-1])
+                return b"1|1|1|1|0|0"
+            return b""
+        with mock.patch.object(bootstrap, "CHECKOUT", self.checkout), \
+             mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(sys, "argv", ["bootstrap.py"]), \
+             mock.patch.object(bootstrap, "btrfs", return_value=True), \
+             mock.patch.object(runtime, "stage_clamdb", return_value=self.root / "clamdb"), \
+             mock.patch.object(runtime, "remove_owned"), \
+             mock.patch.object(runtime, "run") as run, \
+             mock.patch.object(bootstrap, "Proxy"), \
+             mock.patch.object(bootstrap, "command", side_effect=command), \
+             mock.patch.object(bootstrap.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            with self.assertRaisesRegex(bootstrap.Failure, "ordinary C90 migration ledger mismatch"):
+                bootstrap.run()
+        run.assert_not_called()
+        self.assertFalse(any("deploy-local-namespace" in args for args in commands))
+        result = json.loads((next(self.root.iterdir()) / "result.json").read_text())
+        self.assertEqual(result["status"], "NOT_READY")
+        self.assertNotIn("ordinary_c90_ledger", result["stages"])
+
     def test_cleanup_failure_rejects_complete_runtime(self):
         identity = {"version": 1, "namespace_id": "n", "incarnation_id": "i", "request_id": "r"}
         def command(args, log=None, timeout=300):
@@ -258,7 +286,7 @@ print(json.dumps({"action":"complete","status":"PASS","checks":["browser-check"]
             if "{{.State.ExitCode}}" in args: return b"0"
             if log and log.name == "namespace-readback.log":
                 return b"11|22\n" + json.dumps(identity).encode()
-            if log and log.name == "ledger.log": return b"1|1|1|1|0"
+            if log and log.name == "ledger.log": return b"1|1|1|1|1|0"
             if log and log.name == "namespace-db.log": return b"n|i|r|active|11|22"
             return b""
         with mock.patch.object(bootstrap, "CHECKOUT", self.checkout), \

@@ -12,7 +12,7 @@ import (
 // verifyRecoveredLocalObservation binds a present copied name to the physical
 // observation made while the handoff held the namespace offline. An absent
 // observation leaves the ordinary exact-name and xattr checks in force.
-func verifyRecoveredLocalObservation(ctx context.Context, fd int, stat unix.Stat_t, obligation WriteObligation, temporary bool) error {
+func verifyRecoveredLocalObservation(ctx context.Context, fd int, stat unix.Stat_t, registeredDevice uint64, obligation WriteObligation, temporary bool) error {
 	if obligation.RecoveryObservations == nil {
 		return nil
 	}
@@ -32,7 +32,7 @@ func verifyRecoveredLocalObservation(ctx context.Context, fd int, stat unix.Stat
 	if observed == nil {
 		return nil
 	}
-	if observed.Device != stat.Dev || observed.Inode != stat.Ino || observed.SizeBytes != stat.Size {
+	if observed.Device != registeredDevice || observed.Inode != stat.Ino || observed.SizeBytes != stat.Size {
 		return ErrLocalIdentityChanged
 	}
 	// openVerified hashes a final object. A temporary can contain partial bytes,

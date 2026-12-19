@@ -48,6 +48,7 @@ type sourceRestorePrepared struct {
 	DatabaseID           string                                  `json:"database_id"`
 	PostgresDevice       uint64                                  `json:"postgres_device"`
 	PostgresInode        uint64                                  `json:"postgres_inode"`
+	Btrfs                sourceRestoreBtrfs                      `json:"btrfs,omitzero"`
 	Application          recordbackup.ComposeSourceDomain        `json:"application"`
 	Manifest             [32]byte                                `json:"app_manifest"`
 }
@@ -161,7 +162,15 @@ func sourceRestoreMounts(ctx context.Context, p sourceRestorePrepared, running b
 	}
 	var host unix.Stat_t
 	path := filepath.Join(p.deployment(), "data", "postgres")
-	if unix.Lstat(path, &host) != nil || host.Mode&unix.S_IFMT != unix.S_IFDIR || uint64(host.Dev) != p.PostgresDevice || host.Ino != p.PostgresInode {
+	if sourceRestorePostgresAnchor(p.deployment(), p) != nil || unix.Lstat(path, &host) != nil || host.Mode&unix.S_IFMT != unix.S_IFDIR || host.Ino != p.PostgresInode {
+		return errSourceRestorePrepare
+	}
+	if p.Version == 2 {
+		live, err := p.checkBtrfsDirectory(path, p.PostgresInode)
+		if err != nil || uint64(host.Dev) != live {
+			return errSourceRestorePrepare
+		}
+	} else if uint64(host.Dev) != p.PostgresDevice {
 		return errSourceRestorePrepare
 	}
 	if running {
@@ -309,7 +318,7 @@ func sourceRestorePrepare(ctx context.Context, o Options, summary recordbackup.C
 			var intent sourceRestorePrepared
 			if readErr == nil && json.Unmarshal(body, &intent) == nil {
 				canonical, marshalErr := json.Marshal(intent)
-				if marshalErr == nil && bytes.Equal(append(canonical, '\n'), body) && intent.Version == 1 && intent.Target == target && intent.Project == project && intent.RecoveryID == recoveryID && intent.EnrollmentRecoveryID == enrollmentRecoveryID && intent.TargetImage == o.TargetImageID && reflect.DeepEqual(intent.Summary, summary) && sourceCaptureIDPattern.MatchString(intent.OperationID) && intent.Network == "houfeng-source-restore-"+intent.OperationID && intent.Database == "houfeng-source-restore-db-"+intent.OperationID {
+				if marshalErr == nil && bytes.Equal(append(canonical, '\n'), body) && intent.Version == 1 && intent.validIdentity() && intent.Target == target && intent.Project == project && intent.RecoveryID == recoveryID && intent.EnrollmentRecoveryID == enrollmentRecoveryID && intent.TargetImage == o.TargetImageID && reflect.DeepEqual(intent.Summary, summary) && sourceCaptureIDPattern.MatchString(intent.OperationID) && intent.Network == "houfeng-source-restore-"+intent.OperationID && intent.Database == "houfeng-source-restore-db-"+intent.OperationID {
 					sourceRestoreDiscardResources(intent)
 				}
 			}
@@ -382,6 +391,9 @@ func sourceRestorePrepare(ctx context.Context, o Options, summary recordbackup.C
 		return none, errSourceRestorePrepare
 	}
 	p.PostgresDevice, p.PostgresInode = uint64(postgres.Dev), postgres.Ino
+	if sourceRestoreCaptureIdentity(&p) != nil || p.checkBtrfsRoots(deployment) != nil {
+		return none, errSourceRestorePrepare
+	}
 	created := false
 	defer func() {
 		if !created {
@@ -485,7 +497,7 @@ func sourceRestoreReadTarget(ctx context.Context, o Options, summary recordbacku
 		return sourceRestorePrepared{}, errSourceRestorePrepare
 	}
 	canonical, err := json.Marshal(p)
-	if err != nil || !bytes.Equal(append(canonical, '\n'), body) || p.Version != 1 || p.Target != target || p.Project != project || p.RecoveryID != recoveryID || p.EnrollmentRecoveryID != enrollmentRecoveryID || p.TargetImage != o.TargetImageID || !reflect.DeepEqual(p.Summary, summary) || !sourceCaptureIDPattern.MatchString(p.OperationID) || p.Network != "houfeng-source-restore-"+p.OperationID || p.Database != "houfeng-source-restore-db-"+p.OperationID || !sourceCaptureHashPattern.MatchString(p.NetworkID) || !sourceCaptureHashPattern.MatchString(p.DatabaseID) {
+	if err != nil || !bytes.Equal(append(canonical, '\n'), body) || !p.validIdentity() || p.Target != target || p.Project != project || p.RecoveryID != recoveryID || p.EnrollmentRecoveryID != enrollmentRecoveryID || p.TargetImage != o.TargetImageID || !reflect.DeepEqual(p.Summary, summary) || !sourceCaptureIDPattern.MatchString(p.OperationID) || p.Network != "houfeng-source-restore-"+p.OperationID || p.Database != "houfeng-source-restore-db-"+p.OperationID || !sourceCaptureHashPattern.MatchString(p.NetworkID) || !sourceCaptureHashPattern.MatchString(p.DatabaseID) {
 		return sourceRestorePrepared{}, errSourceRestorePrepare
 	}
 	opened, err := recordbackup.OpenComposeSourceBundle(ctx, o.Archive, "", o.IdentityPath)

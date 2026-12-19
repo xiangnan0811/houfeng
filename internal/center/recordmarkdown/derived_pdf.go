@@ -39,14 +39,16 @@ func DerivedPDFIsolationSpec() IsolatedPDFCommand {
 	}
 }
 
-func NewIsolatedDerivedPDFCommand(processorBinary, workspace string) (IsolatedPDFCommand, error) {
-	if processorBinary == "" || workspace == "" {
+func NewIsolatedDerivedPDFCommand(processorBinary string) (IsolatedPDFCommand, error) {
+	if processorBinary == "" {
 		return IsolatedPDFCommand{}, ErrInvalidDerivedPDF
 	}
 	spec := DerivedPDFIsolationSpec()
 	spec.Name = processorBinary
-	spec.Dir = workspace
-	spec.Env = []string{"HOME=" + workspace, "TMPDIR=" + workspace}
+	// procfs does not permit creation of workspace files, even by root. The
+	// processor consumes stdin and produces stdout without filesystem data.
+	spec.Dir = "/proc"
+	spec.Env = []string{"HOME=/proc", "TMPDIR=/proc"}
 	return spec, nil
 }
 

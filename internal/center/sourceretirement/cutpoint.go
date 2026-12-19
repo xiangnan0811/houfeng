@@ -292,6 +292,36 @@ func validateRecoveryTarget(c RecoveryCapture, target DomainIdentity) error {
 	return nil
 }
 
+// ValidateInventoryPrefix checks an authenticated inventory against the immutable
+// final-transfer capture. Inventory must come from Authority.Inventory.
+func (c RecoveryCapture) ValidateInventoryPrefix(inventory RecoveryInventory) error {
+	if inventory.State.Domain != c.Witness ||
+		(inventory.State.Generation != c.Generation && inventory.State.Generation != c.Generation+1) {
+		return invalidTerminal("capture inventory identity")
+	}
+	for _, prepare := range inventory.Prepares {
+		if prepare.Source.DeploymentID != c.DeploymentID || prepare.OriginGeneration != c.Generation {
+			return invalidTerminal("capture prepare identity")
+		}
+	}
+	high, count, digest, err := capturePreparePrefix(inventory)
+	if err != nil || high != c.PrepareHighWater || count != c.PrepareCount || digest != c.PrepareDigest ||
+		c.TerminalSequence > uint64(len(inventory.Terminals)) {
+		return invalidTerminal("capture inventory prefix")
+	}
+	var hash [32]byte
+	if c.TerminalSequence > 0 {
+		hash, err = TerminalHash(inventory.Terminals[c.TerminalSequence-1])
+		if err != nil {
+			return err
+		}
+	}
+	if hash != c.TerminalHash {
+		return invalidTerminal("capture terminal prefix")
+	}
+	return nil
+}
+
 // capturePreparePrefix matches source_recovery_seal: int8send(sequence),
 // source_bytes(UTF-8 retirement ID), fingerprint, ordered by sequence.
 func capturePreparePrefix(inventory RecoveryInventory) (uint64, uint64, [32]byte, error) {

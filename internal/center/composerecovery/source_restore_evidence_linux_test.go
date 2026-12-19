@@ -14,7 +14,7 @@ func TestSourceRestoreEvidenceRecordExactReplay(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("protected recovery journal requires root")
 	}
-	p := sourceRestorePrepared{RecoveryID: "recovery_1", Target: filepath.Join(t.TempDir(), "target"), TargetImage: "sha256:first", Manifest: [32]byte{1}}
+	p := sourceRestorePrepared{Version: 1, RecoveryID: "recovery_1", Target: filepath.Join(t.TempDir(), "target"), TargetImage: "sha256:first", Manifest: [32]byte{1}}
 	if err := os.Mkdir(p.directory(), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestSourceRestoreEvidenceRecordBindsBeginAndReportsComplete(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("protected recovery journal requires root")
 	}
-	p := sourceRestorePrepared{RecoveryID: "recovery_1", Target: filepath.Join(t.TempDir(), "target"), TargetImage: "sha256:first", Manifest: [32]byte{1}}
+	p := sourceRestorePrepared{Version: 1, RecoveryID: "recovery_1", Target: filepath.Join(t.TempDir(), "target"), TargetImage: "sha256:first", Manifest: [32]byte{1}}
 	p.Application.DatabaseOID = 42
 	p.Summary.Source.Witness.DatabaseOID = 43
 	capture := sourceretirement.RecoveryCapture{CaptureID: "capture-1", Generation: 2, DeploymentID: "deployment", ManifestDigest: [32]byte{2}, CiphertextDigest: [32]byte{3}}
