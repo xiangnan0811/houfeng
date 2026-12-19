@@ -536,7 +536,7 @@ The stack contains these services:
   tmpfs. It reads its launch and deployment ID through the read-only public
   `center-config` mount. Worker claim, renewal and completion require its own
   live membership at effect time; heartbeat renewal alone does not prove liveness;
-- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C89
+- `houfeng-record-deletion-worker` runs as UID/GID 10001 on ordinary C90
   Compose with a read-only root and dropped capabilities. It consumes already-issued
   V2 operations using its existing restricted database login. Its private health
   channels do not expose deletion APIs. S3 cleanup requires the original storage
@@ -558,6 +558,27 @@ confirm selected records earlier. Turning cleanup off stops new automatic
 requests. Already issued deletions finish. Restarts and ordinary upgrades
 preserve the setting. Restoring an archive to a new target keeps the rules
 and turns cleanup off until you explicitly enable it again.
+
+On ordinary local C90, any PDF export file or dispatched write must have a
+provable identity under the local cleanup contract before permanent deletion.
+A preview with no file or dispatched write does not require a file cleanup.
+If identity evidence is unavailable, a new manual or automatic request is refused
+before the permanent deletion fence is committed. An already issued operation
+must continue through its recorded cleanup responsibility; do not remove its
+fence or invent file identities to force progress. Backups remain unavailable
+while an operation is still `online_purging`; retry after it finishes.
+The official PDF processor uses stdin, memory and stdout, and now runs with an
+unwritable working directory. Older official processors could leave an empty
+temporary directory after process death; it contained no record data.
+
+Before activation or fencing a legacy local installation for a C90 cold upgrade,
+the controller checks both the selected Compose Center and the captured live
+Center: `TMPDIR` must be unset or empty, and no persistent bind or volume may
+cover `/`, `/tmp`, or a path beneath `/tmp`. A tmpfs is allowed. Failure returns
+`predecessor-private-temp`. This check does not apply to S3 or an already-C90
+same-version successor. The existing upgrade procedure and permissions are
+unchanged. C89 archives cannot be restored across images into C90; the existing
+same-image restore and C83→C84 exception retain their original scope.
 
 S3 and protected source installations keep public permanent deletion closed.
 No additional deployment setting, credential or service is required. See the
@@ -607,8 +628,9 @@ it separately with `openssl rand -hex 32`; do not reuse another database passwor
 Initialization binds the constrained `houfeng_record_deletion_worker` login and
 automatically stages its existing secret for db-init and the worker on both
 backends. No additional secret or manual staging step is required.
-Both permanent-deletion HTTP routes remain `503 deletion_safety_unavailable`;
-G2/J remains NOT_READY.
+On C81 both permanent-deletion HTTP routes return `503 deletion_safety_unavailable`.
+On ordinary local C90, manual permanent deletion requires an eligible deployment,
+healthy runtime and current record authorization. Full G2/J remains NOT_READY.
 
 All local durable state is visible in the deployment directory:
 
@@ -757,8 +779,10 @@ a protected never-installed birth state, and provable absence of historical V1
 deletion ledger use. This scope was accepted in isolated environments; it is not
 production acceptance of protected recovery. Protected source backup and recovery
 with historical V1 deletion ledger use are permanently unsupported. Reject
-ambiguous history, installed or previously disabled birth lineage, and S3. The
-ordinary procedures below retain their existing scope. See the
+ambiguous history, installed or previously disabled birth lineage, unproven birth
+state, and S3. Positive continuity recovery for installed or previously disabled
+sticky birth lineage is permanently unsupported and is not a K requirement.
+The ordinary procedures below retain their existing scope. See the
 [recovery contract](../spec/contracts/records/integration-recovery.md) and
 [K acceptance](../design/g2-plan.md#k正向物理恢复).
 
@@ -781,7 +805,10 @@ or recovery host only, with mode `0600`.
 
 For managed local boot, `create` requires the current boot and committed
 operation to be ready. If a cold upgrade or startup was interrupted, complete
-it before creating the backup.
+it before creating the backup. An ordinary local C90 migration delayed until a
+later host move still requires a verified coordinated archive, the matching
+images and recovery identity, and an empty target under the ordinary procedure
+below. A prior host's boot admission does not authorize the new physical target.
 
 Keep source `.env` and deployment assets private. They must describe the live
 Compose deployment, including its proxy mode and binding or shared network.
@@ -953,12 +980,17 @@ original services and keeps W2 at the original generation. Replay the original
 request after a same-boot interruption. After a host reboot, the controller can
 verify the recorded fence and W2 and restart the exact original database, but
 the original C84 application's attachment namespace requires its recorded boot
-identity. Cross-boot recovery of the original application is outside this
-released path. If a final stop intent exists or the W2 write outcome is unknown, keep
-the source fenced. Once a fenced refusal has completed, a blocker that can be
-resolved may be addressed on the running source before using a new capture
-request. Unsupported historical V1 deletion ledger use is not eligible for
-retry through this recovery path.
+identity. Resuming the original protected C84 application across a boot after an
+interrupted transfer is permanently unsupported. Same-boot recovery with the
+original request remains supported, as do fencing the original source after a
+completed handoff and admitting the recovered target after its reboot. If a
+final stop intent exists or the W2 write outcome is unknown, keep the source
+fenced. A delayed move to another host requires the durably read-back final
+transfer archive and W2's matching registered final cut; a `backup` archive or
+an unknown W2 outcome does not establish a completed handoff. Once a fenced
+refusal has completed, a blocker that can be resolved may be addressed on the
+running source before using a new capture request. Unsupported historical V1
+deletion ledger use is not eligible for retry through this recovery path.
 
 Before advancing W2, restore verifies the evidence recovered in the private APP
 database. The report's `evidence_recovery` is `verified` when the Comparison
@@ -983,6 +1015,22 @@ a reboot during or after activation, repeat the same `apply --activate-source`
 command: it checks the recovered database and attachment namespace under the
 source guard before admitting the new boot. The controller prepares the stock
 scanner image before opening the target. Permanent-deletion HTTP stays closed.
+
+If `retire` committed on the protected source but `deliver` had not run at
+final transfer, the restore controller completes the pending retirement against
+W2 before opening the target. If interrupted, repeat `apply` with the original
+request and target. Keep the old source stopped. Do not edit the archive or
+start a second recovery to deliver the retirement.
+
+For a new protected restore on Btrfs, the controller records the filesystem and
+subvolume identities during preparation. Linux may assign a different device
+number after a reboot. Repeat the same activation command against the original
+target and operation directory. Replacing a directory, switching to a snapshot,
+or losing access to the recorded filesystem identity prevents activation.
+Older operations recorded only device and inode numbers and still require an
+exact match. If they no longer match, preserve the deployment and operation
+records. Do not edit receipts or create another recovery request to bypass the
+check.
 
 #### Cold recovery point before an upgrade
 
@@ -1091,8 +1139,9 @@ succeeded and preserved container IDs, start times, restart counts and managed
 boot evidence. Earlier cold-path acceptance used an owned nested Docker host;
 arm64 was cross-built only, and lost-commit and pre-lock backend cases have
 component coverage only. These observations do not establish real Linux systemd
-VM acceptance across consecutive boots. G2 remains NOT_READY and
-permanent-deletion HTTP remains CLOSED.
+VM acceptance across consecutive boots. G2 remains NOT_READY; eligible ordinary
+local C90 deployments retain their limited permanent-deletion access under the
+current contract.
 
 For each upgrade, extract the admin executable and systemd unit from the exact
 pinned target image after selecting its image ID as shown below. The image must
@@ -1531,7 +1580,8 @@ Do not roll an older image over a database migrated by an incompatible release.
 A cold recovery point is not proof that copying or restoring to a different
 physical namespace is supported. Keep the old writers stopped after a failed
 transition and resolve the durable operation before any controlled restart.
-G2 remains NOT_READY and permanent-deletion HTTP remains CLOSED.
+G2 remains NOT_READY; eligible ordinary local C90 deployments retain their
+limited permanent-deletion access under the current contract.
 
 Compose does not include the value behind an environment-sourced secret in its
 service configuration hash. A plain `docker compose up -d` therefore does not

@@ -222,7 +222,7 @@ type processorBootstrapDeps struct {
 	openPostgres             func(context.Context, string) (processorPostgresDB, error)
 	loadRuntimeLaunch        func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch      func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
-	admitOrdinaryC87         func(context.Context, *pgxpool.Pool) error
+	admitOrdinaryC90         func(context.Context, *pgxpool.Pool) error
 	newAttachmentRepository  func(context.Context, contentProcessorConfig, *pgxpool.Pool) (attachments.ProcessorRepository, func(), error)
 	newBlobStore             func(context.Context, contentProcessorConfig, attachments.LocalNamespaceRepository) (attachments.BlobStore, error)
 	newBlobWriter            func(attachments.BlobStore, attachments.BackendKind, attachments.ManagedWriteRepository) (attachments.BlobWriter, error)
@@ -256,8 +256,8 @@ func (dependencies processorBootstrapDeps) withDefaults() processorBootstrapDeps
 	if dependencies.verifyRuntimeLaunch == nil {
 		dependencies.verifyRuntimeLaunch = recordbirth.VerifyRuntimeLaunch
 	}
-	if dependencies.admitOrdinaryC87 == nil {
-		dependencies.admitOrdinaryC87 = migrate.AdmitOrdinaryComposeC89Runtime
+	if dependencies.admitOrdinaryC90 == nil {
+		dependencies.admitOrdinaryC90 = migrate.AdmitOrdinaryComposeC90Runtime
 	}
 	if dependencies.newAttachmentRepository == nil {
 		dependencies.newAttachmentRepository = newProcessorAttachmentRepository
@@ -530,7 +530,7 @@ func bootstrapContentProcessor(
 	if os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED") == "true" &&
 		(config.BlobBackend == attachments.BackendKindLocal || config.BlobBackend == attachments.BackendKindS3) &&
 		launch.SourceGeneration == 0 && !launch.BirthInstalled {
-		if err := dependencies.admitOrdinaryC87(ctx, database.Pool()); err != nil {
+		if err := dependencies.admitOrdinaryC90(ctx, database.Pool()); err != nil {
 			return nil, nil, fmt.Errorf("admit ordinary processor runtime: %w", err)
 		}
 	}

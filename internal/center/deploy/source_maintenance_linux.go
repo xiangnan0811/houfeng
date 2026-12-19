@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"houfeng/internal/center/recoveryfs"
 	"houfeng/internal/center/sourceretirement"
 )
 
@@ -23,11 +24,12 @@ const sourceConfigLimit = 16384
 type sourceConfigWire struct {
 	GuardDirectory string `json:"guard_directory"`
 	GuardIdentity  struct {
-		DirectoryDevice uint64  `json:"directory_device"`
-		DirectoryInode  uint64  `json:"directory_inode"`
-		FileDevice      uint64  `json:"file_device"`
-		FileInode       uint64  `json:"file_inode"`
-		Nonce           []uint8 `json:"nonce"`
+		DirectoryDevice uint64             `json:"directory_device"`
+		DirectoryInode  uint64             `json:"directory_inode"`
+		FileDevice      uint64             `json:"file_device"`
+		FileInode       uint64             `json:"file_inode"`
+		Nonce           []uint8            `json:"nonce"`
+		Btrfs           recoveryfs.Binding `json:"btrfs,omitzero"`
 	} `json:"guard_identity"`
 	Witness struct {
 		ID               string `json:"id"`
@@ -54,6 +56,7 @@ func sourceWire(config SourceMaintenanceConfig) sourceConfigWire {
 	w.GuardIdentity.DirectoryDevice, w.GuardIdentity.DirectoryInode = config.GuardIdentity.DirectoryDevice, config.GuardIdentity.DirectoryInode
 	w.GuardIdentity.FileDevice, w.GuardIdentity.FileInode = config.GuardIdentity.FileDevice, config.GuardIdentity.FileInode
 	w.GuardIdentity.Nonce = config.GuardIdentity.Nonce[:]
+	w.GuardIdentity.Btrfs = config.GuardIdentity.Btrfs
 	w.Witness.ID, w.Witness.SystemIdentifier, w.Witness.DatabaseOID = config.Witness.ID, config.Witness.SystemIdentifier, config.Witness.DatabaseOID
 	w.Witness.DatabaseName, w.Witness.Epoch = config.Witness.DatabaseName, config.Witness.Epoch
 	return w
@@ -124,8 +127,20 @@ func exactSourceConfigKeys(data []byte) bool {
 			return false
 		}
 	}
-	return exactSourceKeys(object["guard_identity"], "directory_device", "directory_inode", "file_device", "file_inode", "nonce") &&
-		exactSourceKeys(object["witness"], "id", "system_identifier", "database_oid", "database_name", "epoch")
+	var guard map[string]json.RawMessage
+	if json.Unmarshal(object["guard_identity"], &guard) != nil {
+		return false
+	}
+	if proof, ok := guard["btrfs"]; ok {
+		var binding recoveryfs.Binding
+		if !exactSourceKeys(object["guard_identity"], "directory_device", "directory_inode", "file_device", "file_inode", "nonce", "btrfs") ||
+			json.Unmarshal(proof, &binding) != nil || !binding.Valid() {
+			return false
+		}
+	} else if !exactSourceKeys(object["guard_identity"], "directory_device", "directory_inode", "file_device", "file_inode", "nonce") {
+		return false
+	}
+	return exactSourceKeys(object["witness"], "id", "system_identifier", "database_oid", "database_name", "epoch")
 }
 
 func sourceConfigParent(path string) (int, error) {
@@ -288,6 +303,7 @@ func loadSourceMaintenanceConfigInParent(path string, dir int, identity *unix.St
 	result.GuardIdentity.DirectoryDevice, result.GuardIdentity.DirectoryInode = w.GuardIdentity.DirectoryDevice, w.GuardIdentity.DirectoryInode
 	result.GuardIdentity.FileDevice, result.GuardIdentity.FileInode = w.GuardIdentity.FileDevice, w.GuardIdentity.FileInode
 	copy(result.GuardIdentity.Nonce[:], w.GuardIdentity.Nonce)
+	result.GuardIdentity.Btrfs = w.GuardIdentity.Btrfs
 	result.Witness = sourceretirement.DomainIdentity{ID: w.Witness.ID, SystemIdentifier: w.Witness.SystemIdentifier, DatabaseOID: w.Witness.DatabaseOID, DatabaseName: w.Witness.DatabaseName, Epoch: w.Witness.Epoch}
 	if identity != nil {
 		*identity = after

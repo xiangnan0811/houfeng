@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"houfeng/internal/center/recoveryfs"
 )
 
 func TestSourceRecoveryRuntimeBootConsent(t *testing.T) {
@@ -46,6 +48,8 @@ func TestSourceRecoveryRuntimeBootConsent(t *testing.T) {
 	}
 	rid := "source-recovery-rid"
 	recovered.BootID = oldBoot
+	// This exercises the legacy strict-device path even on a Btrfs test host.
+	recovered.Btrfs = recoveryfs.Binding{}
 	recovered.SourceRecoveryID = &rid
 	recovered.AdmissionState = "active"
 	measuredBoot, err := ObserveSourceRecoveryLocalNamespace(ctx, recovered)
@@ -65,6 +69,16 @@ func TestSourceRecoveryRuntimeBootConsent(t *testing.T) {
 	wrongPhysical.MarkerInode++
 	if _, err := ObserveSourceRecoveryLocalNamespace(ctx, wrongPhysical); !errors.Is(err, ErrLocalIdentityChanged) {
 		t.Fatalf("physical marker drift accepted: %v", err)
+	}
+	wrongDevice := recovered
+	wrongDevice.Device++
+	if _, err := ObserveSourceRecoveryLocalNamespace(ctx, wrongDevice); !errors.Is(err, ErrLocalIdentityChanged) {
+		t.Fatalf("legacy device drift accepted: %v", err)
+	}
+	partialProof := recovered
+	partialProof.Btrfs = recoveryfs.Binding{Version: 1}
+	if _, err := ObserveSourceRecoveryLocalNamespace(ctx, partialProof); !errors.Is(err, ErrLocalIdentityChanged) {
+		t.Fatalf("partial binding accepted: %v", err)
 	}
 	base := &localBlobTestRepository{namespace: recovered, anchors: map[string]LocalAnchor{version.Key: inventory.Anchors[0]}}
 	if _, err := NewLocalBlobStore(ctx, root, base); !errors.Is(err, ErrLocalNamespaceClosed) {

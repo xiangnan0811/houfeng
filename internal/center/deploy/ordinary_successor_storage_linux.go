@@ -103,6 +103,51 @@ func ordinaryReadAttachmentRecipe(ctx context.Context, containerID string) (ordi
 	return recipe, nil
 }
 
+// Historical PDF workspaces used the Center's OS temporary directory. The
+// supported processors kept record data in memory, so a private container
+// temporary directory is sufficient even if an empty workspace survived.
+func ordinaryLegacyCenterPrivateTemp(ctx context.Context, inventory fenceJournal, center ordinaryNamespaceRecipe) error {
+	if value := center.Environment["TMPDIR"]; value != nil && *value != "" {
+		return errOrdinaryUpgrade
+	}
+	overlapsTemp := func(target string) bool {
+		if !filepath.IsAbs(target) || filepath.Clean(target) != target {
+			return true
+		}
+		return target == "/" || target == "/tmp" || strings.HasPrefix(target, "/tmp/")
+	}
+	for _, volume := range center.Volumes {
+		if volume.Type != "tmpfs" && overlapsTemp(volume.Target) {
+			return errOrdinaryUpgrade
+		}
+	}
+	var anchor fenceContainer
+	for _, container := range inventory.Containers {
+		if container.Service == "houfeng" {
+			if anchor.ID != "" {
+				return errOrdinaryUpgrade
+			}
+			anchor = container
+		}
+	}
+	observed, err := fenceInspect(ctx, anchor.ID)
+	if err != nil || observed.state != "running" || !fenceSameAnchors(anchor, observed.anchor) {
+		return errOrdinaryUpgrade
+	}
+	for _, mount := range observed.mounts {
+		if mount.Type != "tmpfs" && overlapsTemp(mount.Destination) {
+			return errOrdinaryUpgrade
+		}
+	}
+	// Emit only a marker, never unrelated environment values.
+	const env = `{{range .Config.Env}}{{if and (eq (index (split . "=") 0) "TMPDIR") (ne . "TMPDIR=")}}X{{end}}{{end}}`
+	value, err := fenceDocker(ctx, "inspect", "--format", env, anchor.ID)
+	if err != nil || strings.TrimSpace(string(value)) != "" {
+		return errOrdinaryUpgrade
+	}
+	return nil
+}
+
 func ordinaryReadAttachmentStorage(ctx context.Context, containerID string) (ordinaryAttachmentStorage, error) {
 	recipe, err := ordinaryReadAttachmentRecipe(ctx, containerID)
 	if err != nil {

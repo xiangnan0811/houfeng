@@ -69,7 +69,7 @@
 - `0059` 把 `blob_key` CHECK 改成 `char_length between 1 and 512` + `^[a-z0-9/._-]+$` + `not like '%..%'`，避免 musl `RE_DUP_MAX`；不要改 `0058` 原文
 - `0081` 为 export/import artifact 持久保存 returned exact `object_version_id`、local namespace 和 obligation；发布在共同 SQL fence 内消费真实责任，重启读取不依赖进程 lease map。旧 export 缺失身份不回填猜测值，也不能作为物理清理证据。
 - Export job claim 与 advance 通过受限命令参与统一 writer admission、comparison fence 和资源锁序，锁后复核持久 actor/record/revision 路由及 CAS。新导出效果与合法失败终态分开授权；预先读出的 material 或迟到 staging 结果不能绕过当前门禁。job 状态完成不替代物理 obligation 的独立完成证据。
-- V2 local purge 以真实 operation owner tuple 准备并持久移交责任；共享 archive 的首个 record 只移交自身 target，最后合法 owner 移除后才封口整体责任。owner/job 删除后 pending target 仍可恢复，retained receipt 不代表 absence。PDF workspace 仍有独立生命周期，不能用 Blob receipt 代证。
+- V2 local purge 以真实 operation owner tuple 准备并持久移交责任；共享 archive 的首个 record 只移交自身 target，最后合法 owner 移除后才封口整体责任。owner/job 删除后 pending target 仍可恢复，retained receipt 不代表 absence。官方 PDF 处理器一直通过 stdin、内存和 stdout 处理内容，旧临时工作目录不存放记录数据；进程异常退出可能留下空目录。当前处理器使用不可写工作目录。PDF 导出文件及其已派发写入责任仍须独立按精确身份清理；不能用文件清理回执推断工作目录事实，或把工作目录事实当作文件清理回执。恢复后先前 incarnation 的 artifact 不因普通 GC 的 restore provenance 获得 V2 purge 授权。普通 local 的签发及 prepare 校验见[删除合同](deletion-recovery.md#新-issuer-的备份库存披露与绑定)。
 
 ### Env
 

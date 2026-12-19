@@ -4,7 +4,11 @@ package attachments
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"strings"
+
+	"houfeng/internal/center/recoveryfs"
 
 	"golang.org/x/sys/unix"
 )
@@ -43,11 +47,24 @@ func ObserveSourceRecoveryLocalNamespace(ctx context.Context, recorded LocalName
 	if err != nil {
 		return "", err
 	}
-	boot := physical.BootID
-	physical.BootID = recorded.BootID
-	recorded.SourceRecoveryID = nil
-	if !sameLocalNamespaceIdentity(recorded, physical) {
+	if !sameSourceRecoveryLocalPhysical(recorded, physical, files.root) {
 		return "", ErrLocalIdentityChanged
 	}
-	return boot, nil
+	return physical.BootID, nil
+}
+
+// sameSourceRecoveryLocalPhysical verifies the root binding before projecting
+// the live boot and device into the immutable registration's identity domain.
+func sameSourceRecoveryLocalPhysical(recorded, physical LocalNamespace, root int) bool {
+	if recorded.Btrfs != (recoveryfs.Binding{}) && (!validBootUUID(recorded.BootID) || hex.EncodeToString(recorded.Btrfs.BootID[:]) != strings.ReplaceAll(recorded.BootID, "-", "")) {
+		return false
+	}
+	if err := recorded.Btrfs.Check(root, recorded.Device); err != nil {
+		return false
+	}
+	physical.BootID = recorded.BootID
+	physical.Device = recorded.Device
+	physical.Btrfs = recorded.Btrfs
+	recorded.SourceRecoveryID = nil
+	return sameLocalNamespaceIdentity(recorded, physical)
 }

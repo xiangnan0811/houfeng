@@ -61,7 +61,7 @@ type sourceRestoreCredentialEvidence struct {
 }
 
 func sourceRestoreCredentialBinding(p sourceRestorePrepared) ([32]byte, error) {
-	if p.Version != 1 || p.RecoveryID == "" || p.Target == "" || p.Summary.Source.CaptureID == "" || p.Application.Epoch <= 0 {
+	if !p.validIdentity() || p.RecoveryID == "" || p.Target == "" || p.Summary.Source.CaptureID == "" || p.Application.Epoch <= 0 {
 		return [32]byte{}, errSourceRestoreCredentials
 	}
 	body, err := json.Marshal(p)

@@ -119,6 +119,15 @@ func sourceRestoreResourceExists(ctx context.Context, kind, id string) (bool, er
 }
 
 func sourceRestorePostgresAnchor(root string, p sourceRestorePrepared) error {
+	if !p.validIdentity() {
+		return errSourceRestorePublish
+	}
+	if p.Version == 2 {
+		if p.checkBtrfsRoots(root) != nil {
+			return errSourceRestorePublish
+		}
+		return nil
+	}
 	var st unix.Stat_t
 	if unix.Lstat(filepath.Join(root, "data", "postgres"), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || uint64(st.Dev) != p.PostgresDevice || st.Ino != p.PostgresInode {
 		return errSourceRestorePublish
@@ -175,7 +184,7 @@ func sourceRestorePublish(ctx context.Context, p sourceRestorePrepared, verify s
 		if restoreSyncDir(filepath.Join(p.deployment(), "data")) != nil || restoreSyncDir(p.deployment()) != nil {
 			return errSourceRestorePublish
 		}
-		inventory, err := restoreSealInventory(ctx, p.directory(), p.deployment(), restoreInventoryOptions{sourceAttachments: true})
+		inventory, err := restoreSealInventory(ctx, p.directory(), p.deployment(), restoreInventoryOptions{sourceAttachments: true, protected: &p})
 		if err != nil {
 			return errSourceRestorePublish
 		}
@@ -341,6 +350,9 @@ func (f *sourceRestoreInventoryFilter) Write(body []byte) (int, error) {
 }
 
 func sourceRestoreVerifyFilteredInventory(ctx context.Context, p sourceRestorePrepared, root, expected string, writers bool) error {
+	if p.checkBtrfsRoots(root) != nil {
+		return errSourceRestorePublish
+	}
 	f, before, err := backupOpenSource(filepath.Join(p.directory(), "inventory.jsonl"), unix.O_RDONLY)
 	if err != nil {
 		return errSourceRestorePublish
@@ -358,7 +370,7 @@ func sourceRestoreVerifyFilteredInventory(ctx context.Context, p sourceRestorePr
 	if unix.Fstat(int(f.Fd()), &after) != nil || backupTreeStat(before) != backupTreeStat(after) || hex.EncodeToString(whole.Sum(nil)) != expected {
 		return errSourceRestorePublish
 	}
-	options := restoreInventoryOptions{sourceAttachments: true, skip: func(path string) bool {
+	options := restoreInventoryOptions{sourceAttachments: true, protected: &p, skip: func(path string) bool {
 		return sourceRestoreSkipInventory(path, writers)
 	}}
 	for range 2 {
@@ -389,7 +401,7 @@ func sourceRestoreCheckPublicationInventory(ctx context.Context, p sourceRestore
 		return errSourceRestorePublish
 	}
 	if !ok {
-		return restoreVerifyInventory(ctx, p.directory(), root, expected, restoreInventoryOptions{sourceAttachments: true})
+		return restoreVerifyInventory(ctx, p.directory(), root, expected, restoreInventoryOptions{sourceAttachments: true, protected: &p})
 	}
 	if record.Version != 1 || !reflect.DeepEqual(record.Prepared, p) || record.Inventory != expected {
 		return errSourceRestorePublish

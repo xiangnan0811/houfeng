@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"houfeng/internal/center/recoveryfs"
 )
 
 const maintenanceGuardFilename = "maintenance.lock"
@@ -23,6 +25,10 @@ const maintenanceGuardFilename = "maintenance.lock"
 // replaces, truncates, or repairs a nonempty guard. An empty file can be the
 // result of interrupted provisioning; only this explicit call initializes it.
 func ProvisionMaintenanceGuard(directory string) (MaintenanceGuardIdentity, error) {
+	return provisionMaintenanceGuard(directory, false)
+}
+
+func provisionMaintenanceGuard(directory string, bindRecoveryTarget bool) (MaintenanceGuardIdentity, error) {
 	var identity MaintenanceGuardIdentity
 	path, dirFD, err := openMaintenanceGuardDirectory(directory, true)
 	if err != nil {
@@ -73,6 +79,12 @@ func ProvisionMaintenanceGuard(directory string) (MaintenanceGuardIdentity, erro
 	identity, err = readMaintenanceGuardIdentity(dirFD, fd)
 	if err != nil {
 		return MaintenanceGuardIdentity{}, err
+	}
+	if bindRecoveryTarget {
+		identity.Btrfs, err = recoveryfs.Capture(dirFD)
+		if err != nil || identity.Btrfs != (recoveryfs.Binding{}) && (!identity.Btrfs.Valid() || identity.DirectoryDevice != identity.FileDevice) {
+			return MaintenanceGuardIdentity{}, maintenanceGuardError("capture target filesystem", unix.ESTALE)
+		}
 	}
 	if err := validateMaintenanceGuardPath(path, dirFD, fd, identity); err != nil {
 		return MaintenanceGuardIdentity{}, err
@@ -257,9 +269,6 @@ func validateMaintenanceGuardPath(path string, dirFD, fd int, expected Maintenan
 	if err != nil {
 		return err
 	}
-	if actual != expected {
-		return maintenanceGuardError("anchored identity changed", unix.ESTALE)
-	}
 	_, currentDirFD, err := openMaintenanceGuardDirectory(path, false)
 	if err != nil {
 		return err
@@ -274,8 +283,29 @@ func validateMaintenanceGuardPath(path string, dirFD, fd int, expected Maintenan
 	if err != nil {
 		return err
 	}
-	if current != expected {
+	// Compare the held and reopened live descriptors in the same device domain
+	// before relating either to the immutable provisioned identity.
+	if current != actual {
 		return maintenanceGuardError("pathname identity changed", unix.ESTALE)
+	}
+	if expected.Btrfs == (recoveryfs.Binding{}) {
+		if actual != expected {
+			return maintenanceGuardError("anchored identity changed", unix.ESTALE)
+		}
+		return nil
+	}
+	if !expected.Btrfs.Valid() || expected.DirectoryDevice != expected.FileDevice ||
+		actual.DirectoryDevice != actual.FileDevice ||
+		expected.Btrfs.Check(dirFD, expected.DirectoryDevice) != nil ||
+		expected.Btrfs.Check(currentDirFD, expected.DirectoryDevice) != nil {
+		return maintenanceGuardError("target filesystem changed", unix.ESTALE)
+	}
+	// Keep both inodes and the nonce exact; only the device may have changed
+	// across boots after the stable filesystem identity has been verified.
+	actual.DirectoryDevice, actual.FileDevice = expected.DirectoryDevice, expected.FileDevice
+	actual.Btrfs = expected.Btrfs
+	if actual != expected {
+		return maintenanceGuardError("anchored identity changed", unix.ESTALE)
 	}
 	return nil
 }

@@ -10,9 +10,10 @@ set -euo pipefail
 # Signed v1.36.0 C84 to current ordinary target with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
 # Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
 # Direct v1.37.2 S3 (C84) to C87 with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
-# Ordinary C89 lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
+# Ordinary current lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
 # Add packaged worker interruption on the very same build with HOUFENG_WORKER_COMPOSE_E2E=joint.
 # Packaged Chromium against the isolated ordinary fixture: HOUFENG_WORKER_COMPOSE_E2E=browser.
+# C89 pending PDF to current managed upgrade and restore: HOUFENG_WORKER_COMPOSE_E2E=pdf-continuity HOUFENG_ORDINARY_C89_IMAGE=sha256:<local-image-id>.
 if [ "$#" -eq 0 ]; then
   deadline=180m
   case ${HOUFENG_WORKER_COMPOSE_E2E:-0} in lifecycle|joint) deadline=960m ;; esac
@@ -54,7 +55,7 @@ worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
 lifecycle_cases=(network-clean network-managed host-clean host-managed from-c84 from-c85 from-c87 from-c88)
 case "$worker_e2e" in
   joint) worker_e2e=lifecycle; lifecycle_cases+=(worker) ;;
-  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle|browser) ;;
+  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle|browser|pdf-continuity) ;;
   *) printf 'recovery: invalid worker fixture mode\n' >&2; exit 1 ;;
 esac
 if [ "$worker_e2e" = browser ]; then
@@ -63,7 +64,7 @@ if [ "$worker_e2e" = browser ]; then
   (cd "$root" && node -e 'const p=require("./web/node_modules/playwright/package.json"); if(p.version!=="1.61.1") process.exit(1)') || { printf 'recovery: browser fixture requires installed Playwright 1.61.1\n' >&2; exit 1; }
 fi
 packaged=0
-if [[ "$worker_e2e" = managed-c87 || "$worker_e2e" = s3-c87 ]]; then packaged=1; fi
+if [[ "$worker_e2e" = managed-c87 || "$worker_e2e" = s3-c87 || "$worker_e2e" = pdf-continuity ]]; then packaged=1; fi
 [ "$mixed" = 0 ] || { printf 'recovery: C83-to-C84 mixed recovery requires the matching C84 verification checkout; do not use the current candidate\n' >&2; exit 1; }
 release=sha256:d0f39d2c871dce96c4ac01909173fcfa3d7e9079015887ce03cdacaa5ff66e3a
 release_commit=3dda1abce4003b17d5525c362fede9601191f2d1
@@ -73,6 +74,9 @@ c88=sha256:61cd748cb047317b158209371d15019a84d2f24b14c8b8dc94f957a7af53bc61
 if [ "$worker_e2e" = managed ]; then
   release=sha256:3127eb024bd6ae37c90e55dbbb8794dad6af37cbbb8c4550195fe439e5e8756d
   release_commit=0d399686b687a44684969fe9724e0116f658aa0c
+elif [ "$worker_e2e" = pdf-continuity ]; then
+  release=${HOUFENG_ORDINARY_C89_IMAGE-}
+  [[ "$release" =~ ^sha256:[0-9a-f]{64}$ ]] || { printf 'recovery: HOUFENG_ORDINARY_C89_IMAGE must be an immutable local image ID\n' >&2; exit 1; }
 elif [ "$packaged" = 1 ]; then
   release=sha256:b045625bb3ad5e6819877105e5390f27120f56284b07d2f9a8eef1c95bb7a235
 fi
@@ -387,6 +391,14 @@ if [ "$worker_e2e" = lifecycle ]; then
     printf 'PASS lifecycle %s\n' "$case_name"
   done
   rm -- "$workspace/images.tar"
+elif [ "$worker_e2e" = pdf-continuity ]; then
+  printf 'RUN isolated C89 pending PDF to managed C90 upgrade and restore\n'
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_PDF_CONTINUITY_E2E=1 \
+    -e "HOUFENG_ORDINARY_C89_IMAGE=$release" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" \
+    "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=85m \
+    -test.run '^TestOrdinaryPDFContinuityE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: PDF continuity fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -Fxq '=== RUN   TestOrdinaryPDFContinuityE2E' "$workspace/test.log" && grep -q '^--- PASS: TestOrdinaryPDFContinuityE2E ' "$workspace/test.log" && ! grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/test.log" || { printf 'recovery: PDF continuity fixture did not complete\n' >&2; exit 1; }
+  printf 'PASS isolated C89 pending PDF to managed C90 upgrade and restore\n'
 elif [ "$worker_e2e" = browser ]; then
   printf 'RUN packaged ordinary Chromium e2e\n'
   python3 -B "$root/scripts/g2/http_smoke/p8_browser_host.py" "$container_id" "$image" "$workspace" "$root"

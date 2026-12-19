@@ -11,6 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"houfeng/internal/center/recoveryfs"
+
+	"golang.org/x/sys/unix"
 )
 
 type sourceBootTestRepository struct {
@@ -51,10 +55,36 @@ func TestRecoveredNamespaceRuntimeIdentity(t *testing.T) {
 	if err != nil || len(physical.Anchors) != 1 {
 		t.Fatalf("physical recovery: %v", err)
 	}
+	rootFD, err := openLocalRoot(root, false, recovered.OwnerUID, recovered.OwnerGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered.Btrfs, err = recoveryfs.Capture(rootFD)
+	unix.Close(rootFD)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rid := "recovery-rid"
 	recovered.SourceRecoveryID = &rid
 	recovered.AdmissionState = "active"
 	repository := &sourceBootTestRepository{localBlobTestRepository: &localBlobTestRepository{namespace: recovered, anchors: map[string]LocalAnchor{version.Key: physical.Anchors[0]}}, allowedRID: rid, allowedBoot: recovered.BootID}
+	partial := recovered
+	partial.Btrfs = recoveryfs.Binding{Version: 1}
+	if _, err := ObserveSourceRecoveryLocalNamespace(ctx, partial); !errors.Is(err, ErrLocalIdentityChanged) {
+		t.Fatalf("observer accepted incomplete binding: %v", err)
+	}
+	if recovered.Btrfs.Valid() {
+		altered := recovered
+		altered.Btrfs.FSUUID[0] ^= 1
+		if _, err := ObserveSourceRecoveryLocalNamespace(ctx, altered); !errors.Is(err, ErrLocalIdentityChanged) {
+			t.Fatalf("observer accepted altered filesystem UUID: %v", err)
+		}
+		altered = recovered
+		altered.Btrfs.BootID[0] ^= 1
+		if _, err := ObserveSourceRecoveryLocalNamespace(ctx, altered); !errors.Is(err, ErrLocalIdentityChanged) {
+			t.Fatalf("observer accepted binding from another boot: %v", err)
+		}
+	}
 
 	// The private verifier opens NewLocalBlobStore. The two Compose runtime
 	// processes use the same continuity constructor when no boot proof is needed.

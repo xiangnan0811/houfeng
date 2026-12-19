@@ -1080,7 +1080,7 @@ func TestContentProcessorAdmitsOrdinaryC87BeforeRepository(t *testing.T) {
 					verified = true
 					return nil
 				},
-				admitOrdinaryC87: func(context.Context, *pgxpool.Pool) error {
+				admitOrdinaryC90: func(context.Context, *pgxpool.Pool) error {
 					if !verified {
 						t.Fatal("admitted before launch verification")
 					}

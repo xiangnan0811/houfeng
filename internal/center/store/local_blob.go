@@ -60,17 +60,26 @@ func (repository *PostgresLocalBlobRepository) SourceRecoveryBootMatches(ctx con
 
 func (repository *PostgresLocalBlobRepository) LoadLocalNamespace(ctx context.Context, root string) (attachments.LocalNamespace, error) {
 	var n attachments.LocalNamespace
+	var command []byte
 	err := repository.pool.QueryRow(ctx, `select n.namespace_id::text,n.current_incarnation_id::text,n.provision_request_id::text,
 		n.root_path,n.admission_state,n.source_recovery_id,i.boot_id::text,i.filesystem_device,i.root_inode,
-		i.digest_inode,i.locks_inode,i.marker_inode,i.owner_uid,i.owner_gid,encode(i.marker_digest,'hex'),i.marker_nonce::text
+		i.digest_inode,i.locks_inode,i.marker_inode,i.owner_uid,i.owner_gid,encode(i.marker_digest,'hex'),i.marker_nonce::text,n.provision_command
 		from public.local_blob_namespaces n join public.local_blob_namespace_incarnations i
 		on i.namespace_id=n.namespace_id and i.incarnation_id=n.current_incarnation_id where n.root_path=$1`, root).Scan(
 		&n.NamespaceID, &n.IncarnationID, &n.RequestID, &n.RootPath, &n.AdmissionState, &n.SourceRecoveryID,
-		&n.BootID, &n.Device, &n.RootInode, &n.DigestInode, &n.LocksInode, &n.MarkerInode, &n.OwnerUID, &n.OwnerGID, &n.MarkerDigest, &n.MarkerNonce)
+		&n.BootID, &n.Device, &n.RootInode, &n.DigestInode, &n.LocksInode, &n.MarkerInode, &n.OwnerUID, &n.OwnerGID, &n.MarkerDigest, &n.MarkerNonce, &command)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return n, attachments.ErrBlobNotFound
 	}
-	return n, err
+	if err != nil || n.SourceRecoveryID == nil {
+		return n, err
+	}
+	recorded, err := attachments.DecodeSourceRecoveryLocalCommand(command, n)
+	if err != nil {
+		return attachments.LocalNamespace{}, err
+	}
+	n.Btrfs = recorded.Btrfs
+	return n, nil
 }
 
 func (repository *PostgresLocalBlobRepository) ProvisionLocalNamespace(ctx context.Context, n attachments.LocalNamespace) (attachments.LocalNamespace, error) {

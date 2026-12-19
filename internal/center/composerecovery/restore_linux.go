@@ -1346,6 +1346,8 @@ func restoreInventoryXattrs(fd int) (map[string][]byte, error) {
 type restoreInventoryOptions struct {
 	sourceAttachments bool
 	skip              func(string) bool
+	protected         *sourceRestorePrepared
+	liveDevice        uint64
 }
 
 func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *json.Encoder, options restoreInventoryOptions, links *sourceRestoreAttachmentLinks) error {
@@ -1361,6 +1363,16 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 		return err
 	}
 	kind := before.Mode & unix.S_IFMT
+	if options.liveDevice != 0 {
+		if uint64(before.Dev) != options.liveDevice {
+			return errors.New("restore inventory crossed its protected volume")
+		}
+		// A Btrfs subvolume root has inode 256, including one reached without
+		// a mount boundary. Check only these directory candidates.
+		if kind == unix.S_IFDIR && before.Ino == 256 && options.protected.Btrfs.Binding.Check(fd, options.protected.Btrfs.Device) != nil {
+			return errors.New("restore inventory crossed its protected subvolume")
+		}
+	}
 	if kind != unix.S_IFDIR && kind != unix.S_IFREG {
 		return errors.New("restore inventory contains an unsupported file type")
 	}
@@ -1391,6 +1403,9 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 			return errors.New("restore attachment hardlink is not an exact materialization pair")
 		}
 	}
+	if options.liveDevice != 0 {
+		entry.Device = options.protected.Btrfs.Device
+	}
 	if err := out.Encode(entry); err != nil {
 		return err
 	}
@@ -1413,7 +1428,12 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 			if childKind != unix.S_IFDIR && childKind != unix.S_IFREG {
 				return errors.New("restore inventory contains an unsupported file type")
 			}
-			childFD, err := unix.Openat(fd, child.Name(), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+			var childFD int
+			if options.liveDevice != 0 {
+				childFD, err = unix.Openat2(fd, child.Name(), &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK, Resolve: unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS})
+			} else {
+				childFD, err = unix.Openat(fd, child.Name(), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+			}
 			if err != nil {
 				return err
 			}
@@ -1444,6 +1464,19 @@ func restoreInventoryNode(ctx context.Context, f *os.File, path string, out *jso
 }
 
 func restoreInventory(ctx context.Context, opdir, deployment string, output io.Writer, options restoreInventoryOptions) error {
+	if options.protected != nil {
+		p := options.protected
+		if opdir != p.directory() || p.checkBtrfsRoots(deployment) != nil {
+			return errSourceRestorePublish
+		}
+		if p.Version == 2 {
+			live, err := p.checkBtrfsDirectory(deployment, p.Btrfs.DeploymentInode)
+			if err != nil {
+				return err
+			}
+			options.liveDevice = live
+		}
+	}
 	encoder := json.NewEncoder(output)
 	var links sourceRestoreAttachmentLinks
 	for _, root := range []struct {
@@ -1453,8 +1486,17 @@ func restoreInventory(ctx context.Context, opdir, deployment string, output io.W
 		{"deployment", deployment, false},
 		{"agents", filepath.Join(opdir, "bundle", "agents"), true},
 	} {
-		fd, err := unix.Open(root.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		var fd int
+		var err error
+		if options.liveDevice != 0 {
+			fd, err = unix.Openat2(unix.AT_FDCWD, root.path, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+		} else {
+			fd, err = unix.Open(root.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		}
 		if errors.Is(err, unix.ENOENT) && root.optional {
+			if options.liveDevice != 0 && options.protected.Btrfs.AgentInode != 0 {
+				return errSourceRestorePublish
+			}
 			if err := encoder.Encode(restoreInventoryEntry{Path: root.name, Absent: true}); err != nil {
 				return err
 			}
@@ -1464,6 +1506,17 @@ func restoreInventory(ctx context.Context, opdir, deployment string, output io.W
 			return err
 		}
 		f := os.NewFile(uintptr(fd), root.name)
+		if options.liveDevice != 0 {
+			var st unix.Stat_t
+			inode := options.protected.Btrfs.DeploymentInode
+			if root.optional {
+				inode = options.protected.Btrfs.AgentInode
+			}
+			if unix.Fstat(fd, &st) != nil || inode == 0 || st.Ino != inode || uint64(st.Dev) != options.liveDevice || options.protected.Btrfs.Binding.Check(fd, options.protected.Btrfs.Device) != nil {
+				f.Close()
+				return errSourceRestorePublish
+			}
+		}
 		err = restoreInventoryNode(ctx, f, root.name, encoder, options, &links)
 		closeErr := f.Close()
 		if err != nil {
@@ -1517,6 +1570,9 @@ func restoreSealInventory(ctx context.Context, opdir, deployment string, options
 }
 
 func restoreVerifyInventory(ctx context.Context, opdir, deployment, expected string, options restoreInventoryOptions) error {
+	if options.protected != nil && (opdir != options.protected.directory() || options.protected.checkBtrfsRoots(deployment) != nil) {
+		return errSourceRestorePublish
+	}
 	if len(expected) != 64 {
 		return errors.New("restore inventory seal is unavailable")
 	}

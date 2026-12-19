@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 
+	"houfeng/internal/center/recoveryfs"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -49,12 +51,46 @@ type LocalCopiedInventory struct {
 	Final   []LocalCopiedFinal
 }
 
+// LocalSourcePreparedRoot identifies the protected target before W2 advances.
+// The zero value preserves the strict legacy device comparison.
+type LocalSourcePreparedRoot struct {
+	Device    uint64
+	RootInode uint64
+	Btrfs     recoveryfs.Binding
+}
+
+func checkLocalSourcePreparedRoot(fd int, prepared LocalSourcePreparedRoot) error {
+	if prepared == (LocalSourcePreparedRoot{}) {
+		return nil
+	}
+	var stat unix.Stat_t
+	if prepared.Device == 0 || prepared.RootInode == 0 || unix.Fstat(fd, &stat) != nil || stat.Ino != prepared.RootInode {
+		return ErrLocalIdentityChanged
+	}
+	if err := prepared.Btrfs.Check(fd, prepared.Device); err != nil {
+		return errors.Join(ErrLocalIdentityChanged, err)
+	}
+	return nil
+}
+
+// The live device is meaningful in the legacy domain only. Once the prepared
+// root has been authenticated, its recorded identity is the comparison domain.
+func sourceCopiedRootSeparated(previous LocalNamespace, live unix.Stat_t, prepared LocalSourcePreparedRoot, successor *LocalNamespace) bool {
+	device, inode := live.Dev, live.Ino
+	if prepared != (LocalSourcePreparedRoot{}) {
+		device, inode = prepared.Device, prepared.RootInode
+	} else if successor != nil {
+		device, inode = successor.Device, successor.RootInode
+	}
+	return device != previous.Device || inode != previous.RootInode
+}
+
 // InspectCopiedLocalNamespaceWithPending observes only names backed by an
 // incomplete dispatched write. Missing names remain unobserved, not absent
 // receipts; temporary bytes can be incomplete.
 func InspectCopiedLocalNamespaceWithPending(ctx context.Context, recorded LocalNamespace, anchors []LocalAnchor, objects []ObjectVersion, pending []LocalPendingObject) (LocalCopiedInventory, error) {
 	var result LocalCopiedInventory
-	anchors, err := inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, nil, pending, true, false, &result)
+	anchors, err := inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, nil, pending, true, false, &result, nil, LocalSourcePreparedRoot{})
 	result.Anchors = anchors
 	return result, err
 }
@@ -64,9 +100,47 @@ func InspectCopiedLocalNamespaceWithPending(ctx context.Context, recorded LocalN
 // fence. An omitted optional final is only an observation of the copied tree.
 func InspectSourceCopiedLocalNamespaceWithPending(ctx context.Context, recorded LocalNamespace, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalCopiedInventory, error) {
 	var result LocalCopiedInventory
-	anchors, err := inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, optional, pending, true, true, &result)
+	anchors, err := inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, optional, pending, true, true, &result, nil, LocalSourcePreparedRoot{})
 	result.Anchors = anchors
 	return result, err
+}
+
+// InspectSourcePreparedLocalNamespaceWithPending checks the prepared target
+// descriptor before inspecting a protected copied namespace.
+func InspectSourcePreparedLocalNamespaceWithPending(ctx context.Context, previous LocalNamespace, prepared LocalSourcePreparedRoot, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalCopiedInventory, error) {
+	var result LocalCopiedInventory
+	var err error
+	result.Anchors, err = inspectCopiedLocalNamespace(ctx, previous, anchors, objects, optional, pending, true, true, &result, nil, prepared)
+	return result, err
+}
+
+// InspectSourceRecoveryLocalNamespaceWithPending remeasures a committed target
+// under the recovery fence and returns its immutable registered device domain.
+func InspectSourceRecoveryLocalNamespaceWithPending(ctx context.Context, previous, successor LocalNamespace, prepared LocalSourcePreparedRoot, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalCopiedInventory, error) {
+	var result LocalCopiedInventory
+	if successor.SourceRecoveryID == nil || *successor.SourceRecoveryID == "" || (successor.AdmissionState != "closed" && successor.AdmissionState != "active") {
+		return result, ErrLocalIdentityChanged
+	}
+	check := successor
+	check.SourceRecoveryID = nil
+	check.AdmissionState = "active"
+	check.Device, check.RootInode = previous.Device, previous.RootInode
+	var err error
+	result.Anchors, err = inspectCopiedLocalNamespace(ctx, check, anchors, objects, optional, pending, true, true, &result, &successor, prepared)
+	if err != nil {
+		return LocalCopiedInventory{}, err
+	}
+	for i := range result.Anchors {
+		result.Anchors[i].Device = successor.Device
+	}
+	for i := range result.Pending {
+		result.Pending[i].Device = successor.Device
+	}
+	for i := range result.Final {
+		result.Final[i].Device = successor.Device
+	}
+	sortSourceRestoreInventory(&result)
+	return result, nil
 }
 
 // InspectCopiedLocalNamespace verifies the physical inventory of a copied,
@@ -74,17 +148,17 @@ func InspectSourceCopiedLocalNamespaceWithPending(ctx context.Context, recorded 
 // It never changes the copy or admits it for normal use. The coordinator must
 // keep the source and target writers stopped while consuming the result.
 func InspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, anchors []LocalAnchor, objects []ObjectVersion) ([]LocalAnchor, error) {
-	return inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, nil, nil, true, false, nil)
+	return inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, nil, nil, true, false, nil, nil, LocalSourcePreparedRoot{})
 }
 
 // InspectRestoredLocalNamespace checks the complete inventory against the
 // admitted target identity without modifying or creating filesystem state.
 func InspectRestoredLocalNamespace(ctx context.Context, recorded LocalNamespace, anchors []LocalAnchor, objects []ObjectVersion) error {
-	_, err := inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, nil, nil, false, false, nil)
+	_, err := inspectCopiedLocalNamespace(ctx, recorded, anchors, objects, nil, nil, false, false, nil, nil, LocalSourcePreparedRoot{})
 	return err
 }
 
-func inspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject, sourceCopy, sourceInventory bool, observed *LocalCopiedInventory) ([]LocalAnchor, error) {
+func inspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject, sourceCopy, sourceInventory bool, observed *LocalCopiedInventory, successor *LocalNamespace, prepared LocalSourcePreparedRoot) ([]LocalAnchor, error) {
 	if ctx == nil || recorded.SourceRecoveryID != nil || recorded.AdmissionState != "active" || recorded.RootPath == "" {
 		return nil, ErrLocalIdentityChanged
 	}
@@ -93,6 +167,9 @@ func inspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, a
 	var err error
 	files.root, err = openLocalRoot(recorded.RootPath, false, recorded.OwnerUID, recorded.OwnerGID)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLocalSourcePreparedRoot(files.root, prepared); err != nil {
 		return nil, err
 	}
 	files.provision, err = openLocalProvisionLock(ctx, files.root, sourceCopy, false, recorded.OwnerUID, recorded.OwnerGID)
@@ -115,7 +192,7 @@ func inspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, a
 	if err != nil {
 		return nil, err
 	}
-	if sourceCopy && root.Dev == recorded.Device && root.Ino == recorded.RootInode {
+	if sourceCopy && !sourceCopiedRootSeparated(recorded, root, prepared, successor) {
 		return nil, fmt.Errorf("%w: copied namespace root retains source identity", ErrLocalIdentityChanged)
 	}
 	for _, fd := range []int{files.digest, files.locks} {
@@ -139,9 +216,16 @@ func inspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, a
 	if err != nil || !validLocalUUID(string(lockNonce)) || string(lockNonce) != marker.ProvisionLockNonce {
 		return nil, ErrLocalIdentityChanged
 	}
-	if !sourceCopy {
+	if !sourceCopy || successor != nil {
 		physical, err := inspectLocalNamespace(recorded.RootPath, files, recorded.OwnerUID, recorded.OwnerGID)
-		if err != nil || !sameLocalNamespaceIdentity(recorded, physical) {
+		if err != nil {
+			return nil, ErrLocalIdentityChanged
+		}
+		if successor != nil {
+			if !sameSourceRecoveryLocalPhysical(*successor, physical, files.root) {
+				return nil, ErrLocalIdentityChanged
+			}
+		} else if !sameLocalNamespaceIdentity(recorded, physical) {
 			return nil, ErrLocalIdentityChanged
 		}
 	}
@@ -225,7 +309,7 @@ func inspectCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, a
 	}
 	type linkedName struct{ name, id string }
 	links := make(map[uint64][]linkedName)
-	inspector := LocalBlobStore{namespace: LocalNamespace{OwnerUID: recorded.OwnerUID, OwnerGID: recorded.OwnerGID, Device: root.Dev}, files: files}
+	inspector := LocalBlobStore{namespace: LocalNamespace{OwnerUID: recorded.OwnerUID, OwnerGID: recorded.OwnerGID, Device: root.Dev}, liveDevice: root.Dev, files: files}
 	for _, name := range names {
 		object, known := versions[name]
 		if known {

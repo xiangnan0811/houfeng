@@ -251,7 +251,7 @@ func defaultComposeInitDependencies(
 		},
 		convergeOrdinaryC87: convergeOrdinaryComposeC87ForInit,
 		activateOrdinaryC87: activateOrdinaryComposeC87AuthorityState,
-		admitOrdinaryC87:    migrate.AdmitOrdinaryComposeC89Runtime,
+		admitOrdinaryC87:    migrate.AdmitOrdinaryComposeC90Runtime,
 		activateAuthority:   activateComposeAuthorityState,
 		publishAuthority:    publishComposeAuthorityDeploymentID,
 		prepareBirthLaunch:  prepareComposeBirthLaunch,
@@ -592,8 +592,8 @@ func preflightComposeAuthorityState(ctx context.Context, pool *pgxpool.Pool, sta
 				return ErrComposeColdUpgradeRequired
 			}
 			defer tx.Rollback(context.Background())
-			snapshot, err := migrate.ReadOrdinaryComposeC89SnapshotInTransaction(ctx, tx)
-			if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || tx.Commit(ctx) != nil {
+			snapshot, err := migrate.ReadOrdinaryComposeC90SnapshotInTransaction(ctx, tx)
+			if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || tx.Commit(ctx) != nil {
 				return ErrComposeColdUpgradeRequired
 			}
 			return nil
@@ -687,7 +687,7 @@ func readComposeDatabaseContractState(ctx context.Context, pool *pgxpool.Pool) (
 	return composeDatabaseContractState{Active: true, DeploymentID: validated}, nil
 }
 
-// Initializers may replay a verified C89 carry; predecessor upgrades require the cold controller.
+// Initializers may replay a verified C90 carry; predecessor upgrades require the cold controller.
 func convergeOrdinaryComposeC87ForInit(ctx context.Context, pool *pgxpool.Pool, runtimeRole, adminRole, deletionWorkerRole string) error {
 	contract, err := readComposeDatabaseContractState(ctx, pool)
 	if err != nil {
@@ -700,8 +700,8 @@ func convergeOrdinaryComposeC87ForInit(ctx context.Context, pool *pgxpool.Pool, 
 			return err
 		}
 		defer tx.Rollback(context.Background())
-		snapshot, err := migrate.ReadOrdinaryComposeC89SnapshotInTransaction(ctx, tx)
-		if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || len(snapshot.Manifest.Manifests) == 0 {
+		snapshot, err := migrate.ReadOrdinaryComposeC90SnapshotInTransaction(ctx, tx)
+		if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || len(snapshot.Manifest.Manifests) == 0 {
 			return errors.New("ordinary Compose current manifest unavailable")
 		}
 		if n := len(snapshot.Manifest.Manifests); n > 1 {
@@ -711,7 +711,7 @@ func convergeOrdinaryComposeC87ForInit(ctx context.Context, pool *pgxpool.Pool, 
 			return err
 		}
 	}
-	_, err = migrate.ConvergeOrdinaryComposeC89(ctx, pool, runtimeRole, adminRole, deletionWorkerRole, predecessor)
+	_, err = migrate.ConvergeOrdinaryComposeC90(ctx, pool, runtimeRole, adminRole, deletionWorkerRole, predecessor)
 	return err
 }
 
@@ -754,8 +754,8 @@ func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxp
 			}
 			defer tx.Rollback(context.Background())
 			var snapshot migrate.OrdinaryComposeAppACLSnapshot
-			snapshot, err = migrate.ReadOrdinaryComposeC89SnapshotInTransaction(ctx, tx)
-			if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || len(snapshot.Manifest.Manifests) == 0 {
+			snapshot, err = migrate.ReadOrdinaryComposeC90SnapshotInTransaction(ctx, tx)
+			if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || len(snapshot.Manifest.Manifests) == 0 {
 				return errors.New("read Compose Records manifest failed")
 			}
 			var predecessor *[32]byte
@@ -766,7 +766,7 @@ func activateComposeAuthorityStateWithProjection(ctx context.Context, pool *pgxp
 			if err := tx.Commit(ctx); err != nil {
 				return errors.New("read Compose Records manifest failed")
 			}
-			receipt, err = migrate.ProjectOrdinaryComposeC89MembershipV2(ctx, pool, roles, command, rotation, predecessor)
+			receipt, err = migrate.ProjectOrdinaryComposeC90MembershipV2(ctx, pool, roles, command, rotation, predecessor)
 		} else {
 			receipt, err = migrate.ProjectComposeMembershipV2(ctx, pool, roles, command, rotation)
 		}

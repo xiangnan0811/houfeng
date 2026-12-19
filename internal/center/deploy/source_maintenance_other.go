@@ -10,6 +10,10 @@ func ProvisionMaintenanceGuard(string) (MaintenanceGuardIdentity, error) {
 	return MaintenanceGuardIdentity{}, ErrMaintenanceGuardMismatch
 }
 
+func provisionMaintenanceGuard(string, bool) (MaintenanceGuardIdentity, error) {
+	return MaintenanceGuardIdentity{}, ErrMaintenanceGuardMismatch
+}
+
 func WithMaintenanceGuard(context.Context, string, MaintenanceGuardIdentity, bool, func() error) error {
 	return ErrMaintenanceGuardMismatch
 }

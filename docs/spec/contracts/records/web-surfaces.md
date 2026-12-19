@@ -55,7 +55,7 @@
 - `browser_id` 是当前 document 内按用户隔离的身份，不从 sessionStorage 继承。新标签页、opener 复制页和 reload 各自生成新身份，启动时先 reconcile 全部本地已知目标，再连接无旧 cursor 的事件流；同 document 内停止/重启复用当前身份与 durable cursor，未知 cursor 协调生成的身份也成为当前身份。比较重试 envelope 仍在各 tab 的 sessionStorage 中，因此不能共用 opener 的 receipt 来代替复制页自己的清理与 ack。
 - WebSocket server frame 为 `{type:"cleanup",event:{version:1,cursor,operation_id,record_id,cleanup_epoch,scopes}}`；client frame 为 `{type:"ack",ack:{cursor,operation_id,record_id,cleanup_epoch}}`。同一连接一次只发送一个未确认事件，四字段必须完整匹配当前事件及持久 target。服务端先重放最早未确认事件，不因客户端声称更大 cursor 而跳过丢失 ack 的事件。未知或不属于该 user/browser 的 cursor 返回 `{type:"reconcile_required"}`；客户端重新协调全部已知本地目标并建立无旧 cursor 的 browser 身份，不静默跳过。
 - 持续连接由 Center 每 20 秒发送 WebSocket Ping，最多等待 5 秒接收 Pong。反向代理的读空闲超时应覆盖该间隔及正常调度余量。浏览器由 WebSocket 协议处理 Pong。保活不续期登录、不确认清理事件，且独立于周期会话复核。
-- 存储协议的实际 IndexedDB 验证不替代服务端事件、target/receipt、在线 consumer 与 comparison 工作台的端到端验收。allocation lookup 本身不证明 APP 回滚后的连续性，unknown recovery 仍须由受信恢复与离线准入关闭；pending 登记 → 真实出生 → V2 签发 → cleanup event 仍需真实整合验收。普通 local C89 的公开删除仍须通过受保护签发和当前授权。
+- 存储协议的实际 IndexedDB 验证不替代服务端事件、target/receipt、在线 consumer 与 comparison 工作台的端到端验收。allocation lookup 本身不证明 APP 回滚后的连续性，连续性未知时仍须拒绝准入和新效果；已安装或曾停用的 sticky birth 正向连续性恢复永久不支持。pending 登记 → 真实出生 → V2 签发 → cleanup event 仍需真实整合验收。普通 local C90 的公开删除仍须通过受保护签发和当前授权。
 
 ## 草稿与比较 transport
 
@@ -99,7 +99,7 @@
 - 回收站管理页按移入时间或逻辑占用排序，支持全部、已超期、宽限中、受保护筛选和选择已超期项。批量恢复或永久删除逐项核验，单项失败不撤销已完成的操作，刷新剩余数量、占用和最早可能清理时间。不同记录共享数据时，逐条占用之和可能高于总占用。受保护记录可以恢复，不参与清理。
 - 开关请求的结果未确认时隐藏旧状态，不自动重发，重新读取成功后才显示当前开关。自动清理暂停时不显示预计删除时间，仍保留宽限期信息。查看详情再返回审阅时保留本次勾选和离开提醒的处理结果，已换回收周期的记录须重新选择。批量预览失败也逐条展示，重试时分别处理原请求重放、状态查询和重新确认。工作区收到清理事件后立即隐藏记录内容，已提交请求的状态仍在弹窗内显示。
 - 从开启提示进入处理流程且仍有需关注记录时，离开流程前只提醒一次。查看详情后返回属于同一流程。关闭标签不提交未确认操作。概览页仅向有权限的主管显示宽限期内仍需关注的记录，剩余 7 天和 24 小时提高提示等级。关闭自动清理或解除超限后停止警告。
-- 设置页 `/settings?tab=record-trash` 的「回收站」标签只在 `management_capabilities.access` 与 records runtime capability 均启用时显示。标签展示策略状态和逻辑用量，编辑保留天数及整数十进制 MB 容量，以读取到的 version 保存。409 提示冲突并重新读取规则，只有读回新版本后才提示载入成功并允许保存。读取失败时保留重试入口。`unavailable` 禁止保存，403 关闭标签。保存规则不启用自动清理。普通 local C89 另设开关，默认关闭。关闭不撤回已签发操作。每次主动开启均给予本轮已有记录完整宽限期。归档恢复至新目标后保留规则并关闭开关。
+- 设置页 `/settings?tab=record-trash` 的「回收站」标签只在 `management_capabilities.access` 与 records runtime capability 均启用时显示。标签展示策略状态和逻辑用量，编辑保留天数及整数十进制 MB 容量，以读取到的 version 保存。409 提示冲突并重新读取规则，只有读回新版本后才提示载入成功并允许保存。读取失败时保留重试入口。`unavailable` 禁止保存，403 关闭标签。保存规则不启用自动清理。普通 local C90 另设开关，默认关闭。关闭不撤回已签发操作。每次主动开启均给予本轮已有记录完整宽限期。归档恢复至新目标后保留规则并关闭开关。
 - `/records` 的生命周期筛选包含回收站时，supervisor 在结果上方看到策略摘要和设置链接；非 supervisor 不发策略请求。回收站记录阅读页对 supervisor 显示「回收站保留」卡，按授权详情展示移入时间、保护状态与预计清理；只有 active、记录未受保护且服务端提供时间时显示日期，否则显示对应状态或不参与自动清理；详情缺失显示「暂无这条记录的保留详情」。未知指标与未知物理释放显示「未知」，不显示为零；最早到期时间只在 active 显示，字节按十进制单位呈现。规则和统计的完整语义见[删除合同](deletion-recovery.md#回收站自动策略)。
 - 移入和恢复分别发送 `POST /api/records/{id}/trash`、`POST /api/records/{id}/restore-from-trash`，以 `Idempotency-Key` 和 JSON 的 `current_revision_id`、`lock_version`、`authorization_epoch` 绑定确认依据。请求结束后以新读取的记录详情更新状态、当前修订和可用动作。状态暂无法确认时提示重查，页面重新可见或网络恢复时也可重查；禁止根据旧详情发出新动作。仅当原修订、锁版本、授权代次、生命周期及相应能力均未变化时，才用原幂等键与冻结请求体重试未决请求；关闭重试确认或打开并取消其他动作时保留该请求。依据变化须重新确认。收到资源拒绝或不透明的 404 时收起旧详情，直到重新确认可以读取；切换记录、退出、撤权或清理后的旧结果不再更新页面。
 - 未决发布显示被冻结请求的标题、属性与正文，并保持只读；重试沿用原请求，不能在确认结果前编辑请求。待确认的 evidence 引用显示确认中，不误报为失效或允许跳转到尚未确认的记录。

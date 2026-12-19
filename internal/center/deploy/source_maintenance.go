@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/platformmigrate"
+	"houfeng/internal/center/recoveryfs"
 	"houfeng/internal/center/sourceenrollment"
 	"houfeng/internal/center/sourceretirement"
 )
@@ -47,7 +48,8 @@ type sourceAdmission struct {
 func validateSourceConfig(path string, config SourceMaintenanceConfig) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) == "." ||
 		config.GuardDirectory != filepath.Join(filepath.Dir(path), "guard") ||
-		config.ReaderDatabaseURL == "" || config.GuardIdentity.DirectoryInode == 0 || config.GuardIdentity.FileInode == 0 || config.GuardIdentity.Nonce == [32]byte{} {
+		config.ReaderDatabaseURL == "" || config.GuardIdentity.DirectoryInode == 0 || config.GuardIdentity.FileInode == 0 || config.GuardIdentity.Nonce == [32]byte{} ||
+		config.GuardIdentity.Btrfs != (recoveryfs.Binding{}) && (!config.GuardIdentity.Btrfs.Valid() || config.GuardIdentity.DirectoryDevice != config.GuardIdentity.FileDevice) {
 		return errSourceMaintenance
 	}
 	// NewAuthority validates every field of the physical identity without I/O.
@@ -154,6 +156,10 @@ func LoadSourceMaintenanceConfig(path string) (SourceMaintenanceConfig, error) {
 // ProvisionSourceMaintenanceConfig is an explicit trusted operator operation;
 // normal participants must only load the previously published identity.
 func ProvisionSourceMaintenanceConfig(path string, witness sourceretirement.DomainIdentity, readerDatabaseURL string) (SourceMaintenanceConfig, error) {
+	return provisionSourceMaintenanceConfig(path, witness, readerDatabaseURL, false)
+}
+
+func provisionSourceMaintenanceConfig(path string, witness sourceretirement.DomainIdentity, readerDatabaseURL string, bindRecoveryTarget bool) (SourceMaintenanceConfig, error) {
 	// Reject invalid or recovery-unit locations before creating a guard.
 	provisional := SourceMaintenanceConfig{GuardDirectory: filepath.Join(filepath.Dir(path), "guard"), Witness: witness, ReaderDatabaseURL: readerDatabaseURL}
 	provisional.GuardIdentity.DirectoryInode, provisional.GuardIdentity.FileInode, provisional.GuardIdentity.Nonce[0] = 1, 1, 1
@@ -193,7 +199,7 @@ func ProvisionSourceMaintenanceConfig(path string, witness sourceretirement.Doma
 		return SourceMaintenanceConfig{}, err
 	}
 	guard := filepath.Join(filepath.Dir(path), "guard")
-	identity, err := ProvisionMaintenanceGuard(guard)
+	identity, err := provisionMaintenanceGuard(guard, bindRecoveryTarget)
 	if err != nil {
 		return SourceMaintenanceConfig{}, err
 	}

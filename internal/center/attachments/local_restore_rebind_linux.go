@@ -15,6 +15,10 @@ import (
 // isolated copy. A failed caller must discard the target; this operation does
 // not provide a retry or an admission capability.
 func RebindCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, incarnation, request string) (LocalNamespace, error) {
+	return rebindCopiedLocalNamespace(ctx, recorded, LocalSourcePreparedRoot{}, incarnation, request)
+}
+
+func rebindCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, prepared LocalSourcePreparedRoot, incarnation, request string) (LocalNamespace, error) {
 	var result LocalNamespace
 	if ctx == nil || !validLocalUUID(incarnation) || !validLocalUUID(request) || incarnation == recorded.IncarnationID || incarnation == recorded.NamespaceID || request == incarnation || request == recorded.NamespaceID || request == recorded.RequestID {
 		return result, ErrLocalIdentityChanged
@@ -25,6 +29,15 @@ func RebindCopiedLocalNamespace(ctx context.Context, recorded LocalNamespace, in
 	files.root, err = openLocalRoot(recorded.RootPath, false, recorded.OwnerUID, recorded.OwnerGID)
 	if err != nil {
 		return result, err
+	}
+	if err := checkLocalSourcePreparedRoot(files.root, prepared); err != nil {
+		return result, err
+	}
+	if prepared != (LocalSourcePreparedRoot{}) {
+		var root unix.Stat_t
+		if unix.Fstat(files.root, &root) != nil || !sourceCopiedRootSeparated(recorded, root, prepared, nil) {
+			return result, ErrLocalIdentityChanged
+		}
 	}
 	files.provision, err = openLocalProvisionLock(ctx, files.root, true, false, recorded.OwnerUID, recorded.OwnerGID)
 	if err != nil {

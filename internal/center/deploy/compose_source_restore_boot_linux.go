@@ -3,12 +3,9 @@
 package deploy
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
@@ -44,16 +41,11 @@ func sourceRestoreCommittedNamespace(ctx context.Context, tx pgx.Tx, rid string)
 	if digest == ([32]byte{}) {
 		return attachments.LocalNamespace{}, digest, errSourceRestoreNamespace
 	}
-	var recorded attachments.LocalNamespace
-	if json.Unmarshal(command, &recorded) != nil {
+	recorded, err := attachments.DecodeSourceRecoveryLocalCommand(command, n)
+	if err != nil {
 		return attachments.LocalNamespace{}, digest, errSourceRestoreNamespace
 	}
-	canonical, err := json.Marshal(recorded)
-	measured := n
-	measured.AdmissionState = ""
-	if err != nil || !bytes.Equal(command, canonical) || !reflect.DeepEqual(recorded, measured) {
-		return attachments.LocalNamespace{}, digest, errSourceRestoreNamespace
-	}
+	n.Btrfs = recorded.Btrfs
 	return n, digest, nil
 }
 

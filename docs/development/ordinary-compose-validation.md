@@ -76,7 +76,7 @@ HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
 These checks cannot establish erasure of offline devices or downloaded copies.
 These unqualified fixtures keep the public permanent deletion routes closed.
 
-### Ordinary C89 installation, managed upgrades and recovery
+### Ordinary C90 installation, managed upgrades and recovery
 
 Use the Linux amd64, rootful Docker and offline ClamAV setup above with
 `docker:29-dind`, `postgres:16.12` and `clamav/clamav:1.4.3`. Keep the published
@@ -105,6 +105,30 @@ HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
   bash scripts/test-record-platform-integration.sh pg16-catalog -- \
   go test -count=1 -v ./internal/center/store -run '^TestPostgresIntegration(C88ProductionCapabilities|RecordTrashPolicyIssuer)$'
 ```
+
+For C90 acceptance, also cover direct cold upgrades from exact C89, PDF jobs
+that were previewed, published or revoked, and pending PDF file or dispatched
+write obligations. Verify manual and policy issuance reject unresolved legacy
+file identity before fencing, and that prepare applies the same check. Exercise
+safe continuation and worker takeover of already-issued work, terminal replay,
+and a subsequent backup. Check rule and activation preservation on upgrade and
+automatic cleanup disabled after same-image restore. These are required cases,
+not a claim that this runner or candidate has passed them. C89 archives do not
+restore across images into C90; the existing C83→C84 exception is unchanged.
+
+The separate PDF continuity fixture uses an immutable locally available Linux
+amd64 C89 image ID and the same offline inputs:
+
+```bash
+HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
+  HOUFENG_ORDINARY_C89_IMAGE='sha256:<local-c89-image-id>' \
+  HOUFENG_WORKER_COMPOSE_E2E=pdf-continuity bash scripts/test-ordinary-compose-recovery.sh
+```
+
+It selects the isolated C89 pending-PDF to managed C90 upgrade and same-image
+restore case. Preserve its private evidence; invoking it is not a passing result.
+After restore, prior-incarnation artifacts remain ineligible for V2 purge even
+when restore provenance can support ordinary GC.
 
 The managed startup checks run within one Linux boot. A cold upgrade preserves
 the physical database and attachment namespace. An empty-target restore must

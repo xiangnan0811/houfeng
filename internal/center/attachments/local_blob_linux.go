@@ -23,6 +23,7 @@ const localMaterializationAttribute = "user.houfeng.blob-materialization"
 type LocalBlobStore struct {
 	root             string
 	namespace        LocalNamespace
+	liveDevice       uint64
 	repository       LocalNamespaceRepository
 	continuity       LocalBootContinuity
 	readContinuity   func() (LocalBootContinuity, error)
@@ -108,6 +109,11 @@ func newLocalBlobStoreWithAdmission(ctx context.Context, root string, repository
 	if err != nil {
 		return fail(err)
 	}
+	rootStat, err := localStat(store.files.root, unix.S_IFDIR, n.OwnerUID, n.OwnerGID, 0o700)
+	if err != nil {
+		return fail(err)
+	}
+	store.liveDevice = rootStat.Dev
 	store.files.provision, err = openLocalProvisionLock(ctx, store.files.root, false, false, n.OwnerUID, n.OwnerGID)
 	if err != nil {
 		return fail(err)
@@ -197,13 +203,14 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 		return errors.Join(ErrLocalIdentityChanged, err)
 	}
 	if n.SourceRecoveryID != nil {
-		// The immutable handoff keeps its original boot UUID. A source-only
-		// C85 consent may authorize this observed boot, but never substitutes
-		// any other physical identity field or the APP recovery ID.
-		physicalRecorded.BootID = physical.BootID
-		if !sameLocalNamespaceIdentity(physicalRecorded, physical) {
+		// The immutable handoff retains its registered boot and device; the
+		// root FD and current-RID consent independently authorize this boot.
+		if *n.SourceRecoveryID == "" || !sameSourceRecoveryLocalPhysical(n, physical, store.files.root) {
 			return ErrLocalIdentityChanged
 		}
+		physicalRecorded.BootID = physical.BootID
+		physicalRecorded.Device = physical.Device
+		physicalRecorded.Btrfs = physical.Btrfs
 		reader, ok := store.repository.(interface {
 			SourceRecoveryBootMatches(context.Context, string, string) (bool, error)
 		})
@@ -219,7 +226,7 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 	if store.continuity != (LocalBootContinuity{}) {
 		matches = sameLocalNamespaceWithBootContinuity(n, physical, store.continuity)
 	}
-	if err != nil || !matches {
+	if err != nil || !matches || physical.Device != store.liveDevice {
 		return errors.Join(ErrLocalIdentityChanged, err)
 	}
 	root, err := openLocalRoot(store.root, false, n.OwnerUID, n.OwnerGID)
@@ -228,7 +235,7 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 	}
 	defer unix.Close(root)
 	rootStat, err := localStat(root, unix.S_IFDIR, n.OwnerUID, n.OwnerGID, 0o700)
-	if err != nil || rootStat.Ino != n.RootInode || rootStat.Dev != n.Device {
+	if err != nil || rootStat.Ino != n.RootInode || rootStat.Dev != store.liveDevice {
 		return ErrLocalIdentityChanged
 	}
 	for _, entry := range []struct {
@@ -241,7 +248,7 @@ func (store *LocalBlobStore) validateIdentity(ctx context.Context) error {
 		}
 		stat, statErr := localStat(fd, unix.S_IFDIR, n.OwnerUID, n.OwnerGID, 0o700)
 		closeErr := unix.Close(fd)
-		if statErr != nil || closeErr != nil || stat.Ino != entry.inode || stat.Dev != n.Device {
+		if statErr != nil || closeErr != nil || stat.Ino != entry.inode || stat.Dev != store.liveDevice {
 			return errors.Join(ErrLocalIdentityChanged, statErr, closeErr)
 		}
 	}
@@ -315,7 +322,7 @@ func (store *LocalBlobStore) WithKeyGuard(ctx context.Context, key string, callb
 		return err
 	}
 	stat, err := localStat(fd, unix.S_IFREG, n.OwnerUID, n.OwnerGID, 0o600)
-	if err != nil || stat.Dev != n.Device || stat.Nlink != 1 {
+	if err != nil || stat.Dev != store.liveDevice || stat.Nlink != 1 {
 		return errors.Join(ErrLocalIdentityChanged, err)
 	}
 	var named unix.Stat_t
@@ -344,7 +351,7 @@ func (store *LocalBlobStore) WithKeyGuard(ctx context.Context, key string, callb
 	if err != nil || !validLocalUUID(string(data)) {
 		return ErrLocalIdentityChanged
 	}
-	anchor := LocalAnchor{NamespaceID: n.NamespaceID, IncarnationID: n.IncarnationID, Key: key, Device: stat.Dev, Inode: stat.Ino, Nonce: string(data)}
+	anchor := LocalAnchor{NamespaceID: n.NamespaceID, IncarnationID: n.IncarnationID, Key: key, Device: n.Device, Inode: stat.Ino, Nonce: string(data)}
 	if known && registered != anchor {
 		return ErrLocalIdentityChanged
 	}
@@ -466,7 +473,7 @@ func (store *LocalBlobStore) openVerified(ctx context.Context, version ObjectVer
 	file := os.NewFile(uintptr(fd), "local-blob")
 	fail := func(err error) (*os.File, ObjectVersion, error) { file.Close(); return nil, version, err }
 	stat, err := localStat(fd, unix.S_IFREG, store.namespace.OwnerUID, store.namespace.OwnerGID, 0o600)
-	if err != nil || stat.Dev != store.namespace.Device {
+	if err != nil || stat.Dev != store.liveDevice {
 		return fail(ErrLocalIdentityChanged)
 	}
 	if stat.Size != version.SizeBytes {
@@ -532,7 +539,7 @@ func (store *LocalBlobStore) putGuarded(ctx context.Context, guard *LocalKeyGuar
 		if err := unix.Fstat(fd, &stat); err != nil {
 			return err
 		}
-		if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o7777 != 0o600 || stat.Uid != store.namespace.OwnerUID || stat.Gid != store.namespace.OwnerGID || stat.Dev != store.namespace.Device || stat.Nlink != 0 {
+		if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o7777 != 0o600 || stat.Uid != store.namespace.OwnerUID || stat.Gid != store.namespace.OwnerGID || stat.Dev != store.liveDevice || stat.Nlink != 0 {
 			return ErrLocalIdentityChanged
 		}
 		version := ObjectVersion{Key: obligation.Key, VersionID: "local-v2-" + obligation.ID, SHA256: request.ExpectedSHA256, SizeBytes: request.ExpectedSizeBytes}
@@ -545,7 +552,7 @@ func (store *LocalBlobStore) putGuarded(ctx context.Context, guard *LocalKeyGuar
 		if err := store.runCutpoint(localBlobAfterTempIdentity); err != nil {
 			return err
 		}
-		if err := created(stat.Dev, stat.Ino); err != nil {
+		if err := created(store.namespace.Device, stat.Ino); err != nil {
 			return err
 		}
 		if err := store.runCutpoint(localBlobAfterTempRegistration); err != nil {
@@ -642,21 +649,21 @@ func (store *LocalBlobStore) removeKnownTemporary(ctx context.Context, guard *Lo
 		}
 		defer unix.Close(fd)
 		stat, err := localStat(fd, unix.S_IFREG, store.namespace.OwnerUID, store.namespace.OwnerGID, 0o600)
-		if err != nil || stat.Dev != store.namespace.Device {
+		if err != nil || stat.Dev != store.liveDevice {
 			return ErrLocalIdentityChanged
 		}
 		if obligation.DispatchedAt == nil || obligation.DispatchID == nil {
 			return ErrLocalIdentityChanged
 		}
 		if obligation.RecoveryObservations != nil {
-			if err := verifyRecoveredLocalObservation(ctx, fd, stat, obligation, true); err != nil {
+			if err := verifyRecoveredLocalObservation(ctx, fd, stat, store.namespace.Device, obligation, true); err != nil {
 				return err
 			}
 		} else {
 			if (obligation.TemporaryDevice == nil) != (obligation.TemporaryInode == nil) {
 				return ErrLocalIdentityChanged
 			}
-			if obligation.TemporaryDevice != nil && (stat.Dev != *obligation.TemporaryDevice || stat.Ino != *obligation.TemporaryInode) {
+			if obligation.TemporaryDevice != nil && (store.namespace.Device != *obligation.TemporaryDevice || stat.Ino != *obligation.TemporaryInode) {
 				return ErrLocalIdentityChanged
 			}
 		}

@@ -290,6 +290,7 @@ const (
 	appACLCurrentProfileP85
 	appACLCurrentProfileP87
 	appACLCurrentProfileP88
+	appACLCurrentProfileP89
 )
 
 type appACLCurrentTransitionDefinition struct {
@@ -854,6 +855,13 @@ func compileAppACLCurrentTransitions(
 			return nil, err
 		}
 		return compileAppACLCurrentTransitions(root, definitions)
+	}
+	if isOrdinaryComposeC90(current) {
+		c89, err := ordinaryComposeC90Base(current)
+		if err != nil {
+			return nil, err
+		}
+		return compileAppACLCurrentTransitions(c89, definitions)
 	}
 	if isOrdinaryComposeC89(current) {
 		c88, err := ordinaryComposeC89Base(current)

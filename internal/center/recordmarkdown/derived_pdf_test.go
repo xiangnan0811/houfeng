@@ -41,7 +41,7 @@ func TestWriteDerivedPDFKeepsSafeDocumentHTMLAndIsNotAuthority(t *testing.T) {
 func TestIsolatedDerivedPDFCommandDisablesNetworkAndProxy(t *testing.T) {
 	t.Parallel()
 
-	command, err := NewIsolatedDerivedPDFCommand("/usr/bin/houfeng-content-processor", "/tmp/houfeng-derived-pdf")
+	command, err := NewIsolatedDerivedPDFCommand("/usr/bin/houfeng-content-processor")
 	if err != nil {
 		t.Fatalf("NewIsolatedDerivedPDFCommand() error = %v", err)
 	}
@@ -51,12 +51,17 @@ func TestIsolatedDerivedPDFCommandDisablesNetworkAndProxy(t *testing.T) {
 	if command.Args[0] != derivedPDFProcessorCommand || !command.NetworkDisabled || command.AllowProxyEnv {
 		t.Fatalf("command = %#v", command)
 	}
+	if command.Dir != "/proc" || len(command.Env) != 2 || command.Env[0] != "HOME=/proc" || command.Env[1] != "TMPDIR=/proc" {
+		t.Fatalf("command has unexpected filesystem environment: %#v", command)
+	}
 }
 
-func TestWriteDerivedPDFRejectsEmbeddedMarkerCollision(t *testing.T) {
+func TestWriteDerivedPDFRejectsInvalidHTML(t *testing.T) {
 	t.Parallel()
 
-	if _, err := WriteDerivedPDF(derivedPDFHTMLBegin + "<p>x</p>"); err != ErrInvalidDerivedPDF {
-		t.Fatalf("WriteDerivedPDF(marker) error = %v, want ErrInvalidDerivedPDF", err)
+	for _, html := range []string{"", "\xff", strings.Repeat("x", maxDerivedPDFHTMLBytes+1), derivedPDFHTMLBegin + "<p>x</p>", "<p>x</p>" + derivedPDFHTMLEnd} {
+		if _, err := WriteDerivedPDF(html); err != ErrInvalidDerivedPDF {
+			t.Fatalf("WriteDerivedPDF() error = %v, want ErrInvalidDerivedPDF", err)
+		}
 	}
 }

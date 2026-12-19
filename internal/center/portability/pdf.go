@@ -3,7 +3,6 @@ package portability
 import (
 	"bytes"
 	"context"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -26,12 +25,10 @@ func (renderer isolatedDocumentPDFRenderer) Render(ctx context.Context, html str
 	if ctx == nil {
 		return nil, recordmarkdown.ErrInvalidDerivedPDF
 	}
-	workspace, err := os.MkdirTemp("", "houfeng-derived-pdf-")
-	if err != nil {
+	if ctx.Err() != nil {
 		return nil, ErrExportUnavailable
 	}
-	defer os.RemoveAll(workspace)
-	command, err := recordmarkdown.NewIsolatedDerivedPDFCommand(renderer.processorName(), workspace)
+	command, err := recordmarkdown.NewIsolatedDerivedPDFCommand(renderer.processorName())
 	if err != nil {
 		return nil, err
 	}

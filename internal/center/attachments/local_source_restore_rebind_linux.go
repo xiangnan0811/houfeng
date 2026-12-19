@@ -21,6 +21,12 @@ import (
 // Neither an unobserved pending name nor a copied name constitutes a cleanup
 // receipt. Only the marker and an exact interrupted marker temporary are changed.
 func RebindCopiedLocalNamespaceWithPending(ctx context.Context, previous LocalNamespace, incarnation, request string, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalNamespace, LocalCopiedInventory, error) {
+	return RebindSourcePreparedLocalNamespaceWithPending(ctx, previous, LocalSourcePreparedRoot{}, incarnation, request, anchors, objects, optional, pending)
+}
+
+// RebindSourcePreparedLocalNamespaceWithPending checks the prepared root on
+// every descriptor before the protected handoff reads or changes its contents.
+func RebindSourcePreparedLocalNamespaceWithPending(ctx context.Context, previous LocalNamespace, prepared LocalSourcePreparedRoot, incarnation, request string, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalNamespace, LocalCopiedInventory, error) {
 	var empty LocalNamespace
 	var inventory LocalCopiedInventory
 	if ctx == nil || previous.SourceRecoveryID != nil || previous.AdmissionState != "active" ||
@@ -31,22 +37,22 @@ func RebindCopiedLocalNamespaceWithPending(ctx context.Context, previous LocalNa
 
 	// Clean only the exact request-bound marker temporary, including an
 	// interrupted prefix, under the provision lock. A foreign name is retained.
-	measured, successor, err := inspectSourceRestoreMarker(ctx, previous, incarnation, request)
+	measured, successor, err := inspectSourceRestoreMarker(ctx, previous, prepared, incarnation, request)
 	if err != nil {
 		return empty, inventory, err
 	}
 	if successor {
-		return inspectSourceRestoreSuccessor(ctx, previous, measured, anchors, objects, optional, pending)
+		return inspectSourceRestoreSuccessor(ctx, previous, measured, prepared, anchors, objects, optional, pending)
 	}
-	before, err := InspectSourceCopiedLocalNamespaceWithPending(ctx, previous, anchors, objects, optional, pending)
+	before, err := InspectSourcePreparedLocalNamespaceWithPending(ctx, previous, prepared, anchors, objects, optional, pending)
 	if err != nil {
 		return empty, inventory, err
 	}
-	measured, err = RebindCopiedLocalNamespace(ctx, previous, incarnation, request)
+	measured, err = rebindCopiedLocalNamespace(ctx, previous, prepared, incarnation, request)
 	if err != nil {
 		return empty, inventory, err
 	}
-	measured, inventory, err = inspectSourceRestoreSuccessor(ctx, previous, measured, anchors, objects, optional, pending)
+	measured, inventory, err = inspectSourceRestoreSuccessor(ctx, previous, measured, prepared, anchors, objects, optional, pending)
 	if err != nil {
 		return empty, LocalCopiedInventory{}, err
 	}
@@ -61,7 +67,7 @@ func RebindCopiedLocalNamespaceWithPending(ctx context.Context, previous LocalNa
 	return measured, inventory, nil
 }
 
-func inspectSourceRestoreMarker(ctx context.Context, previous LocalNamespace, incarnation, request string) (LocalNamespace, bool, error) {
+func inspectSourceRestoreMarker(ctx context.Context, previous LocalNamespace, prepared LocalSourcePreparedRoot, incarnation, request string) (LocalNamespace, bool, error) {
 	var measured LocalNamespace
 	files := emptyLocalDescriptors()
 	defer files.close()
@@ -69,6 +75,15 @@ func inspectSourceRestoreMarker(ctx context.Context, previous LocalNamespace, in
 	files.root, err = openLocalRoot(previous.RootPath, false, previous.OwnerUID, previous.OwnerGID)
 	if err != nil {
 		return measured, false, err
+	}
+	if err := checkLocalSourcePreparedRoot(files.root, prepared); err != nil {
+		return measured, false, err
+	}
+	if prepared != (LocalSourcePreparedRoot{}) {
+		var root unix.Stat_t
+		if unix.Fstat(files.root, &root) != nil || !sourceCopiedRootSeparated(previous, root, prepared, nil) {
+			return measured, false, ErrLocalIdentityChanged
+		}
 	}
 	files.provision, err = openLocalProvisionLock(ctx, files.root, true, false, previous.OwnerUID, previous.OwnerGID)
 	if err != nil {
@@ -120,7 +135,7 @@ func inspectSourceRestoreMarker(ctx context.Context, previous LocalNamespace, in
 	return measured, true, err
 }
 
-func inspectSourceRestoreSuccessor(ctx context.Context, previous, successor LocalNamespace, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalNamespace, LocalCopiedInventory, error) {
+func inspectSourceRestoreSuccessor(ctx context.Context, previous, successor LocalNamespace, prepared LocalSourcePreparedRoot, anchors []LocalAnchor, objects, optional []ObjectVersion, pending []LocalPendingObject) (LocalNamespace, LocalCopiedInventory, error) {
 	var empty LocalNamespace
 	// The inspector checks marker and all actual content while requiring a root
 	// physically distinct from the original source. Original lock nonces remain
@@ -133,7 +148,7 @@ func inspectSourceRestoreSuccessor(ctx context.Context, previous, successor Loca
 	for i := range mapped {
 		mapped[i].IncarnationID = successor.IncarnationID
 	}
-	inventory, err := InspectSourceCopiedLocalNamespaceWithPending(ctx, check, mapped, objects, optional, pending)
+	inventory, err := InspectSourcePreparedLocalNamespaceWithPending(ctx, check, prepared, mapped, objects, optional, pending)
 	if err != nil {
 		return empty, LocalCopiedInventory{}, err
 	}

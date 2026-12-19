@@ -19,11 +19,14 @@ import (
 
 func sourceRestoreNamespace(ctx context.Context, app *pgx.Conn, p sourceRestorePrepared, begin []byte) (digest [32]byte, resultErr error) {
 	const file = "source-namespace-expectation.json"
+	if p.checkBtrfsRoots(p.deployment()) != nil {
+		return digest, errSourceRestore
+	}
 	intent, err := sourceRestoreReadNamespaceIntent(ctx, app, p, begin, file)
 	if err != nil {
 		return digest, err
 	}
-	if intent.DeploymentID != p.Summary.Bundle.Identity.DeploymentID || !bytes.Equal(intent.RecoveryRequest, begin) {
+	if p.checkBtrfsRoots(p.deployment()) != nil || !sourceRestoreNamespaceProofMatches(p, intent) || intent.DeploymentID != p.Summary.Bundle.Identity.DeploymentID || !bytes.Equal(intent.RecoveryRequest, begin) {
 		return digest, errSourceRestore
 	}
 	if sourceRestoreJoinNamespaceWorker(ctx, p) != nil {
@@ -228,6 +231,10 @@ func sourceRestoreJoinNamespaceWorker(ctx context.Context, p sourceRestorePrepar
 	return nil
 }
 
+func sourceRestoreNamespaceProofMatches(p sourceRestorePrepared, intent deploy.SourceRestoreNamespaceExpectation) bool {
+	return intent.Btrfs == p.Btrfs.Binding && intent.Device == p.Btrfs.Device && intent.RootInode == p.Btrfs.AttachmentsInode
+}
+
 func sourceRestoreReadNamespaceIntent(ctx context.Context, app *pgx.Conn, p sourceRestorePrepared, begin []byte, name string) (deploy.SourceRestoreNamespaceExpectation, error) {
 	var intent deploy.SourceRestoreNamespaceExpectation
 	file := filepath.Join(p.directory(), name)
@@ -241,12 +248,15 @@ func sourceRestoreReadNamespaceIntent(ctx context.Context, app *pgx.Conn, p sour
 			return deploy.SourceRestoreNamespaceExpectation{}, errSourceRestore
 		}
 		canonical, err := json.Marshal(intent)
-		if err != nil || !bytes.Equal(body, append(canonical, '\n')) || intent.Version != 1 {
+		if err != nil || !bytes.Equal(body, append(canonical, '\n')) || intent.Version != 1 || !sourceRestoreNamespaceProofMatches(p, intent) {
 			return deploy.SourceRestoreNamespaceExpectation{}, errSourceRestore
 		}
 		return intent, nil
 	}
 	intent.Version = 1
+	intent.Btrfs = p.Btrfs.Binding
+	intent.Device = p.Btrfs.Device
+	intent.RootInode = p.Btrfs.AttachmentsInode
 	intent.DeploymentID = p.Summary.Bundle.Identity.DeploymentID
 	intent.RecoveryRequest = begin
 	if err := app.QueryRow(ctx, `select namespace_id::text,current_incarnation_id::text,provision_request_id::text

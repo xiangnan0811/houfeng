@@ -63,7 +63,7 @@ func ProjectOrdinaryComposeC85MembershipV2(ctx context.Context, db *pgxpool.Pool
 	if predecessor != nil && *predecessor == ([32]byte{}) {
 		return nil, fmt.Errorf("ordinary C85 projection predecessor is zero")
 	}
-	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, predecessor, nil, true, false, false, false)
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, predecessor, nil, true, false, false, false, false)
 }
 
 // This is called only by the migrator, before convergence, offline inventory,

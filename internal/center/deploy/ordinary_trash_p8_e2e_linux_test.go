@@ -82,7 +82,11 @@ func p8Request(t *testing.T, f *ordinaryColdFixture, method, path string, body a
 
 func p8WaitOperation(t *testing.T, f *ordinaryColdFixture, operation string) {
 	t.Helper()
-	deadline := time.Now().Add(4 * time.Minute)
+	p8WaitOperationUntil(t, f, operation, time.Now().Add(4*time.Minute))
+}
+
+func p8WaitOperationUntil(t *testing.T, f *ordinaryColdFixture, operation string, deadline time.Time) {
+	t.Helper()
 	for {
 		code, result := p8Request(t, f, "GET", "/api/record-deletions/"+operation, nil, nil)
 		if code == 200 && result["operation_id"] == operation && result["state"] == "online_purged" {

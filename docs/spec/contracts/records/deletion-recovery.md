@@ -35,6 +35,8 @@ G2 当前路线与剩余接受条件见 [G2 计划](../../../design/g2-plan.md)�
 
 #### 回收站自动策略
 
+C90 沿用 C89 策略；冷升级保留已有规则及启用状态，新装和归档恢复到空目标默认关闭。旧版本的验收与生产状态不构成 C90 候选通过的证据。
+
 - 策略默认保留 30 天、容量 1,000,000,000 bytes；天数为 1–36500 的整数，容量按十进制 MB 设置（1 MB = 1,000,000 bytes），范围 1–1,000,000,000 MB。规则保存以版本 CAS 防止覆盖并发修改。数据库时间决定期限。普通 local C89 新装和从旧版升级时自动清理默认关闭。只有主管主动开启并通过完整能力检查，才能为当时已在回收站的记录冻结一个完整配置期限的宽限期。每次主动关闭后再开启均按当时规则重新给予宽限，取同一周期已有期限和新期限中的较晚者。读取、保存、重复开启、重启、升级或故障复服不会重新计时。记录恢复后再次移入是新周期，每条新移入记录至少保留 24 小时才可自动清理。手动预览并确认的记录可以提前删除。
 - 历史上传责任的两类 C87 不可变保护各自排除，不能因规则或统计变化解除。共享对象同时属于保护和可管理记录时归保护容量。统计包含所有保留的正式 revision 的 UTF-8 正文字节、精确原件和预览对象及 canonical evidence，按身份去重，不计草稿。总量跨类别去重，`managed_bytes = total_bytes - protected_bytes`。
 - 物理释放只据 worker 回执统计。所有目标均因共享引用而保留时，已完成操作可确认释放 0 字节。若本地或 S3 接管时只能确认对象已不存在（`already_absent`），无法判定前次中断前实际释放了多少空间，合计返回 `null`，界面显示「未知」。
@@ -688,7 +690,8 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
 
 #### 新 issuer 的备份库存披露与绑定
 
-- 普通 local C89 的受保护签发在新预览、未绑定确认和策略激活前按[完整能力矩阵](integration-recovery.md)重新求值。外部检查在业务锁之外完成，事务内仍执行原授权、成员准入、九项适配器和库存校验。未绑定的确认必须来自同一部署、构建及物理世代，身份变化须重新预览。决策锁被占用时须放弃本次观察，在取得新证明前不得沿用等待前的结果写入。不得用以前的健康结果替代本次判断。已绑定请求的精确重放、提交结果不明的核对、状态读取及 worker 接管不受新签发检查阻断，仍须通过各自的身份、权限和围栏校验。
+- 普通 local C90 的受保护签发在新预览、未绑定确认和策略激活前按[完整能力矩阵](integration-recovery.md)重新求值。外部检查在业务锁之外完成，事务内仍执行原授权、成员准入、九项适配器和库存校验。未绑定的确认必须来自同一部署、构建及物理世代，身份变化须重新预览。决策锁被占用时须放弃本次观察，在取得新证明前不得沿用等待前的结果写入。不得用以前的健康结果替代本次判断。已绑定请求的精确重放、提交结果不明的核对、状态读取及 worker 接管不受新签发检查阻断，仍须通过各自的身份、权限和围栏校验。
+- 普通 local 的 PDF 预览、发布和撤销均不免除导出文件或写入责任。手动和策略签发在持有原生命周期锁时、提交永久删除围栏前核验 PDF 清理资格，local purge prepare 再以相同规则校验。无 artifact 且无已派发 obligation 时无需推断物理清理；存在 artifact 或已派发 obligation 时须证明其精确的受管 local V2 来源及所属关系，只有 obligation 而无 artifact 也须核验该责任自身。旧版、外来、缺失或无法解析的文件身份不得猜测或放行，SQL 以 `55000 PDF workspace cleanup evidence unavailable` 拒绝，公开签发保持安全不可用。归档恢复后属于先前物理 incarnation 的 artifact 同样不能用于新的 V2 签发或 prepare：普通 GC 可使用的恢复 provenance 不是 V2 purge 授权，不得据此重绑或通过 V2 purge 清除该 artifact。已持久化的 preparation 重试沿用原身份；已签发操作按原围栏和持久责任续接，不得手工移除围栏。该修复不改变 V1 或 S3 合同。
 
 - `BackupInventorySnapshot` 的 `available` 必须有非零 digest 和通过原
   `ManagedBackupSummary.Validate` 的 summary。只有成功枚举的空集合才使用
@@ -706,7 +709,7 @@ recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回�
   obligation inventory 后编码 availability；available 为1及 digest/原 count/days/
   expiry framing，unavailable 为2且不带这些值，最后编码固定 completion scope。
   二次计算出现 availability、digest 或 retention 漂移返回 ErrDeletionPreviewStale。
-- `NewPostgresRecordDeletionIssuer` 提供底层 V2 签发，普通 local C89 的公开入口和自动策略共用 `NewGuardedRecordDeletionIssuer`，只允许通过完整资格检查的新签发。`record_deletion_previews` 包含不可变、唯一非空 `reservation_id`；`record_deletion_preview_create` 保存该身份，`record_deletion_preview_lock` 按 `{reservation_id, actor_id, record_id}` 锁定并返回持久 commitment，由 `Execute` 以 `Token.MatchesCommitment` 常量时间比对后再调用 `record_deletion_issue`（禁止把 raw token 送入 SQL 或日志）。
+- `NewPostgresRecordDeletionIssuer` 提供底层 V2 签发，普通 local C90 的公开入口和自动策略共用 `NewGuardedRecordDeletionIssuer`，只允许通过完整资格检查的新签发。`record_deletion_previews` 包含不可变、唯一非空 `reservation_id`；`record_deletion_preview_create` 保存该身份，`record_deletion_preview_lock` 按 `{reservation_id, actor_id, record_id}` 锁定并返回持久 commitment，由 `Execute` 以 `Token.MatchesCommitment` 常量时间比对后再调用 `record_deletion_issue`（禁止把 raw token 送入 SQL 或日志）。
 - issuer 在 APP 事务前完成外部 birth continuity/certification 与 backup 观察，在 READ COMMITTED 事务内按固定锁序执行：admission → graph shared + comparison writer →（Execute 时）preview_lock → Rank 10 actor/group/membership/source → reservation/epoch/deletion_fence/object_content_lease/gate → Rank 55 `record_birth_continuity_assert` → root 与 `record_birth_certification`（certifiable `rec2_`）及当前授权校验 → quota → Rank 73 `blob_objects` 与 `attachment_upload_parts` 的 `SHARE ROW EXCLUSIVE` → Rank 74 `record_deletion_inventory_lock` → 同事务无二次 SQL 的九 adapter health/preview 与三份有序 inventory（`HOUFENG-DELETION-GRAPH-V2`、`HOUFENG-DELETION-PROCESSOR-V2`、`HOUFENG-DELETION-OBLIGATION-V2`）。
 - live serving lease 阻止 `Execute` 并映射 `ErrObjectContentLeaseLive`（保留 PostgreSQL cause 且不改 epoch/gate）；排空后若库存未漂移可直接确认原 preview，漂移返回 `ErrDeletionPreviewStale`。签发后旧 serving token 的 Renew/Assert 返回 `ErrLostOwnerLease`，新 Acquire 在 live fence 阶段返回 `ErrDeletionFenceLeaseLive`，core 删除 epoch 后返回 `ErrContentDeliveryEpochMissing`。已绑定 operation 的 exact replay 在 root 删除后仍可验证当前 enabled admin、token commitment 与持久绑定并幂等读回原 operation。
 

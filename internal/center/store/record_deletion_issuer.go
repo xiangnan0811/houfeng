@@ -524,6 +524,8 @@ func issuerError(err error) error {
 		switch postgresError.Message {
 		case "record deletion has a live prior lease":
 			return fmt.Errorf("%w: %w", recordplatform.ErrObjectContentLeaseLive, err)
+		case "PDF workspace cleanup evidence unavailable":
+			return fmt.Errorf("%w: %w", recorddeletion.ErrDeletionSafetyUnavailable, err)
 		case "deletion preview snapshot changed", "deletion preview expired":
 			return fmt.Errorf("%w: %w", recorddeletion.ErrDeletionPreviewStale, err)
 		}

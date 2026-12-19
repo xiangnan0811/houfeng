@@ -33,7 +33,7 @@ func (store *LocalBlobStore) inspectCleanupFinal(ctx context.Context, guard *Loc
 		}
 		defer unix.Close(fd)
 		stat, err := localStat(fd, unix.S_IFREG, store.namespace.OwnerUID, store.namespace.OwnerGID, 0o600)
-		if err != nil || stat.Dev != store.namespace.Device {
+		if err != nil || stat.Dev != store.liveDevice {
 			return ErrLocalIdentityChanged
 		}
 		var attribute [128]byte
@@ -54,7 +54,7 @@ func (store *LocalBlobStore) inspectCleanupFinal(ctx context.Context, guard *Loc
 			return ErrBlobVersionMismatch
 		}
 		if materialization.RecoveryObservations != nil {
-			if err := verifyRecoveredLocalObservation(ctx, fd, stat, *materialization, false); err != nil {
+			if err := verifyRecoveredLocalObservation(ctx, fd, stat, store.namespace.Device, *materialization, false); err != nil {
 				return err
 			}
 		}
@@ -73,7 +73,7 @@ func (store *LocalBlobStore) inspectCleanupFinal(ctx context.Context, guard *Loc
 		if err := unix.Fstat(int(verified.Fd()), &checked); err != nil || stat.Ino != checked.Ino || stat.Dev != checked.Dev {
 			return ErrLocalIdentityChanged
 		}
-		version, device, inode = &actual, stat.Dev, stat.Ino
+		version, device, inode = &actual, store.namespace.Device, stat.Ino
 		return nil
 	})
 	return version, device, inode, err
@@ -126,7 +126,7 @@ func (store *LocalBlobStore) cleanupFinal(ctx context.Context, guard *LocalKeyGu
 		if err := unix.Fstat(int(file.Fd()), &held); err != nil {
 			return err
 		}
-		if held.Dev != *task.FinalDevice || held.Ino != *task.FinalInode {
+		if store.namespace.Device != *task.FinalDevice || held.Ino != *task.FinalInode {
 			return ErrLocalIdentityChanged
 		}
 		if err := unix.Fstatat(store.files.digest, task.Key[7:], &named, unix.AT_SYMLINK_NOFOLLOW); err != nil || named.Ino != held.Ino || named.Dev != held.Dev {
