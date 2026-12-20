@@ -50,17 +50,47 @@ func TestLoadAgentConfigProvidesDurableBufferDefaults(t *testing.T) {
 	if cfg.BufferFile != "/var/lib/houfeng-agent/sync-buffer.json" {
 		t.Fatalf("BufferFile = %q, want default", cfg.BufferFile)
 	}
-	if cfg.BufferMaxEntries != 65536 {
-		t.Fatalf("BufferMaxEntries = %d, want 65536", cfg.BufferMaxEntries)
+	if cfg.BufferMaxEntries != 4096 {
+		t.Fatalf("BufferMaxEntries = %d, want 4096", cfg.BufferMaxEntries)
 	}
 	if cfg.BufferMaxAge != 72*time.Hour {
 		t.Fatalf("BufferMaxAge = %s, want 72h", cfg.BufferMaxAge)
 	}
-	if cfg.BufferMaxBytes != 64*1024*1024 {
-		t.Fatalf("BufferMaxBytes = %d, want 64MiB", cfg.BufferMaxBytes)
+	if cfg.BufferMaxBytes != 8*1024*1024 {
+		t.Fatalf("BufferMaxBytes = %d, want 8MiB", cfg.BufferMaxBytes)
 	}
 	if cfg.IPQualityStateFile != "/var/lib/houfeng-agent/ip-quality-state.json" {
 		t.Fatalf("IPQualityStateFile = %q, want default", cfg.IPQualityStateFile)
+	}
+}
+
+func TestLoadAgentConfigMigratesOnlyLegacyInstallerTuple(t *testing.T) {
+	t.Setenv("HOUFENG_AGENT_SERVER_URL", "http://center")
+	t.Setenv("HOUFENG_AGENT_TOKEN_FILE", "/tmp/token")
+	for _, tt := range []struct {
+		name, entries, age, bytes string
+		wantEntries, wantBytes    int
+		wantAge                   time.Duration
+	}{
+		{"managed upgrade", "65536", "72h", "67108864", 4096, 8388608, 72 * time.Hour},
+		{"explicit legacy limits", "65536", "72h0m0s", "67108864", 65536, 67108864, 72 * time.Hour},
+		{"entry override", "65535", "72h", "67108864", 65535, 67108864, 72 * time.Hour},
+		{"age override", "65536", "48h", "67108864", 65536, 67108864, 48 * time.Hour},
+		{"byte override", "65536", "72h", "67108863", 65536, 67108863, 72 * time.Hour},
+		{"partial tuple", "65536", "", "67108864", 65536, 67108864, 72 * time.Hour},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOUFENG_AGENT_BUFFER_MAX_ENTRIES", tt.entries)
+			t.Setenv("HOUFENG_AGENT_BUFFER_MAX_AGE", tt.age)
+			t.Setenv("HOUFENG_AGENT_BUFFER_MAX_BYTES", tt.bytes)
+			cfg, err := agentconfig.LoadAgentConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.BufferMaxEntries != tt.wantEntries || cfg.BufferMaxAge != tt.wantAge || cfg.BufferMaxBytes != tt.wantBytes {
+				t.Fatalf("queue limits = %d / %s / %d, want %d / %s / %d", cfg.BufferMaxEntries, cfg.BufferMaxAge, cfg.BufferMaxBytes, tt.wantEntries, tt.wantAge, tt.wantBytes)
+			}
+		})
 	}
 }
 

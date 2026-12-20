@@ -990,9 +990,9 @@ cat > /etc/houfeng-agent/agent.env <<EOF_ENV
 HOUFENG_AGENT_SERVER_URL=${SERVER_URL}
 HOUFENG_AGENT_TOKEN_FILE=/etc/houfeng-agent/token
 HOUFENG_AGENT_BUFFER_FILE=/var/lib/houfeng-agent/sync-buffer.json
-HOUFENG_AGENT_BUFFER_MAX_ENTRIES=65536
+HOUFENG_AGENT_BUFFER_MAX_ENTRIES=4096
 HOUFENG_AGENT_BUFFER_MAX_AGE=72h
-HOUFENG_AGENT_BUFFER_MAX_BYTES=67108864
+HOUFENG_AGENT_BUFFER_MAX_BYTES=8388608
 EOF_ENV
 chown root:houfeng-agent /etc/houfeng-agent/agent.env
 chmod 0640 /etc/houfeng-agent/agent.env

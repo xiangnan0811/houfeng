@@ -29,6 +29,8 @@ type Options struct {
 	TargetImageID          string
 	AgentStateDir          string
 	AllowMissingAgentState bool
+	DisasterRecovery       bool
+	ExcludedSessions       []string
 	FreezeTimeout          time.Duration
 }
 

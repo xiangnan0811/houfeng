@@ -51,14 +51,18 @@ type restoreOperation struct {
 	ControllerSHA256 string                             `json:"controller_sha256,omitempty"`
 	TargetImageID    string                             `json:"target_image_id,omitempty"`
 	SelectionSHA256  string                             `json:"selection_sha256,omitempty"`
+	DisasterRecovery bool                               `json:"disaster_recovery,omitempty"`
+	ExcludedSessions string                             `json:"excluded_sessions,omitempty"`
 	MarkerSHA256     string                             `json:"marker_sha256"`
 }
 
 type restoreIntent struct {
-	Version        int    `json:"version"`
-	DeploymentID   string `json:"deployment_id"`
-	OperationID    string `json:"operation_id"`
-	ManifestSHA256 string `json:"manifest_sha256"`
+	Version          int    `json:"version"`
+	DeploymentID     string `json:"deployment_id"`
+	OperationID      string `json:"operation_id"`
+	ManifestSHA256   string `json:"manifest_sha256"`
+	DisasterRecovery bool   `json:"disaster_recovery,omitempty"`
+	ExcludedSessions string `json:"excluded_sessions,omitempty"`
 }
 
 var restoreProjectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -479,8 +483,34 @@ func restoreCheckBundle(ctx context.Context, root string, summary recordbackup.C
 	return session, nil
 }
 
+// restoreDRSelection canonicalizes the operator's exact session exclusions so
+// the operation, participant intent and all retries refer to the same decision.
+func restoreDRSelection(o Options) (string, error) {
+	if !o.DisasterRecovery {
+		if len(o.ExcludedSessions) != 0 {
+			return "", errors.New("session exclusions require disaster recovery")
+		}
+		return "", nil
+	}
+	ids := append([]string{}, o.ExcludedSessions...)
+	sort.Strings(ids)
+	for i, id := range ids {
+		if !recoverySessionName.MatchString(id) || (i > 0 && ids[i-1] == id) {
+			return "", errors.New("invalid or duplicate excluded Agent session")
+		}
+	}
+	body, err := json.Marshal(ids)
+	if err != nil || len(body) > 1<<20 {
+		return "", errors.New("invalid excluded Agent sessions")
+	}
+	return string(body), nil
+}
+
 // RestorePlan authenticates and checks the bundle without changing the target.
 func RestorePlan(ctx context.Context, o Options) (Report, error) {
+	if _, err := restoreDRSelection(o); err != nil {
+		return Report{}, err
+	}
 	if err := checkLocalDocker(ctx); err != nil {
 		return Report{}, err
 	}
@@ -499,8 +529,12 @@ func RestorePlan(ctx context.Context, o Options) (Report, error) {
 		return Report{}, err
 	}
 	targetImage := restoreSelectedImage(o.TargetImageID, summary.Identity.Build)
-	if _, _, err = restoreAdmitController(ctx, summary.Identity, targetImage); err != nil {
+	evidence, controller, err := restoreAdmitController(ctx, summary.Identity, targetImage)
+	if err != nil {
 		return Report{}, err
+	}
+	if o.DisasterRecovery && (!evidence || controller != "" || targetImage != summary.Identity.Build) {
+		return Report{}, errors.New("disaster recovery requires the current ordinary same-image restore participant")
 	}
 	return restoreSelectedReport("planned", summary, targetImage), nil
 }
@@ -842,6 +876,10 @@ func restoreDigestFile(path string) (string, error) {
 // RestoreApply leaves failed attempts in a private durable operation directory;
 // the named target is published only after independent namespace readback.
 func RestoreApply(ctx context.Context, o Options) (Report, error) {
+	excluded, err := restoreDRSelection(o)
+	if err != nil {
+		return Report{}, err
+	}
 	if err := checkLocalDocker(ctx); err != nil {
 		return Report{}, err
 	}
@@ -878,7 +916,7 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	op := restoreOperation{Version: 3, Target: target, Project: project, OperationID: id, Stage: "created", Network: "houfeng-restore-" + id, Database: "houfeng-restore-db-" + id}
+	op := restoreOperation{Version: 3, Target: target, Project: project, OperationID: id, Stage: "created", Network: "houfeng-restore-" + id, Database: "houfeng-restore-db-" + id, DisasterRecovery: o.DisasterRecovery, ExcludedSessions: excluded}
 	if err = restoreWriteJSON(opdir, "operation.json", op, 0600); err != nil {
 		return Report{}, err
 	}
@@ -895,6 +933,9 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	evidence, controller, err := restoreAdmitController(ctx, summary.Identity, targetImage)
 	if err != nil {
 		return Report{}, err
+	}
+	if o.DisasterRecovery && (!evidence || controller != "" || targetImage != summary.Identity.Build) {
+		return Report{}, errors.New("disaster recovery requires the current ordinary same-image restore participant")
 	}
 	op.Version = restoreOperationVersion(targetImage != summary.Identity.Build, evidence)
 	if controller != "" {
@@ -950,7 +991,7 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if _, err = restoreReceiptSelection(opdir, sealed, summary); err != nil {
 		return Report{}, err
 	}
-	intent := restoreIntent{1, summary.Identity.DeploymentID, id, summary.ManifestSHA256}
+	intent := restoreIntent{Version: 1, DeploymentID: summary.Identity.DeploymentID, OperationID: id, ManifestSHA256: summary.ManifestSHA256, DisasterRecovery: op.DisasterRecovery, ExcludedSessions: op.ExcludedSessions}
 	if err = restoreWriteJSON(opdir, "intent.json", intent, 0400); err != nil {
 		return Report{}, err
 	}
@@ -1085,6 +1126,28 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 		return Report{}, errors.New("restore database system identity unavailable")
 	}
 	op.SystemID = strings.TrimSpace(string(out))
+	checkAgentCoverage := func() error {
+		agentDir := filepath.Join(bundle, "agents")
+		if _, err := os.Lstat(agentDir); errors.Is(err, os.ErrNotExist) {
+			agentDir = ""
+		} else if err != nil {
+			return errors.New("cannot inspect restored Agent state")
+		}
+		coverage, err := stageAgentState(ctx, dbID, session, agentDir, "", "", true)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(coverage.IncludedSessions, summary.AgentState.IncludedSessions) || !slices.Equal(coverage.OmittedActiveSessions, summary.AgentState.OmittedActiveSessions) {
+			return errors.New("restored Agent state does not match authenticated coverage")
+		}
+		return nil
+	}
+	// The archive coverage describes the cut before DR revokes any sessions.
+	if op.DisasterRecovery {
+		if err = checkAgentCoverage(); err != nil {
+			return Report{}, err
+		}
+	}
 	if restoreEvidenceVersion(op.Version) {
 		out, err = restoreParticipantCommand(ctx, op, deployment, "_ordinary-recover-restored-evidence")
 		if err != nil {
@@ -1102,18 +1165,10 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if err = restoreInspectIsolation(ctx, dbID, op); err != nil {
 		return Report{}, err
 	}
-	agentDir := filepath.Join(bundle, "agents")
-	if _, err = os.Lstat(agentDir); errors.Is(err, os.ErrNotExist) {
-		agentDir = ""
-	} else if err != nil {
-		return Report{}, errors.New("cannot inspect restored Agent state")
-	}
-	coverage, err := stageAgentState(ctx, dbID, session, agentDir, "", "", true)
-	if err != nil {
-		return Report{}, err
-	}
-	if !slices.Equal(coverage.IncludedSessions, summary.AgentState.IncludedSessions) || !slices.Equal(coverage.OmittedActiveSessions, summary.AgentState.OmittedActiveSessions) {
-		return Report{}, errors.New("restored Agent state does not match authenticated coverage")
+	if !op.DisasterRecovery {
+		if err = checkAgentCoverage(); err != nil {
+			return Report{}, err
+		}
 	}
 	out, err = docker(ctx, "exec", dbID, "psql", "-X", "-U", "postgres", "-d", "postgres", "-At", "-c", "select system_identifier::text from pg_control_system()")
 	if err != nil {
@@ -1192,6 +1247,10 @@ func RestoreVerify(ctx context.Context, o Options) (Report, error) {
 }
 
 func restoreVerify(ctx context.Context, o Options, completion bool) (Report, error) {
+	excluded, err := restoreDRSelection(o)
+	if err != nil {
+		return Report{}, err
+	}
 	if err := checkLocalDocker(ctx); err != nil {
 		return Report{}, err
 	}
@@ -1203,6 +1262,16 @@ func restoreVerify(ctx context.Context, o Options, completion bool) (Report, err
 	op, err := restoreReadOperation(opdir)
 	if err != nil || (op.Stage != "published" && op.Stage != "verified-private") || op.Target != target || op.Project != project {
 		return Report{}, errors.New("restore operation is not complete")
+	}
+	if op.DisasterRecovery != o.DisasterRecovery || op.ExcludedSessions != excluded {
+		return Report{}, errors.New("disaster recovery selection differs from the operation")
+	}
+	if op.DisasterRecovery {
+		body, readErr := readPrivateRecoveryFile(filepath.Join(opdir, "intent.json"), 2<<20)
+		want, marshalErr := json.Marshal(restoreIntent{Version: 1, DeploymentID: op.Identity.DeploymentID, OperationID: op.OperationID, ManifestSHA256: op.ManifestSHA256, DisasterRecovery: op.DisasterRecovery, ExcludedSessions: op.ExcludedSessions})
+		if readErr != nil || marshalErr != nil || !bytes.Equal(body, append(want, '\n')) {
+			return Report{}, errors.New("disaster recovery intent differs from the operation")
+		}
 	}
 	if err = restoreValidateEvidenceOutcome(op); err != nil {
 		return Report{}, err

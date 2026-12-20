@@ -101,7 +101,7 @@ func (s *Service) EnrollmentGrant(ctx context.Context, instance, actor string, i
 	var actual time.Time
 	var old, actualIssuance string
 	var generation int64
-	err = tx.QueryRow(ctx, `select enrollment_token_issued_at,coalesce(enrollment_token_hash,''),coalesce((select public_key from agent_upgrade_hosts where instance_id=mi.monitoring_instance_id),''),coalesce((select max(id) from agent_upgrade_audit where instance_id=mi.monitoring_instance_id and action='register_host'),0) from monitoring_instances mi where monitoring_instance_id=$1 for no key update`, instance).Scan(&actual, &actualIssuance, &old, &generation)
+	err = tx.QueryRow(ctx, `select enrollment_token_issued_at,coalesce(enrollment_token_hash,''),coalesce((select public_key from agent_upgrade_hosts where instance_id=mi.monitoring_instance_id),''),coalesce((select max(id) from agent_upgrade_audit where instance_id=mi.monitoring_instance_id and action in ('register_host','restore_cancel_grants')),0) from monitoring_instances mi where monitoring_instance_id=$1 for no key update`, instance).Scan(&actual, &actualIssuance, &old, &generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, ErrNotFound
 	}
@@ -174,7 +174,7 @@ func (s *Service) RetrofitGrant(ctx context.Context, instance, actor string) (st
 		return "", time.Time{}, "", au.LocalAuthority{}, err
 	}
 	var generation int64
-	if err = tx.QueryRow(ctx, `select coalesce(max(id),0) from agent_upgrade_audit where instance_id=$1 and action='register_host'`, instance).Scan(&generation); err != nil {
+	if err = tx.QueryRow(ctx, `select coalesce(max(id),0) from agent_upgrade_audit where instance_id=$1 and action in ('register_host','restore_cancel_grants')`, instance).Scan(&generation); err != nil {
 		return "", time.Time{}, "", au.LocalAuthority{}, err
 	}
 	expires := s.now().Add(setupTTL)
@@ -258,10 +258,17 @@ func (s *Service) ClaimSetup(ctx context.Context, raw string, binding au.LocalAu
 		return err
 	}
 	if old == proof.Body.PublicKey {
+		var cancelled bool
+		if err = tx.QueryRow(ctx, `select exists(select 1 from agent_upgrade_audit where instance_id=$1 and action='restore_cancel_grants' and id>$2)`, g.Instance, g.Generation).Scan(&cancelled); err != nil {
+			return err
+		}
+		if cancelled {
+			return ErrConflict
+		}
 		return tx.Commit(ctx)
 	}
 	var generation int64
-	if err = tx.QueryRow(ctx, `select coalesce(max(id),0) from agent_upgrade_audit where instance_id=$1 and action='register_host'`, g.Instance).Scan(&generation); err != nil {
+	if err = tx.QueryRow(ctx, `select coalesce(max(id),0) from agent_upgrade_audit where instance_id=$1 and action in ('register_host','restore_cancel_grants')`, g.Instance).Scan(&generation); err != nil {
 		return err
 	}
 	if old != g.Previous || generation != g.Generation {

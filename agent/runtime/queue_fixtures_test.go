@@ -144,6 +144,11 @@ func (q *fileQueueFaults) ReserveLiveSequences(ctx context.Context, count int64)
 	return q.store.ReserveLiveSequences(ctx, count)
 }
 
+func advancingRetryClock() func() time.Time {
+	now := time.Now()
+	return func() time.Time { now = now.Add(time.Second); return now }
+}
+
 func newRuntimeWithDeps(t *testing.T, cfg agentconfig.AgentConfig, logger *slog.Logger, client agentruntime.Client, token agentruntime.TokenSource, fingerprint agentruntime.FingerprintSource, interval time.Duration) *agentruntime.Runtime {
 	t.Helper()
 	return newRuntimeWithRuntimeDeps(t, cfg, logger, client, token, fingerprint, hostsample.New(), probe.New(), interval)

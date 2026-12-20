@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,7 +57,10 @@ func (c *Client) Enroll(ctx context.Context, request agentapi.EnrollmentRequest)
 	return response, nil
 }
 
-// CheckSyncProtocol must succeed before opening or rewriting the durable queue.
+// ErrProtocolUnavailable identifies a retryable health transport or availability failure.
+var ErrProtocolUnavailable = errors.New("sync protocol health unavailable")
+
+// CheckSyncProtocol validates the Center capabilities before transmitting.
 func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/healthz", nil)
 	if err != nil {
@@ -65,10 +69,13 @@ func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("check sync protocol: %w", err)
+		return fmt.Errorf("%w: %w", ErrProtocolUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return fmt.Errorf("%w: health status %d", ErrProtocolUnavailable, resp.StatusCode)
+		}
 		return fmt.Errorf("check sync protocol: health status %d", resp.StatusCode)
 	}
 	var health struct {

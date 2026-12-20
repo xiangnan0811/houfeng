@@ -30,6 +30,7 @@
     ],
     "settings-subscriptions": [
       "src/pages/settings/AccessManagementSection.css",
+      "src/pages/settings/BackupSettingsSection.css",
       "src/pages/settings/OverrideRulesSection.css",
       "src/styles/partials/legacy-subscriptions.css"
     ],

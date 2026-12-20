@@ -1,5 +1,12 @@
 # 发行部署资产与 Compose 合同
 
+## 普通本地 Center 自动备份与恢复
+
+- 主管在 `/settings?tab=backup` 管理备份。`GET /api/settings/backups` 返回策略、下次执行、排队和运行状态、错误以及密文目录。`PUT` 更新北京时间 `HH:MM`、开关及每类保留份数（1 至 30）。`POST /api/settings/backups/run` 入队即返回 202，避免请求持有的写入租约阻塞快照。仅允许按已有归档 ID 下载密文，未安装服务返回 503，页面仍提供恢复指引。
+- 主机按部署运行与当前镜像匹配的 `houfeng-backup`，通过现有只读挂载内的 Unix socket 校验 Center 进程身份。Web 不接收私钥、Docker 权限、主机路径或任意命令。每日默认 04:00，停机恢复补一次；监测已提交的接入与身份变化，五分钟合并。每日和手动／身份补充两组分别默认保留三份。失败保留现有副本并重试，已有通知渠道按故障类型限频提醒。
+- 普通托管升级从目标镜像更新已安装的备份服务，未安装时不新增服务。启用标记跨重启保留，主机服务未恢复时由 Center 通过已有渠道告警。中断发布时仅回收操作已登记的未提交文件，保留上一次成功归档。
+- 仅同步独立导出目录中的完成密文、摘要、`.age.images` 引用与匹配镜像资产。每周解密后核对镜像身份，轮换时保留仍被引用的共享镜像。传输、每日摘要检查、每周独立解密和季度隔离恢复是不同证据。异地保留七日和四周代表副本，不能镜像传播本机删除。恢复向导与日常 Web 分离，空目标恢复后先验证，再选择启动。见[部署步骤](../../../deploy/local-and-systemd.md#automatic-center-backup-and-disaster-recovery)及[协调恢复合同](../records/integration-recovery.md)。
+
 ## Scenario: release-asset production Compose and image contract
 
 1. **Scope / Trigger**

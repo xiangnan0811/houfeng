@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -78,6 +79,31 @@ func TestClientCheckSyncProtocolRejectsIncompatibleHealth(t *testing.T) {
 			defer server.Close()
 			if err := enroll.NewClient(server.URL).CheckSyncProtocol(context.Background()); err == nil {
 				t.Fatalf("accepted incompatible health: %s", tc.body)
+			}
+		})
+	}
+}
+
+func TestClientCheckSyncProtocolClassifiesUnavailableSeparately(t *testing.T) {
+	for _, tc := range []struct {
+		status      int
+		body        string
+		unavailable bool
+	}{
+		{http.StatusServiceUnavailable, "", true},
+		{http.StatusTooManyRequests, "", true},
+		{http.StatusUnauthorized, "", false},
+		{http.StatusOK, "<html>proxy</html>", false},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			err := enroll.NewClient(server.URL).CheckSyncProtocol(context.Background())
+			if err == nil || errors.Is(err, enroll.ErrProtocolUnavailable) != tc.unavailable {
+				t.Fatalf("unavailable=%t err=%v", tc.unavailable, err)
 			}
 		})
 	}

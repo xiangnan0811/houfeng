@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>候风 · 恢复向导</title>
+<style>
+:root { color-scheme: dark; font: 15px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0b111b; color: #e8edf5 }
+* { box-sizing: border-box }
+body { margin: 0 }
+header { border-bottom: 1px solid #253044; background: #101927 }
+.bar, main { max-width: 1000px; margin: auto; padding: 20px 24px }
+.bar { display: flex; align-items: center; gap: 12px; font-weight: 700 }
+.mark { display: grid; place-items: center; background: #51d3bb; color: #09231f; border-radius: 9px; width: 35px; height: 35px; font-size: 19px }
+.badge { font-size: 12px; color: #92a4ba; border: 1px solid #354358; border-radius: 20px; padding: 2px 9px; margin-left: auto }
+.intro { margin: 20px 0 24px }
+.intro h1 { margin: 0; font-size: 27px }
+.muted { color: #a2afc1 }
+
+/* Columns use minmax(0, …) so long archive names cannot widen the grid. */
+.grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); grid-template-areas: "main steps" "main tips"; grid-template-rows: auto 1fr; gap: 18px; align-items: start }
+.col { grid-area: main; display: flex; flex-direction: column; gap: 18px; min-width: 0 }
+.steps-card { grid-area: steps }
+.tips { grid-area: tips }
+.card { background: #121e2d; border: 1px solid #27384b; border-radius: 12px; padding: 22px; min-width: 0 }
+.card h2 { font-size: 17px; margin: 0 0 14px }
+.card p { margin: 0 0 12px }
+.card p:last-child { margin-bottom: 0 }
+
+.field { display: block; margin: 16px 0; color: #cfdae8 }
+.field > span { display: block; font-weight: 600; margin-bottom: 6px }
+input, select, textarea, button { font: inherit }
+input[type=file], select, textarea { display: block; width: 100%; min-width: 0; max-width: 100%; border: 1px solid #3a4b60; background: #0c1522; color: #e9f1fa; border-radius: 7px; padding: 10px }
+select { text-overflow: ellipsis }
+textarea { min-height: 85px; resize: vertical }
+input[type=checkbox] { accent-color: #48c5ac; width: 16px; height: 16px; vertical-align: middle; margin-right: 8px; flex: none }
+button { background: #58d3bb; color: #08221e; border: 0; border-radius: 7px; font-weight: 700; padding: 10px 16px; cursor: pointer }
+button:disabled { opacity: .45; cursor: default }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #75dbc8; outline-offset: 2px }
+
+.notice { border-left: 3px solid #e0ae58; background: #2c271f; padding: 12px 14px; border-radius: 5px; color: #f2dcb7 }
+.status { border-left: 3px solid #57cdb7; background: #102d2c; padding: 12px 14px; border-radius: 5px }
+.error { border-left-color: #ed7777; background: #332027; color: #ffd4d4 }
+.status + .meta, .notice + .meta { margin-top: 10px }
+.meta { word-break: break-all; font-size: 13px }
+.meta:empty { display: none }
+.check { display: flex; align-items: flex-start; gap: 0; margin: 16px 0 0 }
+.check input { margin-top: 4px }
+.sessions label { display: flex; align-items: center; gap: 0; padding: 2px 0 }
+
+.steps { list-style: none; padding: 0; margin: 0 }
+.steps li { border-left: 2px solid #34465a; padding: 0 0 17px 15px; color: #9caec2 }
+.steps li:last-child { padding-bottom: 0 }
+.steps li.active { border-color: #55d2bb; color: #e9f7f4 }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px }
+.hidden { display: none }
+small { color: #9dacbf }
+a { color: #75dbc8 }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px }
+
+@media (max-width: 700px) {
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "steps" "main" "tips"; grid-template-rows: auto }
+  .bar, main { padding-left: 16px; padding-right: 16px }
+  .card { padding: 18px }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px 12px }
+  .steps li { border-left: 0; border-bottom: 2px solid #34465a; padding: 0 0 5px }
+  .steps li:last-child { padding-bottom: 5px }
+  .steps li.active { border-color: #55d2bb }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="mark">候</div>
+    <div>候风 <span class="muted">/ 恢复向导</span></div>
+    <span class="badge">本机临时会话</span>
+  </div>
+</header>
+<main>
+  <div class="intro">
+    <h1>从备份恢复</h1>
+    <div class="muted">将备份恢复到新的部署目录。原部署和备份文件会保留。</div>
+  </div>
+  <div class="grid">
+    <section class="col">
+      <div class="card">
+        <h2>恢复状态</h2>
+        <div id="status" class="status" role="status" aria-live="polite">正在连接向导…</div>
+        <div id="detail" class="meta muted"></div>
+      </div>
+
+      <div class="card" id="selectCard">
+        <h2>1. 选择恢复点</h2>
+        <p class="muted">选择归档目录中的备份，或上传一个加密的 .age 备份。两种方式都需要归档目录中有对应的 recovery-images 镜像清单。私钥仅在本次恢复期间临时保存。</p>
+        <form id="selectForm">
+          <label class="field">
+            <span>本机备份</span>
+            <select name="choice" id="choice"><option value="">选择本机备份，或上传文件</option></select>
+          </label>
+          <label class="field">
+            <span>上传备份文件</span>
+            <input type="file" id="archive" accept=".age">
+          </label>
+          <div id="choiceName" class="meta muted"></div>
+          <label class="field">
+            <span>age 恢复私钥文件</span>
+            <input type="file" id="identity" required>
+          </label>
+          <button id="inspect">验证备份与环境</button>
+        </form>
+      </div>
+
+      <div class="card hidden" id="confirmCard">
+        <h2>2. 确认恢复</h2>
+        <div class="notice">旧系统必须先停止并与 Agent、网络和外部服务隔离，避免两个系统同时工作。较旧备份无法识别备份后撤销的凭据；请在下方排除已知不应恢复的会话。</div>
+        <div id="coverage" class="meta muted"></div>
+        <div class="field">
+          <span>从已知会话中选择要排除的会话</span>
+          <div id="sessionChoices" class="meta sessions"></div>
+        </div>
+        <label class="field">
+          <span>其他要排除的 Agent 会话 ID</span>
+          <textarea id="excluded" placeholder="每行一个会话 ID；没有时留空"></textarea>
+          <small>排除在备份后已撤销、替换或不应继续连接的会话。</small>
+        </label>
+        <label class="check"><input type="checkbox" id="isolated">我已确认旧系统停止并隔离，且已核对需要排除的会话</label>
+        <div class="actions"><button id="restore">开始恢复</button></div>
+      </div>
+
+      <div class="card hidden" id="startCard">
+        <h2>3. 启动服务</h2>
+        <p class="muted" id="startHint">恢复结果已验证，目标当前处于停止状态。启动将沿用备份中的代理模式和网络；请先确认对应网络可用且旧系统仍已隔离。</p>
+        <button id="start">启动并检查健康状态</button>
+      </div>
+    </section>
+
+    <aside class="card steps-card">
+      <h2>恢复步骤</h2>
+      <ol class="steps">
+        <li id="step1">选择并验证备份</li>
+        <li id="step2">隔离确认与恢复</li>
+        <li id="step3">验证与启动</li>
+      </ol>
+    </aside>
+
+    <aside class="card tips">
+      <h2>安全提示</h2>
+      <p class="muted">恢复私钥不会显示在页面中。地址中的口令在向导结束前可重复使用，请只在可信的浏览器打开，不要分享。</p>
+      <p class="muted">无操作 30 分钟或启动成功约 1 分钟后向导自动结束；也可在终端按 Ctrl+C 提前结束。</p>
+      <p class="muted">如发生中断，恢复操作记录会保留在主机上，供排查使用。</p>
+    </aside>
+  </div>
+</main>
+<script>
+const token = location.hash.slice(1) || sessionStorage.getItem('houfeng-restore-token') || '';
+if (token) sessionStorage.setItem('houfeng-restore-token', token);
+history.replaceState(null, '', location.pathname);
+
+const $ = (id) => document.getElementById(id);
+const START_STAGES = ['verified', 'start_error'];
+let stage = '', busy = false, sending = false, archiveNames = '', sessionNames = '';
+
+async function api(path, opts = {}) {
+  opts.headers = { ...(opts.headers || {}), Authorization: 'Bearer ' + token };
+  const r = await fetch(path, opts);
+  if (!r.ok) throw Error(await r.text());
+  return r.status === 202 ? null : r.json();
+}
+
+function show(id, on) { $(id).classList.toggle('hidden', !on); }
+
+function human(n) {
+  if (!n) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + ' ' + units[i];
+}
+
+function stepIndex(s) {
+  if (['select', 'error', 'inspecting', 'images', 'planning'].includes(s)) return 0;
+  if (['ready', 'applying'].includes(s)) return 1;
+  return 2;
+}
+
+// Buttons stay disabled while a request is in flight and while the host is busy.
+function syncControls() {
+  for (const id of ['inspect', 'restore', 'start']) $(id).disabled = busy || sending;
+}
+
+function showChoiceName() {
+  const file = $('archive').files[0];
+  $('choiceName').textContent = file ? '将上传：' + file.name : $('choice').value ? '已选择：' + $('choice').value : '';
+}
+
+function renderSessions(agentState) {
+  const ids = [...new Set([...(agentState.included_sessions || []), ...(agentState.omitted_active_sessions || [])])].sort();
+  const key = JSON.stringify(ids);
+  if (key === sessionNames) return;
+  const container = $('sessionChoices');
+  container.replaceChildren();
+  for (const id of ids) {
+    const label = document.createElement('label'), input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = id;
+    label.append(input, document.createTextNode(id));
+    container.append(label);
+  }
+  if (!ids.length) container.textContent = '备份未列出会话；仍可手动填写。';
+  sessionNames = key;
+}
+
+function renderArchives(archives) {
+  const names = JSON.stringify(archives);
+  if (names === archiveNames) return;
+  const select = $('choice'), old = select.value;
+  select.replaceChildren(new Option('选择本机备份，或上传文件', ''));
+  for (const n of archives) select.add(new Option(n, n, false, false));
+  for (const option of select.options) option.title = option.value;
+  select.value = old;
+  archiveNames = names;
+  showChoiceName();
+}
+
+function render(s) {
+  stage = s.stage;
+  busy = s.busy;
+  $('status').textContent = s.error ? s.message + ' ' + s.error : s.message;
+  $('status').className = 'status' + (s.error ? ' error' : '');
+  show('selectCard', s.stage === 'select' || s.stage === 'error');
+  show('confirmCard', s.stage === 'ready');
+  show('startCard', START_STAGES.includes(s.stage));
+  $('start').textContent = s.stage === 'start_error' ? '重试启动' : '启动并检查健康状态';
+  $('startHint').textContent = s.stage === 'start_error'
+    ? '上次启动未完成，部分容器可能已在运行。修正 Docker、代理网络或 ClamAV 问题后可重试；重试会继续启动尚未运行的服务。'
+    : '恢复结果已验证，目标当前处于停止状态。启动将沿用备份中的代理模式和网络；请先确认对应网络可用且旧系统仍已隔离。';
+  ['step1', 'step2', 'step3'].forEach((x, i) => $(x).classList.toggle('active', i === stepIndex(s.stage)));
+  if (s.summary) {
+    const a = s.summary.AgentState || {};
+    $('detail').textContent = '备份数据 ' + human(s.summary.Bytes) + ' · 目标可用空间 ' + human(s.free_bytes) + ' · 版本 ' + s.summary.Identity.Build;
+    $('coverage').textContent = '备份中未包含本地状态的活动会话：' + ((a.omitted_active_sessions || []).join('、') || '无');
+    renderSessions(a);
+  } else {
+    $('detail').textContent = '';
+    $('coverage').textContent = '';
+  }
+  renderArchives(s.archives || []);
+  syncControls();
+}
+
+async function refresh() {
+  try {
+    render(await api('/api/status'));
+  } catch (e) {
+    // After a successful start the wizard closes itself; keep the success visible.
+    if (stage === 'started') return;
+    $('status').className = 'status error';
+    $('status').textContent = '无法连接向导。向导可能已结束（无操作 30 分钟后自动结束），或地址不完整；请查看终端，必要时重新运行启动命令。';
+  }
+}
+
+async function loop() {
+  await refresh();
+  if (stage !== 'started') setTimeout(loop, 2000);
+}
+
+async function send(request) {
+  if (sending) return;
+  sending = true;
+  syncControls();
+  try {
+    await request();
+    await refresh();
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    sending = false;
+    syncControls();
+  }
+}
+
+$('choice').onchange = () => {
+  if ($('choice').value) $('archive').value = '';
+  showChoiceName();
+};
+$('archive').onchange = () => {
+  if ($('archive').files.length) $('choice').value = '';
+  showChoiceName();
+};
+
+$('selectForm').onsubmit = (e) => {
+  e.preventDefault();
+  const f = new FormData();
+  if ($('choice').value) f.append('choice', $('choice').value);
+  else if ($('archive').files.length) f.append('archive', $('archive').files[0]);
+  else { alert('请选择备份文件。'); return; }
+  f.append('identity', $('identity').files[0]);
+  send(async () => {
+    await api('/api/inspect', { method: 'POST', body: f });
+    $('identity').value = '';
+    $('archive').value = '';
+    $('isolated').checked = false;
+    $('excluded').value = '';
+    showChoiceName();
+  });
+};
+
+$('restore').onclick = () => {
+  if (!$('isolated').checked) { alert('请先确认旧系统已隔离。'); return; }
+  const selected = [...$('sessionChoices').querySelectorAll('input:checked')].map((x) => x.value);
+  const extra = $('excluded').value.split('\n').map((x) => x.trim()).filter(Boolean);
+  send(() => api('/api/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isolated: true, excluded_sessions: [...new Set([...selected, ...extra])] }),
+  }));
+};
+
+$('start').onclick = () => send(() => api('/api/start', { method: 'POST' }));
+
+loop();
+</script>
+</body>
+</html>

@@ -480,7 +480,7 @@ Run a locally built agent:
 export HOUFENG_AGENT_SERVER_URL=http://127.0.0.1:8080
 export HOUFENG_AGENT_TOKEN_FILE="$HOUFENG_SMOKE_DIR/agent-token"
 export HOUFENG_AGENT_BUFFER_FILE="$HOUFENG_SMOKE_DIR/sync-buffer.json"
-export HOUFENG_AGENT_BUFFER_MAX_BYTES=67108864
+export HOUFENG_AGENT_BUFFER_MAX_BYTES=8388608
 make build-agent
 ./bin/houfeng-agent > /tmp/houfeng-agent.log 2>&1 &
 AGENT_PID=$!

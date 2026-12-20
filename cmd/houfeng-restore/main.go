@@ -13,6 +13,7 @@ import (
 	"houfeng/internal/center/composerecovery"
 	"houfeng/internal/center/deploy"
 	"houfeng/internal/center/recordrestore"
+	"houfeng/internal/center/restorewizard"
 )
 
 func main() {
@@ -27,6 +28,19 @@ func main() {
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: houfeng-restore plan|apply|verify [options]")
+	}
+	if args[0] == "wizard" {
+		flags := flag.NewFlagSet("houfeng-restore wizard", flag.ContinueOnError)
+		project := flags.String("project-directory", "", "absolute new destination Compose directory")
+		projectName := flags.String("project-name", "", "isolated Compose project name when different from the directory")
+		archives := flags.String("archive-directory", "", "absolute local recovery archive directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("unexpected wizard arguments")
+		}
+		return restorewizard.Run(ctx, *project, *projectName, *archives, os.Stdout)
 	}
 	if args[0] == "__source-recovery-guard" {
 		if len(args) != 1 {

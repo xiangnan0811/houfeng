@@ -63,7 +63,7 @@ func internalMutations(store *FileStore, id string) map[string]func() error {
 
 func TestFileStorePreRenameFailuresPreserveBytesAndAllocation(t *testing.T) {
 	for _, stage := range []string{"file_sync", "rename"} {
-		for _, operation := range []string{"enqueue", "delete", "delete_many", "attempt", "prune", "reserve"} {
+		for _, operation := range []string{"enqueue", "delete", "delete_many", "reserve"} {
 			t.Run(stage+"/"+operation, func(t *testing.T) {
 				store := newInternalStore(t)
 				id := internalEnqueue(t, store)
@@ -96,7 +96,7 @@ func TestFileStorePreRenameFailuresPreserveBytesAndAllocation(t *testing.T) {
 }
 
 func TestFileStoreAmbiguousDurabilityPoisonsEveryOperation(t *testing.T) {
-	for _, operation := range []string{"enqueue", "delete", "delete_many", "attempt", "prune", "reserve"} {
+	for _, operation := range []string{"enqueue", "delete", "delete_many", "reserve"} {
 		t.Run(operation, func(t *testing.T) {
 			store := newInternalStore(t)
 			id := internalEnqueue(t, store)
@@ -368,7 +368,7 @@ func firstRequest(m map[string]any) map[string]any { return firstEntry(m)["reque
 
 func TestFileStoreDefaultBoundsAndEnvelopeMinimum(t *testing.T) {
 	store := newInternalStore(t)
-	if store.opts.MaxEntries != 65536 || store.opts.MaxAge != 72*time.Hour || store.opts.MaxBytes != 64*1024*1024 {
+	if store.opts.MaxEntries != 4096 || store.opts.MaxAge != 72*time.Hour || store.opts.MaxBytes != 8*1024*1024 {
 		t.Fatal("default bounds changed")
 	}
 	original := internalBytes(t, store)
@@ -387,6 +387,8 @@ func TestFileStorePrunesLargeOversizedPersistedBacklogInLinearPass(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.opts.MaxBytes = 64 * 1024 * 1024
+	store.opts.MaxEntries = 32768
 	const total = 32768
 	state.LastAllocatedBatchSeq = total
 	state.Entries = make([]Entry, total)

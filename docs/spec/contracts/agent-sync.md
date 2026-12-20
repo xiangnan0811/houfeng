@@ -108,7 +108,10 @@ where enrollment_token_hash = $1
   `enroll.Client.CheckSyncProtocol(ctx) error` 读取真实 health endpoint，要求 HTTP 200、
   单个合法 JSON document、正确服务名/健康状态和两个能力值精确匹配。HTML 200、旧 Center、
   缺字段、错误类型/数值、尾随内容、超限 body、网络错误均失败。
-  Runtime 必须先检查成功，再打开/改写队列或发送 sync；失败不得修改 buffer。
+  Runtime 发送 sync 前必须在本进程成功检查。仅在健康检查因网络或 429/5xx 暂不可用时，
+  已成功同步过的相同 endpoint、instance、session、token、fingerprint 和 producer 可读取绑定的
+  本地采集计划检查点、打开既有 v2 队列并离线限量采样；重新检查成功前绝不发送。
+  新注册、缺失或不匹配的检查点、损坏队列、健康响应非法或能力不兼容均失败且保留队列原字节。
 - `/api/agent/sync` 保留 POST、Bearer token 早检查、每进程 rate/inflight/body 资源上限。
   缺失、旧值、重复或非精确版本 header 在读取 body 前返回 HTTP 426、
   `code=sync_protocol_required`；JSON 中 `protocol_revision` 也必须为 2。
@@ -149,7 +152,7 @@ where enrollment_token_hash = $1
 | disposition | Center 行为 | Agent 行为 |
 | --- | --- | --- |
 | `recorded` | receipt 与全部事实/命令同事务首次提交 | 核验 session/producer/seq/digest 后 durable Delete，再应用 plan |
-| `exact_duplicate` | 同 seq 同 digest，不重写事实/命令/通知，空 plan | 同样核验并 durable Delete |
+| `exact_duplicate` | 同 seq 同 digest，不重写事实/命令/通知，空 plan | 同样核验并 durable Delete；保留上一次已认证的采集策略及离线 checkpoint，显式 `stop_collection` 仍立即生效 |
 | `suppressed` | 保留 stop_collection 抑制语义；最小在线 seq=0 不构成 batch ack | 仅匹配非零 batch 可按 ack 删除；执行 stop_collection 清理 |
 | `deferred` | 窗口外仅提交合法 floor/live 证据，不写 facts/receipt、不执行命令；无 plan | 保留 entry，可重试，不应用命令计划或计入成功 ack |
 
@@ -203,10 +206,13 @@ where enrollment_token_hash = $1
   任何离线/不可读/非空 Agent 都阻止切换。全部停写后协调备份 DB、附件、Records authority、
   Agent 凭据与 buffers；scoped migrator 升级 Center 后升级全部 Agent，保留身份及事实历史。
   C80 移除旧永久逐次表，不导入旧随机身份；迁移本身不能证明跨机已排空。
-- C80 后禁止回退到不识别 v2 的 Center/Agent，禁止单边还原 DB 或 queue 快照。
-  恢复必须另行授权、停止全部 writer、恢复同一协调点。检测到 producer/退休/identity 冲突
-  保留队列失败，不自动“修复”。本地 flock 不防跨主机克隆，同 producer 窗口内原样重试合法，
-  不宣称检测所有旧快照或数据库单边回滚。
+- C80 后禁止回退到不识别 v2 的 Center/Agent，禁止任意单边还原 DB 或 queue 快照。
+  一般恢复须停止全部 writer 并恢复同一协调点。授权的普通灾难恢复向导可恢复 Center 协调备份，
+  使仍存活的 Agent 使用匹配的原 session、token、fingerprint 和 producer 及其较新的本地队列继续同步；
+  Center 接受合法前进的 allocated/retired floors，缺失区间仍是历史缺口。恢复前隔离旧 Center，
+  并取消备份中未完成的一次性工作；快照后的撤销信息不能仅凭旧备份推断。
+  其他 producer/退休/identity 冲突保留队列失败，不自动“修复”。本地 flock 不防跨主机克隆，
+  同 producer 窗口内原样重试合法，不宣称检测所有旧快照或数据库单边回滚。
 
 ### 6. Required acceptance
 
@@ -543,12 +549,13 @@ type RemoteError struct {
 
 ### 3. Contracts
 
-- 每个 tick 先 durable enqueue 当前请求，再以 exact 本地 `Entry.ID` 分离 backlog lane 与 current lane。backlog lane 仍按 `CreatedAt, ID` FIFO，但每轮最多尝试两个旧 entry；current entry 始终在本轮最后尝试，因此 fresh 不会被大积压无限饿死。该合同只放宽全局 FIFO，不放宽 backlog lane 内 FIFO。
+- 每个实际同步轮次先 durable enqueue 当前请求，再以 exact 本地 `Entry.ID` 分离 backlog lane 与 current lane。backlog lane 仍按 `CreatedAt, ID` FIFO，但每轮最多尝试两个旧 entry；current entry 始终在本轮最后尝试，因此 fresh 不会被大积压无限饿死。该合同只放宽全局 FIFO，不放宽 backlog lane 内 FIFO。
 - 只有旧 entry 发送时才把其中事实标记 `is_backfilled=true`；不得用可碰撞的 carrier `SyncBatchID` 判断 current/backfill。每轮最多 `K+1=3` 次同步尝试。
 - 同步与注册的单进程预算分离：同步每 IP/全局均为 2400 次/一分钟滑动窗口；注册保持每 IP 120、全局 1000。30 台每 5 秒一次正常上报为 360 次/分，每轮两个补传加 current 为 1080 次/分。该预算不是硬件吞吐保证，也不是跨进程共享限流。`AgentRateLimitOptions` 每个零值/负值字段独立采用对应正默认值；只设置某个字段不能关闭其他限额。IP key 缓存仍上限 10000，同步并发仍上限 32，body 仍上限 4 MiB；token 语法在读取 body 之前检查，不新增认证数据库查询或限流环境变量。
 - 未受信任的 socket peer 提供的 XFF 一律忽略。空 `HOUFENG_TRUSTED_PROXIES` 会把代理/NAT 后请求计入同一 peer IP 预算；按实际 socket peer 配置精确可信代理 CIDR，不自动信任整个 Docker 网段或 `0.0.0.0/0`、`::/0`。真实共享 NAT 即使正确解析也仍共享 IP 预算。
 - 接收预算 429 与容量 503 都返回 `Retry-After: 5`。client 对这两个 status 解析正整数秒或合法 HTTP 日期，等待限制在 1～60 秒；缺失/非法值回退 5 秒。其他 status 不消费该 header，不改变既有 400 丢弃与其他 4xx 保留/终止策略。
-- runtime 收到 429/503 后只推迟 backlog lane：`backlogRetryNotBefore` 前不尝试历史项，不增加这些项的 attempts；每个原有 5 秒 tick 的 current 仍 durable enqueue 并发送。本轮 backlog 被拒绝也仍发送 current；current 被拒绝仍保留为后续 backlog。无额外 sleep/重试 goroutine，恢复后 FIFO、每轮最多两个历史项和 current 最后发送的规则不变。
+- 临时同步或协议健康检查失败后，采集与重试分开调度：离线前 10 分钟每 30 秒采样，之后至一小时每分钟，随后每 5 分钟；跳过 Docker、探测及 IP-quality 等昂贵采集。网络重试指数退避并加抖动，最长 5 分钟，尊重 429/503 的 Retry-After；恢复后 FIFO 补传每轮最多两个历史项，另送新鲜 live。重试日志最多每分钟一次。
+- 离线样本先在内存合并，最多 10 个 heartbeat 或 10 个当前采样周期后 durable enqueue（长期断线最长约 50 分钟）；重试发送前和正常退出时先保存内存尾部，未持久化尾部可能因崩溃丢失。命令结果与已完成 IP report 立即入队；不得发送未分配和持久化的 sequence。缓存仅保存主机采集频率、维护上下文与 stop_collection，不含探测、命令、升级或 IP-quality 计划；仅在已验证身份和能力的同步响应后保存，绑定完整身份，不保存明文 token。
 - 接收拒绝只调用 `store.NoteReceiverHealthFault(reason)`：立即递增内存 generation 并保存最新 allowlisted reason，不逐请求写 SQL 或日志。五秒 Observer 合并持久化；每个周期都出现故障时该周期保持 unhealthy，不能合并成健康。归档证据的 generation 差异即时失效；观察事务期间新到的 fault 不得在 commit 后被提前 acknowledge。其他持久化故障继续使用 `MarkReceiverHealthFault` 的现有立即落库路径；Observer 数据库异常日志最多每观察周期一次。
 - 只有核验 session/producer/seq/digest、disposition 合格的非零 batch ack 才能 durable `Delete`；
   成功删除后再计入 ack 并应用 plan。`deferred` 保留队列且不应用 plan，seq=0 不构成 batch ack。
@@ -559,7 +566,7 @@ type RemoteError struct {
   byte cap 包含完整 envelope 元数据，oldest-first byte pruning 必须线性计算序列化大小。
 - 与当前 ID、token 或任一 carrier fingerprint 不一致，以及缺少 heartbeat/heartbeat batch ID 的持久项属于 stale authority：先用一次 `DeleteMany` durable 删除本轮可独立删除的全部 stale 项，成功后才按 stable reason 聚合写脱敏 discard 日志并继续。不得为默认 72 小时积压逐项重写/fsync 整个队列或逐项刷日志。
 - v2 envelope 的 entry ID 必须等于其 canonical producer/sequence 身份，序号与顺序必须满足持久边界。duplicate/empty/noncanonical ID 或损坏 envelope 一律拒绝，保留原始字节；不规范化、不加 suffix、不重编号。非空旧数组必须恢复旧 Agent 排空后再升级；Runtime 对这一 allowlisted 原因提供静态排空提示，不暴露原始文件错误或内容。
-- 每次实际发送失败先 `MarkAttempt`；随后按下表决定 delete/return/continue。delete 或 mark 失败是本地 durability error，必须终止 runtime，不能记录虚假的“已丢弃”。
+- 每次实际发送失败先 `MarkAttempt`；attempt 计数为诊断信息，在下次队列持久修改或正常关闭时合并落盘，崩溃可丢计数但不丢队列事实或身份。delete 或 mark 失败是本地 durability error，必须终止 runtime，不能记录虚假的“已丢弃”。
 - 所有 `FileStore` operation 在等待 path lock 后重新检查 `ctx.Err()`；mutation 在原子写之前再次检查。已取消的调用不得在锁等待后继续修改 durable queue。原子 write 一旦开始则允许完整结束，不能留下半写文件。
 - terminal error 由 runtime 返回给 `cmd/houfeng-agent`，只允许最外层入口记录一次；内部不得同时 log + return。
 - parent context 在 fingerprint、credential load、enrollment、health check 或 queue boundary 取消时属于 clean shutdown；runtime 检查 `ctx.Err()`，不能把客户端独立产生的 `context.Canceled` 无条件吞掉。
@@ -575,11 +582,11 @@ type RemoteError struct {
 | HTTP `400` + `ErrorCodeInvalidJSON` / `ErrorCodeInvalidRequest` | mark → delete 成功后记 discard；计入本轮 backlog 上限 | backlog lane 可继续；current discard 后结束本轮 |
 | `deferred` 或 ack identity/digest 不匹配 | 保留 entry，不计成功 ack | 不应用 plan；deferred 可 retry，identity mismatch fail closed |
 | `401` / `404` / `409` / `405` / `426` 或其他非 `429` 4xx | mark，保留 entry | 返回 sanitized terminal error，不自动 reenroll/重编号 |
-| backlog `429` / `503` | mark，保留 entry | 停止本轮 backlog lane，仍尝试 exact current；Retry-After 到期后从同一 FIFO head retry |
-| current `429` / `503` | mark，保留 entry | 结束本轮；延后后续 backlog，原 tick 的 fresh current 继续发送 |
-| backlog 其他 5xx / transport failure | mark，保留 entry | 停止本轮 backlog lane，但仍尝试 exact current；下一 tick 从同一 backlog head retry |
-| current 其他 5xx / transport failure | mark，保留 entry | 结束本轮；下一 tick 作为 backfilled backlog retry |
-| typed remote status 0、2xx 或 3xx error | mark，保留 entry | 作为不明确 remote failure 下一 tick retry，不做推测性 delete |
+| backlog `429` / `503` | mark，保留 entry | 停止本轮 backlog lane，仍尝试 exact current；之后退避并尊重 Retry-After |
+| current `429` / `503` | mark，保留 entry | 退避并尊重 Retry-After，之后作为 backlog 重试 |
+| backlog 其他 5xx / transport failure | mark，保留 entry | 停止本轮 backlog lane，仍尝试 exact current；之后退避重试 |
+| current 其他 5xx / transport failure | mark，保留 entry | 退避后作为 backfilled backlog 重试 |
+| typed remote status 0、2xx 或 3xx error | mark，保留 entry | 作为不明确 remote failure 退避重试，不做推测性 delete |
 | 非 400 status 携带 `invalid_json` / `invalid_request` code | 以 status 为准，不 delete | 4xx terminal 或 5xx retry |
 | durable Mark/Delete 失败 | 保留可恢复状态 | 返回 local queue error |
 
@@ -589,9 +596,9 @@ type RemoteError struct {
 - Good：五万条同一 stale reason 的历史积压只触发一次 atomic `DeleteMany` 与一条聚合日志，不产生 O(n²) rewrite/fsync 或日志洪泛。
 - Good：v2 queue 保留多个有独立 seq 的事实；backlog lane 仍 FIFO，每两个旧 entry 后 exact current 可有界越过积压，后续轮次继续排空。
 - Good：含辅助 payload 的 Enqueue 在 rename 前失败，payload 仍在内存；rename 后目录 fsync 结果不确定则 poison/终止，下一进程只从可见 envelope 恢复。
-- Base：backlog head 暂时 503；队头保留，停止本轮 backlog lane，但本轮 current 仍发送；Retry-After 到期前每轮只送 fresh current，到期后旧项继续作为 FIFO head retry。
+- Base：backlog head 暂时 503；队头保留，停止本轮 backlog lane，本轮 current 仍发送；之后退避，重试时旧项继续作为 FIFO head。
 - Bad：用 caller 提供的 carrier `SyncBatchID` 代替 Enqueue 返回的 durable entry 身份决定 current/backfill，或给冲突 ID 加 suffix 试图绕过 v2 序号校验。
-- Bad：在 current 前遍历完整 backlog；65,536 条 durable queue 会让实时 heartbeat/host sample 长时间没有网络尝试。
+- Bad：在 current 前遍历完整 backlog；大量 durable queue 会让实时 heartbeat/host sample 长时间没有网络尝试。
 - Bad：看到任意 `invalid_request` 字符串就 delete，导致携带该 code 的 404/500 被误当作脏请求。
 - Bad：先 log “discarded” 再执行 delete；磁盘写失败时日志宣称的状态与 durable file 相反。
 - Bad：terminal 分支既在 runtime 内 log 又 return 给 main，产生两条同一故障日志。
@@ -746,9 +753,10 @@ logger.Info("sync queue replay progress",
    - Queue options: `syncqueue.Options{MaxEntries, MaxAge, MaxBytes, SkipFsync}`。
 
 3. **Contracts**
-   - Defaults: `MaxEntries=65536`、`MaxAge=72h`、`MaxBytes=64MiB`。
+   - Defaults: `MaxEntries=4096`、`MaxAge=72h`、`MaxBytes=8MiB`。
+   - Managed binary upgrades retain `agent.env`: the exact old installer-generated literal tuple `65536` / `72h` / `67108864` is interpreted as the new defaults. Other tuples remain explicit overrides. To intentionally retain those old numeric limits, use the existing duration setting `HOUFENG_AGENT_BUFFER_MAX_AGE=72h0m0s` with the same entry and byte values; this equivalent spelling distinguishes an override without a new setting.
    - `MaxBytes <= 0` uses the default; env override must be a positive integer.
-   - Queue pruning order is oldest first after sorting by `CreatedAt` / ID, then max entries, then max bytes.
+   - Queue pruning evicts oldest eligible telemetry first by age, count and bytes. Entries containing command results are retained; if protected results alone exhaust capacity, enqueue fails closed without modifying the previous queue.
    - Byte pruning must calculate serialized entry sizes in a linear pass; a large v2 queue must not repeatedly marshal every remaining tail once per evicted entry.
    - The byte cap includes envelope metadata. If the newly enqueued entry cannot fit even by itself, `Enqueue` must return a local durability error and leave the previously persisted queue unchanged; it must never report success after pruning away the new entry or write a file larger than the cap.
    - Production runtime must pass `BufferMaxBytes` into `syncqueue.NewFileStore`; tests may set small caps and `SkipFsync: true`.
@@ -756,13 +764,13 @@ logger.Info("sync queue replay progress",
 4. **Validation & Error Matrix**
    | Condition | Expected behavior |
    | --- | --- |
-   | `HOUFENG_AGENT_BUFFER_MAX_BYTES` missing | default 64MiB |
+   | `HOUFENG_AGENT_BUFFER_MAX_BYTES` missing | default 8MiB |
    | non-integer / `<=0` max bytes | config load error |
    | two entries exceed max bytes but newest fits | oldest dropped, newest remains, file size <= cap |
    | newest entry exceeds max bytes | `Enqueue` returns a durability error; the previously persisted queue is unchanged and no oversized file is written |
 
 5. **Good / Base / Bad Cases**
-   - Good: center is offline for days; queue keeps recent facts within 64MiB and drops oldest entries predictably.
+   - Good: center is offline for days; queue keeps recent facts within 8MiB and drops oldest eligible telemetry predictably.
    - Base: operator lowers max bytes for a tiny VPS; fitting new entries may evict older entries, while an individually oversized new entry fails closed and preserves the prior queue.
    - Bad: only limiting entry count lets a few very large command/IP quality payloads fill disk.
 

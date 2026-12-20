@@ -138,12 +138,34 @@ create table monitoring_instance_heartbeats(id bigserial primary key,monitoring_
 	if err = s.ClaimSetup(ctx, grant, binding, "session.secret", setupProof(other, grant+"bad", binding)); !errors.Is(err, ErrGrant) {
 		t.Fatalf("wrong challenge: %v", err)
 	}
+	if _, err = db.Exec(ctx, `insert into agent_upgrade_audit(batch_id,instance_id,actor,action,created_at) values('','node','restore','restore_cancel_grants',$1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ClaimSetup(ctx, grant, binding, "session.secret", proof); !errors.Is(err, ErrConflict) {
+		t.Fatalf("restored stale setup grant: %v", err)
+	}
+	grant, _, err = s.EnrollmentGrant(ctx, "node", "admin", issued, "issuance-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof = setupProof(host, grant, binding)
 	if err = s.ClaimSetup(ctx, grant, binding, "session.secret", proof); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if err = s.ClaimSetup(ctx, grant, binding, "session.secret", proof); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
+	if _, err = db.Exec(ctx, `insert into agent_upgrade_audit(batch_id,instance_id,actor,action,created_at) values('','node','restore','restore_cancel_grants',$1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ClaimSetup(ctx, grant, binding, "session.secret", proof); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancelled same-pin replay: %v", err)
+	}
+	grant, _, err = s.EnrollmentGrant(ctx, "node", "admin", issued, "issuance-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof = setupProof(host, grant, binding)
 	var pin string
 	if err = db.QueryRow(ctx, `select public_key from agent_upgrade_hosts where instance_id='node'`).Scan(&pin); err != nil || pin != proof.Body.PublicKey {
 		t.Fatalf("pin %q %v", pin, err)
