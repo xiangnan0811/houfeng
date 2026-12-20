@@ -784,7 +784,7 @@ state, and S3. Positive continuity recovery for installed or previously disabled
 sticky birth lineage is permanently unsupported and is not a K requirement.
 The ordinary procedures below retain their existing scope. See the
 [recovery contract](../spec/contracts/records/integration-recovery.md) and
-[K acceptance](../design/g2-plan.md#k正向物理恢复).
+[local recovery acceptance](../design/local-recovery.md#本地恢复).
 
 #### Automatic Center backup and disaster recovery
 
