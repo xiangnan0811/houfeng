@@ -399,10 +399,12 @@ func TestProductionComposeUsesPortableData(t *testing.T) {
 		"houfeng-storage-init": {
 			"./data:/state",
 			"/state/attachments",
+			"install -d -o 10001 -g 10001 -m 0700 /state/agent-release-cache",
 			"/state/center-config",
 		},
 		"houfeng": {
 			"./data/attachments:/var/lib/houfeng/attachments",
+			"./data/agent-release-cache:/var/lib/houfeng/agent-release-cache",
 		},
 		"houfeng-content-processor": {
 			"./data/attachments:/var/lib/houfeng/attachments",
@@ -421,6 +423,9 @@ func TestProductionComposeUsesPortableData(t *testing.T) {
 				t.Fatalf("%s must contain portable data contract %q:\n%s", service, required, block)
 			}
 		}
+	}
+	if strings.Count(compose, "./data/agent-release-cache:/var/lib/houfeng/agent-release-cache") != 1 {
+		t.Fatal("release cache must be mounted only by Center")
 	}
 	if strings.Contains(compose, "\nvolumes:\n") {
 		t.Fatal("production business data must use visible ./data bind mounts, not top-level named volumes")

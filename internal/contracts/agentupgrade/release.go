@@ -51,6 +51,33 @@ type Release struct {
 
 func ValidVersion(version string) bool { return stableRelease.MatchString(version) }
 
+// LegacyVersion identifies releases supported for installer retrofit.
+func LegacyVersion(version string) bool {
+	switch version {
+	case "v1.27.4", "v1.27.5", "v1.28.0", "v1.28.1", "v1.28.2", "v1.28.3", "v1.29.0", "v1.29.1":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportedAsset reports whether the release distribution serves this asset.
+func SupportedAsset(version, name string) bool {
+	legacy := LegacyVersion(version)
+	if !legacy && (!ValidVersion(version) || CompareVersions(version, "v1.30.0") < 0) {
+		return false
+	}
+	if name == ManifestName || name == SignatureName {
+		return true
+	}
+	for _, arch := range [...]string{"amd64", "arm64"} {
+		if name == AgentAsset(version, arch) || !legacy && name == "houfeng-agent-updater_"+version+"_linux_"+arch {
+			return true
+		}
+	}
+	return !legacy && name == MetadataName
+}
+
 // CompareVersions orders validated stable release tags numerically.
 func CompareVersions(a, b string) int {
 	a = strings.TrimPrefix(a, "v")
@@ -108,17 +135,47 @@ func VerifyRelease(manifest, signature, metadata []byte) (Release, error) {
 	return verifyRelease(ReleasePublicKey, manifest, signature, metadata)
 }
 
-func verifyRelease(key string, manifest, signature, metadata []byte) (Release, error) {
+// VerifyManifest authenticates a checksum manifest and requires both Linux
+// Agent assets to belong to the requested stable version.
+func VerifyManifest(version string, manifest, signature []byte) (map[string]string, error) {
+	return verifyManifest(ReleasePublicKey, version, manifest, signature)
+}
+
+func verifyManifest(key, version string, manifest, signature []byte) (map[string]string, error) {
+	if !ValidVersion(version) {
+		return nil, errors.New("invalid release version")
+	}
+	checksums, err := signedChecksums(key, manifest, signature)
+	if err != nil {
+		return nil, err
+	}
+	for _, arch := range [...]string{"amd64", "arm64"} {
+		if checksums[AgentAsset(version, arch)] == "" {
+			return nil, fmt.Errorf("missing signed Linux %s release asset", arch)
+		}
+	}
+	return checksums, nil
+}
+
+func signedChecksums(key string, manifest, signature []byte) (map[string]string, error) {
 	if !verifyMinisign(key, manifest, signature) {
-		return Release{}, errors.New("release manifest signature invalid")
+		return nil, errors.New("release manifest signature invalid")
 	}
 	checksums := make(map[string]string)
 	for _, line := range strings.Split(strings.TrimSuffix(string(manifest), "\n"), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 || !ValidDigest(fields[0]) || !assetName.MatchString(fields[1]) || checksums[fields[1]] != "" {
-			return Release{}, errors.New("invalid release checksum manifest")
+			return nil, errors.New("invalid release checksum manifest")
 		}
 		checksums[fields[1]] = fields[0]
+	}
+	return checksums, nil
+}
+
+func verifyRelease(key string, manifest, signature, metadata []byte) (Release, error) {
+	checksums, err := signedChecksums(key, manifest, signature)
+	if err != nil {
+		return Release{}, err
 	}
 	digest := sha256.Sum256(metadata)
 	if checksums[MetadataName] != hex.EncodeToString(digest[:]) {

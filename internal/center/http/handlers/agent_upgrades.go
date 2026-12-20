@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,6 +30,11 @@ func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo s
 			writeCodedError(w, http.StatusServiceUnavailable, "agent upgrade unavailable", "upgrade_unavailable")
 			return
 		}
+		// Leave time to unwind a transaction and respond before the server's
+		// 30-second write deadline, even when discovery precedes a cold fill.
+		ctx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
 		path := strings.TrimPrefix(r.URL.Path, "/api/agent-upgrades/")
 		parts := strings.Split(path, "/")
 		var result any

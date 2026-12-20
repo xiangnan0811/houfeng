@@ -47,6 +47,7 @@ func TestPrepareComposeDeletionWorkerDirectories(t *testing.T) {
 		uid, gid uint32
 		mode     os.FileMode
 	}{
+		{filepath.Join(data, "agent-release-cache"), 10001, 10001, 0700},
 		{filepath.Join(data, "secrets", "deletion-worker"), 10002, 10001, 0750},
 		{filepath.Join(maintenance, "record-deletion"), 0, 0, 0755},
 		{filepath.Join(maintenance, "record-deletion", "center"), 10001, 10001, 0700},

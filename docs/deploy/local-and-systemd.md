@@ -69,6 +69,12 @@ For agent installation and online upgrade, the published GitHub Release contains
 make build-agent-release VERSION=v1.2.3
 ```
 
+Center caches verified Agent release files under `/var/lib/houfeng/agent-release-cache`. A cold cache requires Center connectivity to GitHub and its release asset hosts. During an outage, specify an already cached version instead of requesting the latest tag. Each architecture and the pinned minisign bootstrap archive are fetched on demand. A cached manifest alone does not guarantee that a binary is available.
+
+The cache is disposable. It can be omitted from backups. Removing it while Center is stopped makes the next request cold. The current Compose definition persists the cache in `./data/agent-release-cache`. An image-only upgrade retaining an older definition without this mount loses the container-local cache on recreation. Keep signed deployment and recovery recipes intact.
+
+The 1 GiB cache budget includes reservations for downloads in progress. Center evicts least recently used idle entries first and reserves 128 MiB of filesystem headroom. Individual files are limited to 128 MiB and metadata files to 64 KiB. Center admits up to eight concurrent fills and sixteen public downloads, with a three-minute fill timeout and at most two attempts per file. Binary responses are paced at 4 MiB/s per connection with a two-minute write deadline.
+
 Local `make build-agent-release` outputs under `dist/`:
 
 - `houfeng-agent_v1.2.3_linux_amd64`

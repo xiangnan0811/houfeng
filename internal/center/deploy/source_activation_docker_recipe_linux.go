@@ -59,8 +59,18 @@ func sourceActivationWorkerBase(body []byte) ([]byte, error) {
 		return nil, errComposeOfflineFence
 	}
 	found := [2]bool{}
+	cacheFound := false
 	kept := make([]*yaml.Node, 0, len(volumes.Content))
 	for _, volume := range volumes.Content {
+		// Recovery uses an ephemeral image directory for this disposable cache.
+		// Keep the historical source-reader mount contract exact.
+		if volume.Kind == yaml.ScalarNode && volume.Tag == "!!str" && volume.Value == "./data/agent-release-cache:/var/lib/houfeng/agent-release-cache" {
+			if cacheFound {
+				return nil, errComposeOfflineFence
+			}
+			cacheFound = true
+			continue
+		}
 		index := sourceActivationDeletionBind(volume)
 		if index < 0 {
 			if sourceActivationMentionsDeletionBind(volume) {

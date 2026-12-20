@@ -124,6 +124,7 @@ type RouterOptions struct {
 	AgentUpgradeSetupHandler                      stdhttp.Handler
 	AgentSyncHandler                              stdhttp.Handler
 	InstallerScriptHandler                        stdhttp.Handler
+	AgentReleaseHandler                           stdhttp.Handler
 	AuthLoginHandler                              stdhttp.Handler
 	AuthLogoutHandler                             stdhttp.Handler
 	AuthMeHandler                                 stdhttp.Handler
@@ -701,6 +702,9 @@ func New(opts RouterOptions) stdhttp.Handler {
 	}
 	if opts.AgentSyncHandler != nil {
 		mux.Handle(agentapi.SyncPath, opts.AgentSyncHandler)
+	}
+	if opts.AgentReleaseHandler != nil {
+		mux.Handle(agentapi.ReleasePathPrefix, opts.AgentReleaseHandler)
 	}
 	if opts.InstallerScriptHandler != nil {
 		mux.Handle(agentapi.InstallScriptPath, opts.InstallerScriptHandler)

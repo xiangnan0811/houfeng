@@ -61,6 +61,11 @@ func TestSourceComposeBaseProjectsCurrentRecipe(t *testing.T) {
 	if _, ok := recipe.Services["houfeng-record-deletion-worker"]; ok {
 		t.Fatal("source recipe retained deletion worker")
 	}
+	for _, volume := range recipe.Services["houfeng"].Volumes {
+		if v, ok := volume.(string); ok && strings.Contains(v, "/var/lib/houfeng/agent-release-cache") {
+			t.Fatal("source recovery retained disposable cache bind")
+		}
+	}
 	for _, name := range []string{"houfeng", "houfeng-content-processor", "houfeng-storage-init", "houfeng-secrets-init"} {
 		if _, ok := recipe.Services[name].Environment["HOUFENG_RECORD_DELETION_WORKER_WIRED"]; ok {
 			t.Fatalf("%s retained worker wiring", name)

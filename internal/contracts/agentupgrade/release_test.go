@@ -50,6 +50,10 @@ func TestVerifyRelease(t *testing.T) {
 			if err != nil || verified.Version != release.Version || verified.Assets["arm64"] != arm || verified.ManifestSHA256 != fmt.Sprintf("%x", sha256.Sum256(manifest)) {
 				t.Fatalf("verified metadata %#v, error %v", verified, err)
 			}
+			checksums, err := verifyManifest(key, release.Version, test.manifest, test.signature)
+			if err != nil || checksums[AgentAsset(release.Version, "amd64")] != verified.Assets["amd64"].SHA256 || checksums[AgentAsset(release.Version, "arm64")] != verified.Assets["arm64"].SHA256 {
+				t.Fatalf("manifest and verified release disagree: %#v, %v", checksums, err)
+			}
 		})
 	}
 }
@@ -67,11 +71,84 @@ RUS4uZTCLx9cUl2y7X0QIPZ/BKpRD//eWVAKz3rFaWn/p1IhmeyzQdgQjaIpum2oefrVoU21e/8cW2Hy
 trusted comment: houfeng v1.29.1 checksum manifest
 BIXDCmZ/hNqA4d7rA2L3+7o2IvrcklUGMXNvnsfjId3eIfrGIudbMnJaU1K+QOzpm5IKxnUVCNA4BPop0liRBQ==
 `)
-	if !verifyMinisign(ReleasePublicKey, manifest, signature) {
-		t.Fatal("pinned verifier did not authenticate an official signed manifest")
+	checksums, err := VerifyManifest("v1.29.1", manifest, signature)
+	if err != nil || checksums[AgentAsset("v1.29.1", "amd64")] != "4393b5e0db7647b12598dcef794cc5542f42a4e063878008f8086316e6811e1d" || checksums[AgentAsset("v1.29.1", "arm64")] != "cba450a5fe8053f17848853139e0e01b4cbbfa69b06de75fd8d3d7ab67f40420" {
+		t.Fatalf("official manifest: %#v, %v", checksums, err)
+	}
+	if _, err := VerifyManifest("v1.29.0", manifest, signature); err == nil {
+		t.Fatal("accepted a manifest for a different version")
+	}
+	if _, err := VerifyManifest("v1.29.1", append(bytes.Clone(manifest), ' '), signature); err == nil {
+		t.Fatal("accepted a modified official manifest")
 	}
 	if _, err := VerifyRelease(manifest, signature, nil); err == nil {
 		t.Fatal("a historical signed release without compatibility metadata was accepted for online upgrade")
+	}
+}
+
+func TestVerifyManifestValidation(t *testing.T) {
+	key, sign := signedManifest(t)
+	const version = "v1.30.0"
+	digest := strings.Repeat("ab", 32)
+	amd := digest + "  " + AgentAsset(version, "amd64") + "\n"
+	arm := digest + "  " + AgentAsset(version, "arm64") + "\n"
+	for _, tc := range []struct {
+		name, version, manifest string
+	}{
+		{"invalid version", "v1.30.0-rc1", amd + arm},
+		{"wrong version", "v1.30.1", amd + arm},
+		{"missing amd64", version, arm},
+		{"missing arm64", version, amd},
+		{"empty", version, ""},
+		{"duplicate", version, amd + arm + amd},
+		{"uppercase digest", version, strings.ToUpper(digest) + "  " + AgentAsset(version, "amd64") + "\n" + arm},
+		{"bad digest", version, "not-a-digest  " + AgentAsset(version, "amd64") + "\n" + arm},
+		{"invalid name", version, amd + arm + digest + "  ../file\n"},
+		{"extra field", version, amd + arm + digest + "  file extra\n"},
+		{"blank line", version, amd + "\n" + arm},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := []byte(tc.manifest)
+			if _, err := verifyManifest(key, tc.version, manifest, sign(manifest)); err == nil {
+				t.Fatal("accepted invalid manifest")
+			}
+		})
+	}
+	manifest := []byte(amd + arm)
+	if _, err := VerifyManifest(version, manifest, sign(manifest)); err == nil {
+		t.Fatal("accepted a signature from an unpinned key")
+	}
+}
+
+func TestSupportedReleaseAssets(t *testing.T) {
+	legacyVersions := []string{"v1.27.4", "v1.27.5", "v1.28.0", "v1.28.1", "v1.28.2", "v1.28.3", "v1.29.0", "v1.29.1"}
+	for index, version := range append(legacyVersions, "v1.30.0", "v1.100.0", "v2.0.0") {
+		t.Run(version, func(t *testing.T) {
+			legacy := index < len(legacyVersions)
+			if LegacyVersion(version) != legacy {
+				t.Fatalf("unexpected legacy classification for %s", version)
+			}
+			for _, name := range []string{ManifestName, SignatureName, AgentAsset(version, "amd64"), AgentAsset(version, "arm64")} {
+				if !SupportedAsset(version, name) {
+					t.Errorf("expected asset %q", name)
+				}
+			}
+			for _, name := range []string{MetadataName, "houfeng-agent-updater_" + version + "_linux_amd64", "houfeng-agent-updater_" + version + "_linux_arm64"} {
+				if SupportedAsset(version, name) == legacy {
+					t.Errorf("unexpected support for %q", name)
+				}
+			}
+			for _, name := range []string{"", "../" + ManifestName, AgentAsset(version, "386"), AgentAsset("v1.30.1", "amd64"), "houfeng-agent_" + version + "_source.tar.gz", "houfeng-agent-updater_" + version + "_linux_386"} {
+				if SupportedAsset(version, name) {
+					t.Errorf("unexpected asset %q", name)
+				}
+			}
+		})
+	}
+	for _, version := range []string{"", "1.30.0", "v1.030.0", "v1.30.0-rc1", "v1.30.0+build", "v1.27.3", "v1.29.2", "v1.99999999999.0"} {
+		if LegacyVersion(version) || SupportedAsset(version, ManifestName) || SupportedAsset(version, AgentAsset(version, "amd64")) {
+			t.Errorf("unexpected supported version %q", version)
+		}
 	}
 }
 

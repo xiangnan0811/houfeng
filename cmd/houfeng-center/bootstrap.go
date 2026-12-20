@@ -595,6 +595,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 			},
 		}),
 		InstallerScriptHandler: handlers.InstallerScript(installer.Script),
+		AgentReleaseHandler:    upgradeSvc.ReleaseCache(),
 		AuthLoginHandler: handlers.LoginWithOptions(authSvc, handlers.LoginOptions{
 			TrustedProxies: cfg.TrustedProxies,
 		}),

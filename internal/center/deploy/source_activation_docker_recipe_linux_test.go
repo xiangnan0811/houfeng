@@ -35,6 +35,8 @@ func TestSourceActivationWorkerBase(t *testing.T) {
 		valid       bool
 	}{
 		{"stock short syntax", string(stock), true},
+		{"historical without cache", strings.Replace(string(stock), "      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache\n", "", 1), true},
+		{"duplicate cache bind", strings.Replace(string(stock), "      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache\n", "      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache\n      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache\n", 1), false},
 		{"long syntax", long, true},
 		{"list environment", list, true},
 		{"historical processor", historical, true},
@@ -73,7 +75,7 @@ func TestSourceActivationWorkerBase(t *testing.T) {
 				}
 			}
 			mounts, _ := yaml.Marshal(doc.Services["houfeng"].Volumes)
-			if bytes.Contains(mounts, []byte("/run/houfeng-deletion/")) || !bytes.Contains(mounts, []byte("/run/houfeng/records-authority")) {
+			if bytes.Contains(mounts, []byte("/run/houfeng-deletion/")) || bytes.Contains(mounts, []byte("/var/lib/houfeng/agent-release-cache")) || !bytes.Contains(mounts, []byte("/run/houfeng/records-authority")) {
 				t.Fatal("Center mounts changed incorrectly")
 			}
 			if len(doc.Secrets) == 0 || !bytes.Contains(derived, []byte("POSTGRES_BOOTSTRAP_PASSWORD:+POSTGRES_BOOTSTRAP_PASSWORD")) {
