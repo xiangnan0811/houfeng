@@ -55,7 +55,7 @@ worker_e2e=${HOUFENG_WORKER_COMPOSE_E2E:-0}
 lifecycle_cases=(network-clean network-managed host-clean host-managed from-c84 from-c85 from-c87 from-c88)
 case "$worker_e2e" in
   joint) worker_e2e=lifecycle; lifecycle_cases+=(worker) ;;
-  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle|browser|pdf-continuity) ;;
+  0|1|managed|managed-c85|managed-c87|s3-c87|lifecycle|browser|pdf-continuity|backup) ;;
   *) printf 'recovery: invalid worker fixture mode\n' >&2; exit 1 ;;
 esac
 if [ "$worker_e2e" = browser ]; then
@@ -399,6 +399,14 @@ elif [ "$worker_e2e" = pdf-continuity ]; then
     -test.run '^TestOrdinaryPDFContinuityE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: PDF continuity fixture failed; see private evidence\n' >&2; exit 1; }
   grep -Fxq '=== RUN   TestOrdinaryPDFContinuityE2E' "$workspace/test.log" && grep -q '^--- PASS: TestOrdinaryPDFContinuityE2E ' "$workspace/test.log" && ! grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/test.log" || { printf 'recovery: PDF continuity fixture did not complete\n' >&2; exit 1; }
   printf 'PASS isolated C89 pending PDF to managed C90 upgrade and restore\n'
+elif [ "$worker_e2e" = backup ]; then
+  printf 'RUN isolated automatic backup and disaster recovery\n'
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_BACKUP_RECOVERY_E2E=1 -e "HOUFENG_BACKUP_FIXTURE_OWNER=$owner" \
+    -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" \
+    "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=30m \
+    -test.run '^TestAutomaticBackupRecoveryE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: backup fixture failed; see private evidence\n' >&2; exit 1; }
+  grep -q '^--- PASS: TestAutomaticBackupRecoveryE2E ' "$workspace/test.log" && ! grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$workspace/test.log" || exit 1
+  printf 'PASS isolated automatic backup and disaster recovery\n'
 elif [ "$worker_e2e" = browser ]; then
   printf 'RUN packaged ordinary Chromium e2e\n'
   python3 -B "$root/scripts/g2/http_smoke/p8_browser_host.py" "$container_id" "$image" "$workspace" "$root"

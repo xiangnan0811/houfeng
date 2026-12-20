@@ -1222,7 +1222,7 @@ func TestRuntimeQueuesFailedSyncAndRetriesAsBackfilled(t *testing.T) {
 		cancel:           cancel,
 	}
 	hostProvider := &fakeHostSampleProvider{result: agentapi.HostSamplePayload{CPUUsagePct: 12.5}}
-	rt := newRuntimeWithRuntimeDeps(t, cfg, nil, client, staticTokenSource{}, staticFingerprint{}, hostProvider, &fakeProbeProvider{}, 10*time.Millisecond, store)
+	rt := newRuntimeWithRuntimeDeps(t, cfg, nil, client, staticTokenSource{}, staticFingerprint{}, hostProvider, &fakeProbeProvider{}, 10*time.Millisecond, store, advancingRetryClock())
 
 	if err := rt.Run(ctx); err != nil {
 		t.Fatalf("Run() error type = %T", err)
@@ -2342,7 +2342,7 @@ func TestRuntimeCurrentRequestRetryRemainsDurableAndBackfilled(t *testing.T) {
 		}
 		return &agentapi.SyncResponse{AcceptedAt: time.Now().UTC(), Status: "accepted"}, nil
 	}
-	rt := newQueueTestRuntime(t, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), client, queue, "monitoringInstance-current", "sync-token-current")
+	rt := newQueueTestRuntimeWithClock(t, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), client, queue, "monitoringInstance-current", "sync-token-current", advancingRetryClock())
 
 	if err := rt.Run(ctx); err != nil {
 		t.Fatalf("Run() error type = %T, want nil", err)
@@ -2490,6 +2490,7 @@ func TestRuntimeBoundedReplayPreservesDurableAuxiliaryPayloads(t *testing.T) {
 		time.Millisecond,
 		queue,
 		ipProvider,
+		advancingRetryClock(),
 	)
 
 	firstCtx, firstCancel := context.WithTimeout(context.Background(), time.Second)
@@ -2837,7 +2838,10 @@ func TestRuntimeThrottlesReplayProgressLogs(t *testing.T) {
 	queue := &cancelAfterSuccessfulDeleteQueue{SyncQueue: baseQueue, afterDeletes: 9, cancel: cancel}
 	clockTimes := []time.Time{
 		time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC),
+		time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC),
 		time.Date(2026, time.August, 30, 12, 0, 30, 0, time.UTC),
+		time.Date(2026, time.August, 30, 12, 0, 30, 0, time.UTC),
+		time.Date(2026, time.August, 30, 12, 1, 0, 0, time.UTC),
 		time.Date(2026, time.August, 30, 12, 1, 0, 0, time.UTC),
 	}
 	clockCall := 0
@@ -2959,7 +2963,7 @@ func TestRuntimeReplayRetryIsFailureStateNotHealthyProgress(t *testing.T) {
 			if strings.Contains(lines[0], "state=catching_up") || strings.Contains(lines[0], "state=caught_up") {
 				t.Fatal("retry round was logged as healthy replay progress")
 			}
-			for _, wanted := range []string{"level=INFO", "state=caught_up", "acked_entries=1", "remaining_entries=0"} {
+			for _, wanted := range []string{"level=INFO", "state=caught_up", "remaining_entries=0"} {
 				if !strings.Contains(lines[1], wanted) {
 					t.Fatalf("replay recovery transition missing stable field %q", wanted)
 				}

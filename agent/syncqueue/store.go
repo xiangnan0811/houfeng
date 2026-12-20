@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	defaultMaxEntries = 65536
+	defaultMaxEntries = 4096
 	defaultMaxAge     = 72 * time.Hour
-	defaultMaxBytes   = 64 * 1024 * 1024
+	defaultMaxBytes   = 8 * 1024 * 1024
 )
 
 var (
@@ -92,13 +92,15 @@ type envelope struct {
 }
 
 type FileStore struct {
-	path    string
-	opts    Options
-	now     func() time.Time
-	mu      sync.Mutex
-	lock    *os.File
-	session string
-	poison  error
+	path           string
+	opts           Options
+	now            func() time.Time
+	mu             sync.Mutex
+	lock           *os.File
+	session        string
+	poison         error
+	attempts       map[string]int
+	storedAttempts map[string]int
 	// Per-store hooks keep fault injection independent of other queues.
 	rename   func(string, string) error
 	syncFile func(*os.File) error
@@ -162,6 +164,15 @@ func DecodeRecoverySnapshot(payload []byte) (ReplayState, int64, []Entry, error)
 	}, state.LiveReservedThrough, state.Entries, nil
 }
 
+type existingSessionOnlyKey struct{}
+
+// ExistingSessionOnly requires OpenSession to find the supplied producer in an
+// existing v2 envelope for the requested session, without changing authority.
+// The check is repeated while the queue's lifetime lock is held.
+func ExistingSessionOnly(ctx context.Context, producer string) context.Context {
+	return context.WithValue(ctx, existingSessionOnlyKey{}, producer)
+}
+
 // OpenSession validates existing bytes before writing anything. Only a missing
 // file or an empty legacy array can bootstrap. An explicit session change first
 // durably retires the old authority's entries, then initializes a new producer.
@@ -177,15 +188,35 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 	if session == "" {
 		return errors.New("sync queue session is required")
 	}
+	producer, existingOnly := ctx.Value(existingSessionOnlyKey{}).(string)
+	if existingOnly && producer == "" {
+		return errors.New("existing sync queue producer is required")
+	}
 	if s.lock != nil {
 		if session == s.session {
-			_, err := s.readEnvelope()
-			return err
+			state, err := s.readEnvelope()
+			if err != nil {
+				return err
+			}
+			if existingOnly && state.ProducerID != producer {
+				return errors.New("sync queue producer does not match checkpoint")
+			}
+			return nil
 		}
 		return errors.New("close sync queue before changing session")
 	}
 	dir := filepath.Dir(s.path)
-	if err := ensurePrivateDir(dir, s.syncDir); err != nil {
+	if existingOnly {
+		// Reject invalid authority without creating directories or lock files.
+		// This is only a preliminary check; the locked check below is decisive.
+		found, err := ReadExistingProducer(s.path, session)
+		if err != nil {
+			return err
+		}
+		if found != producer {
+			return errors.New("sync queue producer does not match checkpoint")
+		}
+	} else if err := ensurePrivateDir(dir, s.syncDir); err != nil {
 		return err
 	}
 	lock, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
@@ -211,6 +242,25 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 	missing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !missing {
 		return err
+	}
+	if existingOnly {
+		if missing {
+			return os.ErrNotExist
+		}
+		state, err := decodeEnvelope(payload)
+		if err != nil {
+			return err
+		}
+		if state.SessionID != session || state.ProducerID != producer {
+			return errors.New("sync queue authority does not match checkpoint")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.session = session
+		s.indexAttempts(state)
+		opened = true
+		return nil
 	}
 	bootstrap := missing
 	var state envelope
@@ -251,6 +301,7 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 		}
 	}
 	s.session = session
+	s.indexAttempts(state)
 	opened = true
 	return nil
 }
@@ -263,13 +314,23 @@ func (s *FileStore) releaseLock() error {
 	closeErr := s.lock.Close()
 	s.lock = nil
 	s.session = ""
+	s.attempts = nil
+	s.storedAttempts = nil
 	return errors.Join(unlockErr, closeErr)
 }
 
 func (s *FileStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(s.poison, s.releaseLock())
+	var flushErr error
+	if s.lock != nil && s.poison == nil && len(s.attempts) != 0 {
+		var state envelope
+		state, flushErr = s.readEnvelope()
+		if flushErr == nil {
+			flushErr = s.writeWithAttempts(context.Background(), state)
+		}
+	}
+	return errors.Join(s.poison, flushErr, s.releaseLock())
 }
 
 func (s *FileStore) ready(ctx context.Context) error {
@@ -319,7 +380,7 @@ func (s *FileStore) ReserveLiveSequences(ctx context.Context, count int64) (int6
 	}
 	first := state.LiveReservedThrough + 1
 	state.LiveReservedThrough += count
-	if err := s.writeEnvelope(ctx, state); err != nil {
+	if err := s.writeWithAttempts(ctx, state); err != nil {
 		return 0, 0, err
 	}
 	return first, state.LiveReservedThrough, nil
@@ -357,6 +418,7 @@ func (s *FileStore) Enqueue(ctx context.Context, request agentapi.SyncRequest) (
 		createdAt = state.Entries[len(state.Entries)-1].CreatedAt.Add(time.Nanosecond)
 	}
 	state.Entries = append(state.Entries, Entry{ID: id, CreatedAt: createdAt, Request: request})
+	s.applyAttempts(&state)
 	if err := s.pruneEnvelope(&state); err != nil {
 		return "", err
 	}
@@ -397,6 +459,7 @@ func (s *FileStore) List(ctx context.Context) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	s.applyAttempts(&state)
 	return state.Entries, nil
 }
 
@@ -405,7 +468,7 @@ func (s *FileStore) Delete(ctx context.Context, id string) error {
 }
 
 func (s *FileStore) DeleteMany(ctx context.Context, ids []string) error {
-	return s.mutate(ctx, func(state *envelope) error {
+	return s.mutate(ctx, func(state *envelope) (bool, error) {
 		deleted := make(map[string]struct{}, len(ids))
 		for _, id := range ids {
 			deleted[id] = struct{}{}
@@ -416,32 +479,66 @@ func (s *FileStore) DeleteMany(ctx context.Context, ids []string) error {
 				kept = append(kept, entry)
 			}
 		}
+		changed := len(kept) != len(state.Entries)
 		state.Entries = kept
 		advanceFloor(state)
-		return nil
+		return changed, nil
 	})
 }
 
+// Attempts are diagnostic only; accumulate them in memory until a later queue
+// checkpoint. A crash may lose the counts, never the entry or its replay identity.
 func (s *FileStore) MarkAttempt(ctx context.Context, id string) error {
-	return s.mutate(ctx, func(state *envelope) error {
-		for i := range state.Entries {
-			if state.Entries[i].ID == id {
-				if state.Entries[i].Attempts == math.MaxInt {
-					return errors.New("sync queue attempt count overflow")
-				}
-				state.Entries[i].Attempts++
-				break
-			}
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ready(ctx); err != nil {
+		return err
+	}
+	base, exists := s.storedAttempts[id]
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !exists {
 		return nil
-	})
+	}
+	if s.attempts[id] >= math.MaxInt-base {
+		return errors.New("sync queue attempt count overflow")
+	}
+	s.attempts[id]++
+	return nil
 }
 
 func (s *FileStore) Prune(ctx context.Context) error {
-	return s.mutate(ctx, s.pruneEnvelope)
+	return s.mutate(ctx, func(state *envelope) (bool, error) {
+		// The file is already a valid envelope; avoid re-encoding its entries
+		// when neither its age, count nor actual byte size requires pruning.
+		info, err := os.Stat(s.path)
+		if err != nil {
+			return false, err
+		}
+		expired := false
+		cutoff := s.now().Add(-s.opts.MaxAge)
+		for _, entry := range state.Entries {
+			if !entry.CreatedAt.Before(cutoff) {
+				break
+			}
+			if len(entry.Request.CommandResults) == 0 {
+				expired = true
+				break
+			}
+		}
+		if !expired && len(state.Entries) <= s.opts.MaxEntries && info.Size() <= int64(s.opts.MaxBytes) {
+			return false, nil
+		}
+		before := len(state.Entries)
+		if err := s.pruneEnvelope(state); err != nil {
+			return false, err
+		}
+		return len(state.Entries) != before, nil
+	})
 }
 
-func (s *FileStore) mutate(ctx context.Context, mutation func(*envelope) error) error {
+func (s *FileStore) mutate(ctx context.Context, mutation func(*envelope) (bool, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ready(ctx); err != nil {
@@ -451,10 +548,52 @@ func (s *FileStore) mutate(ctx context.Context, mutation func(*envelope) error) 
 	if err != nil {
 		return err
 	}
-	if err := mutation(&state); err != nil {
+	changed, err := mutation(&state)
+	if err != nil {
 		return err
 	}
-	return s.writeEnvelope(ctx, state)
+	if !changed {
+		return ctx.Err()
+	}
+	return s.writeWithAttempts(ctx, state)
+}
+
+// Diagnostic counts must not prevent a durable ACK or evict another entry.
+// If their decimal expansion exceeds the byte limit, carry them in memory
+// until a later checkpoint has room.
+func (s *FileStore) writeWithAttempts(ctx context.Context, state envelope) error {
+	s.applyAttempts(&state)
+	err := s.writeEnvelope(ctx, state)
+	if !errors.Is(err, errEntryExceedsCapacity) || len(s.attempts) == 0 {
+		return err
+	}
+	pending := s.attempts
+	for i := range state.Entries {
+		state.Entries[i].Attempts -= pending[state.Entries[i].ID]
+	}
+	if err := s.writeEnvelope(ctx, state); err != nil {
+		return err
+	}
+	for id, count := range pending {
+		if _, exists := s.storedAttempts[id]; exists {
+			s.attempts[id] = count
+		}
+	}
+	return nil
+}
+
+func (s *FileStore) applyAttempts(state *envelope) {
+	for i := range state.Entries {
+		state.Entries[i].Attempts += s.attempts[state.Entries[i].ID]
+	}
+}
+
+func (s *FileStore) indexAttempts(state envelope) {
+	s.storedAttempts = make(map[string]int, len(state.Entries))
+	for _, entry := range state.Entries {
+		s.storedAttempts[entry.ID] = entry.Attempts
+	}
+	s.attempts = make(map[string]int)
 }
 
 func advanceFloor(state *envelope) {
@@ -467,46 +606,63 @@ func advanceFloor(state *envelope) {
 	}
 }
 
-// Measure entry payloads once; account for envelope fields (including the
-// changing floor's decimal width) as oldest entries are removed in a linear pass.
+// Retain command results until acknowledged. Evict the oldest telemetry first;
+// a full queue of results rejects new work instead of silently losing results.
 func (s *FileStore) pruneEnvelope(state *envelope) error {
 	cutoff := s.now().Add(-s.opts.MaxAge)
-	first := 0
-	for first < len(state.Entries) && state.Entries[first].CreatedAt.Before(cutoff) {
-		first++
-	}
-	if len(state.Entries)-first > s.opts.MaxEntries {
-		first = len(state.Entries) - s.opts.MaxEntries
-	}
-	state.Entries = state.Entries[first:]
 	sizes := make([]int, len(state.Entries))
-	total := 0
+	removed := make([]bool, len(state.Entries))
+	total, count := 0, len(state.Entries)
 	for i, entry := range state.Entries {
 		payload, err := json.Marshal(entry)
 		if err != nil {
 			return err
 		}
 		sizes[i] = len(payload)
-		total += len(payload)
+		if len(entry.Request.CommandResults) == 0 && entry.CreatedAt.Before(cutoff) {
+			removed[i] = true
+			count--
+		} else {
+			total += len(payload)
+		}
 	}
+	first, candidate := 0, 0
 	for {
-		advanceFloor(state)
+		for first < len(removed) && removed[first] {
+			first++
+		}
+		floor := state.LastAllocatedBatchSeq
+		if first < len(state.Entries) {
+			floor = state.Entries[first].Request.BatchSequence - 1
+		}
 		metadata := *state
+		metadata.RetiredBatchFloor = max(state.RetiredBatchFloor, floor)
 		metadata.Entries = []Entry{}
 		payload, err := json.Marshal(metadata)
 		if err != nil {
 			return err
 		}
-		commas := max(0, len(state.Entries)-1)
-		if len(payload)+total+commas <= s.opts.MaxBytes {
+		if count <= s.opts.MaxEntries && len(payload)+total+max(0, count-1) <= s.opts.MaxBytes {
+			kept := state.Entries[:0]
+			for i, entry := range state.Entries {
+				if !removed[i] {
+					kept = append(kept, entry)
+				}
+			}
+			state.Entries = kept
+			state.RetiredBatchFloor = metadata.RetiredBatchFloor
 			return nil
 		}
-		if len(state.Entries) == 0 {
+		for candidate < len(state.Entries) && (removed[candidate] || len(state.Entries[candidate].Request.CommandResults) != 0) {
+			candidate++
+		}
+		if candidate == len(state.Entries) {
 			return errEntryExceedsCapacity
 		}
-		total -= sizes[0]
-		sizes = sizes[1:]
-		state.Entries = state.Entries[1:]
+		removed[candidate] = true
+		total -= sizes[candidate]
+		count--
+		candidate++
 	}
 }
 
@@ -690,6 +846,9 @@ func (s *FileStore) writeEnvelope(ctx context.Context, state envelope) error {
 			s.poison = fmt.Errorf("%w: %v", ErrAmbiguousDurability, err)
 			return s.poison
 		}
+	}
+	if s.session != "" {
+		s.indexAttempts(state)
 	}
 	return nil
 }

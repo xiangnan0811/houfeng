@@ -90,6 +90,7 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 	guardRoot := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary")
 	lockCtx, cancelLockWait := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancelLockWait()
+	refreshBackup := false
 	err := ordinaryWithControllerLock(lockCtx, request.WorkingDirectory, func() error {
 		if !OrdinaryComposeSourceAbsent(request.WorkingDirectory) && !ordinaryHasDurableRequest(request) {
 			return ordinaryUpgradePhase("source-preflight", errOrdinaryUpgrade)
@@ -361,13 +362,27 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 			return ordinaryUpgradePhase("guard", err)
 		}
 		if proofOnly {
-			return ordinaryManagedReplayProof(ctx, operationDir, intent, intentDigest)
+			err = ordinaryManagedReplayProof(ctx, operationDir, intent, intentDigest)
+		} else {
+			// Selected target managers take their own shared guard, so recreation
+			// follows release of ordinary EX while controller serialization remains.
+			err = ordinaryRecreateTarget(ctx, operationDir, intent, intentDigest, override)
 		}
-		// Selected target managers take their own shared guard, so recreation
-		// follows release of ordinary EX while controller serialization remains.
-		return ordinaryRecreateTarget(ctx, operationDir, intent, intentDigest, override)
+		if err != nil {
+			return err
+		}
+		refreshBackup, err = ordinaryRefreshBackupExecutable(ctx, request)
+		return ordinaryUpgradePhase("backup-refresh", err)
 	})
-	return ordinaryUpgradePhase("controller-lock", err)
+	if err != nil {
+		return ordinaryUpgradePhase("controller-lock", err)
+	}
+	// A running backup may need the controller lock to finish. Restart only
+	// after releasing it, while the replacement itself is serialized above.
+	if refreshBackup {
+		return ordinaryUpgradePhase("backup-restart", ordinaryRestartBackup(ctx, request.WorkingDirectory))
+	}
+	return nil
 }
 
 // A durable handoff selects the only pending intent that may resume. Inventory,

@@ -30,12 +30,15 @@ const composeRestoreIntentPath = "/run/houfeng-restore/intent.json"
 const composeRestoreMigratorPassword = "/run/secrets/houfeng_migrator_password"
 
 var composeBackupSnapshotPattern = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{8}-[0-9]+$`)
+var composeRestoreSessionPattern = regexp.MustCompile(`^mas_[A-Za-z0-9_-]{1,80}$`)
 
 type composeRestoreIntent struct {
-	Version        int    `json:"version"`
-	DeploymentID   string `json:"deployment_id"`
-	OperationID    string `json:"operation_id"`
-	ManifestSHA256 string `json:"manifest_sha256"`
+	Version          int    `json:"version"`
+	DeploymentID     string `json:"deployment_id"`
+	OperationID      string `json:"operation_id"`
+	ManifestSHA256   string `json:"manifest_sha256"`
+	DisasterRecovery bool   `json:"disaster_recovery,omitempty"`
+	ExcludedSessions string `json:"excluded_sessions,omitempty"`
 }
 
 type composeRestoreReceipt struct {
@@ -68,7 +71,7 @@ func composeRestoreReadFile(path string, uid, mode uint32, max int64) ([]byte, e
 
 func composeRestoreReadIntent() (composeRestoreIntent, error) {
 	var intent composeRestoreIntent
-	body, err := composeRestoreReadFile(composeRestoreIntentPath, 0, 0400, 4096)
+	body, err := composeRestoreReadFile(composeRestoreIntentPath, 0, 0400, 2<<20)
 	if err != nil {
 		return intent, err
 	}
@@ -78,6 +81,24 @@ func composeRestoreReadIntent() (composeRestoreIntent, error) {
 	canonical, err := json.Marshal(intent)
 	if err != nil || !bytes.Equal(body, append(canonical, '\n')) || intent.Version != 1 || len(intent.DeploymentID) != 67 || !strings.HasPrefix(intent.DeploymentID, "dp-") || !validComposeNamespaceUUID(intent.OperationID) || len(intent.ManifestSHA256) != 64 {
 		return intent, errors.New("invalid restore intent")
+	}
+	if !intent.DisasterRecovery && intent.ExcludedSessions != "" {
+		return intent, errors.New("unexpected disaster recovery selection")
+	}
+	if intent.DisasterRecovery {
+		var sessions []string
+		if json.Unmarshal([]byte(intent.ExcludedSessions), &sessions) != nil || sessions == nil {
+			return intent, errors.New("invalid disaster recovery selection")
+		}
+		canonicalSessions, err := json.Marshal(sessions)
+		if err != nil || string(canonicalSessions) != intent.ExcludedSessions {
+			return intent, errors.New("invalid disaster recovery selection")
+		}
+		for i, id := range sessions {
+			if !composeRestoreSessionPattern.MatchString(id) || (i > 0 && sessions[i-1] >= id) {
+				return intent, errors.New("invalid disaster recovery selection")
+			}
+		}
 	}
 	if _, err := hex.DecodeString(intent.DeploymentID[3:]); err != nil || strings.ToLower(intent.DeploymentID) != intent.DeploymentID {
 		return intent, errors.New("invalid restore deployment identity")
@@ -508,7 +529,7 @@ func composeRestorePublish(dir int, name string, body []byte) error {
 
 func composeRestoreReadReceipt(dir string) (composeRestoreReceipt, error) {
 	var receipt composeRestoreReceipt
-	body, err := composeRestoreReadFile(filepath.Join(dir, "restore.json"), composeNamespaceUID, 0600, 8192)
+	body, err := composeRestoreReadFile(filepath.Join(dir, "restore.json"), composeNamespaceUID, 0600, 2<<20)
 	if err != nil {
 		return receipt, err
 	}

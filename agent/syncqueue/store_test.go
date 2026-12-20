@@ -224,8 +224,14 @@ func TestFileStorePrunesByMaxBytesIncludingEnvelope(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "queue.json")
 	store := openStore(t, path, syncqueue.Options{MaxBytes: 2600})
-	enqueue(t, store, syncRequestWithOutput("old", 700))
-	id := enqueue(t, store, syncRequestWithOutput("new", 700))
+	old := syncRequestWithOutput("old", 1100)
+	old.Heartbeats[0].AgentVersion = old.CommandResults[0].Stdout
+	old.CommandResults = nil
+	newRequest := syncRequestWithOutput("new", 1100)
+	newRequest.Heartbeats[0].AgentVersion = newRequest.CommandResults[0].Stdout
+	newRequest.CommandResults = nil
+	enqueue(t, store, old)
+	id := enqueue(t, store, newRequest)
 	entries := queueEntries(t, store)
 	if len(entries) != 1 || entries[0].ID != id || replayState(t, store).RetiredThrough != 1 {
 		t.Fatal("byte pruning lost newest or floor")

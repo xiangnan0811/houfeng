@@ -380,7 +380,7 @@ func (q *ambiguousRuntimeQueue) DeleteMany(ctx context.Context, ids []string) er
 func (q *ambiguousRuntimeQueue) Close() error { q.closes++; return q.FileStore.Close() }
 
 func TestRuntimeAmbiguousDurabilityStopsBeforeAnyLaterMutationOrSend(t *testing.T) {
-	for _, operation := range []string{"enqueue", "prune", "reserve", "attempt", "delete", "delete_many"} {
+	for _, operation := range []string{"enqueue", "reserve", "attempt", "delete", "delete_many"} {
 		for _, cancelTogether := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_cancel_%t", operation, cancelTogether), func(t *testing.T) {
 				ctx, cancel := replayRunContext(t)

@@ -1,0 +1,45 @@
+.backup-settings{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
+.backup-settings .settings-section{min-width:0;margin-bottom:0}
+.backup-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-3);margin-bottom:4px}
+.backup-head .ss-title{margin:0}
+.backup-note{margin:0;color:var(--text-secondary);font-size:var(--type-small-size);line-height:1.55}
+.backup-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;margin:0 0 var(--space-3);border:var(--border-w) solid var(--border);border-radius:var(--radius-2);background:var(--border);overflow:hidden}
+.backup-facts>div{display:flex;flex-direction:column;gap:4px;min-width:0;padding:10px 12px;background:var(--surface-1)}
+.backup-facts dt{color:var(--text-muted);font-size:12px;line-height:1.4}
+.backup-facts dd{margin:0;color:var(--t1);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.backup-facts--compact{grid-template-columns:minmax(0,1fr);margin:0}
+.backup-alert{margin:0 0 var(--space-3);padding:8px 12px;border:var(--border-w) solid var(--border);border-left-width:var(--border-w-strong);border-radius:var(--radius-2);font-size:var(--type-small-size);line-height:1.5;overflow-wrap:anywhere}
+.backup-alert--critical{border-color:var(--color-state-critical);color:var(--t1)}
+.backup-alert--notice{border-color:var(--color-state-notice);color:var(--t1)}
+.backup-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
+.backup-settings .input--compact.backup-policy__time{width:8ch}
+.backup-table-scroll{max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-x:contain}
+.backup-table-scroll:focus-visible{outline:var(--border-w-strong) solid var(--accent);outline-offset:2px}
+.backup-table-scroll .data-table{min-width:44rem}
+.backup-table-scroll .data-table__head th.data-table__th--right{text-align:right}
+.backup-sha{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.backup-sha__value{color:var(--t2);font-size:12px;white-space:nowrap}
+.backup-row-actions{display:inline-flex;justify-content:flex-end;gap:6px;white-space:nowrap}
+.backup-command{display:flex;align-items:flex-start;gap:var(--space-2);min-width:0}
+.backup-command__text{flex:1 1 auto;min-width:0;margin:0;padding:10px 12px;border:var(--border-w) solid var(--border);border-radius:var(--radius-2);background:var(--surface-2);color:var(--t1);font-family:var(--font-mono);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.backup-command__text:focus-visible{outline:var(--border-w-strong) solid var(--accent);outline-offset:2px}
+.backup-command__text--block{margin:var(--space-2) 0}
+.backup-unavailable .backup-actions{margin-top:var(--space-3)}
+.backup-restore__steps{display:flex;flex-direction:column;gap:0;margin:0;padding:0;list-style:none;counter-reset:backup-step}
+.backup-restore__step{position:relative;display:flex;flex-direction:column;gap:var(--space-2);min-width:0;padding:0 0 var(--space-4) 36px;counter-increment:backup-step}
+.backup-restore__step::before{content:counter(backup-step);position:absolute;top:0;left:0;display:grid;place-items:center;width:22px;height:22px;border:var(--border-w) solid var(--accent-border);border-radius:50%;background:var(--accent-soft);color:var(--accent);font-family:var(--font-mono);font-size:12px}
+.backup-restore__step:not(:last-child)::after{content:"";position:absolute;top:26px;bottom:4px;left:11px;width:1px;background:var(--border)}
+.backup-restore__step:last-child{padding-bottom:0}
+.backup-restore__step-title{margin:2px 0 0;color:var(--t1);font-size:13px;font-weight:600;line-height:1.4}
+.backup-restore__source{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);min-width:0;width:100%}
+.backup-restore__select{width:auto;max-width:100%}
+.backup-restore__sha{font-size:12px}
+.backup-restore .settings-row-group{margin:0}
+@media (max-width:900px){
+.backup-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:560px){
+.backup-facts{grid-template-columns:minmax(0,1fr)}
+.backup-command{flex-direction:column;align-items:stretch}
+.backup-restore__step{padding-left:30px}
+}

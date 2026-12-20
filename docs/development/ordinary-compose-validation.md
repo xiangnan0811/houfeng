@@ -88,6 +88,14 @@ HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
   HOUFENG_WORKER_COMPOSE_E2E=lifecycle bash scripts/test-ordinary-compose-recovery.sh
 ```
 
+For the separate automatic backup and disaster recovery check, use the same
+fixture inputs with `HOUFENG_WORKER_COMPOSE_E2E=backup`. The authenticated
+Center requests a real host-side capture, downloads the encrypted archive and
+checks its checksum. After independent verification the fixture removes the
+source stack and its three images from the private nested daemon. The temporary
+wizard provisions the images and verifies a clean target. Check startup, attachment readback and
+an existing Agent advancing beyond the old replay window without duplicate facts.
+
 The isolated runner uses one candidate image and test binary. It exercises
 fresh installation and same-image recovery for both `network` and `host`
 proxies, including a managed deployment. The host-mode cold upgrades start

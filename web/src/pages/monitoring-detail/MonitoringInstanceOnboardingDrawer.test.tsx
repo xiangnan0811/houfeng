@@ -111,6 +111,18 @@ describe('retired monitoring reenrollment', () => {
     ]))
   })
 
+  it('copies the manual environment template with the low-write offline buffer defaults', async () => {
+    vi.stubGlobal('fetch', vi.fn())
+    render(<MemoryRouter><MonitoringInstanceOnboardingDrawer open onClose={vi.fn()} monitoringInstance={instance()} /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: '手工安装（排障回退）' }))
+    fireEvent.click(screen.getByRole('button', { name: '复制环境模板' }))
+    await waitFor(() => expect(copyMock).toHaveBeenCalledTimes(1))
+    const template = String((copyMock.mock.calls[0] as unknown[])[0])
+    expect(template).toContain('HOUFENG_AGENT_BUFFER_MAX_ENTRIES=4096\n')
+    expect(template).toContain('HOUFENG_AGENT_BUFFER_MAX_AGE=72h\n')
+    expect(template).toMatch(/HOUFENG_AGENT_BUFFER_MAX_BYTES=8388608$/)
+  })
+
   it('blocks install command generation for an archived owner', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)

@@ -54,6 +54,7 @@ type syncQueueEntryDisposition string
 type syncRoundResult struct {
 	ackedEntries     int
 	remainingEntries int
+	contacted        bool
 }
 
 const (
@@ -238,6 +239,15 @@ type Runtime struct {
 	lastLiveSequence      int64
 	upgrade               *upgradeCoordinator
 	fatalDurabilityErr    error
+	offlineSince          time.Time
+	lastOfflineSample     time.Time
+	lastOfflineCheckpoint time.Time
+	lastRetryLog          time.Time
+	nextRetry             time.Time
+	retryFailures         int
+	protocolValidated     bool
+	offlineBuffer         *agentapi.SyncRequest
+	offlineProducer       string
 }
 
 func New(cfg agentconfig.AgentConfig, logger *slog.Logger, tokenSource TokenSource, fingerprintSource FingerprintSource) *Runtime {
@@ -341,12 +351,14 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 	if r.syncQueue == nil {
 		return errors.New("runtime sync queue is nil")
 	}
-	if err := r.client.CheckSyncProtocol(ctx); err != nil {
+	protocolErr := r.client.CheckSyncProtocol(ctx)
+	if protocolErr != nil && (ctx.Err() != nil || !errors.Is(protocolErr, enroll.ErrProtocolUnavailable)) {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return &runtimeOperationError{operation: "check_sync_protocol", cause: err}
+		return &runtimeOperationError{operation: "check_sync_protocol", cause: protocolErr}
 	}
+	r.protocolValidated = protocolErr == nil
 
 	serverURL := serverURLForLog(r.cfg.ServerURL)
 	r.logger.Info("agent runtime started", "server_url", serverURL)
@@ -368,6 +380,9 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		return &runtimeOperationError{operation: "load_sync_credentials", cause: err}
 	}
 	if !ok {
+		if protocolErr != nil {
+			return &runtimeOperationError{operation: "check_sync_protocol", cause: protocolErr}
+		}
 		enrollment, err := r.enroll(ctx, fingerprint)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -383,13 +398,28 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		syncToken:            syncToken,
 		fingerprint:          fingerprint,
 	}
-	if err := r.syncQueue.OpenSession(ctx, strings.SplitN(syncToken, ".", 2)[0]); err != nil {
+	if protocolErr != nil {
+		if err := r.loadOfflineCheckpoint(authority); err != nil {
+			return &runtimeOperationError{operation: "check_sync_protocol", cause: protocolErr}
+		}
+		r.recordOfflineFailure(r.now())
+	}
+	openCtx := ctx
+	if protocolErr != nil {
+		openCtx = syncqueue.ExistingSessionOnly(ctx, r.offlineProducer)
+	}
+	if err := r.syncQueue.OpenSession(openCtx, strings.SplitN(syncToken, ".", 2)[0]); err != nil {
 		if ctx.Err() != nil && !errors.Is(err, syncqueue.ErrAmbiguousDurability) {
 			return nil
 		}
 		return &syncQueueOperationError{operation: "open_session", cause: err}
 	}
 	defer func() {
+		if runErr == nil && r.offlineBuffer != nil {
+			flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			runErr = r.checkpointOfflineBuffer(flush)
+			cancel()
+		}
 		if err := r.syncQueue.Close(); err != nil {
 			runErr = errors.Join(runErr, &syncQueueOperationError{operation: "close", cause: err})
 		}
@@ -405,8 +435,32 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		select {
 		case <-ctx.Done():
 			return nil
-		case tick := <-ticker.C:
-			observedAt := tick.UTC()
+		case <-ticker.C:
+			observedAt := r.now().UTC()
+			if !r.offlineSince.IsZero() {
+				if err := r.collectOffline(ctx, authority, observedAt); err != nil {
+					return err
+				}
+				if observedAt.Before(r.nextRetry) {
+					continue
+				}
+				if !r.protocolValidated {
+					if err := r.client.CheckSyncProtocol(ctx); err != nil {
+						if ctx.Err() != nil {
+							return nil
+						}
+						if !errors.Is(err, enroll.ErrProtocolUnavailable) {
+							return &runtimeOperationError{operation: "check_sync_protocol", cause: err}
+						}
+						r.recordOfflineFailure(observedAt)
+						continue
+					}
+					r.protocolValidated = true
+				}
+				if err := r.checkpointOfflineBuffer(ctx); err != nil {
+					return err
+				}
+			}
 			// The queue binds every fact to its durably allocated producer/sequence.
 			request := r.buildSyncRequest(ctx, monitoringInstanceID, syncToken, observedAt, fingerprint, "")
 
@@ -420,11 +474,13 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					}
 					var policyErr *syncPolicyError
 					if errors.As(err, &policyErr) && policyErr.action == syncQueueActionRetry {
+						r.recordOfflineFailure(observedAt)
 						r.logSyncQueueReplayRetry(syncRoundResult{}, policyErr)
 						continue
 					}
 					return err
 				}
+				r.clearOfflineFailure()
 				continue
 			}
 
@@ -441,11 +497,17 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					return fmt.Errorf("sync queue terminal failure: %w", err)
 				}
 				if errors.Is(err, errRemoteSync) {
+					if round.contacted {
+						r.clearOfflineFailure()
+					} else {
+						r.recordOfflineFailure(observedAt)
+					}
 					r.logSyncQueueReplayRetry(round, policyErr)
 					continue
 				}
 				return fmt.Errorf("sync queue operation failed: %w", err)
 			}
+			r.clearOfflineFailure()
 			r.logSyncQueueReplayProgress(round)
 		}
 	}
@@ -512,20 +574,20 @@ func (r *Runtime) buildSyncRequest(ctx context.Context, monitoringInstanceID, sy
 		return request
 	}
 
-	if sample := r.collectHostSample(observedAt, fingerprint, syncBatchID); sample != nil {
-		request.HostSamples = append(request.HostSamples, *sample)
+	if r.offlineSince.IsZero() {
+		if sample := r.collectHostSample(observedAt, fingerprint, syncBatchID); sample != nil {
+			request.HostSamples = append(request.HostSamples, *sample)
+		}
+		probeObservations, err := r.collectProbeObservations(ctx, observedAt, fingerprint, syncBatchID)
+		if err != nil {
+			r.logger.Error("collect probe observations failed", "error", err)
+		} else {
+			request.ProbeObservations = append(request.ProbeObservations, probeObservations...)
+		}
+		r.pendingIPReports = append(r.pendingIPReports, r.drainIPQualityReports(observedAt, fingerprint, syncBatchID)...)
+		r.startIPQualityCollection(ctx, observedAt)
 	}
-
-	probeObservations, err := r.collectProbeObservations(ctx, observedAt, fingerprint, syncBatchID)
-	if err != nil {
-		r.logger.Error("collect probe observations failed", "error", err)
-	} else {
-		request.ProbeObservations = append(request.ProbeObservations, probeObservations...)
-	}
-
-	r.pendingIPReports = append(r.pendingIPReports, r.drainIPQualityReports(observedAt, fingerprint, syncBatchID)...)
 	request.IPQualityReports = append(request.IPQualityReports, r.pendingIPReports...)
-	r.startIPQualityCollection(ctx, observedAt)
 
 	// Flush any pending command results from executed actions.
 	for _, pr := range r.pendingResults {
@@ -546,9 +608,6 @@ func (r *Runtime) enqueueAndFlush(ctx context.Context, request agentapi.SyncRequ
 		return syncRoundResult{}, &syncQueueOperationError{operation: "enqueue", cause: err}
 	}
 	r.acknowledgePendingPayloads(len(request.CommandResults), len(request.IPQualityReports))
-	if err := r.syncQueue.Prune(ctx); err != nil {
-		return syncRoundResult{}, &syncQueueOperationError{operation: "prune", cause: err}
-	}
 	round, err := r.flushSyncQueue(ctx, currentEntryID, authority)
 	if err != nil {
 		return round, fmt.Errorf("flush sync queue: %w", err)
@@ -626,6 +685,7 @@ func (r *Runtime) flushSyncQueue(ctx context.Context, currentEntryID string, aut
 		round.remainingEntries++
 		return round, err
 	}
+	round.contacted = true
 	if backlogRetryErr != nil {
 		return round, backlogRetryErr
 	}
@@ -666,6 +726,18 @@ func (r *Runtime) flushSyncQueueEntry(ctx context.Context, entry syncqueue.Entry
 	}
 	if err := r.syncQueue.Delete(ctx, entry.ID); err != nil {
 		return "", &syncQueueOperationError{operation: "delete_acknowledged", cause: err}
+	}
+	authority := syncAuthority{monitoringInstanceID: entry.Request.MonitoringInstanceID, syncToken: entry.Request.SyncToken, fingerprint: entry.Request.Heartbeats[0].Fingerprint}
+	if response.Disposition == agentapi.SyncDispositionExactDuplicate && !response.StopCollection {
+		// A duplicate carries no policy. A process that restarted while online
+		// may not have loaded the last authenticated offline checkpoint yet.
+		if r.currentPlan == nil && !r.collectionStopped {
+			_ = r.loadOfflineCheckpoint(authority)
+		}
+		return syncQueueEntryAcknowledged, nil
+	}
+	if err := r.saveOfflineResponse(ctx, authority, response); err != nil {
+		return "", &runtimeOperationError{operation: "persist_collection_plan", cause: err}
 	}
 	r.applySyncPlan(ctx, response)
 	if response != nil && response.StopCollection {
@@ -836,6 +908,11 @@ func (r *Runtime) logSyncQueueReplayProgress(round syncRoundResult) {
 }
 
 func (r *Runtime) logSyncQueueReplayRetry(round syncRoundResult, policyErr *syncPolicyError) {
+	now := r.now()
+	if !r.lastRetryLog.IsZero() && now.Before(r.lastRetryLog.Add(time.Minute)) {
+		return
+	}
+	r.lastRetryLog = now
 	if round.remainingEntries > 0 {
 		r.replayActive = true
 	}
@@ -1071,6 +1148,10 @@ func (r *Runtime) sendControl(ctx context.Context, request agentapi.SyncRequest,
 	if response.Disposition != agentapi.SyncDispositionSuppressed {
 		return errors.New("minimal sync control was not suppressed")
 	}
+	authority := syncAuthority{monitoringInstanceID: request.MonitoringInstanceID, syncToken: request.SyncToken, fingerprint: fingerprint}
+	if err := r.saveOfflineResponse(ctx, authority, response); err != nil {
+		return &runtimeOperationError{operation: "persist_collection_plan", cause: err}
+	}
 	r.scheduleUpgrade(ctx, response)
 	r.applySyncPlan(ctx, response)
 	return nil
@@ -1099,8 +1180,10 @@ func (r *Runtime) collectHostSample(observedAt time.Time, fingerprint, syncBatch
 	// Attach Docker container info if available. Failure is silent
 	// — container collection is best-effort and must not block host
 	// sample delivery.
-	if containers, ccErr := containersample.Collect(context.Background()); ccErr == nil && len(containers) > 0 {
-		sample.Containers = containers
+	if r.offlineSince.IsZero() {
+		if containers, ccErr := containersample.Collect(context.Background()); ccErr == nil && len(containers) > 0 {
+			sample.Containers = containers
+		}
 	}
 
 	return &sample

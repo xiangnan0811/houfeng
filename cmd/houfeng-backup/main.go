@@ -42,6 +42,12 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: houfeng-backup plan|create|verify [options]")
 	}
+	switch args[0] {
+	case "manage", "install":
+		return manage(ctx, args[0], args[1:])
+	case "offsite":
+		return offsite(ctx, args[1:])
+	}
 	if args[0] == "__source-backup-fence" {
 		if len(args) != 1 {
 			return errors.New("unexpected source backup participant arguments")

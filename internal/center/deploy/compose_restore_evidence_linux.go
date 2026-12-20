@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -66,6 +67,15 @@ func RecoverComposeRestoredEvidence(ctx context.Context) (bool, error) {
 	complete, err := store.RecoverOrdinaryRestoredRecords(ctx, tx)
 	if err != nil {
 		return false, err
+	}
+	if intent.DisasterRecovery {
+		var excluded []string
+		if err = json.Unmarshal([]byte(intent.ExcludedSessions), &excluded); err != nil {
+			return false, errors.New("invalid disaster recovery session selection")
+		}
+		if err = store.RecoverOrdinaryDisasterAgents(ctx, tx, intent.OperationID, excluded); err != nil {
+			return false, fmt.Errorf("restore Agent disaster recovery: %w", err)
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return false, err

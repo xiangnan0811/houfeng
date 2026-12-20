@@ -8,6 +8,7 @@ import { ApiError, getSettings, updateSettings } from '../lib/api'
 import { capabilityFlagsForSession, managementAccessForSession, permanentDeleteSupportedForSession } from '../lib/auth-client'
 import { useAuth } from '../lib/auth-context'
 import { AccessManagementSection } from './settings/AccessManagementSection'
+import { BackupSettingsSection } from './settings/BackupSettingsSection'
 import { DeploymentSettingsSection } from './settings/DeploymentSettingsSection'
 import type {
   FeishuSettingsInput,
@@ -44,12 +45,13 @@ const SETTINGS_TABS = [
   { value: 'subscriptions', label: '订阅' },
   { value: 'advanced', label: '高级' },
   { value: 'deployment', label: '部署配置' },
+  { value: 'backup', label: '备份与恢复' },
   { value: 'access', label: '用户与权限' },
   { value: 'record-trash', label: '回收站' },
 ] as const
 
-type RestrictedSettingsTab = 'access' | 'deployment' | 'record-trash'
-const RESTRICTED_TABS: Record<RestrictedSettingsTab, true> = { access: true, deployment: true, 'record-trash': true }
+type RestrictedSettingsTab = 'access' | 'deployment' | 'backup' | 'record-trash'
+const RESTRICTED_TABS: Record<RestrictedSettingsTab, true> = { access: true, deployment: true, backup: true, 'record-trash': true }
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]['value']
 const SETTINGS_TAB_VALUES = new Set<string>(SETTINGS_TABS.map((tab) => tab.value))
@@ -625,7 +627,9 @@ export function SettingsPage() {
               ? '暂时无法确认管理能力，不会打开部署配置。'
               : restrictedTab === 'record-trash'
                 ? '暂时无法确认管理能力，不会打开回收站策略。'
-                : '暂时无法确认管理能力，不会打开用户与权限目录。'}
+                : restrictedTab === 'backup'
+                  ? '暂时无法确认管理能力，不会打开备份管理。'
+                  : '暂时无法确认管理能力，不会打开用户与权限目录。'}
             action={<button type="button" className="btn sm secondary" onClick={() => void auth.retry()}>重试</button>}
             surface="empty"
             compact
@@ -634,6 +638,11 @@ export function SettingsPage() {
           <section className="settings-section" aria-labelledby="record-trash-forbidden-title">
             <h2 className="ss-title" id="record-trash-forbidden-title">无权管理回收站策略</h2>
             <p className="ss-desc">只有当前有效的主管理员可以查看和修改回收站保留规则。</p>
+          </section>
+        ) : restrictedTab === 'backup' ? (
+          <section className="settings-section" aria-labelledby="backup-forbidden-title">
+            <h2 className="ss-title" id="backup-forbidden-title">无权管理备份</h2>
+            <p className="ss-desc">只有当前有效的主管理员可以查看备份状态、修改策略和下载备份。</p>
           </section>
         ) : restrictedTab === 'deployment' ? (
           <section className="settings-section" aria-labelledby="deployment-forbidden-title">
@@ -659,6 +668,8 @@ export function SettingsPage() {
           )
         ) : activeTab === 'deployment' ? (
           <DeploymentSettingsSection />
+        ) : activeTab === 'backup' ? (
+          <BackupSettingsSection />
         ) : activeTab === 'subscriptions' ? (
           <SubscriptionSettingsSection />
         ) : activeTab === 'appearance' ? (

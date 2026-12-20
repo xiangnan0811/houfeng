@@ -478,6 +478,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	if collaborationRuntime.trashPolicy.issuer != nil {
 		activation = &recordTrashActivationControl{issuer: collaborationRuntime.trashPolicy.issuer, policy: trashPolicy, worker: collaborationRuntime.trashPolicy.worker, observer: matrixObserver}
 	}
+	backupClient := handlers.NewBackupClient("/run/houfeng-backup/manage.sock")
 	router := deps.newRouter(centerhttp.RouterOptions{
 		Version:                                   version,
 		WebDistDir:                                cfg.WebDistDir,
@@ -487,6 +488,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		IncidentsHandler:                          handlers.Incidents(incidentRepo),
 		SettingsHandler:                           handlers.Settings(settingsRepo, exchangeRateWorker, deploymentDefaults),
 		DeploymentSettingsHandler:                 handlers.DeploymentSettings(accessAdminSvc, cfg.DeploymentSettings),
+		BackupSettingsHandler:                     handlers.Backups(accessAdminSvc, backupClient),
 		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, observedPolicy, collaborationRuntime.trashReader),
 		RecordTrashActivationHandler:              handlers.RecordTrashActivation(accessAdminSvc, activation),
 		RecordTrashItemsHandler:                   handlers.RecordTrashItems(accessAdminSvc, trashPolicy, collaborationRuntime.trashReader),
@@ -638,6 +640,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		workers = append(workers, activityWorker)
 	}
 	fencedWorkers := centerapp.FenceWorkers(deps.backupFence, workers)
+	fencedWorkers = append(fencedWorkers, &backupHealthWorker{client: backupClient, dispatcher: subscriptionDispatcher, enabledMarker: "/run/houfeng-backup/automatic.enabled"})
 	if matrixObserver != nil {
 		fencedWorkers = append(fencedWorkers, matrixObserver)
 	}

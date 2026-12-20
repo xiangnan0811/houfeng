@@ -11,9 +11,9 @@ import (
 const (
 	DefaultBufferFile         = "/var/lib/houfeng-agent/sync-buffer.json"
 	DefaultIPQualityStateFile = "/var/lib/houfeng-agent/ip-quality-state.json"
-	DefaultBufferMaxEntries   = 65536
+	DefaultBufferMaxEntries   = 4096
 	DefaultBufferMaxAge       = 72 * time.Hour
-	DefaultBufferMaxBytes     = 64 * 1024 * 1024
+	DefaultBufferMaxBytes     = 8 * 1024 * 1024
 )
 
 type AgentConfig struct {
@@ -51,6 +51,14 @@ func LoadAgentConfig() (AgentConfig, error) {
 	bufferMaxBytes, err := optionalPositiveIntEnv("HOUFENG_AGENT_BUFFER_MAX_BYTES", DefaultBufferMaxBytes)
 	if err != nil {
 		return AgentConfig{}, err
+	}
+	// Managed upgrades retain the old installer-generated environment file.
+	// Match its literal tuple so an explicitly configured equivalent value can
+	// opt out without adding another configuration setting.
+	if os.Getenv("HOUFENG_AGENT_BUFFER_MAX_ENTRIES") == "65536" &&
+		os.Getenv("HOUFENG_AGENT_BUFFER_MAX_AGE") == "72h" &&
+		os.Getenv("HOUFENG_AGENT_BUFFER_MAX_BYTES") == "67108864" {
+		bufferMaxEntries, bufferMaxBytes = DefaultBufferMaxEntries, DefaultBufferMaxBytes
 	}
 	networkInterface := os.Getenv("HOUFENG_AGENT_NETWORK_INTERFACE")
 	if networkInterface != "" && (networkInterface == "lo" || len(networkInterface) > 15 || strings.ContainsAny(networkInterface, "/:\x00\t\n\r\v\f ") || networkInterface == "." || networkInterface == "..") {

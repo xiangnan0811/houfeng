@@ -786,6 +786,131 @@ The ordinary procedures below retain their existing scope. See the
 [recovery contract](../spec/contracts/records/integration-recovery.md) and
 [K acceptance](../design/g2-plan.md#k正向物理恢复).
 
+#### Automatic Center backup and disaster recovery
+
+For ordinary local C90 on rootful Linux Docker, keep the private age identity
+on your recovery device. Use only its public `age1…` recipient on the production
+host. Existing keys work. Save a separate copy of your recovery identity before
+relying on any encrypted backup. The dashboard never asks for the private key.
+
+From the live Compose directory as root, extract the official controller and
+install the project-specific systemd service. Use the actual deployment path
+and the public recipient of your independently stored identity. Installation
+checks the running deployment and refuses to replace a different public recipient.
+The ordinary managed upgrade refreshes an installed controller from the exact
+target image. If changing the running image outside that upgrade path, repeat
+installation with its matching binary before relying on scheduled backups.
+
+```bash
+cd /srv/houfeng
+install -d -m 0700 /root/houfeng-controllers
+docker cp "$(docker compose ps -q houfeng):/usr/local/bin/houfeng-backup" /root/houfeng-controllers/houfeng-backup
+/root/houfeng-controllers/houfeng-backup install --project-directory /srv/houfeng --recipient "$recovery_recipient"
+```
+
+The service checks every minute. The first run covers the most recently elapsed
+slot. A catch-up before 04:00 leaves today's cut scheduled. In **系统设置 → 备份与恢复**, a supervisor can
+schedule a Beijing time, pause automatic captures, create a manual cut, inspect
+errors and download ciphertext. The default is 04:00 with three daily cuts and
+up to three additional manual or identity cuts. Enrollments, replacements,
+revocations and changes to the registered updater key are grouped over five
+minutes. A missed day is caught up once. A manual or daily cut covers changes
+already observed. The service retries failures after five minutes. See the
+project's `houfeng-backup@` unit journal if the page reports an error. Existing
+notification channels receive rate-limited failure and overdue alerts.
+
+The official coordinated cut briefly pauses writes and allows reads. It keeps
+committed data, attachments, deployment configuration, authority and Agent
+registrations. Agents keep running. Their token files and queues stay on their
+own VPS. An older recovery point may still contain subsequently deleted data.
+Changes after the cut can be lost, including data already acknowledged by the
+old Center and no longer queued. Special CLI archives have separate retention.
+
+**Independent storage.** Replicate only `/srv/houfeng.backups/export/`, never
+its parent, which contains private staging data. Copy completed `.age` files,
+matching `.age.sha256` and `.age.images` files and the entire `recovery-images/` inventory. Ignore
+hidden work files and preserve earlier remote versions when local copies expire.
+Xirang or another independent transfer job controls access, retries and failure
+alerts. Use a trusted destination and keep access to the copies independent of
+both applications. Image assets use one copy per immutable image ID and require
+additional space. Keep them for every retained recovery point. The directory
+contains no private recovery key. Protect its integrity, particularly the image
+inventory, which is operator-supplied input to Docker.
+
+Both checks support a read-only copy, including a mount owned by a different
+account. Check the independent copy daily. On a trusted verifier run the second command
+weekly using the separate `0600` identity. The first check compares hashes
+for ciphertext and image assets. An empty or stale destination fails
+the check when no valid copy exists within 48 hours. Full verification also
+compares the authenticated archive identity against its image inventory. For a
+separate writable archive store, `--prune` on the **second** command retains the
+union of the latest seven daily and four weekly representatives. Use it only
+when writers are stopped and the store is dedicated to this deployment. Skip
+pruning when the storage provider manages version retention.
+
+```bash
+houfeng-backup offsite --directory /srv/recovery/export
+houfeng-backup offsite --directory /srv/recovery/export --identity-file /srv/recovery-key/identity.txt
+```
+
+Every quarter rehearse a restore to an isolated empty target. Use the private
+network procedure below and check login, business data, attachment contents and
+Agent coverage. Never expose the rehearsal to real Agents or notification
+endpoints. After success an optional `--rehearsal-receipt` file containing
+`{"status":"success","completed_at":"2026-12-19T10:30:00Z"}` with the actual
+RFC3339 completion time lets the verifier report when another drill is due.
+
+**Recovery after host loss.** On the same or a fresh host, prepare a clean target
+under a protected parent. Keep the original directory intact. Restore the
+trusted inventory alongside the archives. Obtain `houfeng-restore` from the
+exact image used to create the selected backup. If necessary, load the matching
+Houfeng image tar from `recovery-images/` after checking its recorded digest,
+then extract the binary from a stopped container. Set `archive` to the absolute
+path of the selected `.age` file. Its `.images` sidecar identifies the matching
+inventory. Use the following in a root Bash session with a trusted export.
+
+```bash
+(
+  set -eu
+  images=$(dirname "$archive")/recovery-images
+  ref=$(grep -Ex '[0-9a-f]{64}' "$archive.images")
+  image=$(grep -Eo '"build":"sha256:[0-9a-f]{64}"' "$images/$ref.json" | cut -d '"' -f4)
+  [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    tar="$images/${image#sha256:}.tar"
+    printf '%s  %s\n' "$(cat "$tar.sha256")" "$tar" | sha256sum -c -
+    docker load --input "$tar"
+  fi
+  docker image inspect "$image" >/dev/null
+  install -d -m 0700 /root/houfeng-recovery
+  cd /root/houfeng-recovery
+  container=$(docker create --network none --entrypoint /bin/false "$image")
+  trap 'docker rm "$container"' EXIT
+  docker cp "$container:/usr/local/bin/houfeng-restore" ./houfeng-restore
+  ./houfeng-restore wizard --project-directory /srv/houfeng-restored --archive-directory "$(dirname "$archive")"
+)
+```
+
+Open the private loopback URL printed in the terminal. On a remote host forward
+the printed port over SSH to the same local port. Keep the link private. Select
+an archive or upload it and supply the identity only in this temporary wizard.
+The wizard stages input on the target filesystem, verifies the archive, checks
+matching images and refuses conflicting service tags. Do not change Docker tags
+concurrently. Confirm the original Center is isolated and exclude any credentials
+revoked after the cut. The wizard cancels outstanding one-shot work and verifies
+the stopped deployment. Keep the operation directory on interruption. A failed
+apply can require a new empty target. Stop the wizard when finished. Inactive
+steps expire after 30 minutes, and the service closes shortly after startup.
+
+Before startup ensure the archived proxy mode, network, domain and HTTPS endpoint
+are available. Allow ClamAV to obtain signatures or provide a valid cache. After
+startup check fresh heartbeats. Matching surviving Agents can resume on the same
+URL even when their local queue has moved ahead. Agents created or re-enrolled
+after the cut may require new enrollment. Never reset their batch counters. Keep
+only one Center live and install automatic backup for the new deployment.
+
+#### Coordinated command-line recovery
+
 Use `houfeng-backup` and `houfeng-restore` for ordinary local Compose on rootful
 Linux Docker. Run the backup binary from the source image and normally run the
 restore binary from the selected target image. The default target is the exact
@@ -1624,9 +1749,9 @@ Minimum `/etc/houfeng-agent/agent.env`:
 HOUFENG_AGENT_SERVER_URL=http://127.0.0.1:8080
 HOUFENG_AGENT_TOKEN_FILE=/etc/houfeng-agent/token
 HOUFENG_AGENT_BUFFER_FILE=/var/lib/houfeng-agent/sync-buffer.json
-HOUFENG_AGENT_BUFFER_MAX_ENTRIES=65536
+HOUFENG_AGENT_BUFFER_MAX_ENTRIES=4096
 HOUFENG_AGENT_BUFFER_MAX_AGE=72h
-HOUFENG_AGENT_BUFFER_MAX_BYTES=67108864
+HOUFENG_AGENT_BUFFER_MAX_BYTES=8388608
 ```
 
 The token file initially contains an enrollment token issued from the MonitoringInstance onboarding workflow. After enrollment, `houfeng-agent` replaces it with session-scoped credentials so restarts do not reuse the consumed token. Ordinary binary upgrades preserve that session. Explicit reset/reenrollment downgrades old sessions to evidence-only; its center-generated command includes `--reenroll`, stops the running service and atomically replaces the credential file with the new bootstrap token before restarting. The first enrollment creates a new session on the same instance. Create or open the VPS first and use the generated command rather than manually changing the credential file.
@@ -1645,6 +1770,16 @@ make build-agent
 ```
 
 Use a private agent state directory for the sync buffer. A buffer file placed directly under `/tmp` can fail on hosts where the agent cannot tighten permissions on the shared `/tmp` directory.
+
+On upgrade the previous installer values `65536`, `72h`, `67108864` together
+are interpreted as the old default and adopt the new limits. Other configured
+combinations remain overrides. If you intentionally require the old sizes with
+that exact duration, write the duration as `72h0m0s`. An outage can evict older
+telemetry. After an hour, host sampling slows to once per five minutes and up to
+ten ordinary samples are grouped before a disk write. A crash can lose the
+unwritten tail. Completed command results bypass this delay. A previously
+validated Agent uses its private local plan checkpoint to restart offline, then
+rechecks Center protocol support before sending any data.
 
 ## systemd installation example
 
@@ -1795,9 +1930,9 @@ sudo tee /etc/houfeng-agent/agent.env >/dev/null <<'EOF'
 HOUFENG_AGENT_SERVER_URL=https://center.example.com
 HOUFENG_AGENT_TOKEN_FILE=/etc/houfeng-agent/token
 HOUFENG_AGENT_BUFFER_FILE=/var/lib/houfeng-agent/sync-buffer.json
-HOUFENG_AGENT_BUFFER_MAX_ENTRIES=65536
+HOUFENG_AGENT_BUFFER_MAX_ENTRIES=4096
 HOUFENG_AGENT_BUFFER_MAX_AGE=72h
-HOUFENG_AGENT_BUFFER_MAX_BYTES=67108864
+HOUFENG_AGENT_BUFFER_MAX_BYTES=8388608
 EOF
 sudo chown root:houfeng-agent /etc/houfeng-agent/agent.env
 sudo chmod 0640 /etc/houfeng-agent/agent.env
@@ -1986,7 +2121,9 @@ assets, monitoring identities, credentials, raw observations, or business histor
 After C80, do not roll back to a Center or Agent that cannot understand v2.
 Never restore only a database or only an Agent buffer snapshot, and never
 renumber a rejected queue or automatically re-enroll to conceal a conflict.
-Recovery requires separate authorization, all writers stopped, restoration of
+The ordinary disaster recovery wizard above permits surviving Agents to keep
+valid newer v2 queues while the old Center is isolated. Coordinated rollback
+outside this procedure requires separate authorization, all writers stopped, restoration of
 the same coordinated recovery point, and renewed admission/protocol checks.
 Local isolated upgrade drills do not establish that a production fleet has
 completed this inventory, drain, backup, or upgrade.
