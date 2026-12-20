@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { runGates, validateReleaseManifest } from './verify-ci.mjs';
 
 const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const scratch = path.join(checkout, 'tmp/agent');
+const scratch = path.join(checkout, '.tmp/agent');
 
 function fixture(t) {
   fs.mkdirSync(scratch, { recursive: true });
@@ -145,7 +145,7 @@ test('importing the runner outside Git has no execution side effects', (t) => {
   `);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, '');
-  assert.equal(fs.existsSync(path.join(root, 'tmp')), false);
+  assert.equal(fs.existsSync(path.join(root, '.tmp')), false);
 });
 
 test('before callbacks use fixed ordering, await completion and prevent execution on rejection', (t) => {
@@ -164,7 +164,7 @@ test('before callbacks use fixed ordering, await completion and prevent executio
       afterGate() { calls.push('after'); },
     }), /candidate changed/);
     assert.deepEqual(calls, ['go']);
-    assert.deepEqual(fs.readdirSync('tmp/agent'), []);
+    assert.deepEqual(fs.readdirSync('.tmp/agent'), []);
   `);
   assert.equal(result.status, 0, result.stderr);
 });
@@ -212,7 +212,7 @@ test('Web gates reject ignored and nonignored private environment inputs without
         return true;
       });
       assert.deepEqual(calls, ['before:' + gate, 'after:' + gate]);
-      assert.deepEqual(fs.readdirSync('tmp/agent'), []);
+      assert.deepEqual(fs.readdirSync('.tmp/agent'), []);
     }
     fs.unlinkSync('.gitignore');
     await assert.rejects(runGates(['web']), /Untracked Web environment files/);
@@ -291,7 +291,7 @@ test('gate subprocesses receive an isolated environment and report real child fa
         assert.equal(process.env[key], value, key + ' was not retained');
       }
       const scratch = fs.realpathSync(process.env.TMPDIR);
-      assert.ok(scratch.startsWith(path.join(process.cwd(), 'tmp/agent/verify-ci-')));
+      assert.ok(scratch.startsWith(path.join(process.cwd(), '.tmp/agent/verify-ci-')));
       assert.equal(process.env.TMP, scratch);
       assert.equal(process.env.TEMP, scratch);
       assert.equal(process.env.GOTMPDIR, scratch);
@@ -326,7 +326,7 @@ test('gate subprocesses receive an isolated environment and report real child fa
     assert.deepEqual({ ...process.env }, original);
     assert.equal(process.listenerCount('SIGINT'), interrupts);
     assert.equal(process.listenerCount('SIGTERM'), terminations);
-    assert.deepEqual(fs.readdirSync('tmp/agent'), []);
+    assert.deepEqual(fs.readdirSync('.tmp/agent'), []);
   `);
   assert.equal(result.status, 0, result.stderr);
 });
@@ -354,7 +354,7 @@ test('an interrupt rejects even if the owned subprocess handles termination succ
       afterGate(gate) { calls.push('after:' + gate); },
     }), /Verification interrupted by SIGTERM/);
     assert.deepEqual(calls, ['before:image', 'after:image']);
-    assert.deepEqual(fs.readdirSync('tmp/agent'), []);
+    assert.deepEqual(fs.readdirSync('.tmp/agent'), []);
   `);
   assert.equal(result.status, 0, result.stderr);
 });
@@ -520,8 +520,8 @@ test('Web environment discovery normalizes pathspec controls while preserving re
 test('scratch symlinks outside the candidate checkout fail before callbacks without deleting the target', (t) => {
   const root = repository(t);
   const outside = fixture(t).root;
-  fs.mkdirSync(path.join(root, 'tmp'));
-  fs.symlinkSync(outside, path.join(root, 'tmp/agent'), 'dir');
+  fs.mkdirSync(path.join(root, '.tmp'));
+  fs.symlinkSync(outside, path.join(root, '.tmp/agent'), 'dir');
   fs.writeFileSync(path.join(outside, 'keep'), 'untouched');
   const result = nodeIn(root, `
     import assert from 'node:assert/strict';
@@ -529,7 +529,7 @@ test('scratch symlinks outside the candidate checkout fail before callbacks with
     let called = false;
     await assert.rejects(runGates(['go'], {
       beforeGate() { called = true; },
-    }), /scratch tmp\\/agent must resolve inside the checkout/);
+    }), /scratch \\.tmp\\/agent must resolve inside the checkout/);
     assert.equal(called, false);
   `);
   assert.equal(result.status, 0, result.stderr);
@@ -596,7 +596,7 @@ test('Go-dependent gates reject mismatched or unavailable local toolchains after
         }), version === 'unavailable' ? /Cannot verify local Go version.*no automatic download/ : /Local Go version must match go.mod exactly.*go1\\.26\\.2/);
         assert.deepEqual(calls, ['before:' + gate, 'after:' + gate]);
         assert.deepEqual({ ...process.env }, original);
-        assert.deepEqual(fs.readdirSync('tmp/agent'), []);
+        assert.deepEqual(fs.readdirSync('.tmp/agent'), []);
       }
     }
   `);

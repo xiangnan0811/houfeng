@@ -10,7 +10,7 @@ function fixture(t, files = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'houfeng-docs-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // Checkout-local scratch must not inherit the enclosing repository's ignored
-  // tmp/ directory when the auditor enumerates fixture files through Git.
+  // .tmp/ directory when the auditor enumerates fixture files through Git.
   execFileSync('git', ['init', '--quiet', root], {
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
   });

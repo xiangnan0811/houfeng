@@ -246,7 +246,7 @@ worker（retention、auth/cleanup、incidents、agent runtime）测试通过：
 
 图片预览的合同是可解码、尺寸与像素正确、去元数据、资源限制有效，不是标准库 PNG 编码字节跨工具链恒定。此类测试应比较解码后的输出与实际输入图像（JPEG 须与 JPEG 解码结果比较），不能重钉压缩字节哈希。内容寻址存储仍必须对实际输出字节计算摘要；该身份合同与预览编码的偶然字节表示不可混淆。
 
-手工 focused Go 测试可将 `GOTMPDIR` 放到有余量的文件系统，但长目录可能超过 Unix socket 限制，不能通过跳过测试解决。共享 runner 不采用 ambient tmp/Go 选择，而在 checkout `tmp/agent/` 创建唯一自有 scratch，统一临时目录并清理自有资源；不要清理其他任务或读取私有凭据文件。
+手工 focused Go 测试可将 `GOTMPDIR` 放到有余量的文件系统，但长目录可能超过 Unix socket 限制，不能通过跳过测试解决。共享 runner 不采用 ambient tmp/Go 选择，而在 checkout `.tmp/agent/` 创建唯一自有 scratch，统一临时目录并清理自有资源；不要清理其他任务或读取私有凭据文件。
 
 ---
 

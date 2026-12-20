@@ -10,10 +10,10 @@ esac
 
 root=$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 cd "$root"
-scratch="$root/tmp/agent"
-[ ! -L "$root/tmp" ] && [ ! -L "$scratch" ] || { printf 'smoke: checkout scratch must not be a symlink\n' >&2; exit 1; }
+scratch="$root/.tmp/agent"
+[ ! -L "$root/.tmp" ] && [ ! -L "$scratch" ] || { printf 'smoke: checkout scratch must not be a symlink\n' >&2; exit 1; }
 mkdir -p -m 0700 "$scratch"
-[ "$(realpath "$scratch")" = "$scratch" ] || { printf 'smoke: expected canonical checkout tmp/agent\n' >&2; exit 1; }
+[ "$(realpath "$scratch")" = "$scratch" ] || { printf 'smoke: expected canonical checkout .tmp/agent\n' >&2; exit 1; }
 run_root=$(mktemp -d "$scratch/g2-http.XXXXXXXX")
 printf 'smoke work path: %s\n' "$run_root"
 export TMPDIR="$run_root" G2_SMOKE_RUN_ROOT="$run_root" G2_SMOKE_BIN_DIR="$run_root/bin"

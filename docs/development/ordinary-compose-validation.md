@@ -9,7 +9,7 @@ HOUFENG_COMPOSE_TEST_BASE_IMAGE_ID=sha256:1f2403136cb0aef651921f255f5155701f3608
   scripts/test-compose-management.sh --outer
 ```
 
-The runner checks the exact local fixture image ID, OS, and architecture without pulling an image. The checkout needs a real `tmp/agent` directory. Four loopback ports selected by the outer runner must be available, as must `127.0.0.2:5432` for the role-fence fixture. A root container runs the actual `deploy-prepare-storage --scope compose` command against a private maintenance volume to prepare the ordinary guard and private source directory. The test container mounts the maintenance root read-only and the same `source/` child at a separate writable path for the host view. It runs as UID 10002/GID 10001 with all capabilities dropped and uses a read-only image, private writable tmpfs directories, and host networking. Both containers run without a Docker socket. The fixed `/usr/local/bin` paths contain the current fixture executables.
+The runner checks the exact local fixture image ID, OS, and architecture without pulling an image. The checkout needs a real `.tmp/agent` directory. Four loopback ports selected by the outer runner must be available, as must `127.0.0.2:5432` for the role-fence fixture. A root container runs the actual `deploy-prepare-storage --scope compose` command against a private maintenance volume to prepare the ordinary guard and private source directory. The test container mounts the maintenance root read-only and the same `source/` child at a separate writable path for the host view. It runs as UID 10002/GID 10001 with all capabilities dropped and uses a read-only image, private writable tmpfs directories, and host networking. Both containers run without a Docker socket. The fixed `/usr/local/bin` paths contain the current fixture executables.
 
 The selected tests are `TestPostgresIntegrationComposeInitialize`, `TestPostgresIntegrationComposeBirthLaunchPublication`, `TestPostgresIntegrationComposeLocalNamespace`, `TestPostgresIntegrationComposeSourceV1LaunchHandoff`, and `TestPostgresIntegrationRecordLedgerApplicationRoleFence`. The runner converts the test binary's verbose stream with `go tool test2json` and requires RUN and PASS evidence for each selected test and every observed descendant. Skips, failures, missing parents, and execution or evidence-conversion errors fail the run. It reports test names without printing PostgreSQL URLs or credentials. Temporary resources have per-run ownership labels and are removed only after ownership checks.
 
@@ -20,7 +20,7 @@ The source fixture verifies that both mount views load the same protected config
 ### Ordinary HTTP and deletion smoke
 
 Run from the checkout root on Linux amd64 with the Go version in `go.mod`,
-Python 3.9 or later, OpenSSL, rootful Docker, Btrfs under `tmp/agent`, and free loopback
+Python 3.9 or later, OpenSSL, rootful Docker, Btrfs under `.tmp/agent`, and free loopback
 ports 5432 and 16002. Use the same pinned ClamAV database as the ordinary
 recovery fixture. The local images are `postgres:16.12`, `clamav/clamav:1.4.3`
 and `linnea7171/houfeng:v1.19.0`. The last image supplies the container
@@ -35,7 +35,7 @@ HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
 ```
 
 The runner uses disposable PostgreSQL databases and prints the private run
-directory under `tmp/agent`. Keep the results private. The smoke interrupts
+directory under `.tmp/agent`. Keep the results private. The smoke interrupts
 Center during an upload, checks the partial file across restart, then uses a
 restricted driver to run deletion and replay. Both public deletion routes
 must still return `503 deletion_safety_unavailable`. The [ordinary acceptance
@@ -81,7 +81,7 @@ These unqualified fixtures keep the public permanent deletion routes closed.
 Use the Linux amd64, rootful Docker and offline ClamAV setup above with
 `docker:29-dind`, `postgres:16.12` and `clamav/clamav:1.4.3`. Keep the published
 amd64 images for v1.36.0, v1.37.2, v1.38.0 and v1.40.0 available locally by
-image ID. Run from the checkout root with Btrfs under `tmp/agent`.
+image ID. Run from the checkout root with Btrfs under `.tmp/agent`.
 
 ```bash
 HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
@@ -197,7 +197,7 @@ HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
 Omit `--successor-only` to include the other cold-upgrade cases. The existing
 `HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY=1` selection also remains available.
 The runner requires each selected case to pass and retains private
-evidence under `tmp/agent/`. The proxy rehearsal uses isolated HTTPS forwarding
+evidence under `.tmp/agent/`. The proxy rehearsal uses isolated HTTPS forwarding
 to exercise both routes and authenticated readback. Use the deployment guide
 to verify the actual NPM instance during a live migration.
 

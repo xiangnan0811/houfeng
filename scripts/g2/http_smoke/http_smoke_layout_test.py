@@ -23,7 +23,7 @@ class SmokeLayoutTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.checkout = Path(self.temp.name) / "checkout"
-        self.agent = self.checkout / "tmp" / "agent"
+        self.agent = self.checkout / ".tmp" / "agent"
         self.root = self.agent / "owned"
         self.root.mkdir(parents=True, mode=0o700)
         self.scripts = self.checkout / "scripts"

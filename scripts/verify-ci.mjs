@@ -105,12 +105,12 @@ function gateEnvironment(source, gitLocalVariables, scratch) {
 }
 
 function createScratch(root) {
-  const base = path.join(root, 'tmp/agent');
+  const base = path.join(root, '.tmp/agent');
   fs.mkdirSync(base, { recursive: true });
   const realBase = fs.realpathSync(base);
   const relative = path.relative(root, realBase);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    throw new Error('Verification scratch tmp/agent must resolve inside the checkout');
+    throw new Error('Verification scratch .tmp/agent must resolve inside the checkout');
   }
   return fs.mkdtempSync(path.join(realBase, 'verify-ci-'));
 }

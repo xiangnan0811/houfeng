@@ -8,7 +8,7 @@ import { classifyPaths } from './ci-scope.mjs';
 
 const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(checkout, 'scripts/ci-scope.mjs');
-const scratch = path.join(checkout, 'tmp/agent');
+const scratch = path.join(checkout, '.tmp/agent');
 const none = { go: false, postgres: false, web: false, browser: false, image: false };
 const all = { go: true, postgres: true, web: true, browser: true, image: true };
 const web = { go: true, postgres: false, web: true, browser: true, image: true };

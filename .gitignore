@@ -30,6 +30,7 @@ docs/deploy/secrets/
 .worktrees/
 
 # temp
+/.tmp/
 tmp/
 .gocache/
 .gocache-review/

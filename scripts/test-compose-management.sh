@@ -97,9 +97,9 @@ if [ "$(printf '%s\n' "${endpoint_ports[@]}" | sort -u | wc -l)" -ne 4 ]; then
   exit 1
 fi
 
-scratch_base="$root/tmp/agent"
-if [ ! -d "$scratch_base" ] || [ -L "$root/tmp" ] || [ -L "$scratch_base" ] || [ "$(realpath "$scratch_base")" != "$scratch_base" ]; then
-  printf 'compose management: checkout tmp/agent directory is unavailable or unsafe\n' >&2
+scratch_base="$root/.tmp/agent"
+if [ ! -d "$scratch_base" ] || [ -L "$root/.tmp" ] || [ -L "$scratch_base" ] || [ "$(realpath "$scratch_base")" != "$scratch_base" ]; then
+  printf 'compose management: checkout .tmp/agent directory is unavailable or unsafe\n' >&2
   exit 1
 fi
 umask 077
