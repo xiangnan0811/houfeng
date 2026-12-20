@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"houfeng/internal/center/agentupgrade"
 	"houfeng/internal/center/http/sessionctx"
 	"houfeng/internal/center/monitoringinstances"
 )
@@ -80,6 +81,7 @@ type InstallCommandOptions struct {
 	ReleaseRepo    string
 	UpgradeService interface {
 		EnrollmentGrant(context.Context, string, string, time.Time, string) (string, time.Time, error)
+		SourcePolicy(context.Context, string) (agentupgrade.PolicyView, error)
 	}
 }
 
@@ -115,6 +117,23 @@ func MonitoringInstanceInstallCommand(repo monitoringinstances.OnboardingReposit
 		if !ok {
 			writeError(w, http.StatusNotFound, "monitoring instance not found")
 			return
+		}
+		var view agentupgrade.PolicyView
+		if opts.UpgradeService != nil {
+			var err error
+			view, err = opts.UpgradeService.SourcePolicy(r.Context(), monitoringInstanceID)
+			if errors.Is(err, agentupgrade.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "monitoring instance not found")
+				return
+			}
+			if err != nil {
+				writeCodedError(w, http.StatusServiceUnavailable, "release source unavailable", "upgrade_unavailable")
+				return
+			}
+			if view.Effective.Mode == "center" && !strings.HasPrefix(publicBaseURL, "https://") {
+				writeCodedError(w, http.StatusConflict, "HTTPS is required", "upgrade_setup_https_required")
+				return
+			}
 		}
 
 		issue, err := repo.IssueMonitoringInstanceEnrollmentToken(r.Context(), monitoringInstanceID)
@@ -165,18 +184,19 @@ func MonitoringInstanceInstallCommand(repo monitoringinstances.OnboardingReposit
 			setupFlag,
 			shellQuote(agentVersion),
 			shellQuote(releaseRepo),
-			insecureHTTPFlag,
+			insecureHTTPFlag+releaseSourceArgs(view),
 			stdin,
 		)
 
 		writeJSON(w, http.StatusOK, monitoringinstances.InstallCommandIssue{
-			Command:       command,
-			IssuedAt:      issue.IssuedAt,
-			ExpiresAt:     issue.ExpiresAt,
-			InstallerURL:  installerURL,
-			PublicBaseURL: publicBaseURL,
-			AgentVersion:  agentVersion,
-			ReleaseRepo:   releaseRepo,
+			ReleaseSourceRevision: view.Revision,
+			Command:               command,
+			IssuedAt:              issue.IssuedAt,
+			ExpiresAt:             issue.ExpiresAt,
+			InstallerURL:          installerURL,
+			PublicBaseURL:         publicBaseURL,
+			AgentVersion:          agentVersion,
+			ReleaseRepo:           releaseRepo,
 		})
 	})
 }

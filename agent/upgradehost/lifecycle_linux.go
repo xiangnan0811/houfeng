@@ -283,7 +283,18 @@ func (h *host) startPrepare(o au.Offer) {
 		// Allow separate cold metadata and binary fills, bounded across retries.
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		source, err := prepare(ctx, h.cfg, snapshot, o)
+		var source string
+		err := validateOffer(o, snapshot)
+		if err == nil {
+			var policy au.ReleaseSource
+			var center string
+			policy, center, err = resolveOfferSource(ctx, h.cfg, o, h.private, h.public, h.centerClient, agentCenterOrigin, readLocalAuthority, func() (au.ReleaseSource, error) {
+				return readReleaseSource(releaseSourcePath)
+			})
+			if err == nil {
+				source, err = prepare(ctx, h.cfg, snapshot, o, policy, center)
+			}
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.work = false

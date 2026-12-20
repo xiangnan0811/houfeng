@@ -31,6 +31,7 @@ const (
 var errUnavailable = errors.New("release unavailable")
 
 type Stats struct {
+	Available  bool   `json:"available"`
 	Bytes      int64  `json:"bytes"`
 	LimitBytes int64  `json:"limit_bytes"`
 	Hits       uint64 `json:"hits"`
@@ -86,10 +87,14 @@ func New(root, repo string, client *http.Client) *Cache {
 }
 
 func (c *Cache) Stats() Stats {
-	b := c.disk.snapshot()
+	b, available := c.disk.snapshot()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Stats{Bytes: b, LimitBytes: cacheLimit, Hits: c.hits, Misses: c.misses, LastError: c.lastError}
+	reason := c.lastError
+	if !available {
+		reason = "storage_unavailable"
+	}
+	return Stats{Available: available, Bytes: b, LimitBytes: cacheLimit, Hits: c.hits, Misses: c.misses, LastError: reason}
 }
 
 func (c *Cache) count(hit bool) {

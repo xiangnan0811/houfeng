@@ -361,6 +361,8 @@ function decodeJSON<T>(decode: (value: unknown) => T) {
 export type AgentUpgradeSetupCommand = {
   command: string
   expires_at: string
+  /** Release-source revision the command was built from; null when an older Center omits it. */
+  release_source_revision: number | null
 }
 
 function decodeSetupCommand(value: unknown): AgentUpgradeSetupCommand {
@@ -369,7 +371,7 @@ function decodeSetupCommand(value: unknown): AgentUpgradeSetupCommand {
   if (!command.trim()) throw new AgentUpgradeResponseError('准备命令为空')
   const expiresAt = text(item.expires_at, 'expires_at')
   if (!Number.isFinite(Date.parse(expiresAt))) throw new AgentUpgradeResponseError('expires_at 不是有效时间')
-  return { command, expires_at: expiresAt }
+  return { command, expires_at: expiresAt, release_source_revision: optionalInteger(item.release_source_revision, 'release_source_revision') }
 }
 
 export function issueAgentUpgradeSetupCommand(instanceId: string): Promise<AgentUpgradeSetupCommand> {
@@ -378,6 +380,148 @@ export function issueAgentUpgradeSetupCommand(instanceId: string): Promise<Agent
     { method: 'POST' },
     allowlistedApiError,
     decodeJSON(decodeSetupCommand),
+  )
+}
+
+export const AGENT_RELEASE_SOURCE_MODES = ['direct', 'center', 'proxy'] as const
+export type AgentReleaseSourceMode = (typeof AGENT_RELEASE_SOURCE_MODES)[number]
+
+/** Where a host downloads verified release assets: GitHub directly, through Center's cache, or an HTTPS mirror. */
+export type AgentReleaseSource = { mode: 'direct' } | { mode: 'center' } | { mode: 'proxy'; proxy: string }
+
+export type AgentReleaseSourceCapability = 'unknown' | 'direct_only' | 'supported'
+export type AgentReleaseSourceObserved = '' | 'center' | 'direct' | 'proxy' | 'local'
+
+export type AgentReleaseSourceCache = {
+  /** false: Center cannot read its cache directory, so `bytes` is not a measurement. null: not reported. */
+  available: boolean | null
+  bytes: number
+  limit_bytes: number
+  hits: number
+  misses: number
+  /** Center error code; '' when the last cache operation succeeded. */
+  last_error: string
+}
+
+/** One saved policy event; `policy` null is a host override cleared back to inheritance. */
+export type AgentReleaseSourceHistoryEntry = {
+  revision: number
+  actor: string
+  at: string
+  policy: AgentReleaseSource | null
+}
+
+/**
+ * Saved release-source policy for Center (global) or one host. Revision 0 means Center has
+ * no policy event at all: hosts keep their own local selection and new commands fall back to
+ * direct. `policy` null at a later revision is a host inheriting the global policy. Observation
+ * is the host's own report, not the policy.
+ */
+export type AgentReleaseSourceState = {
+  revision: number
+  policy: AgentReleaseSource | null
+  effective: AgentReleaseSource
+  capability: AgentReleaseSourceCapability
+  observed_source: AgentReleaseSourceObserved
+  observed_at: string | null
+  cache: AgentReleaseSourceCache
+  /** Most recent policy events, newest first; empty when Center does not report them. */
+  history: AgentReleaseSourceHistoryEntry[]
+}
+
+const SOURCE_CAPABILITIES: readonly AgentReleaseSourceCapability[] = ['unknown', 'direct_only', 'supported']
+const SOURCE_OBSERVED: readonly AgentReleaseSourceObserved[] = ['', 'center', 'direct', 'proxy', 'local']
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], label: string): T {
+  if (typeof value === 'string' && (allowed as readonly string[]).includes(value)) return value as T
+  throw new AgentUpgradeResponseError(`${label} 取值无法识别`)
+}
+
+function nonNegative(value: unknown, label: string): number {
+  const result = integer(value, label)
+  if (result < 0) throw new AgentUpgradeResponseError(`${label} 不能为负数`)
+  return result
+}
+
+function decodeReleaseSource(value: unknown, label: string): AgentReleaseSource {
+  const item = record(value, label)
+  const mode = oneOf(item.mode, AGENT_RELEASE_SOURCE_MODES, `${label} mode`)
+  const proxy = text(item.proxy, `${label} proxy`, true)
+  if (mode === 'proxy') {
+    if (!proxy.startsWith('https://')) throw new AgentUpgradeResponseError(`${label} 代理地址不是 HTTPS`)
+    return { mode, proxy }
+  }
+  if (proxy) throw new AgentUpgradeResponseError(`${label} 非代理模式不应携带代理地址`)
+  return { mode }
+}
+
+export function decodeAgentReleaseSourceState(value: unknown): AgentReleaseSourceState {
+  const body = record(value, '下载来源')
+  const observedAt = body.observed_at === undefined || body.observed_at === null ? null : text(body.observed_at, 'observed_at')
+  if (observedAt !== null && !Number.isFinite(Date.parse(observedAt))) {
+    throw new AgentUpgradeResponseError('observed_at 不是有效时间')
+  }
+  const cache = record(body.cache, '缓存')
+  if (cache.available !== undefined && cache.available !== null && typeof cache.available !== 'boolean') {
+    throw new AgentUpgradeResponseError('cache.available 不是布尔值')
+  }
+  return {
+    revision: nonNegative(body.revision, 'revision'),
+    policy: body.policy === null ? null : decodeReleaseSource(body.policy, '已保存策略'),
+    effective: decodeReleaseSource(body.effective, '生效策略'),
+    capability: oneOf(body.capability, SOURCE_CAPABILITIES, 'capability'),
+    observed_source: oneOf(body.observed_source, SOURCE_OBSERVED, 'observed_source'),
+    observed_at: observedAt,
+    cache: {
+      available: typeof cache.available === 'boolean' ? cache.available : null,
+      bytes: nonNegative(cache.bytes, 'cache.bytes'),
+      limit_bytes: nonNegative(cache.limit_bytes, 'cache.limit_bytes'),
+      hits: nonNegative(cache.hits, 'cache.hits'),
+      misses: nonNegative(cache.misses, 'cache.misses'),
+      last_error: text(cache.last_error, 'cache.last_error'),
+    },
+    history: list(body.history, '变更记录')
+      .map((value) => {
+        const entry = record(value, '变更记录')
+        const at = text(entry.at, 'history at')
+        if (!Number.isFinite(Date.parse(at))) throw new AgentUpgradeResponseError('history at 不是有效时间')
+        return {
+          revision: nonNegative(entry.revision, 'history revision'),
+          actor: text(entry.actor, 'history actor', true),
+          at,
+          policy: entry.policy === null || entry.policy === undefined ? null : decodeReleaseSource(entry.policy, '历史策略'),
+        }
+      })
+      .sort((left, right) => right.revision - left.revision),
+  }
+}
+
+function releaseSourcePath(instanceId?: string): string {
+  return instanceId
+    ? `${BASE}/hosts/${encodeURIComponent(instanceId)}/release-source`
+    : `${BASE}/release-source`
+}
+
+/** Reads the global policy, or one host's override and its observed source when `instanceId` is given. */
+export function getAgentReleaseSource(instanceId?: string): Promise<AgentReleaseSourceState> {
+  return requestJSON(releaseSourcePath(instanceId), undefined, allowlistedApiError, decodeJSON(decodeAgentReleaseSourceState))
+}
+
+/**
+ * Saves a policy at the revision the operator saw. `policy` null clears a host override
+ * (back to inheriting the global policy) and is never valid for the global scope.
+ */
+export function saveAgentReleaseSource(
+  instanceId: string | undefined,
+  revision: number,
+  policy: AgentReleaseSource | null,
+): Promise<AgentReleaseSourceState> {
+  if (policy === null && !instanceId) throw new AgentUpgradeResponseError('全局下载来源不能清空')
+  return requestJSON(
+    releaseSourcePath(instanceId),
+    jsonBodyInit('PUT', { revision, policy }),
+    allowlistedApiError,
+    decodeJSON(decodeAgentReleaseSourceState),
   )
 }
 
@@ -441,6 +585,46 @@ export function postAgentUpgradeAction(
     allowlistedApiError,
     decodeJSON(decodeAgentUpgradeBatch),
   )
+}
+
+/**
+ * Release-source reads and saves: a 409 always means the policy revision moved under the operator.
+ * `attempted` is the mode being saved, so a rejection explains the field the operator actually chose.
+ */
+export function classifyAgentReleaseSourceError(
+  error: unknown,
+  scope: 'global' | 'host',
+  attempted?: AgentReleaseSourceMode | 'inherit',
+): AgentUpgradeFailure {
+  if (error instanceof ApiError && error.code === 'upgrade_setup_https_required') {
+    return {
+      kind: 'invalid',
+      message: 'Center 公开地址不是 HTTPS，主机不能经 Center 下载，未保存。请改用直连或 HTTPS 代理，或先为 Center 配置 HTTPS 公开地址。',
+    }
+  }
+  if (error instanceof ApiError && error.code !== 'release_lookup_failed' && error.code !== 'upgrade_unavailable') {
+    if (error.status === 409) {
+      return { kind: 'conflict', message: '下载来源已在别处修改（修订已变化），本次未保存。请读取最新策略后再确认。' }
+    }
+    if (error.status === 404) {
+      return {
+        kind: 'not_found',
+        message: scope === 'host' ? '监控实例不存在，无法读取下载来源。' : '当前 Center 不提供下载来源策略。',
+      }
+    }
+    if (error.status === 400) {
+      return {
+        kind: 'invalid',
+        message: attempted === 'proxy'
+          ? 'Center 未接受该代理地址，未保存。代理须为 https:// 开头，不含账号、查询参数、片段或 github.com 路径段。'
+          : 'Center 未接受该下载来源，未保存。请重新读取后再试。',
+      }
+    }
+  }
+  if (error instanceof TypeError) {
+    return { kind: 'network', message: '网络请求未完成，无法确认是否已保存。请读取最新策略后再判断。' }
+  }
+  return classifyAgentUpgradeError(error)
 }
 
 export function classifyAgentUpgradeError(error: unknown): AgentUpgradeFailure {

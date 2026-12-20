@@ -69,16 +69,12 @@ func validateOffer(o au.Offer, s diskState) error {
 	return nil
 }
 
-func prepare(ctx context.Context, c config, s diskState, o au.Offer) (string, error) {
+func prepare(ctx context.Context, c config, s diskState, o au.Offer, source au.ReleaseSource, center string) (string, error) {
 	if err := validateOffer(o, s); err != nil {
 		return "", err
 	}
 	if actual, err := digestFile(agentPath); err != nil || actual != o.SourceDigest {
 		return "", errors.New("installed binary digest mismatch")
-	}
-	source, err := readReleaseSource(releaseSourcePath)
-	if err != nil {
-		return "", err
 	}
 	if source.Mode != "center" {
 		var cancel context.CancelFunc
@@ -86,10 +82,6 @@ func prepare(ctx context.Context, c config, s diskState, o au.Offer) (string, er
 		defer cancel()
 	}
 	client := releaseClient(source)
-	center, err := releaseCenter(ctx, c, source, setupClient())
-	if err != nil {
-		return "", err
-	}
 	release, err := au.DownloadReleaseFrom(ctx, client, c.ReleaseRepo, o.Release.Version, center, source)
 	if err != nil {
 		return "", fmt.Errorf("verify release: %w", err)

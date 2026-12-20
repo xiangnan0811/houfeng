@@ -697,6 +697,7 @@ func New(opts RouterOptions) stdhttp.Handler {
 	if opts.AgentUpgradeSetupHandler != nil {
 		mux.Handle("/api/agent/upgrade-key", opts.AgentUpgradeSetupHandler)
 		mux.Handle("/api/agent/upgrade-setup", opts.AgentUpgradeSetupHandler)
+		mux.Handle(agentupgrade.SourcePath, opts.AgentUpgradeSetupHandler)
 	}
 	if opts.AgentEnrollHandler != nil {
 		mux.Handle(agentapi.EnrollPath, opts.AgentEnrollHandler)

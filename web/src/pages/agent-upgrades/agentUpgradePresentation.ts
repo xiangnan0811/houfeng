@@ -52,6 +52,7 @@ const AUDIT_LABELS: Record<string, string> = {
   failed: '主机回报失败',
   rollback_installed: '回滚已安装',
   rolled_back: '已回滚',
+  source_observed: '主机回报下载来源',
   ...ACTION_LABELS,
 }
 
@@ -103,6 +104,20 @@ const REASON_LABELS: Record<string, string> = {
   target_not_succeeded: '需先确认该主机升级成功',
   batch_not_finished: '需等待原批次完成或取消',
   host_evidence_unavailable: '缺少有效的主机回报或已验证的回退版本',
+  release_source_unsupported: '主机升级助手为旧版，只能直连 GitHub，不能使用当前的 Center 或代理下载来源：在实例管理菜单执行一次“准备在线升级…”，或将该主机下载来源改为直连',
+  'source:direct': '实际来源：直连 GitHub',
+  'source:center': '实际来源：经 Center 缓存',
+  'source:proxy': '实际来源：经代理（回报不含代理地址）',
+  'source:local': '实际来源：本地已验证的回滚镜像',
+}
+
+/**
+ * A shown command is superseded once Center reports a newer release-source revision than the one
+ * it was issued under. Revisions only grow, so an older read never invalidates a newer command.
+ * Without a command revision (older Center) only a local save proves the policy changed.
+ */
+export function isCommandSuperseded(commandRevision: number | null, policyRevision: number, cause: 'read' | 'save'): boolean {
+  return commandRevision === null ? cause === 'save' : commandRevision < policyRevision
 }
 
 /** Center reason codes map to stable operator copy; an unrecognised code stays visible but labelled as such. */

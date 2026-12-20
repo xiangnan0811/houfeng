@@ -231,6 +231,8 @@ export type MonitoringInstanceInstallCommandIssue = {
   public_base_url: string
   agent_version: string
   release_repo: string
+  /** Release-source revision the command was built from; absent from an older Center. */
+  release_source_revision?: number
 }
 
 export type UpdateMonitoringInstanceMetadataInput = {

@@ -76,14 +76,15 @@ func readBatch(ctx context.Context, q queryer, id string) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	rows, err = q.Query(ctx, `select created_at,actor,action,instance_id,target_id,attempt_id,details from agent_upgrade_audit where batch_id=$1 order by id`, id)
+	rows, err = q.Query(ctx, `select a.created_at,a.actor,a.action,a.instance_id,a.target_id,a.attempt_id,a.details,coalesce(t.host_public_key,''),coalesce(t.snapshot->>'session_id','') from agent_upgrade_audit a left join agent_upgrade_targets t on t.target_id=a.target_id and t.batch_id=a.batch_id and t.instance_id=a.instance_id where a.batch_id=$1 order by a.id`, id)
 	if err != nil {
 		return Batch{}, err
 	}
 	for rows.Next() {
 		var a Audit
 		var details []byte
-		if err = rows.Scan(&a.At, &a.Actor, &a.Action, &a.InstanceID, &a.TargetID, &a.AttemptID, &details); err != nil {
+		var hostKey, session string
+		if err = rows.Scan(&a.At, &a.Actor, &a.Action, &a.InstanceID, &a.TargetID, &a.AttemptID, &details, &hostKey, &session); err != nil {
 			rows.Close()
 			return Batch{}, err
 		}
@@ -95,11 +96,33 @@ func readBatch(ctx context.Context, q queryer, id string) (Batch, error) {
 			return Batch{}, err
 		}
 		a.Reason = d.Reason
+		if a.Action == "source_observed" {
+			a.Reason = verifiedSourceAudit(details, hostKey, session, a.AttemptID)
+		}
 		b.Audit = append(b.Audit, a)
 	}
 	err = rows.Err()
 	rows.Close()
 	return b, err
+}
+
+func verifiedSourceAudit(details []byte, hostKey, session, attempt string) string {
+	var observed struct {
+		Report   au.SignedHostReport `json:"report"`
+		Session  string              `json:"session"`
+		Producer string              `json:"producer"`
+		Sequence int64               `json:"sequence"`
+	}
+	key, err := base64.RawURLEncoding.DecodeString(hostKey)
+	if err != nil || len(key) != ed25519.PublicKeySize || session == "" || attempt == "" || json.Unmarshal(details, &observed) != nil || observed.Session != session || observed.Producer == "" || observed.Sequence <= 0 || observed.Report.Body.PublicKey != hostKey || observed.Report.Body.AttemptID != attempt || observed.Report.Body.State != "ready" || observed.Report.Body.Challenge != au.LiveChallenge(session, observed.Producer, observed.Sequence) || !au.VerifyHostReport(ed25519.PublicKey(key), observed.Report) {
+		return ""
+	}
+	switch observed.Report.Body.Reason {
+	case "source:direct", "source:center", "source:proxy", "source:local":
+		return observed.Report.Body.Reason
+	default:
+		return ""
+	}
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Batch, error) {
@@ -216,6 +239,11 @@ func (s *Service) Act(ctx context.Context, id string, input Action, key, actor s
 		}
 		if err = graphLock(ctx, tx); err != nil {
 			return Batch{}, err
+		}
+		if input.Action == "rollback" {
+			if err = sourcePolicyLock(ctx, tx); err != nil {
+				return Batch{}, err
+			}
 		}
 		var locked string
 		if err = tx.QueryRow(ctx, `select mi.monitoring_instance_id from monitoring_instances mi join vps_assets v on v.vps_id=mi.vps_id where mi.monitoring_instance_id=$1 and mi.lifecycle_status='已接入' and mi.binding_status='已绑定' and mi.monitoring_status<>'暂停' and v.lifecycle_status='active' for no key update of mi`, input.InstanceID).Scan(&locked); err != nil {
@@ -395,6 +423,14 @@ func (s *Service) Act(ctx context.Context, id string, input Action, key, actor s
 		newTargetID, e := ids.New("upt")
 		if e != nil {
 			return Batch{}, e
+		}
+		events, e := sourceEvents(ctx, tx, []string{input.InstanceID})
+		if e != nil {
+			return Batch{}, e
+		}
+		snapshot.ReleaseSource = effectiveSource(events, input.InstanceID)
+		if snapshot.ReleaseSource != nil && snapshot.ReleaseSource.Mode != "direct" && proof.Body.UpdaterRevision < au.SourceUpdaterRevision {
+			return Batch{}, ErrConflict
 		}
 		snapshot.IsRollback = true
 		snapshot.SessionID = rollbackSessionID

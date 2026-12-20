@@ -4,10 +4,13 @@ import { Modal, MonoDigits, Timestamp } from '../../components/atoms'
 import {
   classifyAgentUpgradeError,
   issueAgentUpgradeSetupCommand,
+  type AgentReleaseSourceState,
   type AgentUpgradeSetupCommand,
 } from '../../lib/agentUpgradeApi'
 import { ApiError } from '../../lib/apiRequest'
 import { useCopyToClipboard } from '../../lib/useCopyToClipboard'
+import { AgentReleaseSourceControl, type AgentReleaseSourcePending } from './AgentReleaseSourceControl'
+import { isCommandSuperseded } from './agentUpgradePresentation'
 import '../monitoring-detail/MonitoringDetailWorkspace.css'
 import './AgentUpgrade.css'
 
@@ -30,12 +33,25 @@ type SetupState = {
   expired: boolean
   hidden: boolean
   copyStatus: CopyStatus
+  /** Center reported a newer download source than the shown command was built from; the command was dropped. */
+  sourceChanged: boolean
+  /** The dropped command had already reached the clipboard, so the operator must not paste it. */
+  staleClipboard: boolean
 }
 
 /** Control that takes focus after the focused one is removed (hide, re-expand, expiry). */
 type FocusTarget = 'copy' | 'reveal' | 'regenerate'
 
-const INITIAL_STATE: SetupState = { issue: null, busy: false, failure: null, expired: false, hidden: false, copyStatus: 'idle' }
+const INITIAL_STATE: SetupState = {
+  issue: null,
+  busy: false,
+  failure: null,
+  expired: false,
+  hidden: false,
+  copyStatus: 'idle',
+  sourceChanged: false,
+  staleClipboard: false,
+}
 
 /** setTimeout clamps longer delays to 1 ms; a grant is short-lived, so chain in bounded steps. */
 const MAX_TIMER_MS = 2 ** 31 - 1
@@ -80,6 +96,9 @@ export function AgentUpgradeSetupDialog(props: AgentUpgradeSetupDialogProps) {
 function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: AgentUpgradeSetupDialogProps) {
   const { copy, copied } = useCopyToClipboard()
   const [state, setState] = useState<SetupState>(INITIAL_STATE)
+  const [sourcePending, setSourcePending] = useState<AgentReleaseSourcePending>('idle')
+  /** Highest policy revision Center has shown in this dialog; revisions only grow. */
+  const policyRevisionRef = useRef(-1)
   const requestRef = useRef(0)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
@@ -132,7 +151,7 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
   }, [expiresAt])
 
   async function generate() {
-    if (busyRef.current) return
+    if (busyRef.current || sourcePending !== 'idle') return
     const requestId = requestRef.current + 1
     requestRef.current = requestId
     busyRef.current = true
@@ -141,8 +160,18 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
     try {
       const issue = await issueAgentUpgradeSetupCommand(instanceId)
       if (!live()) return
+      // A policy read that finished while this request was in flight may already be newer than the command.
+      if (isCommandSuperseded(issue.release_source_revision, policyRevisionRef.current, 'read')) {
+        setState((current) => ({ ...INITIAL_STATE, sourceChanged: true, staleClipboard: current.staleClipboard }))
+        return
+      }
       const copiedNow = await copy(issue.command)
       if (!live()) return
+      // A newer read can also land while the clipboard write is pending; check again before showing it.
+      if (isCommandSuperseded(issue.release_source_revision, policyRevisionRef.current, 'read')) {
+        setState((current) => ({ ...INITIAL_STATE, sourceChanged: true, staleClipboard: current.staleClipboard || copiedNow }))
+        return
+      }
       setState({ ...INITIAL_STATE, issue, copyStatus: copiedNow ? 'auto-copied' : 'auto-failed' })
     } catch (error: unknown) {
       if (!live()) return
@@ -189,11 +218,30 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
     setState((current) => ({ ...current, hidden }))
   }
 
-  function requestClose() {
-    if (!busyRef.current) onClose()
+  /** The shown command carries the source saved when it was issued; drop it once Center shows a newer one. */
+  function handlePolicy(next: AgentReleaseSourceState, cause: 'read' | 'save') {
+    policyRevisionRef.current = Math.max(policyRevisionRef.current, next.revision)
+    setState((current) => (
+      current.issue && isCommandSuperseded(current.issue.release_source_revision, next.revision, cause)
+        ? {
+            ...INITIAL_STATE,
+            // A regeneration may be in flight; it still owns the busy state and will settle it.
+            busy: current.busy,
+            failure: current.failure,
+            sourceChanged: true,
+            staleClipboard: current.staleClipboard || (current.copyStatus !== 'idle' && current.copyStatus !== 'auto-failed'),
+          }
+        : current
+    ))
   }
 
-  const { issue, busy, failure, expired, hidden, copyStatus } = state
+  const savingSource = sourcePending === 'saving'
+
+  function requestClose() {
+    if (!busyRef.current && !savingSource) onClose()
+  }
+
+  const { issue, busy, failure, expired, hidden, copyStatus, sourceChanged, staleClipboard } = state
   const blocked = failure !== null && !failure.retryable
   const showCommand = issue !== null && !expired && !hidden
 
@@ -203,7 +251,7 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
       title={`准备在线升级 · ${displayName}`}
       titleHeading="h2"
       size="lg"
-      persistent={busy}
+      persistent={busy || savingSource}
       onClose={requestClose}
       footer={
         <div className="monitoring-detail-drawer__footer">
@@ -212,17 +260,20 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
               <MonoDigits>{failure.message}</MonoDigits>
             </p>
           ) : null}
+          {sourcePending !== 'idle' ? (
+            <p className="agent-upgrade-quiet">{savingSource ? '正在保存下载来源…' : '先保存或撤销下载来源修改。'}</p>
+          ) : null}
           <button
             ref={regenerateButtonRef}
             type="button"
             className={`btn md ${issue ? 'secondary' : 'primary'}`}
-            disabled={busy || blocked}
+            disabled={busy || blocked || sourcePending !== 'idle'}
             onClick={() => void generate()}
           >
             {busy ? '正在生成…' : issue ? '重新生成准备命令' : '生成准备命令'}
           </button>
           {issue ? (
-            <button type="button" className="btn md primary" disabled={busy} onClick={requestClose}>
+            <button type="button" className="btn md primary" disabled={busy || savingSource} onClick={requestClose}>
               完成
             </button>
           ) : null}
@@ -242,6 +293,25 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
           这是一次性准备：命令为这台已接入的主机安装在线升级助手，并以主机签名完成登记；保留现有接入绑定，不新建监控实例，也无需另行配置密钥或环境变量。
           {' '}命令含短期授权，不要写入工单、聊天、日志或截图；过期后请重新生成。
         </p>
+
+        <AgentReleaseSourceControl
+          context="setup"
+          instanceId={instanceId}
+          disabled={busy}
+          commandRevision={showCommand ? issue.release_source_revision : null}
+          onPendingChange={setSourcePending}
+          onPolicy={handlePolicy}
+        />
+
+        {sourceChanged ? (
+          <p
+            className={`monitoring-detail-onboarding__${staleClipboard ? 'status monitoring-detail-onboarding__status--error' : 'hint'}`}
+            role={staleClipboard ? 'alert' : 'status'}
+          >
+            Center 的下载来源已比准备命令更新，旧命令已从页面移除；请重新生成，新命令将使用当前保存的来源。
+            {staleClipboard ? '剪贴板里已复制的旧命令已过时，请勿粘贴执行。' : null}
+          </p>
+        ) : null}
 
         {expired && issue ? (
           <p className="monitoring-detail-onboarding__status monitoring-detail-onboarding__status--error" role="alert">

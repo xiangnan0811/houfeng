@@ -77,11 +77,19 @@ The 1 GiB cache budget includes reservations for downloads in progress. Center e
 
 ### Choosing an Agent download source
 
-For a host without GitHub access, use the installer served by the updated HTTPS Center. Add `--release-source center` to the installer arguments before the stdin here-document. The Center must have the matching signed release assets or access to GitHub. The installer also fetches the pinned minisign archive through Center when dependency installation is enabled. Keep the original release repository and version arguments.
+Upgrade Center first. A new updater checks the signed attempt's source with Center before downloading. If Center lacks the policy endpoint or cannot be authenticated, preparation stops before switching the Agent. An already accepted switch can recover without this lookup. For a helper retaining a pinned Center key, the local HTTPS Center address must still present that key.
+
+For a host without GitHub access, select Center in the instance's installation or **准备在线升级** dialog. Save the override before generating the command. Use **Agent 升级记录** to set the global default and inspect the cache. Clearing an instance override restores inheritance. To return to GitHub, save direct access. Regenerate commands after changing the policy. New upgrade batches and authorized rollbacks use the policy saved when each is created.
+
+For a manual installation, add `--release-source center` before the stdin here-document. Center must have the matching signed release assets or access to GitHub. The installer also fetches the pinned minisign archive through Center when dependency installation is enabled. Keep the original release repository and version arguments. Without a saved Center policy the updater retains its local selection, which defaults to direct.
 
 For an enrolled host, generate a fresh **准备在线升级** command and run it as the host administrator. It reads the existing HTTPS address from the trusted local configuration. Do not add `--server-url`, re-enroll, disable upgrades or clear the queue. An older direct-only updater needs this one-time replacement, even if Center has already been upgraded. Resolve pending switches first. If an interrupted installation resumes with an older recorded helper, finish recovery and then generate the preparation command again.
 
 Use `--release-source direct` to explicitly restore GitHub access. For a trusted prefix proxy, use `--release-source proxy --release-proxy 'https://proxy.example/files/'`. The proxy must serve the bytes at the prefixed GitHub URL without a redirect. Do not put credentials in the prefix. A failed transfer never selects a different source. The host verifies the signed manifest independently in every mode.
+
+A saved setting does not prove a download succeeded. Check the host capability and last observed source, then use the upgrade batch outcome and a fresh non-backfilled sample to confirm the switch. A reverse proxy must pass `/api/agent/releases/` and `/api/agent/upgrade-source` to Center. Allow enough time for a cold upstream fill before the first response byte.
+
+### Local release outputs
 
 Local `make build-agent-release` outputs under `dist/`:
 

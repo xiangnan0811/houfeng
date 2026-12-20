@@ -465,3 +465,177 @@ describe('MonitoringInstanceOnboardingDrawer install command error diagnosis', (
     expect(errorAlert).not.toHaveTextContent('中心一键安装配置不完整')
   })
 })
+
+describe('install command download source', () => {
+  afterEach(() => {
+    copyMock.mockReset()
+    copyMock.mockResolvedValue(true)
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const SOURCE_PATH = '/api/agent-upgrades/hosts/mi_001/release-source'
+
+  function sourceBody(revision: number, policy: unknown, effective: unknown) {
+    return {
+      revision,
+      policy,
+      effective,
+      capability: 'unknown',
+      observed_source: '',
+      observed_at: null,
+      cache: { bytes: 0, limit_bytes: 0, hits: 0, misses: 0, last_error: '' },
+    }
+  }
+
+  it('saves the host override before issuing and drops a command issued under the previous source', async () => {
+    const calls: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push(`${method} ${path}`)
+      if (path === SOURCE_PATH && method === 'GET') return mockJSONResponse(sourceBody(0, null, { mode: 'direct' }))
+      if (path === SOURCE_PATH && method === 'PUT') {
+        expect(JSON.parse(String(init?.body))).toEqual({ revision: 0, policy: { mode: 'center' } })
+        return mockJSONResponse(sourceBody(1, { mode: 'center' }, { mode: 'center' }))
+      }
+      if (path.endsWith('/install-command')) return mockJSONResponse(installIssue())
+      if (path.endsWith('/phases')) return mockJSONResponse([])
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<DrawerHarness monitoringInstance={instance()} open onClose={vi.fn()} />)
+    const drawer = screen.getByRole('dialog', { name: '监控实例接入抽屉' })
+
+    fireEvent.click(within(drawer).getByRole('button', { name: '生成一键安装命令' }))
+    await within(drawer).findByText(INSTALL_COMMAND)
+    expect(calls.some((call) => call.includes('release-source'))).toBe(false)
+
+    fireEvent.click(within(drawer).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(await within(drawer).findByRole('radio', { name: /经 Center 缓存/ }))
+    expect(within(drawer).getByRole('button', { name: '重新生成安装命令' })).toBeDisabled()
+    fireEvent.click(within(drawer).getByRole('button', { name: '保存下载来源' }))
+
+    expect(await within(drawer).findByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(within(drawer).queryByText(INSTALL_COMMAND)).toBeNull()
+    const generate = within(drawer).getByRole('button', { name: '生成一键安装命令' })
+    await waitFor(() => expect(generate).toBeEnabled())
+    fireEvent.click(generate)
+    await within(drawer).findByText(INSTALL_COMMAND)
+    expect(calls.filter((call) => call.startsWith('POST') && call.endsWith('/install-command'))).toHaveLength(2)
+    expect(calls.indexOf(`PUT ${SOURCE_PATH}`)).toBeLessThan(calls.lastIndexOf('POST /api/monitoring-instances/mi_001/install-command'))
+  })
+
+  it('drops a shown install command once a policy read reports a newer revision than the command', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      if (path === SOURCE_PATH && method === 'GET') return mockJSONResponse(sourceBody(4, { mode: 'center' }, { mode: 'center' }))
+      if (path.endsWith('/install-command')) return mockJSONResponse({ ...installIssue(), release_source_revision: 3 })
+      if (path.endsWith('/phases')) return mockJSONResponse([])
+      throw new Error(`unexpected ${method} ${path}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<DrawerHarness monitoringInstance={instance()} open onClose={vi.fn()} />)
+    const drawer = screen.getByRole('dialog', { name: '监控实例接入抽屉' })
+    fireEvent.click(within(drawer).getByRole('button', { name: '生成一键安装命令' }))
+    await within(drawer).findByText(INSTALL_COMMAND)
+
+    fireEvent.click(within(drawer).getByRole('button', { name: /^下载来源/ }))
+    expect(await within(drawer).findByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(within(drawer).queryByText(INSTALL_COMMAND)).toBeNull()
+    expect(within(drawer).getByRole('button', { name: '生成一键安装命令' })).toBeEnabled()
+  })
+
+  it('withholds an install command when a newer policy read lands while the clipboard write is pending', async () => {
+    const read = deferred<Response>()
+    const clipboard = deferred<boolean>()
+    copyMock.mockReturnValueOnce(clipboard.promise)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      if (path === SOURCE_PATH && method === 'GET') return read.promise
+      if (path.endsWith('/install-command')) return mockJSONResponse({ ...installIssue(), release_source_revision: 2 })
+      throw new Error(`unexpected ${method} ${path}`)
+    }))
+    render(<DrawerHarness monitoringInstance={instance()} open onClose={vi.fn()} />)
+    const drawer = screen.getByRole('dialog', { name: '监控实例接入抽屉' })
+    fireEvent.click(within(drawer).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(within(drawer).getByRole('button', { name: '生成一键安装命令' }))
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(INSTALL_COMMAND))
+
+    await act(async () => {
+      read.resolve(mockJSONResponse(sourceBody(3, { mode: 'center' }, { mode: 'center' })))
+    })
+    await act(async () => {
+      clipboard.resolve(true)
+    })
+    expect(within(drawer).queryByText(INSTALL_COMMAND)).toBeNull()
+    expect(within(drawer).getByRole('alert')).toHaveTextContent('剪贴板里的命令已过时，请勿粘贴执行')
+    expect(within(drawer).getByRole('button', { name: '生成一键安装命令' })).toBeEnabled()
+  })
+
+  it('keeps a regeneration busy when a newer read drops the previous install command mid-flight', async () => {
+    const read = deferred<Response>()
+    const second = deferred<Response>()
+    let issued = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      const method = init?.method ?? 'GET'
+      if (path === SOURCE_PATH && method === 'GET') return read.promise
+      if (path.endsWith('/install-command')) {
+        issued += 1
+        return issued === 1 ? mockJSONResponse({ ...installIssue(), release_source_revision: 2 }) : second.promise
+      }
+      if (path.endsWith('/phases')) return mockJSONResponse([])
+      throw new Error(`unexpected ${method} ${path}`)
+    }))
+    const onClose = vi.fn()
+    render(<DrawerHarness monitoringInstance={instance()} open onClose={onClose} />)
+    const drawer = screen.getByRole('dialog', { name: '监控实例接入抽屉' })
+    fireEvent.click(within(drawer).getByRole('button', { name: '生成一键安装命令' }))
+    await within(drawer).findByText(INSTALL_COMMAND)
+    fireEvent.click(within(drawer).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(within(drawer).getByRole('button', { name: '重新生成安装命令' }))
+
+    await act(async () => {
+      read.resolve(mockJSONResponse(sourceBody(3, { mode: 'center' }, { mode: 'center' })))
+    })
+    expect(within(drawer).queryByText(INSTALL_COMMAND)).toBeNull()
+    expect(within(drawer).getByRole('button', { name: '正在生成…' })).toBeDisabled()
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }))
+    expect(onClose).not.toHaveBeenCalled()
+
+    const fresh = 'curl -fsSL https://center.example.invalid/api/agent/install.sh | sudo bash -s -- --release-source center'
+    await act(async () => {
+      second.resolve(mockJSONResponse({ ...installIssue(fresh), release_source_revision: 3 }))
+    })
+    expect(within(drawer).getByText(fresh)).toBeInTheDocument()
+  })
+
+  it('starts no policy read while an install command is being issued', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/install-command')) return new Promise<Response>(() => undefined)
+      throw new Error(`unexpected ${String(input)}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<DrawerHarness monitoringInstance={instance()} open onClose={vi.fn()} />)
+    const drawer = screen.getByRole('dialog', { name: '监控实例接入抽屉' })
+    fireEvent.click(within(drawer).getByRole('button', { name: '生成一键安装命令' }))
+    const trigger = within(drawer).getByRole('button', { name: /^下载来源/ })
+    expect(trigger).toBeDisabled()
+    fireEvent.click(trigger)
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/api/monitoring-instances/mi_001/install-command'])
+  })
+
+  it('explains an HTTP Center that cannot issue a Center-cache install command', async () => {
+    stubInstallCommand(() => mockJSONResponse({ error: 'HTTPS is required', code: 'upgrade_setup_https_required' }, 409))
+    render(<DrawerHarness monitoringInstance={instance()} open onClose={vi.fn()} />)
+    const drawer = screen.getByRole('dialog', { name: '监控实例接入抽屉' })
+    fireEvent.click(within(drawer).getByRole('button', { name: '生成一键安装命令' }))
+
+    const alert = await within(drawer).findByRole('alert')
+    expect(alert).toHaveTextContent('Center 公开地址不是 HTTPS')
+    expect(alert).not.toHaveTextContent('HTTPS is required')
+  })
+})

@@ -26,12 +26,13 @@ type queryer interface {
 }
 
 type targetSnapshot struct {
-	Target        Target `json:"target"`
-	IsRollback    bool   `json:"is_rollback,omitempty"`
-	VPSID         string `json:"vps_id"`
-	HostPublicKey string `json:"host_public_key"`
-	SessionID     string `json:"session_id"`
-	SourceDigest  string `json:"source_digest"`
+	Target        Target            `json:"target"`
+	IsRollback    bool              `json:"is_rollback,omitempty"`
+	VPSID         string            `json:"vps_id"`
+	HostPublicKey string            `json:"host_public_key"`
+	SessionID     string            `json:"session_id"`
+	SourceDigest  string            `json:"source_digest"`
+	ReleaseSource *au.ReleaseSource `json:"release_source,omitempty"`
 }
 
 func normalizeSelection(in Selection) (Selection, error) {
@@ -87,6 +88,10 @@ func (s *Service) Preview(ctx context.Context, input Selection) (Preview, error)
 
 func (s *Service) preview(ctx context.Context, q queryer, input Selection, release au.Release) (Preview, []targetSnapshot, error) {
 	p := Preview{Version: release.Version, CanaryIDs: input.CanaryIDs, WaveSize: input.WaveSize, Targets: make([]Target, 0, len(input.InstanceIDs))}
+	events, err := sourceEvents(ctx, q, input.InstanceIDs)
+	if err != nil {
+		return Preview{}, nil, err
+	}
 	snapshots := make([]targetSnapshot, 0, len(input.InstanceIDs))
 	others := 0
 	for _, id := range input.InstanceIDs {
@@ -136,6 +141,8 @@ func (s *Service) preview(ctx context.Context, q queryer, input Selection, relea
 				t.Reason = "unsupported_architecture"
 			case r.UpdaterRevision < release.MinUpdater:
 				t.Reason = "updater_incompatible"
+			case effectiveSource(events, id) != nil && effectiveSource(events, id).Mode != "direct" && r.UpdaterRevision < au.SourceUpdaterRevision:
+				t.Reason = "release_source_unsupported"
 			case au.CompareVersions(release.Version, r.Version) < 0:
 				t.Reason = "release_incompatible"
 			case release.Version == r.Version && r.Digest == asset.SHA256:
@@ -162,7 +169,7 @@ func (s *Service) preview(ctx context.Context, q queryer, input Selection, relea
 			others++
 		}
 		p.Targets = append(p.Targets, t)
-		snapshots = append(snapshots, targetSnapshot{Target: t, VPSID: t.VPSID, HostPublicKey: t.HostPublicKey, SourceDigest: t.SourceDigest, SessionID: fullSession})
+		snapshots = append(snapshots, targetSnapshot{Target: t, VPSID: t.VPSID, HostPublicKey: t.HostPublicKey, SourceDigest: t.SourceDigest, SessionID: fullSession, ReleaseSource: effectiveSource(events, id)})
 	}
 	digest, err := hashJSON(struct {
 		Selection Selection        `json:"selection"`
@@ -234,6 +241,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput, key, actor stri
 		return Batch{}, err
 	}
 	if err = graphLock(ctx, tx); err != nil {
+		return Batch{}, err
+	}
+	if err = sourcePolicyLock(ctx, tx); err != nil {
 		return Batch{}, err
 	}
 	for _, id := range selection.InstanceIDs {

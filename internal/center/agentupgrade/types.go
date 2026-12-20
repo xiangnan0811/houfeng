@@ -133,32 +133,33 @@ type CreateInput struct {
 	PreviewDigest string `json:"preview_digest"`
 }
 type Target struct {
-	InstanceID           string            `json:"instance_id"`
-	Name                 string            `json:"name"`
-	CurrentVersion       string            `json:"current_version"`
-	Arch                 string            `json:"arch"`
-	TargetDigest         string            `json:"target_digest"`
-	RollbackVersion      string            `json:"rollback_version"`
-	Eligible             bool              `json:"eligible"`
-	Reason               string            `json:"reason"`
-	Wave                 int               `json:"wave"`
-	State                string            `json:"state,omitempty"`
-	AttemptID            string            `json:"attempt_id,omitempty"`
-	LiveSequence         int64             `json:"live_sequence,omitempty"`
-	BatchSequence        int64             `json:"batch_sequence,omitempty"`
-	ConfirmedAt          *time.Time        `json:"confirmed_at,omitempty"`
-	ObservedVersion      string            `json:"observed_version"`
-	AllowedActions       []string          `json:"allowed_actions"`
-	ActionRequiresReason []string          `json:"action_requires_reason"`
-	ActionReasons        map[string]string `json:"action_reasons"`
-	ExceptionAuthorized  bool              `json:"exception_authorized"`
-	RollbackReady        bool              `json:"rollback_ready"`
-	Attempts             []Attempt         `json:"attempts"`
-	AttemptsTruncated    bool              `json:"attempts_truncated"`
-	VPSID                string            `json:"-"`
-	HostPublicKey        string            `json:"-"`
-	SourceDigest         string            `json:"-"`
-	authorityCurrent     bool
+	InstanceID                string            `json:"instance_id"`
+	Name                      string            `json:"name"`
+	CurrentVersion            string            `json:"current_version"`
+	Arch                      string            `json:"arch"`
+	TargetDigest              string            `json:"target_digest"`
+	RollbackVersion           string            `json:"rollback_version"`
+	Eligible                  bool              `json:"eligible"`
+	Reason                    string            `json:"reason"`
+	Wave                      int               `json:"wave"`
+	State                     string            `json:"state,omitempty"`
+	AttemptID                 string            `json:"attempt_id,omitempty"`
+	LiveSequence              int64             `json:"live_sequence,omitempty"`
+	BatchSequence             int64             `json:"batch_sequence,omitempty"`
+	ConfirmedAt               *time.Time        `json:"confirmed_at,omitempty"`
+	ObservedVersion           string            `json:"observed_version"`
+	AllowedActions            []string          `json:"allowed_actions"`
+	ActionRequiresReason      []string          `json:"action_requires_reason"`
+	ActionReasons             map[string]string `json:"action_reasons"`
+	ExceptionAuthorized       bool              `json:"exception_authorized"`
+	RollbackReady             bool              `json:"rollback_ready"`
+	Attempts                  []Attempt         `json:"attempts"`
+	AttemptsTruncated         bool              `json:"attempts_truncated"`
+	VPSID                     string            `json:"-"`
+	HostPublicKey             string            `json:"-"`
+	SourceDigest              string            `json:"-"`
+	authorityCurrent          bool
+	rollbackSourceUnsupported bool
 }
 type Attempt struct {
 	ID          string          `json:"id"`

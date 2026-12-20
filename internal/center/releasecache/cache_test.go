@@ -258,7 +258,7 @@ func TestStorageBoundsRestartCleanupAndPinnedEviction(t *testing.T) {
 	if !possible {
 		t.Fatal("could not evict idle entry")
 	}
-	if got := d.snapshot(); got != 0 {
+	if got, available := d.snapshot(); !available || got != 0 {
 		t.Fatalf("bytes=%d", got)
 	}
 }

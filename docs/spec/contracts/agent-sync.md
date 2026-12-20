@@ -377,7 +377,7 @@ if ok {
    - Release assets: two Linux Agent architectures, matching `houfeng-agent-updater_<version>_linux_<amd64|arm64>` binaries, `agent-upgrade.json`, the source archive, license bundle, `sha256sums.txt`, and `sha256sums.txt.minisig` as defined by the [Agent Online Upgrade contract](agent-upgrade.md).
    - Release workflow secrets: `HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY` and optional `HOUFENG_RELEASE_MINISIGN_PASSWORD`。
    - Authenticated route: `POST /api/monitoring-instances/{monitoring_instance_id}/install-command` -> `monitoringinstances.InstallCommandIssue`。
-   - Response JSON: `{command, issued_at, expires_at, installer_url, public_base_url, agent_version, release_repo}`。
+   - Response JSON: `{command, issued_at, expires_at, installer_url, public_base_url, agent_version, release_repo, release_source_revision}`。安装和准备命令返回生成时使用的策略修订。重新读取发现修订变化后，清除旧命令并提示重新生成。
    - Installer token inputs:
      - generated commands use `--enrollment-token-stdin`
      - manual fallback may use exactly one of `--enrollment-token TOKEN`、`--enrollment-token-file PATH`、`--enrollment-token-stdin`

@@ -94,6 +94,29 @@ func TestDiskPressureEvictsOnlyIdleEntries(t *testing.T) {
 	}
 }
 
+func TestCacheStatsDistinguishMissingAndUnusableStorage(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "cache")
+	c := New(root, "owner/repo", nil)
+	if stats := c.Stats(); !stats.Available || stats.Bytes != 0 {
+		t.Fatal(stats)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if stats := c.Stats(); stats.Available || stats.LastError != "storage_unavailable" {
+		t.Fatal(stats)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if stats := c.Stats(); !stats.Available {
+		t.Fatal("missing cache directory was not recreated")
+	}
+}
+
 func TestBundleWithoutWritableCacheAndBadSignature(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "not-directory")
 	if err := os.WriteFile(root, []byte("x"), 0600); err != nil {

@@ -47,7 +47,14 @@ func cacheKey(parts ...string) string {
 
 func (d *disk) init() error {
 	if d.ready {
-		return nil
+		info, err := os.Stat(d.root)
+		if err == nil && info.IsDir() {
+			return nil
+		}
+		if !os.IsNotExist(err) || len(d.active) != 0 {
+			return errStorage
+		}
+		d.ready = false
 	}
 	if err := os.MkdirAll(d.root, 0700); err != nil {
 		return errStorage
@@ -212,11 +219,11 @@ func (d *disk) reserve(size int64) (*os.File, func(string, int64) error, error) 
 	}, nil
 }
 
-func (d *disk) snapshot() int64 {
+func (d *disk) snapshot() (int64, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.init() != nil {
-		return 0
+		return 0, false
 	}
 	bytes := d.bytes
 	for path := range d.active {
@@ -224,5 +231,5 @@ func (d *disk) snapshot() int64 {
 			bytes += info.Size()
 		}
 	}
-	return bytes
+	return bytes, true
 }
