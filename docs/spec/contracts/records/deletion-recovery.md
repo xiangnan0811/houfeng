@@ -31,7 +31,7 @@ func NewPostgresRecordDeletionRepository(
 
 ### 3. Contracts
 
-G2 当前路线与剩余接受条件见 [G2 计划](../../../design/g2-plan.md)。组件、fixture、CI 或单次场景证据各有范围，不能单独证明完整 native、生产或 G2 接受。
+普通本地部署的适用范围见[本地文件存储的删除与恢复](../../../design/local-recovery.md)。组件、fixture、CI 或单次场景证据各有范围，不能单独证明完整 native、生产或 G2 接受。
 
 #### 回收站自动策略
 
@@ -594,7 +594,7 @@ host runner 收到完整、校验通过且 `completed=false` 的终态 END 后�
 
 每次观察重新核 held/named 文件、原 alias 链、父目录身份、control 目录精确清单和 manager 结果，公开 `closure={allowed,files,active,override_digest,unit_path,stop_preflight,stop_transition}` 及其摘要。仅本次 control direct route 增加 `control_origin={terminal,aliases}`，保留原链并引用独立普通 terminal route；其 manager 恰含自身 masked 观察，其他 route 不得冒用该 schema。control 目录创建只允许在创建、父目录 fsync 和身份读回成功后，核对并刷新 netplan runtime 祖先链中 `/run/systemd` 的 ctime；已有空目录不授予此刷新，ordinary mask 与 reload 的既有过渡分别核验。host 严格验证路径顺序、链、身份、manager 与重算摘要；未导出的目录 absence 仍由受信 root 执行路径保证。observer-capability 在 genesis 前返回时也必须导出同一 closure，不能只用握手或退出码代替 systemd 封闭证据。
 
-隔离 guest 的 netplan 例外仅允许在 `/etc/systemd/system/netplan-ovs-cleanup.service` 原入口不存在时排他创建 `/dev/null` symlink。创建前必须核同名 runtime 文件为 root:root、0644、单链接、337 字节的普通文件，manager 无 alias/drop-in/stop 命令、进程或 job，且全部祖先安全；原 runtime 文件不被修改。唯一受控 mask reload 可接受安全属性不变、原字节完全相同的 runtime 文件重建，随后固定新 held/named 身份，后续漂移即拒绝。父目录 ctime 仅在本轮创建及该次 reload 的明确边界核对后刷新，不能全局忽略。该精确 direct `/etc` route 必须导出一项新鲜 masked manager 观察，host 严格核验；其他 direct route 不得冒用此例外。创建时 absence 和未导出的 runtime 字节由受信 root 路径保证，不声称 host 可独立重建这些事实。真实 guest 封闭与完整 G2 验收仍须分别证明。
+隔离 guest 的 netplan 例外仅允许在 `/etc/systemd/system/netplan-ovs-cleanup.service` 原入口不存在时排他创建 `/dev/null` symlink。创建前必须核同名 runtime 文件为 root:root、0644、单链接、337 字节的普通文件，manager 无 alias/drop-in/stop 命令、进程或 job，且全部祖先安全；原 runtime 文件不被修改。唯一受控 mask reload 可接受安全属性不变、原字节完全相同的 runtime 文件重建，随后固定新 held/named 身份，后续漂移即拒绝。父目录 ctime 仅在本轮创建及该次 reload 的明确边界核对后刷新，不能全局忽略。该精确 direct `/etc` route 必须导出一项新鲜 masked manager 观察，host 严格核验；其他 direct route 不得冒用此例外。创建时 absence 和未导出的 runtime 字节由受信 root 路径保证，不声称 host 可独立重建这些事实。该观察不能单独证明真实 guest 封闭或完整 G2 验收通过。
 
 固定 vendor `udev.service → systemd-udevd.service` 不能因目标在 ALLOWED 中而保留未允许入口。仅在高优先级入口无冲突、runtime 同名入口不存在且 vendor 身份安全时，对原 alias 名称安装 runtime direct mask，保留并复核 vendor symlink 身份。reload 后及每次 observe 独立要求 alias 自身 masked 且静止；若 manager 仍返回 canonical 身份则失败，不停止或 mask canonical。canonical 继续按原 ALLOWED census 核验；此私有路径检查不增加公开 direct-route manager 字段，也不放宽其他 alias 的拒绝规则。
 
@@ -622,7 +622,7 @@ DNS probe 覆盖 PostgreSQL 镜像的 entrypoint，因此同时显式配置并�
 
 recreate/updown 在本次真实 IPv6 路由文件读取完成后、原始返回值交给生产验证前执行一次变更；只保留该次读取的原始内容，不过滤、替换或重新读取。原订阅持续覆盖此窗口，随后必须由生产实际接收的通知触发拒绝。该负例证明路由读取后至检查结束前的变更检出，不证明变更后的路由策略合法或拓扑已恢复；master/route 的首次 snapshot 后注入与 late 的末次 snapshot 后注入保持不变。selection48 中路由策略先拒绝、尚无通知记录的失败保留，不能当作事件检出成功。
 
-未见证 ready 的放弃必须经过认证的 ready disposition、exact C80/EmergencyTarget 结算与 root ACK；请求失败不等于未见证，也不能补造 live ACK。不同 RID 的 Compose 排他保护保持有效，不能从 successor inventory 推导跨 RID 转移授权。本地 journal、PostgreSQL fresh-observation 回归及测试 checkpoint 不构成 root/guest 权限证据；完整 root/guest 崩溃矩阵、独立实现审查 finding 闭合与 G2 接受仍须分别完成。
+未见证 ready 的放弃必须经过认证的 ready disposition、exact C80/EmergencyTarget 结算与 root ACK；请求失败不等于未见证，也不能补造 live ACK。不同 RID 的 Compose 排他保护保持有效，不能从 successor inventory 推导跨 RID 转移授权。本地 journal、PostgreSQL fresh-observation 回归及测试 checkpoint 不构成 root/guest 权限证据，也不能证明完整崩溃矩阵通过、独立审查发现已解决或 G2 整体验收通过。
 
 - Preview 在任何 reservation/operation 写入前要求九个 adapter 全部注册且 health proof 有效，并重新授权 current record。它绑定 actor scope、record/current revision、lock/auth/content-delivery epoch、dependency/backup/processor inventory、adapter readiness/preview 和 witness head；任一未知、缺失或漂移都 fail closed。
 - Execute 只接受同一 preview 的 opaque token commitment/request fingerprint，重新授权并重新计算全部 binding 后才建立 provisional fence。相同 token/fingerprint replay 返回同一 operation；token 复用到不同 binding 是只读 conflict。
