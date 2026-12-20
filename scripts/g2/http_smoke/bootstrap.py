@@ -70,9 +70,9 @@ def smoke_run_root():
     root = Path(raw)
     if not root.is_absolute() or ".." in root.parts:
         raise Failure("G2_SMOKE_RUN_ROOT must be an absolute path without parent traversal")
-    agent = CHECKOUT / "tmp" / "agent"
+    agent = CHECKOUT / ".tmp" / "agent"
     if root == agent or not root.is_relative_to(agent) or root.is_relative_to(CHECKOUT / "scripts"):
-        raise Failure("G2_SMOKE_RUN_ROOT must be inside checkout tmp/agent")
+        raise Failure("G2_SMOKE_RUN_ROOT must be inside checkout .tmp/agent")
     try:
         for ancestor in reversed((root, *root.parents)):
             info = ancestor.lstat()

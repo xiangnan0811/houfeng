@@ -41,8 +41,8 @@ func shouldSkipRepositoryCorpusDir(root, path string, entry fs.DirEntry) bool {
 	switch entry.Name() {
 	case ".git", "node_modules", "web", "bin", "dist":
 		return true
-	case "tmp":
-		return filepath.Clean(path) == filepath.Join(filepath.Clean(root), "tmp")
+	case ".tmp", "tmp":
+		return filepath.Clean(path) == filepath.Join(root, entry.Name())
 	default:
 		return false
 	}

@@ -25,7 +25,7 @@ if [[ ! -x "$playwright" ]]; then
   exit 2
 fi
 
-output_root="$root/tmp/vps-state-local-live"
+output_root="$root/.tmp/vps-state-local-live"
 mkdir -p "$output_root"
 
 if [[ -n "${LOCAL_LIVE_CENTER_URL:-}" ]]; then

@@ -51,7 +51,7 @@ selector="^($(IFS='|'; printf '%s' "${anchors[*]}"))$"
 anchors_json=$(printf '%s\n' "${anchors[@]}" | jq -R . | jq -s .)
 
 # Keep runner state and captured events in the checkout, never a system temp dir.
-scratch_root=${TMPDIR:-"$root/tmp/agent"}
+scratch_root=${TMPDIR:-"$root/.tmp/agent"}
 case "$scratch_root" in
   "$root"/*) ;;
   *) printf 'TMPDIR must be an absolute directory inside %s\n' "$root" >&2; exit 2 ;;

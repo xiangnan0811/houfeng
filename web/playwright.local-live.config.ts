@@ -34,7 +34,7 @@ function centerBaseURL(): string {
 }
 
 const webDir = dirname(fileURLToPath(import.meta.url))
-const outputDir = resolve(webDir, '../tmp/vps-state-local-live/playwright-results')
+const outputDir = resolve(webDir, '../.tmp/vps-state-local-live/playwright-results')
 
 requiredEnv('LOCAL_LIVE_USERNAME')
 requiredEnv('LOCAL_LIVE_PASSWORD')

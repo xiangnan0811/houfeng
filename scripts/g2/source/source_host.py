@@ -14,7 +14,7 @@ import tarfile
 
 SOURCE_ROOT = Path(__file__).absolute().parent
 WORKTREE = SOURCE_ROOT.parents[2]
-RUN = WORKTREE / 'tmp/agent/g2-c80-inventory-ddac5da9673f4c9ba7d2ad68570fd82d'
+RUN = WORKTREE / '.tmp/agent/g2-c80-inventory-ddac5da9673f4c9ba7d2ad68570fd82d'
 PHASE0 = SOURCE_ROOT.parent / 'phase0'
 PHASE0_DATA = RUN.parent / 'g2-isolated-capability-89ff3c589b2b4dc2b9ee8b9c33465b2b'
 ASSETS = RUN.parent / 'g2-isolated-capability-f3240b1b4e1c44c8bf3dfcb8087b5757'

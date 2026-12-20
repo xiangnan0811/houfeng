@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { prepareCandidate, verifyCandidate } from './verify-candidate.mjs';
 
 const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const scratch = path.join(checkout, 'tmp/agent');
+const scratch = path.join(checkout, '.tmp/agent');
 const script = path.join(checkout, 'scripts/verify-candidate.mjs');
 const full = ['docs', 'go', 'postgres', 'business-postgres', 'web', 'browser', 'image'];
 const web = ['docs', 'go', 'web', 'browser', 'image'];
@@ -41,7 +41,7 @@ function repository(t, files = {}) {
   git(['init', '--initial-branch=feature']);
   git(['config', 'core.hooksPath', path.join(area, 'unused-hooks')]);
   for (const [name, content] of Object.entries({
-    '.gitignore': '/tmp/\n/ignored-index\n/ignored-cache/\n',
+    '.gitignore': '/.tmp/\n/ignored-index\n/ignored-cache/\n',
     'CHANGELOG.md': 'initial\n', 'tracked.txt': 'initial\n', ...files,
   })) put(name, content);
   const base = commit();
@@ -184,9 +184,9 @@ test('symlink index modes fail rather than silently omitting tracked inputs', (t
 
 test('relative effective index is resolved from original nested cwd and never changes caller state', async (t) => {
   const repo = repository(t);
-  const nested = path.join(repo.root, 'tmp/nested');
+  const nested = path.join(repo.root, '.tmp/nested');
   fs.mkdirSync(nested, { recursive: true });
-  const index = path.join(repo.root, 'tmp/effective-index');
+  const index = path.join(repo.root, '.tmp/effective-index');
   fs.copyFileSync(path.join(repo.root, '.git/index'), index);
   const env = { ...repo.env, GIT_INDEX_FILE: '../effective-index', GIT_LITERAL_PATHSPECS: '1' };
   repo.put('web/src/app.ts', 'export {};\n');

@@ -24,10 +24,10 @@ if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
   exit 2
 fi
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-scratch="$root/tmp/agent"
-[ ! -L "$root/tmp" ] && [ ! -L "$scratch" ] || { printf 'recovery: checkout scratch must not be a symlink\n' >&2; exit 1; }
+scratch="$root/.tmp/agent"
+[ ! -L "$root/.tmp" ] && [ ! -L "$scratch" ] || { printf 'recovery: checkout scratch must not be a symlink\n' >&2; exit 1; }
 mkdir -p -m 0700 "$scratch"
-[ -d "$scratch" ] && [ "$(realpath "$scratch")" = "$scratch" ] || { printf 'recovery: expected canonical checkout tmp/agent\n' >&2; exit 1; }
+[ -d "$scratch" ] && [ "$(realpath "$scratch")" = "$scratch" ] || { printf 'recovery: expected canonical checkout .tmp/agent\n' >&2; exit 1; }
 for tool in docker git go jq mktemp realpath sha256sum stat timeout; do
   command -v "$tool" >/dev/null || { printf 'recovery: missing %s\n' "$tool" >&2; exit 1; }
 done

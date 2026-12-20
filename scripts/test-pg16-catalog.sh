@@ -26,7 +26,7 @@ anchors_json='["TestPostgresIntegrationAppACLR2","TestPostgresIntegrationAppACLC
 
 # Match the business runner: keep private events and lifecycle scratch in the
 # checkout, and only remove the unique workspace owned by this invocation.
-scratch_root=${TMPDIR:-"$root/tmp/agent"}
+scratch_root=${TMPDIR:-"$root/.tmp/agent"}
 case "$scratch_root" in
   "$root"/*) ;;
   *) printf 'TMPDIR must be an absolute directory inside %s\n' "$root" >&2; exit 2 ;;

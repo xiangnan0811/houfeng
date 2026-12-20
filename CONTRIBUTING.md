@@ -19,7 +19,7 @@
 - `make test-ci-tools`：Node 标准库行为测试，覆盖分类、manifest、候选身份及 required 聚合；随后运行 `make test-g2-layout`（Python 标准库，核 `scripts/g2/` 源码/运行数据分离及 HTTP smoke run root 预检，无需历史资产、Docker 或 Btrfs）。不启动重门禁。
 - `bash scripts/test-business-postgres.sh`：真实隔离 PostgreSQL 业务门禁，固定执行认证、设置、
   归档、维护和附件/租约 anchor；每个顶层测试与包必须通过，任何 skip/fail 或遗漏都失败。
-  需要 Docker、bash、jq、ss 和 setsid；临时状态保存在 checkout 的 `tmp/` 下。
+  需要 Docker、bash、jq、ss 和 setsid；临时状态保存在 checkout 的 `.tmp/` 下。
   下载的真实 S3/MinIO 验收另用 `scripts/run-records-integration.sh --profile s3`，
   不由此 PostgreSQL 门禁代替。
 - `make build-center`、`make build-agent`：本地二进制构建。

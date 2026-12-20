@@ -18,9 +18,9 @@ case "$successor_only" in
   *) printf 'ordinary cold: HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY must be 0 or 1\n' >&2; exit 1 ;;
 esac
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-scratch="$root/tmp/agent"
-if [ ! -d "$scratch" ] || [ -L "$root/tmp" ] || [ -L "$scratch" ] || [ "$(realpath "$scratch")" != "$scratch" ]; then
-  printf 'ordinary cold: expected a canonical checkout tmp/agent directory\n' >&2
+scratch="$root/.tmp/agent"
+if [ ! -d "$scratch" ] || [ -L "$root/.tmp" ] || [ -L "$scratch" ] || [ "$(realpath "$scratch")" != "$scratch" ]; then
+  printf 'ordinary cold: expected a canonical checkout .tmp/agent directory\n' >&2
   exit 1
 fi
 for tool in docker git go jq mktemp realpath sha256sum stat sync tar; do

@@ -5,7 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 checker="$repo_root/scripts/check-web-toolchain.sh"
 # Public Make targets must work with an ordinary system TMPDIR too. This test
 # always owns checkout-local scratch rather than adopting the caller's temp root.
-scratch_root="$repo_root/tmp/agent"
+scratch_root="$repo_root/.tmp/agent"
 umask 077
 mkdir -p "$scratch_root"
 scratch_root=$(realpath "$scratch_root")
