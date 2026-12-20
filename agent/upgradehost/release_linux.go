@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,16 +23,26 @@ import (
 
 const maxAssetSize = au.MaxAssetSize
 
-func releaseClient() *http.Client {
-	return &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+var errUnsafeReleaseRedirect = errors.New("unsafe release redirect")
+
+func releaseClient(source au.ReleaseSource) *http.Client {
+	timeout := 2 * time.Minute
+	if source.Mode == "center" {
+		// A cold fill can take three minutes before the two-minute transfer.
+		timeout = 6 * time.Minute
+	}
+	return &http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if source.Mode != "direct" {
+			return http.ErrUseLastResponse
+		}
 		if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" {
-			return errors.New("unsafe release redirect")
+			return errUnsafeReleaseRedirect
 		}
 		switch req.URL.Hostname() {
 		case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
 			return nil
 		}
-		return errors.New("unsafe release redirect host")
+		return errUnsafeReleaseRedirect
 	}}
 }
 
@@ -39,7 +50,7 @@ func validateOffer(o au.Offer, s diskState) error {
 	if !attemptPattern.MatchString(o.AttemptID) || o.Release.Validate() != nil || !digestPattern.MatchString(o.Release.ManifestSHA256) || !digestPattern.MatchString(o.SourceDigest) || !digestPattern.MatchString(o.TargetDigest) || o.SourceVersion != s.Installed.Version || o.SourceDigest != s.Installed.SHA256 || o.TargetDigest == o.SourceDigest {
 		return errors.New("offer does not match installed version")
 	}
-	if o.Release.Revision != au.SyncRevision || o.Release.QueueFormat != au.QueueFormat || o.Release.Compatibility != au.Compatibility || o.Release.MinUpdater <= 0 || o.Release.MinUpdater > au.UpdaterRevision {
+	if o.Release.Revision != au.SyncRevision || o.Release.QueueFormat != au.QueueFormat || o.Release.Compatibility != au.Compatibility || o.Release.MinUpdater <= 0 || o.Release.MinUpdater > au.SourceUpdaterRevision {
 		return errors.New("incompatible release")
 	}
 	asset, ok := o.Release.Assets[runtime.GOARCH]
@@ -58,53 +69,106 @@ func validateOffer(o au.Offer, s diskState) error {
 	return nil
 }
 
-func prepare(ctx context.Context, c config, s diskState, o au.Offer) error {
+func prepare(ctx context.Context, c config, s diskState, o au.Offer) (string, error) {
 	if err := validateOffer(o, s); err != nil {
-		return err
+		return "", err
 	}
 	if actual, err := digestFile(agentPath); err != nil || actual != o.SourceDigest {
-		return errors.New("installed binary digest mismatch")
+		return "", errors.New("installed binary digest mismatch")
 	}
-	client := releaseClient()
-	release, err := au.DownloadRelease(ctx, client, c.ReleaseRepo, o.Release.Version)
+	source, err := readReleaseSource(releaseSourcePath)
 	if err != nil {
-		return fmt.Errorf("verify release: %w", err)
+		return "", err
+	}
+	if source.Mode != "center" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+	}
+	client := releaseClient(source)
+	center, err := releaseCenter(ctx, c, source, setupClient())
+	if err != nil {
+		return "", err
+	}
+	release, err := au.DownloadReleaseFrom(ctx, client, c.ReleaseRepo, o.Release.Version, center, source)
+	if err != nil {
+		return "", fmt.Errorf("verify release: %w", err)
 	}
 	if !reflect.DeepEqual(release, o.Release) {
-		return errors.New("signed release metadata mismatch")
+		return "", errors.New("signed release metadata mismatch")
 	}
 	if o.Rollback {
 		previous := imagePath(o.TargetDigest)
 		if actual, err := digestFile(previous); err != nil || actual != o.TargetDigest {
-			return errors.New("previous binary digest mismatch")
+			return "", errors.New("previous binary digest mismatch")
 		}
-		return copyBinary(previous, candidatePath, o.TargetDigest)
+		return "local", copyBinary(previous, candidatePath, o.TargetDigest)
 	}
 	asset := release.Assets[runtime.GOARCH]
-	url, err := au.AssetURL(c.ReleaseRepo, release.Version, au.AgentAsset(release.Version, runtime.GOARCH))
+	url, err := source.AssetURL(center, c.ReleaseRepo, release.Version, au.AgentAsset(release.Version, runtime.GOARCH))
 	if err != nil {
-		return err
+		return "", err
 	}
+	return source.Mode, downloadAsset(ctx, client, url, asset, candidatePath)
+}
+
+// Only network failures and transient HTTP responses are retried. Validation
+// failures and local I/O failures cannot be repaired by changing sources.
+func downloadAsset(ctx context.Context, client *http.Client, url string, asset au.Asset, destination string) error {
+	for attempt := 0; ; attempt++ {
+		retry, err := downloadAssetOnce(ctx, client, url, asset, destination)
+		if err == nil || !retry || attempt == 2 || ctx.Err() != nil {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+type assetReader struct {
+	io.Reader
+	err error
+}
+
+func (r *assetReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
+func downloadAssetOnce(ctx context.Context, client *http.Client, url string, asset au.Asset, destination string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		var networkErr net.Error
+		return !errors.Is(err, errUnsafeReleaseRedirect) && errors.As(err, &networkErr), err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("asset download status %d", resp.StatusCode)
+		status := resp.StatusCode
+		return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status == http.StatusInternalServerError || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout, fmt.Errorf("asset download status %d", status)
 	}
-	f, err := os.CreateTemp(stateDir, ".candidate-*")
+	dir := filepath.Dir(destination)
+	f, err := os.CreateTemp(dir, ".candidate-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	name := f.Name()
 	defer os.Remove(name)
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, asset.Size+1))
+	reader := &assetReader{Reader: resp.Body}
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(reader, asset.Size+1))
+	retry := reader.err != nil || (err == nil && n < asset.Size)
 	if err == nil && (n != asset.Size || hex.EncodeToString(h.Sum(nil)) != asset.SHA256) {
 		err = errors.New("asset size or digest mismatch")
 	}
@@ -118,12 +182,12 @@ func prepare(ctx context.Context, c config, s diskState, o au.Offer) error {
 		err = e
 	}
 	if err != nil {
-		return err
+		return retry, err
 	}
-	if err = os.Rename(name, candidatePath); err != nil {
-		return err
+	if err = os.Rename(name, destination); err != nil {
+		return false, err
 	}
-	return syncDir(stateDir)
+	return false, syncDir(dir)
 }
 
 func copyBinary(src, dst, expected string) error {

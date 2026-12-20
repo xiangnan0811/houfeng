@@ -25,6 +25,11 @@ func run() error {
 		return fmt.Errorf("expected init, serve, recover or decommission")
 	}
 	switch os.Args[1] {
+	case "release-source-capable":
+		if len(os.Args) != 2 {
+			return fmt.Errorf("unexpected arguments")
+		}
+		return nil
 	case "init":
 		flags := flag.NewFlagSet("init", flag.ContinueOnError)
 		center := flags.String("center-key", "", "Center Ed25519 public key")

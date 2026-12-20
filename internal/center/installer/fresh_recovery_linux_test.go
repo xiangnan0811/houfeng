@@ -78,6 +78,8 @@ cp "$1" "$2" && chmod "$mode" "$2"
 `)
 	env.writeCommand(t, "curl", `#!/bin/sh
 while [ "$#" -gt 0 ]; do case "$1" in -o) dest="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
+printf '%s\n' "$url" >> "$FAKE_ROOT/downloads"
+[ ! -f "$FAKE_ROOT/broken-transport" ] || exit 22
 case "$url" in */v1.30.1/*) cp "$FAKE_RELEASES/v1.30.1/${url##*/}" "$dest";; *) cp "$FAKE_RELEASES/${url##*/}" "$dest";; esac
 `)
 	env.writeCommand(t, "systemctl", `#!/bin/sh
@@ -91,15 +93,16 @@ esac
 	if err := os.WriteFile(filepath.Join(root, "fail-init"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	runVersion := func(token, requestedVersion string) (string, error) {
-		cmd := exec.Command("/bin/sh", env.script, "--server-url", "https://center.example/prefix", "--enrollment-token-stdin", "--version", requestedVersion, "--release-repo", "owner/repo", "--upgrade-setup-stdin", "--reenroll")
+	runVersion := func(token, requestedVersion string, extra ...string) (string, error) {
+		args := []string{env.script, "--server-url", "https://center.example/prefix", "--enrollment-token-stdin", "--version", requestedVersion, "--release-repo", "owner/repo", "--upgrade-setup-stdin", "--reenroll"}
+		cmd := exec.Command("/bin/sh", append(args, extra...)...)
 		cmd.Env = []string{"PATH=" + env.binDir, "FAKE_ROOT=" + root, "FAKE_RELEASES=" + releases, "FAKE_INSTALLER_MARKERS=" + env.markers}
 		cmd.Stdin = strings.NewReader("grant\n" + token + "\n")
 		output, err := cmd.CombinedOutput()
 		return string(output), err
 	}
 	run := func(token string) (string, error) { return runVersion(token, version) }
-	if output, err := run("expired"); err == nil {
+	if output, err := runVersion("expired", version, "--release-source", "center"); err == nil {
 		t.Fatalf("expected interrupted helper init: %s", output)
 	}
 	if _, err := os.Stat(filepath.Join(root, "agent-active")); err != nil {
@@ -149,7 +152,7 @@ esac
 		}
 		mustWriteExecutable(t, agentPath, agent)
 	}
-	if output, err := runVersion("fresh-token", newVersion); err != nil {
+	if output, err := runVersion("fresh-token", newVersion, "--release-source", "center"); err != nil {
 		t.Fatalf("cross-release preconfig retry failed: %v\n%s", err, output)
 	}
 	if installed, err := os.ReadFile(filepath.Join(root, "usr/local/bin/houfeng-agent-updater")); err != nil || string(installed) != helper {
@@ -216,11 +219,52 @@ esac
 	if err != nil || string(history) != "old-attempt-history" {
 		t.Fatalf("attempt history changed: %q %v", history, err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "pending"), nil, 0600); err != nil {
+	// Existing managed identities and attempt history survive a source change.
+	sourcePath := filepath.Join(root, "etc/houfeng-agent-updater/release-source.json")
+	if output, err := runVersion("source-token", version, "--release-source", "center"); err != nil {
+		t.Fatalf("center migration failed: %v\n%s", err, output)
+	}
+	if data, err := os.ReadFile(sourcePath); err != nil || string(data) != "{\"mode\":\"center\"}\n" {
+		t.Fatalf("center source: %q %v", data, err)
+	}
+	if data, err := os.ReadFile(statePath); err != nil || string(data) != "old-attempt-history" {
+		t.Fatalf("migration changed history: %q %v", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "broken-transport"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := run("must-not-write"); err == nil {
+		t.Fatalf("broken source accepted: %s", output)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "etc/houfeng-agent/token")); err != nil || string(data) != "source-token" {
+		t.Fatalf("failed download changed credentials: %q %v", data, err)
+	}
+	if err := os.Remove(filepath.Join(root, "broken-transport")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := run("must-not-write"); err == nil {
+		t.Fatalf("invalid source accepted: %s", output)
+	}
+	if output, err := runVersion("legacy-token", version, "--release-source", "direct"); err != nil {
+		t.Fatalf("explicit direct reset failed: %v\n%s", err, output)
+	}
+	if data, err := os.ReadFile(sourcePath); err != nil || string(data) != "{\"mode\":\"direct\"}\n" {
+		t.Fatalf("direct source: %q %v", data, err)
+	}
+	if downloads, err := os.ReadFile(filepath.Join(root, "downloads")); err != nil || !strings.Contains(string(downloads), "https://center.example/prefix/api/agent/releases/v1.30.0/") || strings.Contains(string(downloads), "source-token") || strings.Contains(string(downloads), "grant") {
+		t.Fatalf("unexpected source requests: %q %v", downloads, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pending"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := runVersion("must-not-write", version, "--release-source", "proxy", "--release-proxy", "https://proxy.example/cache"); err == nil {
 		t.Fatalf("pending attempt accepted: %s", output)
+	}
+	if data, err := os.ReadFile(sourcePath); err != nil || string(data) != "{\"mode\":\"direct\"}\n" {
+		t.Fatalf("pending attempt changed source: %q %v", data, err)
 	}
 	token, err := os.ReadFile(filepath.Join(root, "etc/houfeng-agent/token"))
 	if err != nil || string(token) != "legacy-token" {

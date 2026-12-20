@@ -75,6 +75,14 @@ The cache is disposable. It can be omitted from backups. Removing it while Cente
 
 The 1 GiB cache budget includes reservations for downloads in progress. Center evicts least recently used idle entries first and reserves 128 MiB of filesystem headroom. Individual files are limited to 128 MiB and metadata files to 64 KiB. Center admits up to eight concurrent fills and sixteen public downloads, with a three-minute fill timeout and at most two attempts per file. Binary responses are paced at 4 MiB/s per connection with a two-minute write deadline.
 
+### Choosing an Agent download source
+
+For a host without GitHub access, use the installer served by the updated HTTPS Center. Add `--release-source center` to the installer arguments before the stdin here-document. The Center must have the matching signed release assets or access to GitHub. The installer also fetches the pinned minisign archive through Center when dependency installation is enabled. Keep the original release repository and version arguments.
+
+For an enrolled host, generate a fresh **准备在线升级** command and run it as the host administrator. It reads the existing HTTPS address from the trusted local configuration. Do not add `--server-url`, re-enroll, disable upgrades or clear the queue. An older direct-only updater needs this one-time replacement, even if Center has already been upgraded. Resolve pending switches first. If an interrupted installation resumes with an older recorded helper, finish recovery and then generate the preparation command again.
+
+Use `--release-source direct` to explicitly restore GitHub access. For a trusted prefix proxy, use `--release-source proxy --release-proxy 'https://proxy.example/files/'`. The proxy must serve the bytes at the prefixed GitHub URL without a redirect. Do not put credentials in the prefix. A failed transfer never selects a different source. The host verifies the signed manifest independently in every mode.
+
 Local `make build-agent-release` outputs under `dist/`:
 
 - `houfeng-agent_v1.2.3_linux_amd64`

@@ -6,6 +6,7 @@ import (
 
 	"houfeng/internal/center/http/handlers"
 	"houfeng/internal/contracts/agentapi"
+	"houfeng/internal/contracts/agentupgrade"
 )
 
 type RouterOptions struct {
@@ -704,7 +705,7 @@ func New(opts RouterOptions) stdhttp.Handler {
 		mux.Handle(agentapi.SyncPath, opts.AgentSyncHandler)
 	}
 	if opts.AgentReleaseHandler != nil {
-		mux.Handle(agentapi.ReleasePathPrefix, opts.AgentReleaseHandler)
+		mux.Handle(agentupgrade.ReleasePathPrefix, opts.AgentReleaseHandler)
 	}
 	if opts.InstallerScriptHandler != nil {
 		mux.Handle(agentapi.InstallScriptPath, opts.InstallerScriptHandler)

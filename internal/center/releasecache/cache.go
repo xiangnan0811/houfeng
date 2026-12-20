@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"houfeng/internal/contracts/agentapi"
 	au "houfeng/internal/contracts/agentupgrade"
 )
 
@@ -479,7 +478,7 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	controller := http.NewResponseController(w)
 	_ = controller.SetWriteDeadline(time.Now().Add(3*time.Minute + writeTimeout))
 	defer controller.SetWriteDeadline(time.Time{})
-	path := strings.TrimPrefix(r.URL.Path, agentapi.ReleasePathPrefix)
+	path := strings.TrimPrefix(r.URL.Path, au.ReleasePathPrefix)
 	if path == r.URL.Path || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		http.NotFound(w, r)
 		return

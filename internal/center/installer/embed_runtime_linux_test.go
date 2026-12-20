@@ -209,6 +209,7 @@ exit 0
 func (env installerRuntimeTestEnv) writeFakeCurl(t *testing.T) {
 	t.Helper()
 	env.writeCommand(t, "curl", `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_INSTALLER_MARKERS/curl-args.log"
 dest=""
 url=""
 while [ "$#" -gt 0 ]; do

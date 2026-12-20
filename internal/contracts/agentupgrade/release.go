@@ -229,10 +229,38 @@ func verifyMinisign(key string, message, signature []byte) bool {
 	return ed25519.Verify(pub, hash[:], primary) && ed25519.Verify(pub, append(primary, lines[2][len(trustedPrefix):]...), global)
 }
 
-func DownloadRelease(ctx context.Context, client *http.Client, repo, version string) (Release, error) {
+func downloadMetadata(client *http.Client, req *http.Request) ([]byte, error) {
+	for range 2 {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		if response.StatusCode != http.StatusOK {
+			response.Body.Close()
+			if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
+				continue
+			}
+			return nil, fmt.Errorf("HTTP %d", response.StatusCode)
+		}
+		file, err := io.ReadAll(io.LimitReader(response.Body, maxReleaseMetadata+1))
+		response.Body.Close()
+		if len(file) > maxReleaseMetadata {
+			return nil, errors.New("release file exceeds size limit")
+		}
+		if err == nil {
+			return file, nil
+		}
+	}
+	return nil, errors.New("release source unavailable")
+}
+
+func DownloadReleaseFrom(ctx context.Context, client *http.Client, repo, version, center string, source ReleaseSource) (Release, error) {
 	var files [3][]byte
 	for i, name := range [...]string{ManifestName, SignatureName, MetadataName} {
-		url, err := AssetURL(repo, version, name)
+		url, err := source.AssetURL(center, repo, version, name)
 		if err != nil {
 			return Release{}, err
 		}
@@ -240,23 +268,10 @@ func DownloadRelease(ctx context.Context, client *http.Client, repo, version str
 		if err != nil {
 			return Release{}, err
 		}
-		response, err := client.Do(req)
+		files[i], err = downloadMetadata(client, req)
 		if err != nil {
 			return Release{}, fmt.Errorf("download %s: %w", name, err)
 		}
-		if response.StatusCode != http.StatusOK {
-			response.Body.Close()
-			return Release{}, fmt.Errorf("download %s: HTTP %d", name, response.StatusCode)
-		}
-		file, err := io.ReadAll(io.LimitReader(response.Body, maxReleaseMetadata+1))
-		response.Body.Close()
-		if err != nil {
-			return Release{}, fmt.Errorf("read %s: %w", name, err)
-		}
-		if len(file) > maxReleaseMetadata {
-			return Release{}, fmt.Errorf("release file %s exceeds size limit", name)
-		}
-		files[i] = file
 	}
 	release, err := VerifyRelease(files[0], files[1], files[2])
 	if err != nil {

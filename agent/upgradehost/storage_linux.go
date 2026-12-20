@@ -28,6 +28,7 @@ const (
 	socketPath         = runDir + "/control.sock"
 	agentPath          = "/usr/local/bin/houfeng-agent"
 	configPath         = configDir + "/config.json"
+	releaseSourcePath  = configDir + "/release-source.json"
 	statePath          = stateDir + "/state.json"
 	candidatePath      = stateDir + "/candidate-agent"
 	lockPath           = "/var/lib/houfeng-agent-updater.lock"
@@ -150,6 +151,10 @@ func checkDecommissionMarker() error {
 }
 
 func readTrusted(path string, max int64) ([]byte, error) {
+	return readTrustedFile(path, max, path == configPath)
+}
+
+func readTrustedFile(path string, max int64, private bool) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -160,7 +165,7 @@ func readTrusted(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || st.Uid != 0 || info.Mode().Perm()&0022 != 0 || (path == configPath && info.Mode().Perm()&0077 != 0) || info.Size() > max {
+	if !ok || !info.Mode().IsRegular() || st.Uid != 0 || info.Mode().Perm()&0022 != 0 || (private && info.Mode().Perm()&0077 != 0) || info.Size() > max {
 		return nil, fmt.Errorf("untrusted file %s", path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, max+1))

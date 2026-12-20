@@ -3,7 +3,7 @@ set -eu
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: sh houfeng-agent-install.sh --version VERSION [--server-url URL (--enrollment-token TOKEN | --enrollment-token-file PATH | --enrollment-token-stdin)] [--release-repo OWNER/REPO] [--insecure-allow-http] [--reenroll] [--install-missing-deps | --no-install-missing-deps] [--enable-online-upgrades | --enable-online-upgrades-existing] [--upgrade-center-key PUBLIC_KEY | --upgrade-setup-stdin] [--upgrade-expected-instance ID --upgrade-expected-session ID --upgrade-expected-producer ID] [--upgrade-from-version OLD_VERSION] [--upgrade-updater-version VERSION]
+Usage: sh houfeng-agent-install.sh --version VERSION [--server-url URL (--enrollment-token TOKEN | --enrollment-token-file PATH | --enrollment-token-stdin)] [--release-repo OWNER/REPO] [--release-source direct|center|proxy] [--release-proxy HTTPS_PREFIX] [--insecure-allow-http] [--reenroll] [--install-missing-deps | --no-install-missing-deps] [--enable-online-upgrades | --enable-online-upgrades-existing] [--upgrade-center-key PUBLIC_KEY | --upgrade-setup-stdin] [--upgrade-expected-instance ID --upgrade-expected-session ID --upgrade-expected-producer ID] [--upgrade-from-version OLD_VERSION] [--upgrade-updater-version VERSION]
        sh houfeng-agent-install.sh --disable-online-upgrades
 
 Installs houfeng-agent on Linux systemd hosts. The enrollment token is sensitive
@@ -21,6 +21,9 @@ enrollment token. Existing agents can use --enable-online-upgrades-existing
 without changing credentials, configuration, or queue. --upgrade-from-version
 replaces a supported older agent; --upgrade-updater-version installs a helper
 from a newer signed release while preserving the current agent version.
+--release-source direct|center|proxy selects the release download source;
+--release-proxy supplies the HTTPS proxy prefix for proxy mode. Without a
+source option, an existing updater source is preserved, otherwise direct is used.
 Explicit --upgrade-center-key retains the legacy pinned-key mode.
 --disable-online-upgrades stops the helper and explicitly archives its managed
 state; pending activation must first be resolved through the managed workflow.
@@ -58,6 +61,10 @@ UPGRADE_EXPECTED_PRODUCER=""
 MINISIGN_PENDING_INSTALL=0
 UPGRADE_SETUP_GRANT=""
 RELEASE_REPO="xiangnan0811/houfeng"
+RELEASE_SOURCE=""
+RELEASE_PROXY=""
+SOURCE_EXPLICIT=0
+PROXY_EXPLICIT=0
 INSECURE_ALLOW_HTTP=0
 INSTALL_MISSING_DEPS=""
 REENROLL=0
@@ -102,6 +109,18 @@ while [ "$#" -gt 0 ]; do
     --release-repo)
       [ "$#" -ge 2 ] || fail "--release-repo requires a value"
       RELEASE_REPO="$2"
+      shift 2
+      ;;
+    --release-source)
+      [ "$#" -ge 2 ] || fail "--release-source requires a value"
+      RELEASE_SOURCE="$2"
+      SOURCE_EXPLICIT=1
+      shift 2
+      ;;
+    --release-proxy)
+      [ "$#" -ge 2 ] || fail "--release-proxy requires a value"
+      RELEASE_PROXY="$2"
+      PROXY_EXPLICIT=1
       shift 2
       ;;
     --insecure-allow-http)
@@ -186,7 +205,7 @@ exec 9>/run/houfeng-agent-retrofit.lock
 flock -n 9 || fail "another installer operation is running"
 if [ "$DISABLE_ONLINE_UPGRADES" = "1" ]; then
   [ -z "$AGENT_VERSION$SERVER_URL$ENROLLMENT_TOKEN$ENROLLMENT_TOKEN_FILE$UPGRADE_CENTER_KEY$UPGRADE_FROM_VERSION$UPGRADE_UPDATER_VERSION$UPGRADE_EXPECTED_INSTANCE$UPGRADE_EXPECTED_SESSION$UPGRADE_EXPECTED_PRODUCER$INSTALL_MISSING_DEPS" ] &&
-    [ "$READ_ENROLLMENT_TOKEN_STDIN" = "0" ] && [ "$READ_UPGRADE_SETUP_STDIN" = "0" ] && [ "$REENROLL" = "0" ] && [ "$ENABLE_ONLINE_UPGRADES" = "0" ] && [ "$EXISTING_ONLINE_UPGRADES" = "0" ] || fail "--disable-online-upgrades must be run separately"
+    [ "$READ_ENROLLMENT_TOKEN_STDIN" = "0" ] && [ "$READ_UPGRADE_SETUP_STDIN" = "0" ] && [ "$REENROLL" = "0" ] && [ "$ENABLE_ONLINE_UPGRADES" = "0" ] && [ "$EXISTING_ONLINE_UPGRADES" = "0" ] && [ "$SOURCE_EXPLICIT" = 0 ] && [ "$PROXY_EXPLICIT" = 0 ] || fail "--disable-online-upgrades must be run separately"
   command -v systemctl >/dev/null 2>&1 || fail "systemctl is required"
   DECOMMISSION_HELPER=/usr/local/bin/houfeng-agent-updater
   if [ ! -x "$DECOMMISSION_HELPER" ]; then DECOMMISSION_HELPER=/usr/local/bin/houfeng-agent-updater-decommission; fi
@@ -207,6 +226,14 @@ if [ "$DISABLE_ONLINE_UPGRADES" = "1" ]; then
 fi
 [ "$EXISTING_ONLINE_UPGRADES" = "1" ] || [ -n "$SERVER_URL" ] || fail "--server-url is required"
 [ -n "$AGENT_VERSION" ] || fail "--version is required"
+[ "$PROXY_EXPLICIT" = 0 ] || [ "$SOURCE_EXPLICIT" = 1 ] || fail "--release-proxy requires --release-source proxy"
+if [ "$SOURCE_EXPLICIT" = 1 ]; then
+  case "$RELEASE_SOURCE" in
+    direct|center) [ "$PROXY_EXPLICIT" = 0 ] || fail "--release-proxy requires --release-source proxy" ;;
+    proxy) [ "$PROXY_EXPLICIT" = 1 ] && [ -n "$RELEASE_PROXY" ] || fail "proxy source requires --release-proxy" ;;
+    *) fail "invalid release source" ;;
+  esac
+fi
 if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ] && [ "$EXISTING_ONLINE_UPGRADES" = "0" ]; then ENABLE_ONLINE_UPGRADES=1; fi
 [ "$AGENT_VERSION" != "dev" ] || fail "release version must not be dev; publish a release and regenerate the command"
 [ "$ENABLE_ONLINE_UPGRADES" = "0" ] || [ "$EXISTING_ONLINE_UPGRADES" = "0" ] || fail "online upgrade modes are mutually exclusive"
@@ -347,10 +374,86 @@ elif command -v shasum >/dev/null 2>&1; then
 else
   fail "sha256sum or shasum is required"
 fi
+# Never source agent.env: it is a systemd environment file, not shell code.
+# A configured source is read only from a root-owned, non-writable file.
+SOURCE_FILE=/etc/houfeng-agent-updater/release-source.json
+if [ "$SOURCE_EXPLICIT" = 0 ] && { [ -e "$SOURCE_FILE" ] || [ -L "$SOURCE_FILE" ]; }; then
+  command -v stat >/dev/null 2>&1 && command -v wc >/dev/null 2>&1 || fail "stat and wc are required"
+  for source_path in /etc /etc/houfeng-agent-updater "$SOURCE_FILE"; do
+    [ ! -L "$source_path" ] && [ "$(stat -c %u "$source_path")" = 0 ] && [ "$((0$(stat -c %a "$source_path") & 022))" -eq 0 ] || fail "untrusted release source configuration"
+  done
+  [ -f "$SOURCE_FILE" ] && [ "$(wc -c < "$SOURCE_FILE")" -le 4096 ] || fail "invalid release source configuration"
+  "$DETECTOR_JQ" -e 'type == "object" and ((.mode == "direct" or .mode == "center") and (keys == ["mode"]) or (.mode == "proxy" and (keys == ["mode", "proxy"]) and (.proxy | type == "string")))' "$SOURCE_FILE" >/dev/null || fail "invalid release source configuration"
+  RELEASE_SOURCE="$("$DETECTOR_JQ" -r '.mode' "$SOURCE_FILE")"
+  RELEASE_PROXY="$("$DETECTOR_JQ" -r '.proxy // ""' "$SOURCE_FILE")"
+fi
+RELEASE_SOURCE="${RELEASE_SOURCE:-direct}"
+
+# The proxy prefix has a deliberately narrow syntax so it cannot carry
+# credentials, URL escapes, or a second embedded GitHub URL.
+valid_proxy() {
+  [ "${#1}" -le 1024 ] || return 1
+  case "$1" in *[!A-Za-z0-9:/._~-]*) return 1 ;; esac
+  LC_ALL=C awk -v url="$1" 'BEGIN {
+    if (url !~ /^https:\/\//) exit 1
+    sub(/^https:\/\//, "", url)
+    n = split(url, pieces, "/"); authority = pieces[1]
+    if (authority == "" || authority ~ /[^A-Za-z0-9.:-]/) exit 1
+    count = split(authority, hp, ":"); if (count > 2 || hp[1] == "") exit 1
+    if (count == 2 && (hp[2] !~ /^[0-9]+$/ || hp[2] + 0 < 1 || hp[2] + 0 > 65535)) exit 1
+    host = hp[1]; if (length(host) > 253) exit 1
+    labels = split(host, parts, ".")
+    for (i = 1; i <= labels; i++) if (parts[i] == "" || length(parts[i]) > 63 || parts[i] !~ /^[A-Za-z0-9-]+$/ || parts[i] ~ /^-/ || parts[i] ~ /-$/) exit 1
+    if (host ~ /^[0-9.]+$/) { if (labels != 4) exit 1; for (i = 1; i <= 4; i++) if (parts[i] + 0 > 255 || (length(parts[i]) > 1 && parts[i] ~ /^0/)) exit 1 }
+    for (i = 2; i <= n; i++) if (pieces[i] == "" || pieces[i] == "." || pieces[i] == ".." || pieces[i] !~ /^[A-Za-z0-9._~-]+$/ || tolower(pieces[i]) == "github.com") exit 1
+  }'
+}
+if [ "$RELEASE_SOURCE" = proxy ]; then
+  [ "${#RELEASE_PROXY}" -le 1024 ] || fail "invalid HTTPS release proxy"
+  while [ "${RELEASE_PROXY%/}" != "$RELEASE_PROXY" ]; do RELEASE_PROXY="${RELEASE_PROXY%/}"; done
+  valid_proxy "$RELEASE_PROXY" || fail "invalid HTTPS release proxy"
+fi
+valid_center() {
+  case "$1" in *'?'*|*'#'*|*'%'*|*'\'*|*' '*|*'	'*|*'
+'*) return 1 ;; esac
+  LC_ALL=C awk -v url="$1" 'BEGIN {
+    if (url !~ /^https:\/\// || url ~ /[[:cntrl:]]/) exit 1
+    sub(/^https:\/\//, "", url)
+    n = split(url, pieces, "/"); authority = pieces[1]
+    if (authority == "" || authority ~ /@/ || authority ~ /:$/) exit 1
+    if (substr(authority, 1, 1) == "[") {
+      end = index(authority, "]"); if (end < 3) exit 1
+      host = substr(authority, 2, end-2); suffix = substr(authority, end+1)
+      if (host !~ /^[A-Za-z0-9:.]+$/ || (suffix != "" && suffix !~ /^:[0-9]+$/)) exit 1
+      port = substr(suffix, 2)
+    } else {
+      count = split(authority, hp, ":"); if (count > 2 || hp[1] == "" || hp[1] ~ /[][[:cntrl:]]/) exit 1
+      port = count == 2 ? hp[2] : ""
+    }
+    if (port != "" && (port !~ /^[0-9]+$/ || port + 0 < 1 || port + 0 > 65535)) exit 1
+    for (i = 2; i <= n; i++) if (pieces[i] == "" || pieces[i] == "." || pieces[i] == "..") exit 1
+  }'
+}
+if [ "$RELEASE_SOURCE" = center ]; then
+  if [ "$EXISTING_ONLINE_UPGRADES" = 1 ]; then
+    command -v stat >/dev/null 2>&1 && command -v wc >/dev/null 2>&1 || fail "stat and wc are required"
+    for source_path in /etc /etc/houfeng-agent /etc/houfeng-agent/agent.env; do
+      [ ! -L "$source_path" ] && [ "$(stat -c %u "$source_path")" = 0 ] && [ "$((0$(stat -c %a "$source_path") & 022))" -eq 0 ] || fail "untrusted agent configuration"
+    done
+    [ -f /etc/houfeng-agent/agent.env ] && [ "$(wc -c < /etc/houfeng-agent/agent.env)" -le 16384 ] || fail "invalid agent configuration"
+    RELEASE_CENTER="$(awk '/^HOUFENG_AGENT_SERVER_URL=/ { n++; value=substr($0, 26) } END { if (n != 1) exit 1; print value }' /etc/houfeng-agent/agent.env)" || fail "invalid agent Center URL"
+  else
+    RELEASE_CENTER="$SERVER_URL"
+  fi
+  while [ "${RELEASE_CENTER%/}" != "$RELEASE_CENTER" ]; do RELEASE_CENTER="${RELEASE_CENTER%/}"; done
+  valid_center "$RELEASE_CENTER" || fail "invalid HTTPS release Center URL"
+fi
+
 # Before choosing downloads, recover a managed transaction only from a bounded,
 # root-owned record. Its hashes are checked against signed manifests below.
 RETROFIT_BACKUP_DIR=/var/lib/houfeng-agent-retrofit
 RECORDED_TRANSACTION=0
+LEGACY_RECORDED_TRANSACTION=0
 if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ] && [ ! -f /etc/houfeng-agent-updater/config.json ] && { [ -e "$RETROFIT_BACKUP_DIR" ] || [ -L "$RETROFIT_BACKUP_DIR" ]; }; then
   command -v stat >/dev/null 2>&1 && command -v wc >/dev/null 2>&1 || fail "stat and wc are required to inspect the installation record"
   [ -d /var/lib ] && [ ! -L /var/lib ] && [ "$(stat -c %u /var/lib)" = 0 ] && [ "$((0$(stat -c %a /var/lib) & 022))" -eq 0 ] || fail "untrusted installation record parent"
@@ -361,7 +464,7 @@ if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ] && [ ! -f /etc/houfeng-agent-updater/co
   saved_lines="$(wc -l < "$saved_versions" | tr -d ' ')"
   saved_first="$(awk 'NR == 1 {print; exit}' "$saved_versions")"
   if [ "$EXISTING_ONLINE_UPGRADES" = "1" ] && [ "$saved_lines" = 4 ]; then
-    : # Legacy manual retrofit records retain their four-line behavior.
+    LEGACY_RECORDED_TRANSACTION=1
   elif [ "$EXISTING_ONLINE_UPGRADES" = "1" ] && { [ "$saved_lines" = 9 ] || [ "$saved_lines" = 10 ]; }; then
     saved_source="$saved_first"
     saved_old_sum="$(awk 'NR == 2 {print; exit}' "$saved_versions")"
@@ -417,6 +520,7 @@ staged_helper=""
 RESTART_UPDATER=0
 RESTART_AGENT=0
 TEMP_INSTALL_RECORD=""
+source_tmp=""
 STAGED_AGENT=""
 FRESH_AGENT_PUBLISHED=0
 cleanup() {
@@ -428,6 +532,7 @@ cleanup() {
   if [ "$RESTART_AGENT" = "1" ]; then systemctl start houfeng-agent >/dev/null 2>&1 || :; fi
   if [ "$RESTART_UPDATER" = "1" ]; then systemctl start houfeng-agent-updater >/dev/null 2>&1 || :; fi
   [ -z "$TEMP_INSTALL_RECORD" ] || rm -rf "$TEMP_INSTALL_RECORD"
+  [ -z "$source_tmp" ] || rm -f "$source_tmp"
   [ -z "$staged_helper" ] || rm -f "$staged_helper"
   [ -z "$STAGED_AGENT" ] || rm -f "$STAGED_AGENT"
   if [ "$RETROFIT_ACTIVE" = "1" ]; then
@@ -464,10 +569,36 @@ trap 'exit 143' TERM
 download() {
   url="$1"
   dest="$2"
+  case "$RELEASE_SOURCE" in
+    center)
+      if [ "$url" = "$HOUFENG_MINISIGN_BOOTSTRAP_URL" ]; then
+        url="$RELEASE_CENTER/api/agent/releases/bootstrap/minisign-0.12-linux.tar.gz"
+      else
+        release_path="${url#https://github.com/${RELEASE_REPO}/releases/download/}"
+        [ "$release_path" != "$url" ] || fail "invalid release download"
+        url="$RELEASE_CENTER/api/agent/releases/$release_path"
+      fi ;;
+    proxy) url="$RELEASE_PROXY/$url" ;;
+  esac
   if [ "$DOWNLOADER" = "curl" ]; then
-    curl -fsSL "$url" -o "$dest"
+    if [ "$RELEASE_SOURCE" = direct ]; then
+      curl -g -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 360 --retry 2 "$url" -o "$dest"
+    else
+      curl -g -fsSL --max-redirs 0 --connect-timeout 15 --max-time 360 --retry 2 "$url" -o "$dest"
+    fi
   else
-    wget -q "$url" -O "$dest"
+    # Older Wget versions do not support --retry-on-http-error. Bound
+    # network and HTTP failures here, keeping the same URL on each try.
+    set -- -q --tries=1 --timeout=360 --connect-timeout=15
+    if [ "$RELEASE_SOURCE" != direct ]; then set -- "$@" --max-redirect=0; fi
+    attempt=1
+    while :; do
+      if wget "$@" "$url" -O "$dest"; then return 0; else status=$?; fi
+      case "$status" in 4|8) ;; *) return "$status" ;; esac
+      [ "$attempt" -lt 3 ] || return "$status"
+      sleep "$attempt"
+      attempt=$((attempt + 1))
+    done
   fi
 }
 
@@ -553,6 +684,25 @@ publish_online_updater() {
   staged_helper=""
 }
 
+# Call with the updater lock held, after init or the second check-setup.
+persist_release_source() {
+  [ "$SOURCE_EXPLICIT" = 1 ] && [ "$SOURCE_CAPABLE" = 1 ] || return 0
+  for source_path in /etc /etc/houfeng-agent-updater; do
+    [ -d "$source_path" ] && [ ! -L "$source_path" ] && [ "$(stat -c %u "$source_path")" = 0 ] && [ "$((0$(stat -c %a "$source_path") & 022))" -eq 0 ] || fail "untrusted release source directory"
+  done
+  if [ -e "$SOURCE_FILE" ] || [ -L "$SOURCE_FILE" ]; then
+    [ -f "$SOURCE_FILE" ] && [ ! -L "$SOURCE_FILE" ] && [ "$(stat -c %u "$SOURCE_FILE")" = 0 ] && [ "$((0$(stat -c %a "$SOURCE_FILE") & 022))" -eq 0 ] || fail "untrusted release source configuration"
+  fi
+  source_tmp="$(mktemp /etc/houfeng-agent-updater/.release-source.XXXXXX)" || fail "could not stage release source"
+  if [ "$RELEASE_SOURCE" = proxy ]; then
+    printf '{"mode":"proxy","proxy":"%s"}\n' "$RELEASE_PROXY" > "$source_tmp"
+  else
+    printf '{"mode":"%s"}\n' "$RELEASE_SOURCE" > "$source_tmp"
+  fi
+  chmod 0600 "$source_tmp" && sync -f "$source_tmp" && mv -f "$source_tmp" "$SOURCE_FILE" && sync -f /etc/houfeng-agent-updater || fail "could not persist release source"
+  source_tmp=""
+}
+
 install_online_updater() {
   publish_online_updater
   if [ -n "$EXISTING_CENTER_PIN" ]; then
@@ -561,6 +711,14 @@ install_online_updater() {
     /usr/local/bin/houfeng-agent-updater init --center-from-agent-config --release-repo "$RELEASE_REPO" --version "$AGENT_VERSION" --asset-sha256 "$EXPECTED_SUM"
   else
     /usr/local/bin/houfeng-agent-updater init --center-key "$UPGRADE_CENTER_KEY" --release-repo "$RELEASE_REPO" --version "$AGENT_VERSION" --asset-sha256 "$EXPECTED_SUM"
+  fi
+  if [ "$SOURCE_EXPLICIT" = 1 ] && [ "$SOURCE_CAPABLE" = 1 ]; then
+    [ ! -L /var/lib/houfeng-agent-updater.lock ] || fail "untrusted updater lock"
+    exec 8>/var/lib/houfeng-agent-updater.lock
+    flock -n 8 || fail "updater state is busy"
+    persist_release_source
+    flock -u 8
+    exec 8>&-
   fi
   cat > /etc/systemd/system/houfeng-agent-updater-recover.service <<'EOF_RECOVER'
 [Unit]
@@ -641,7 +799,19 @@ if [ "$RECORDED_TRANSACTION" != 0 ]; then
   fi
 fi
 fi
-if [ "$ENABLE_ONLINE_UPGRADES" = "1" ]; then chmod 0755 "${TMPDIR}/${UPDATER_ASSET}"; fi
+SOURCE_CAPABLE=0
+if [ "$ENABLE_ONLINE_UPGRADES" = "1" ] || [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
+  chmod 0755 "${TMPDIR}/${UPDATER_ASSET}"
+  if "${TMPDIR}/${UPDATER_ASSET}" release-source-capable >/dev/null 2>&1; then
+    SOURCE_CAPABLE=1
+  elif [ "$RELEASE_SOURCE" != direct ] || [ "$SOURCE_EXPLICIT" = 1 ]; then
+    if [ "$RECORDED_TRANSACTION" != 0 ] || [ "$LEGACY_RECORDED_TRANSACTION" = 1 ]; then
+      info "recorded helper does not support release sources; prepare online upgrades again after this transaction completes"
+    else
+      fail "verified updater does not support the selected release source; prepare with a newer updater"
+    fi
+  fi
+fi
 if [ "$READ_UPGRADE_SETUP_STDIN" = "1" ]; then
   chmod 0755 "${TMPDIR}/${UPDATER_ASSET}"
   if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
@@ -730,6 +900,7 @@ if [ "$EXISTING_ONLINE_UPGRADES" = "1" ]; then
     flock -n 8 || fail "updater state is busy"
     "${TMPDIR}/${UPDATER_ASSET}" check-setup --release-repo "$RELEASE_REPO" --version "$AGENT_VERSION" --asset-sha256 "$EXPECTED_SUM" --retain-pin || fail "updater changed during setup"
     publish_online_updater
+    persist_release_source
     flock -u 8
     exec 8>&-
     if [ ! -f /etc/systemd/system/houfeng-agent-updater.service ] || [ ! -f /etc/systemd/system/houfeng-agent-updater-recover.service ] || [ ! -f /etc/systemd/system/houfeng-agent.service.d/online-upgrade.conf ]; then
@@ -941,6 +1112,7 @@ if [ "$ENABLE_ONLINE_UPGRADES" = "1" ]; then
   if [ -f /etc/houfeng-agent-updater/config.json ]; then
     "${TMPDIR}/${UPDATER_ASSET}" check-setup --release-repo "$RELEASE_REPO" --version "$AGENT_VERSION" --asset-sha256 "$EXPECTED_SUM" --center-key "$UPGRADE_CENTER_KEY" $RETAIN_PIN_FLAG || fail "updater changed during setup"
     publish_online_updater
+    persist_release_source
   fi
   # A fresh managed record is active as soon as it is renamed into place.
   # Publish the verified Agent first so every recorded retry sees its target.
