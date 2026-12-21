@@ -16,7 +16,7 @@ import (
 
 func TestOrdinaryCurrentIntentStagesWorkerOverride(t *testing.T) {
 	work := ordinaryBootstrapFixture(t)
-	for _, version := range []uint64{87, 88} {
+	for _, version := range []uint64{87, 88, 89, 90} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			op := filepath.Join(work, fmt.Sprintf("operation-%d", version))
 			if err := os.Mkdir(op, 0o700); err != nil {

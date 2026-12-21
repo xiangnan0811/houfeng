@@ -1333,7 +1333,12 @@ retry uses the original request, controller, target and proof on the applicable
 boot. For later recreation use only the committed Compose recipe, including its
 selected base and proxy overlay, `.env`, and the operation's generated
 `maintenance/ordinary-operations/<operation-id>/compose-override.yaml`; the
-override supplies the proof mount and staged secret bindings. A plain Compose
+override supplies the proof mount and staged secret bindings. For C87–C90 the
+controller also handles Compose versions that reject duplicate worker security
+options during merging. It omits the duplicate stock `no-new-privileges:true`
+from the verified base in memory. The frozen override supplies the option.
+Directly merging the three original files with Compose 5.1.3 can still fail
+on the duplicate. Do not edit the retained files to work around this. A plain Compose
 recreation without it is not a continuation. Retained starts also require the
 applicable proof for the current boot and physical namespace. A separate
 authorized recovery is required on another boot. Managed continuation uses the

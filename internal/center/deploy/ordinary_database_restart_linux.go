@@ -5,7 +5,6 @@ package deploy
 import (
 	"context"
 	"encoding/json"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -42,15 +41,14 @@ type ordinaryUpgradeServiceRecipes struct {
 // pinned recipe directly before intent publication; never retain config output.
 func ordinaryCaptureDatabaseRestart(ctx context.Context, request ordinaryUpgradeRequest, expected ordinaryComposeRecipe, commitment string, continuity bool, workerDigest string, contractWire []byte) (fenceRestart, ordinaryUpgradeServiceRecipes, error) {
 	selected := ordinaryUpgradeIntent{Request: request, Recipe: expected, Target: ordinaryTargetIntent{WorkerSHA256: workerDigest, ContractWire: contractWire}}
-	before, err := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
+	var base []byte
+	before, err := ordinaryReadComposeRecipe(request.WorkingDirectory, &base)
+	defer clear(base)
 	if err != nil || before.Compose != expected.Compose || before.Environment != expected.Environment || !ordinaryVerifyEnvironmentCommitment(request, commitment, before.Environment.SHA256) || before.ProxyName != expected.ProxyName || before.Proxy != expected.Proxy || !ordinaryComposeOverrideMatches(selected, continuity) {
 		return fenceRestart{}, ordinaryUpgradeServiceRecipes{}, errOrdinaryUpgrade
 	}
 	override := filepath.Join(request.WorkingDirectory, "maintenance", "ordinary-operations", request.OperationID, "compose-override.yaml")
-	args := []string{"--host", "unix:///var/run/docker.sock", "compose", "--project-name", request.Project, "--project-directory", request.WorkingDirectory, "--file", filepath.Join(request.WorkingDirectory, "compose.yaml"), "--file", filepath.Join(request.WorkingDirectory, expected.ProxyName), "--file", override, "config", "--format", "json"}
-	command := exec.CommandContext(ctx, "/usr/bin/docker", args...)
-	command.WaitDelay = 3 * time.Second
-	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent", "HOUFENG_IMAGE=" + request.TargetImageID}
+	command := ordinaryComposeExec(ctx, selected, base, override, "config", "--format", "json")
 	var output, stderr fenceLimitedBuffer
 	defer func() { clear(output.Bytes()); clear(stderr.Bytes()) }()
 	command.Stdout, command.Stderr = &output, &stderr

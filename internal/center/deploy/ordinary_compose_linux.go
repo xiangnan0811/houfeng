@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/sys/unix"
 
 	"houfeng/internal/center/attachments"
@@ -197,20 +198,88 @@ func ordinaryComposeVersionSupported(version string) bool {
 	return major > 2 || (major == 2 && (minor > 24 || (minor == 24 && patch >= 4)))
 }
 
+// Compose 5.1 rejects duplicate security_opt entries when merging the stock
+// worker with the C87+ override. Project only the exact stock list item out of
+// the verified base at execution time. The override always supplies it, and
+// neither persisted file nor its frozen digest changes. Leave aliases alone.
+func ordinaryWorkerComposeBase(base []byte) []byte {
+	var doc yaml.Node
+	if yaml.Unmarshal(base, &doc) != nil || len(doc.Content) != 1 {
+		return nil
+	}
+	node := doc.Content[0]
+	for _, key := range []string{"services", "houfeng-record-deletion-worker", "security_opt"} {
+		var ok bool
+		node, _, ok = sourceActivationMappingEntry(node, key)
+		if !ok || node.Anchor != "" {
+			return nil
+		}
+	}
+	if node.Kind != yaml.SequenceNode || node.Tag != "!!seq" {
+		return nil
+	}
+	for _, item := range node.Content {
+		if item.Value != "no-new-privileges:true" || item.Anchor != "" || item.Kind != yaml.ScalarNode {
+			continue
+		}
+		start := 0
+		for line := 1; line < item.Line; line++ {
+			n := bytes.IndexByte(base[start:], '\n')
+			if n < 0 {
+				return nil
+			}
+			start += n + 1
+		}
+		const literal = "      - \"no-new-privileges:true\"\n"
+		if !bytes.HasPrefix(base[start:], []byte(literal)) {
+			return nil
+		}
+		end := start + len(literal)
+		if len(node.Content) == 1 {
+			const key = "    security_opt:\n"
+			if !bytes.HasSuffix(base[:start], []byte(key)) {
+				return nil
+			}
+			start -= len(key)
+		}
+		return append(base[:start], base[end:]...)
+	}
+	return nil
+}
+
+func ordinaryComposeExec(ctx context.Context, intent ordinaryUpgradeIntent, base []byte, override string, args ...string) *exec.Cmd {
+	request := intent.Request
+	file := filepath.Join(request.WorkingDirectory, "compose.yaml")
+	var input []byte
+	if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) {
+		input = ordinaryWorkerComposeBase(base)
+		if input != nil {
+			file = "-"
+		}
+	}
+	flags := []string{"--host", "unix:///var/run/docker.sock", "compose", "--project-name", request.Project, "--project-directory", request.WorkingDirectory, "--file", file, "--file", filepath.Join(request.WorkingDirectory, intent.Recipe.ProxyName), "--file", override}
+	command := exec.CommandContext(ctx, "/usr/bin/docker", append(flags, args...)...)
+	if input != nil {
+		command.Stdin = bytes.NewReader(input)
+	}
+	command.WaitDelay = 3 * time.Second
+	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent", "HOUFENG_IMAGE=" + request.TargetImageID}
+	return command
+}
+
 // Compose receives no raw credentials in its environment or arguments. It
 // reads the root-owned fixed override and the pinned operator Compose recipe.
 func ordinaryComposeCommand(ctx context.Context, intent ordinaryUpgradeIntent, override string, args ...string) ([]byte, error) {
 	if ctx == nil || ordinaryValidateIntent(intent) != nil || override != filepath.Join(intent.Request.WorkingDirectory, "maintenance", "ordinary-operations", intent.Request.OperationID, "compose-override.yaml") {
 		return nil, errOrdinaryUpgrade
 	}
-	before, err := ordinaryCaptureComposeRecipe(intent.Request.WorkingDirectory)
+	var base []byte
+	before, err := ordinaryReadComposeRecipe(intent.Request.WorkingDirectory, &base)
+	defer clear(base)
 	if err != nil || before.Compose != intent.Recipe.Compose || !ordinaryEnvironmentMetadataMatches(before.Environment, intent.Recipe.Environment) || !ordinaryVerifyEnvironmentCommitment(intent.Request, intent.SecretCommitmentSHA256, before.Environment.SHA256) || before.ProxyName != intent.Recipe.ProxyName || before.Proxy != intent.Recipe.Proxy || !ordinaryComposeOverrideMatches(intent) {
 		return nil, errOrdinaryUpgrade
 	}
-	base := []string{"--host", "unix:///var/run/docker.sock", "compose", "--project-name", intent.Request.Project, "--project-directory", intent.Request.WorkingDirectory, "--file", filepath.Join(intent.Request.WorkingDirectory, "compose.yaml"), "--file", filepath.Join(intent.Request.WorkingDirectory, intent.Recipe.ProxyName), "--file", override}
-	command := exec.CommandContext(ctx, "/usr/bin/docker", append(base, args...)...)
-	command.WaitDelay = 3 * time.Second
-	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent", "HOUFENG_IMAGE=" + intent.Request.TargetImageID}
+	command := ordinaryComposeExec(ctx, intent, base, override, args...)
 	var out, stderr fenceLimitedBuffer
 	command.Stdout, command.Stderr = &out, &stderr
 	if command.Run() != nil || out.overflow || stderr.overflow {
