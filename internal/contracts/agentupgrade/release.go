@@ -51,6 +51,33 @@ type Release struct {
 
 func ValidVersion(version string) bool { return stableRelease.MatchString(version) }
 
+// LegacyVersion identifies releases supported for installer retrofit.
+func LegacyVersion(version string) bool {
+	switch version {
+	case "v1.27.4", "v1.27.5", "v1.28.0", "v1.28.1", "v1.28.2", "v1.28.3", "v1.29.0", "v1.29.1":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportedAsset reports whether the release distribution serves this asset.
+func SupportedAsset(version, name string) bool {
+	legacy := LegacyVersion(version)
+	if !legacy && (!ValidVersion(version) || CompareVersions(version, "v1.30.0") < 0) {
+		return false
+	}
+	if name == ManifestName || name == SignatureName {
+		return true
+	}
+	for _, arch := range [...]string{"amd64", "arm64"} {
+		if name == AgentAsset(version, arch) || !legacy && name == "houfeng-agent-updater_"+version+"_linux_"+arch {
+			return true
+		}
+	}
+	return !legacy && name == MetadataName
+}
+
 // CompareVersions orders validated stable release tags numerically.
 func CompareVersions(a, b string) int {
 	a = strings.TrimPrefix(a, "v")
@@ -108,17 +135,47 @@ func VerifyRelease(manifest, signature, metadata []byte) (Release, error) {
 	return verifyRelease(ReleasePublicKey, manifest, signature, metadata)
 }
 
-func verifyRelease(key string, manifest, signature, metadata []byte) (Release, error) {
+// VerifyManifest authenticates a checksum manifest and requires both Linux
+// Agent assets to belong to the requested stable version.
+func VerifyManifest(version string, manifest, signature []byte) (map[string]string, error) {
+	return verifyManifest(ReleasePublicKey, version, manifest, signature)
+}
+
+func verifyManifest(key, version string, manifest, signature []byte) (map[string]string, error) {
+	if !ValidVersion(version) {
+		return nil, errors.New("invalid release version")
+	}
+	checksums, err := signedChecksums(key, manifest, signature)
+	if err != nil {
+		return nil, err
+	}
+	for _, arch := range [...]string{"amd64", "arm64"} {
+		if checksums[AgentAsset(version, arch)] == "" {
+			return nil, fmt.Errorf("missing signed Linux %s release asset", arch)
+		}
+	}
+	return checksums, nil
+}
+
+func signedChecksums(key string, manifest, signature []byte) (map[string]string, error) {
 	if !verifyMinisign(key, manifest, signature) {
-		return Release{}, errors.New("release manifest signature invalid")
+		return nil, errors.New("release manifest signature invalid")
 	}
 	checksums := make(map[string]string)
 	for _, line := range strings.Split(strings.TrimSuffix(string(manifest), "\n"), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 || !ValidDigest(fields[0]) || !assetName.MatchString(fields[1]) || checksums[fields[1]] != "" {
-			return Release{}, errors.New("invalid release checksum manifest")
+			return nil, errors.New("invalid release checksum manifest")
 		}
 		checksums[fields[1]] = fields[0]
+	}
+	return checksums, nil
+}
+
+func verifyRelease(key string, manifest, signature, metadata []byte) (Release, error) {
+	checksums, err := signedChecksums(key, manifest, signature)
+	if err != nil {
+		return Release{}, err
 	}
 	digest := sha256.Sum256(metadata)
 	if checksums[MetadataName] != hex.EncodeToString(digest[:]) {
@@ -172,10 +229,38 @@ func verifyMinisign(key string, message, signature []byte) bool {
 	return ed25519.Verify(pub, hash[:], primary) && ed25519.Verify(pub, append(primary, lines[2][len(trustedPrefix):]...), global)
 }
 
-func DownloadRelease(ctx context.Context, client *http.Client, repo, version string) (Release, error) {
+func downloadMetadata(client *http.Client, req *http.Request) ([]byte, error) {
+	for range 2 {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		if response.StatusCode != http.StatusOK {
+			response.Body.Close()
+			if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
+				continue
+			}
+			return nil, fmt.Errorf("HTTP %d", response.StatusCode)
+		}
+		file, err := io.ReadAll(io.LimitReader(response.Body, maxReleaseMetadata+1))
+		response.Body.Close()
+		if len(file) > maxReleaseMetadata {
+			return nil, errors.New("release file exceeds size limit")
+		}
+		if err == nil {
+			return file, nil
+		}
+	}
+	return nil, errors.New("release source unavailable")
+}
+
+func DownloadReleaseFrom(ctx context.Context, client *http.Client, repo, version, center string, source ReleaseSource) (Release, error) {
 	var files [3][]byte
 	for i, name := range [...]string{ManifestName, SignatureName, MetadataName} {
-		url, err := AssetURL(repo, version, name)
+		url, err := source.AssetURL(center, repo, version, name)
 		if err != nil {
 			return Release{}, err
 		}
@@ -183,23 +268,10 @@ func DownloadRelease(ctx context.Context, client *http.Client, repo, version str
 		if err != nil {
 			return Release{}, err
 		}
-		response, err := client.Do(req)
+		files[i], err = downloadMetadata(client, req)
 		if err != nil {
 			return Release{}, fmt.Errorf("download %s: %w", name, err)
 		}
-		if response.StatusCode != http.StatusOK {
-			response.Body.Close()
-			return Release{}, fmt.Errorf("download %s: HTTP %d", name, response.StatusCode)
-		}
-		file, err := io.ReadAll(io.LimitReader(response.Body, maxReleaseMetadata+1))
-		response.Body.Close()
-		if err != nil {
-			return Release{}, fmt.Errorf("read %s: %w", name, err)
-		}
-		if len(file) > maxReleaseMetadata {
-			return Release{}, fmt.Errorf("release file %s exceeds size limit", name)
-		}
-		files[i] = file
 	}
 	release, err := VerifyRelease(files[0], files[1], files[2])
 	if err != nil {

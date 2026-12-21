@@ -1,15 +1,34 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { listAgentUpgradeBatches, type AgentUpgradeBatch } from '../../lib/agentUpgradeApi'
+import {
+  getAgentReleaseSource,
+  listAgentUpgradeBatches,
+  saveAgentReleaseSource,
+  type AgentReleaseSourceState,
+  type AgentUpgradeBatch,
+} from '../../lib/agentUpgradeApi'
 import { ApiError } from '../../lib/apiRequest'
 import { AgentUpgradesPage } from './AgentUpgradesPage'
 
 vi.mock('../../lib/agentUpgradeApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/agentUpgradeApi')>()),
   listAgentUpgradeBatches: vi.fn(),
+  getAgentReleaseSource: vi.fn(),
+  saveAgentReleaseSource: vi.fn(),
 }))
+
+const NO_POLICY: AgentReleaseSourceState = {
+  revision: 0,
+  policy: null,
+  effective: { mode: 'direct' },
+  capability: 'unknown',
+  observed_source: '',
+  observed_at: null,
+  cache: { available: true, bytes: 512, limit_bytes: 1024, hits: 0, misses: 0, last_error: '' },
+  history: [],
+}
 
 const ROLLBACK: AgentUpgradeBatch = {
   id: 'batch_rb',
@@ -80,6 +99,29 @@ describe('AgentUpgradesPage', () => {
 
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/monitoring\/upgrades$/)
     expect(listAgentUpgradeBatches).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('saves the global source on demand and keeps the draft when the history filter widens', async () => {
+    vi.mocked(listAgentUpgradeBatches).mockResolvedValue([ROLLBACK])
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(NO_POLICY)
+    vi.mocked(saveAgentReleaseSource).mockResolvedValue({ ...NO_POLICY, revision: 1, policy: { mode: 'center' }, effective: { mode: 'center' } })
+    renderPage('/monitoring/upgrades?instance_id=mi_001')
+    await screen.findByRole('link', { name: 'v1.29.1' })
+    expect(getAgentReleaseSource).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /^下载来源与 Center 缓存/ }))
+    const group = await screen.findByRole('group', { name: '全局下载来源' })
+    expect(screen.getByText('缓存占用').nextElementSibling).toHaveTextContent('512 B / 1.0 KB')
+    fireEvent.click(within(group).getByRole('radio', { name: /经 Center 缓存/ }))
+
+    fireEvent.click(screen.getByRole('button', { name: '显示全部' }))
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/monitoring\/upgrades$/)
+    expect(within(group).getByRole('radio', { name: /经 Center 缓存/ })).toBeChecked()
+    expect(getAgentReleaseSource).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '保存下载来源' }))
+    expect(await screen.findByText(/已保存（修订/)).toBeInTheDocument()
+    expect(saveAgentReleaseSource).toHaveBeenCalledWith(undefined, 0, { mode: 'center' })
   })
 
   it('fails closed without retry when Center has upgrades disabled', async () => {

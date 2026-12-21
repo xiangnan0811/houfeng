@@ -123,6 +123,7 @@ func prepareComposeDeletionWorkerDirectories(dataRoot, maintenanceRoot string) e
 		uid, gid int
 		mode     os.FileMode
 	}{
+		{filepath.Join(dataRoot, "agent-release-cache"), 10001, 10001, 0700},
 		{filepath.Join(dataRoot, "secrets", "deletion-worker"), 10002, 10001, 0750},
 		{filepath.Join(maintenanceRoot, "record-deletion"), 0, 0, 0755},
 		{filepath.Join(maintenanceRoot, "record-deletion", "center"), 10001, 10001, 0700},

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,12 +30,32 @@ func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo s
 			writeCodedError(w, http.StatusServiceUnavailable, "agent upgrade unavailable", "upgrade_unavailable")
 			return
 		}
+		// Leave time to unwind a transaction and respond before the server's
+		// 30-second write deadline, even when discovery precedes a cold fill.
+		ctx, cancel := context.WithTimeout(r.Context(), 24*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
 		path := strings.TrimPrefix(r.URL.Path, "/api/agent-upgrades/")
 		parts := strings.Split(path, "/")
 		var result any
 		var err error
 		status := http.StatusOK
 		switch {
+		case path == "release-source" || len(parts) == 3 && parts[0] == "hosts" && parts[1] != "" && parts[2] == "release-source":
+			instance := ""
+			if len(parts) == 3 {
+				instance = parts[1]
+			}
+			switch r.Method {
+			case http.MethodGet:
+				result, err = service.SourcePolicy(r.Context(), instance)
+			case http.MethodPut:
+				result, err = updateReleaseSource(w, r, service, instance, actor, publicBaseURL)
+			default:
+				w.Header().Set("Allow", "GET, PUT")
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
 		case path == "releases" && r.Method == http.MethodGet:
 			result, err = service.Releases(r.Context(), r.URL.Query().Get("version"))
 		case path == "preview" && r.Method == http.MethodPost:
@@ -74,6 +95,11 @@ func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo s
 				err = agentupgrade.ErrConflict
 				break
 			}
+			var view agentupgrade.PolicyView
+			view, err = service.SourcePolicy(r.Context(), parts[1])
+			if err != nil {
+				break
+			}
 			var grant, current string
 			var binding au.LocalAuthority
 			var expiresAt time.Time
@@ -81,7 +107,11 @@ func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo s
 			if err != nil {
 				break
 			}
-			result = map[string]any{"command": retrofitSetupCommand(publicBaseURL, repo, binding, current, version, grant), "expires_at": expiresAt}
+			result = map[string]any{
+				"command":                 retrofitSetupCommand(publicBaseURL, repo, binding, current, version, grant, view),
+				"expires_at":              expiresAt,
+				"release_source_revision": view.Revision,
+			}
 		default:
 			writeCodedError(w, http.StatusNotFound, "upgrade endpoint not found", "upgrade_not_found")
 			return
@@ -92,6 +122,8 @@ func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo s
 				writeCodedError(w, http.StatusServiceUnavailable, "agent upgrade unavailable", "upgrade_unavailable")
 			case errors.Is(err, agentupgrade.ErrReleaseLookup):
 				writeCodedError(w, http.StatusBadGateway, "release lookup failed", "release_lookup_failed")
+			case errors.Is(err, errReleaseHTTPS):
+				writeCodedError(w, http.StatusBadRequest, "HTTPS is required", "upgrade_setup_https_required")
 			case errors.Is(err, agentupgrade.ErrInvalid):
 				writeCodedError(w, http.StatusBadRequest, "invalid request", "invalid_request")
 			case errors.Is(err, agentupgrade.ErrConflict):
@@ -107,10 +139,10 @@ func AgentUpgrades(service *agentupgrade.Service, publicBaseURL, version, repo s
 	})
 }
 
-func retrofitSetupCommand(publicBaseURL, repo string, binding au.LocalAuthority, current, version, grant string) string {
+func retrofitSetupCommand(publicBaseURL, repo string, binding au.LocalAuthority, current, version, grant string, view agentupgrade.PolicyView) string {
 	flags := "--version " + shellQuote(current) + " --upgrade-updater-version " + shellQuote(version)
 	if au.CompareVersions(current, "v1.30.0") < 0 {
 		flags = "--version " + shellQuote(version) + " --upgrade-from-version " + shellQuote(current)
 	}
-	return fmt.Sprintf("tmp_installer=\"$(mktemp)\" && curl -fsSL %s -o \"$tmp_installer\" && sudo sh \"$tmp_installer\" --install-missing-deps --enable-online-upgrades-existing --upgrade-setup-stdin --upgrade-expected-instance %s --upgrade-expected-session %s --upgrade-expected-producer %s --release-repo %s %s <<'HOUFENG_UPGRADE_SETUP'\n%s\nHOUFENG_UPGRADE_SETUP\nstatus=$?; rm -f \"$tmp_installer\"; test \"$status\" -eq 0", shellQuote(publicBaseURL+"/api/agent/install.sh"), shellQuote(binding.InstanceID), shellQuote(binding.SessionID), shellQuote(binding.ProducerID), shellQuote(repo), flags, grant)
+	return fmt.Sprintf("tmp_installer=\"$(mktemp)\" && curl -fsSL %s -o \"$tmp_installer\" && sudo sh \"$tmp_installer\" --install-missing-deps --enable-online-upgrades-existing --upgrade-setup-stdin --upgrade-expected-instance %s --upgrade-expected-session %s --upgrade-expected-producer %s --release-repo %s %s <<'HOUFENG_UPGRADE_SETUP'\n%s\nHOUFENG_UPGRADE_SETUP\nstatus=$?; rm -f \"$tmp_installer\"; test \"$status\" -eq 0", shellQuote(publicBaseURL+"/api/agent/install.sh"), shellQuote(binding.InstanceID), shellQuote(binding.SessionID), shellQuote(binding.ProducerID), shellQuote(repo), flags+releaseSourceArgs(view), grant)
 }

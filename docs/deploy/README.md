@@ -11,5 +11,7 @@
 | [systemd 单元](systemd/README.md) | Center、内容处理器及 agent 的服务资源 |
 | [VPS state preflight SQL](../../scripts/preflight-vps-state.sql) | Read-only review before VPS lifecycle-state migrations |
 
+当前 Compose 配置自动在 `./data/agent-release-cache` 创建 Center 专用的发行制品缓存，目录由 10001:10001 拥有、权限为 0700。缓存可丢弃，恢复时无需复制；缺失制品会在需要时重新获取和验证。保留旧 Compose 配置的既有主机在镜像升级后使用容器内临时缓存，容器重建时缓存会丢失。
+
 资源保留固定路径供脚本、安装器及发行流程消费。安装后执行
 [全链路 smoke](../operations/fresh-install-smoke-run.md)；开发检查见 [开发入口](../development/README.md)。

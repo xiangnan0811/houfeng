@@ -271,3 +271,139 @@ test('instance detail prepares online upgrades with a setup command and opens it
   await expect(page).toHaveURL(/\/monitoring\/upgrades\?instance_id=mi_001$/)
   await expect(page.getByText('该实例没有升级批次')).toBeVisible()
 })
+
+function releaseSource(revision: number, policy: Record<string, string> | null, extra: Record<string, unknown> = {}) {
+  return {
+    revision,
+    policy,
+    effective: policy ?? { mode: 'direct' },
+    capability: 'unknown',
+    observed_source: '',
+    observed_at: null,
+    cache: { available: true, bytes: 0, limit_bytes: 2147483648, hits: 0, misses: 0, last_error: '' },
+    ...extra,
+  }
+}
+
+test('operator saves the global download source from the upgrade history with the keyboard and sees cache health', async ({ api, page }, testInfo) => {
+  api.useProfile({
+    ...listProfile(),
+    [apiRouteKey('GET', '/api/agent-upgrades/batches')]: { status: 200, body: { batches: [] } },
+    [apiRouteKey('GET', '/api/agent-upgrades/release-source')]: {
+      status: 200,
+      body: releaseSource(0, null, {
+        cache: { available: false, bytes: 0, limit_bytes: 2147483648, hits: 4, misses: 2, last_error: 'storage_unavailable' },
+      }),
+    },
+    [apiRouteKey('PUT', '/api/agent-upgrades/release-source')]: {
+      status: 200,
+      expectedBodyKeys: ['policy', 'revision'],
+      body: releaseSource(1, { mode: 'center' }, {
+        cache: { available: true, bytes: 1048576, limit_bytes: 2147483648, hits: 4, misses: 2, last_error: '' },
+        history: [{ revision: 1, actor: 'operator', at: '2026-08-20T09:00:00Z', policy: { mode: 'center' } }],
+      }),
+    },
+  })
+  const putBodies: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().includes('/api/agent-upgrades/release-source')) putBodies.push(request.postDataJSON())
+  })
+  await page.goto('/monitoring/upgrades')
+  await expect(page.getByText('暂无升级批次')).toBeVisible()
+  // Collapsed controls read nothing.
+  expect(api.requestCount('GET', '/api/agent-upgrades/release-source')).toBe(0)
+
+  const trigger = page.getByRole('button', { name: /^下载来源与 Center 缓存/ })
+  await trigger.focus()
+  await page.keyboard.press('Enter')
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  const group = page.getByRole('group', { name: '全局下载来源' })
+  await expect(page.getByText('无（Center 未保存任何策略）')).toBeVisible()
+  await expect(trigger).toContainText('未配置 · 沿用主机本地选择')
+  await expect(page.getByText('缓存存储不可用（无法读取占用）')).toBeVisible()
+  for (const radio of await group.getByRole('radio').all()) await expect(radio).not.toBeChecked()
+  await expect(page.getByRole('button', { name: '保存下载来源' })).toBeDisabled()
+  await expectNoSeriousAxeViolations(page)
+  await page.screenshot({ path: testInfo.outputPath('release-source-global-unsaved.png'), fullPage: true })
+
+  await group.getByRole('radio', { name: /直连 GitHub/ }).focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(group.getByRole('radio', { name: /经 Center 缓存/ })).toBeChecked()
+  await page.getByRole('button', { name: '保存下载来源' }).focus()
+  await page.keyboard.press('Enter')
+  const saved = page.getByText(/已保存（修订 1）/)
+  await expect(saved).toBeFocused()
+  expect(putBodies).toEqual([{ revision: 0, policy: { mode: 'center' } }])
+  await expect(page.getByText('缓存占用').locator('xpath=following-sibling::dd')).toHaveText('1.0 MB / 2.0 GB')
+  await page.getByText('最近变更（1）').click()
+  await expect(page.getByRole('listitem').filter({ hasText: '修订 1' })).toContainText('operator')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expectNoDocumentOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath('release-source-global-mobile.png'), fullPage: true })
+})
+
+test('instance setup saves a host download source before issuing the preparation command on mobile', async ({ api, page }, testInfo) => {
+  const sourcePath = '/api/agent-upgrades/hosts/mi_001/release-source'
+  const proxy = { mode: 'proxy', proxy: 'https://mirror.example.com/github' }
+  api.useProfile({
+    ...monitoringInstanceDetailProfile('mi_001'),
+    [apiRouteKey('GET', sourcePath)]: {
+      status: 200,
+      body: releaseSource(2, null, { capability: 'direct_only', observed_source: 'direct', observed_at: '2026-08-20T08:58:00Z' }),
+    },
+    [apiRouteKey('PUT', sourcePath)]: {
+      status: 200,
+      expectedBodyKeys: ['policy', 'revision'],
+      body: releaseSource(3, proxy, { capability: 'direct_only', observed_source: 'direct', observed_at: '2026-08-20T08:58:00Z' }),
+    },
+    [apiRouteKey('POST', '/api/agent-upgrades/hosts/mi_001/setup-command')]: {
+      status: 200,
+      expectNoBody: true,
+      body: { command: SETUP_COMMAND, expires_at: '2099-01-01T00:10:00Z', release_source_revision: 3 },
+    },
+  })
+  const order: string[] = []
+  page.on('request', (request) => {
+    const url = request.url()
+    if (url.includes('/release-source') || url.includes('/setup-command')) order.push(`${request.method()} ${new URL(url).pathname}`)
+  })
+  await api.allowRuntimeStream('mi_001')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/monitoring/mi_001')
+  await expect(page.getByRole('heading', { name: 'Tokyo Monitor', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '管理' }).click()
+  await page.getByRole('menuitem', { name: '准备在线升级…' }).click()
+  const dialog = page.getByRole('dialog', { name: '准备在线升级 · Tokyo Monitor' })
+  await expect(dialog.getByRole('button', { name: /^下载来源/ })).toHaveAttribute('aria-expanded', 'false')
+  expect(api.requestCount('GET', sourcePath)).toBe(0)
+
+  await dialog.getByRole('button', { name: /^下载来源/ }).focus()
+  await page.keyboard.press('Enter')
+  const group = dialog.getByRole('group', { name: '该主机的下载来源' })
+  await expect(group.getByRole('radio', { name: /继承全局/ })).toBeChecked()
+  await expect(dialog.getByText('仅直连（旧版升级助手）')).toBeVisible()
+  await expect(dialog.getByText(/在该主机执行一次本窗口生成的准备命令即可升级助手/)).toBeVisible()
+  await expect(dialog.getByText('实际使用').locator('xpath=following-sibling::dd')).toContainText('直连 GitHub')
+
+  await group.getByRole('radio', { name: /继承全局/ }).focus()
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowDown')
+  await expect(group.getByRole('radio', { name: /经 HTTPS 代理/ })).toBeChecked()
+  await expect(dialog.getByRole('button', { name: '生成准备命令' })).toBeDisabled()
+  await page.keyboard.press('Tab')
+  await expect(group.getByLabel('代理地址')).toBeFocused()
+  await page.keyboard.type(proxy.proxy)
+  await expectNoDocumentOverflow(page)
+  await expectNoSeriousAxeViolations(page)
+  await page.screenshot({ path: testInfo.outputPath('release-source-host-draft-mobile.png'), fullPage: true })
+
+  await dialog.getByRole('button', { name: '保存下载来源' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(dialog.getByText(/已保存（修订 3）/)).toBeFocused()
+  await expect(dialog.getByText(/只能直连 GitHub，在线升级不会应用“经代理 https:\/\/mirror\.example\.com\/github”/)).toBeVisible()
+
+  await dialog.getByRole('button', { name: '生成准备命令' }).click()
+  await expect(dialog.getByText(SETUP_COMMAND)).toBeVisible()
+  expect(order).toEqual([`GET ${sourcePath}`, `PUT ${sourcePath}`, 'POST /api/agent-upgrades/hosts/mi_001/setup-command'])
+  await expectNoDocumentOverflow(page)
+})

@@ -23,6 +23,22 @@ func AgentUpgradeSetup(service *agentupgrade.Service, publicBaseURL string) http
 			return
 		}
 		switch {
+		case r.URL.Path == au.SourcePath && r.Method == http.MethodPost:
+			var input au.SourceRequest
+			if decodeJSONLimited(w, r, &input, 16384) != nil {
+				writeCodedError(w, http.StatusForbidden, "invalid release source proof", "source_proof_invalid")
+				return
+			}
+			result, err := service.AttemptSource(r.Context(), input)
+			if err != nil {
+				if errors.Is(err, agentupgrade.ErrGrant) || errors.Is(err, agentupgrade.ErrInvalid) || errors.Is(err, agentupgrade.ErrConflict) || errors.Is(err, agentupgrade.ErrNotFound) {
+					writeCodedError(w, http.StatusForbidden, "invalid release source proof", "source_proof_invalid")
+				} else {
+					writeCodedError(w, http.StatusServiceUnavailable, "release source unavailable", "upgrade_unavailable")
+				}
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
 		case r.URL.Path == "/api/agent/upgrade-key" && r.Method == http.MethodGet:
 			writeJSON(w, http.StatusOK, map[string]string{"center_public_key": service.PublicKey()})
 		case r.URL.Path == "/api/agent/upgrade-setup" && r.Method == http.MethodPost:

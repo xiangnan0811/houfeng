@@ -298,13 +298,14 @@ type EnrollmentTokenIssue struct {
 }
 
 type InstallCommandIssue struct {
-	Command       string    `json:"command"`
-	IssuedAt      time.Time `json:"issued_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	InstallerURL  string    `json:"installer_url"`
-	PublicBaseURL string    `json:"public_base_url"`
-	AgentVersion  string    `json:"agent_version"`
-	ReleaseRepo   string    `json:"release_repo"`
+	ReleaseSourceRevision int64     `json:"release_source_revision"`
+	Command               string    `json:"command"`
+	IssuedAt              time.Time `json:"issued_at"`
+	ExpiresAt             time.Time `json:"expires_at"`
+	InstallerURL          string    `json:"installer_url"`
+	PublicBaseURL         string    `json:"public_base_url"`
+	AgentVersion          string    `json:"agent_version"`
+	ReleaseRepo           string    `json:"release_repo"`
 }
 
 type PendingBindingMetadata struct {

@@ -520,7 +520,7 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
                 ) : entry.reason ? (
                   <span className="agent-upgrade-audit__reason">
                     {/* System events carry Center reason codes; operator reasons are free text. */}
-                    {entry.actor === 'system' ? agentUpgradeReasonLabel(entry.reason) : entry.reason}
+                    {entry.actor === 'system' || entry.action === 'source_observed' ? agentUpgradeReasonLabel(entry.reason) : entry.reason}
                   </span>
                 ) : null}
               </li>

@@ -1,7 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { issueAgentUpgradeSetupCommand, type AgentUpgradeSetupCommand } from '../../lib/agentUpgradeApi'
+import {
+  getAgentReleaseSource,
+  issueAgentUpgradeSetupCommand,
+  saveAgentReleaseSource,
+  type AgentReleaseSourceState,
+  type AgentUpgradeSetupCommand,
+} from '../../lib/agentUpgradeApi'
 import { ApiError } from '../../lib/apiRequest'
 import { AgentUpgradeSetupDialog } from './AgentUpgradeSetupDialog'
 
@@ -14,13 +20,29 @@ vi.mock('../../lib/useCopyToClipboard', () => ({
 vi.mock('../../lib/agentUpgradeApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/agentUpgradeApi')>()),
   issueAgentUpgradeSetupCommand: vi.fn(),
+  getAgentReleaseSource: vi.fn(),
+  saveAgentReleaseSource: vi.fn(),
 }))
+
+function sourceState(overrides: Partial<AgentReleaseSourceState> = {}): AgentReleaseSourceState {
+  return {
+    revision: 2,
+    policy: null,
+    effective: { mode: 'direct' },
+    capability: 'supported',
+    observed_source: '',
+    observed_at: null,
+    cache: { available: true, bytes: 0, limit_bytes: 0, hits: 0, misses: 0, last_error: '' },
+    history: [],
+    ...overrides,
+  }
+}
 
 const FIRST = 'curl -fsSL https://center.example.invalid/api/agent/install.sh | sudo bash -s -- --enable-online-upgrades-existing --upgrade-setup-stdin <<< grant-one'
 const SECOND = 'curl -fsSL https://center.example.invalid/api/agent/install.sh | sudo bash -s -- --enable-online-upgrades-existing --upgrade-setup-stdin <<< grant-two'
 
-function setup(command: string, expiresAt = '2099-01-01T00:10:00Z'): AgentUpgradeSetupCommand {
-  return { command, expires_at: expiresAt }
+function setup(command: string, expiresAt = '2099-01-01T00:10:00Z', revision: number | null = 2): AgentUpgradeSetupCommand {
+  return { command, expires_at: expiresAt, release_source_revision: revision }
 }
 
 function renderDialog(onClose = vi.fn()) {
@@ -201,6 +223,164 @@ describe('AgentUpgradeSetupDialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
     expect(await within(dialog).findByText(FIRST)).toBeInTheDocument()
     expect(within(dialog).queryByRole('alert')).toBeNull()
+  })
+
+  it('issues commands only from the saved source and drops a command issued before a new source is saved', async () => {
+    vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValueOnce(setup(FIRST)).mockResolvedValueOnce(setup(SECOND, undefined, 3))
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState())
+    vi.mocked(saveAgentReleaseSource).mockResolvedValue(sourceState({ revision: 3, policy: { mode: 'center' }, effective: { mode: 'center' } }))
+    const { dialog } = renderDialog()
+    expect(getAgentReleaseSource).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    await within(dialog).findByText(FIRST)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(await within(dialog).findByRole('radio', { name: /经 Center 缓存/ }))
+    expect(within(dialog).getByRole('button', { name: '重新生成准备命令' })).toBeDisabled()
+    expect(within(dialog).getByText('先保存或撤销下载来源修改。')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存下载来源' }))
+    expect(await within(dialog).findByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(saveAgentReleaseSource).toHaveBeenCalledWith('mi_001', 2, { mode: 'center' })
+    expect(within(dialog).queryByText(FIRST)).toBeNull()
+    const generate = within(dialog).getByRole('button', { name: '生成准备命令' })
+    await waitFor(() => expect(generate).toBeEnabled())
+    fireEvent.click(generate)
+    expect(await within(dialog).findByText(SECOND)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/旧命令已从页面移除/)).toBeNull()
+  })
+
+  it('drops a shown command when a later read shows Center saved a newer source elsewhere', async () => {
+    vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValue(setup(FIRST))
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState({ revision: 3, policy: { mode: 'center' }, effective: { mode: 'center' } }))
+    const { dialog } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    await within(dialog).findByText(FIRST)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    expect(await within(dialog).findByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(within(dialog).queryByText(FIRST)).toBeNull()
+    expect(saveAgentReleaseSource).not.toHaveBeenCalled()
+  })
+
+  it('keeps a command issued at the revision just read, and one from an older Center without revisions', async () => {
+    vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValueOnce(setup(FIRST)).mockResolvedValueOnce(setup(SECOND, undefined, null))
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState({ revision: 2 }))
+    const { dialog } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    await within(dialog).findByText(FIRST)
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    await within(dialog).findByRole('group', { name: '该主机的下载来源' })
+    expect(within(dialog).getByText(FIRST)).toBeInTheDocument()
+
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState({ revision: 9 }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新生成准备命令' }))
+    await within(dialog).findByText(SECOND)
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新读取' }))
+    await waitFor(() => expect(getAgentReleaseSource).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '重新读取' })).toBeEnabled())
+    expect(within(dialog).getByText(SECOND)).toBeInTheDocument()
+  })
+
+  it('never shows or copies a command that arrives after a newer policy was read', async () => {
+    let resolveIssue!: (value: AgentUpgradeSetupCommand) => void
+    vi.mocked(issueAgentUpgradeSetupCommand).mockReturnValue(new Promise((done) => { resolveIssue = done }))
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState({ revision: 3 }))
+    const { dialog } = renderDialog()
+    // The read starts first and finishes while the command request is still in flight.
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    await within(dialog).findByRole('group', { name: '该主机的下载来源' })
+
+    await act(async () => {
+      resolveIssue(setup(FIRST, undefined, 2))
+    })
+    expect(within(dialog).queryByText(FIRST)).toBeNull()
+    expect(within(dialog).getByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(copyMock).not.toHaveBeenCalled()
+  })
+
+  it('withholds a command when a newer policy read lands while the clipboard write is pending and warns about the clipboard', async () => {
+    let resolveRead!: (value: AgentReleaseSourceState) => void
+    let resolveCopy!: (value: boolean) => void
+    vi.mocked(getAgentReleaseSource).mockReturnValue(new Promise((done) => { resolveRead = done }))
+    vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValue(setup(FIRST, undefined, 2))
+    copyMock.mockReturnValueOnce(new Promise((done) => { resolveCopy = done }))
+    const { dialog } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(FIRST))
+
+    await act(async () => {
+      resolveRead(sourceState({ revision: 3 }))
+    })
+    await act(async () => {
+      resolveCopy(true)
+    })
+    expect(within(dialog).queryByText(FIRST)).toBeNull()
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('剪贴板里已复制的旧命令已过时，请勿粘贴执行')
+    expect(within(dialog).getByRole('button', { name: '生成准备命令' })).toBeEnabled()
+  })
+
+  it('keeps a regeneration busy when a newer read drops the previous command mid-flight', async () => {
+    let resolveRead!: (value: AgentReleaseSourceState) => void
+    let resolveIssue!: (value: AgentUpgradeSetupCommand) => void
+    vi.mocked(issueAgentUpgradeSetupCommand)
+      .mockResolvedValueOnce(setup(FIRST, undefined, 2))
+      .mockReturnValueOnce(new Promise((done) => { resolveIssue = done }))
+    vi.mocked(getAgentReleaseSource).mockReturnValue(new Promise((done) => { resolveRead = done }))
+    const { dialog, onClose } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    await within(dialog).findByText(FIRST)
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新生成准备命令' }))
+
+    await act(async () => {
+      resolveRead(sourceState({ revision: 3 }))
+    })
+    expect(within(dialog).queryByText(FIRST)).toBeNull()
+    expect(within(dialog).getByRole('button', { name: '正在生成…' })).toBeDisabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('请勿粘贴执行')
+
+    await act(async () => {
+      resolveIssue(setup(SECOND, undefined, 3))
+    })
+    expect(within(dialog).getByText(SECOND)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/旧命令已从页面移除/)).toBeNull()
+  })
+
+  it('starts no policy read while a command is being issued', async () => {
+    vi.mocked(issueAgentUpgradeSetupCommand).mockReturnValue(new Promise(() => undefined))
+    const { dialog } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
+    const trigger = within(dialog).getByRole('button', { name: /^下载来源/ })
+    expect(trigger).toBeDisabled()
+    fireEvent.click(trigger)
+    expect(getAgentReleaseSource).not.toHaveBeenCalled()
+  })
+
+  it('stays open while a download source save is in flight', async () => {
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState())
+    vi.mocked(saveAgentReleaseSource).mockReturnValue(new Promise(() => undefined))
+    const { dialog, onClose } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    fireEvent.click(await within(dialog).findByRole('radio', { name: /经 Center 缓存/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存下载来源' }))
+
+    expect(await within(dialog).findByText('正在保存下载来源…')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('explains that an old helper needs this preparation command before a non-direct source applies', async () => {
+    vi.mocked(getAgentReleaseSource).mockResolvedValue(sourceState({ capability: 'direct_only', effective: { mode: 'center' } }))
+    const { dialog } = renderDialog()
+    fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
+    expect(await within(dialog).findByText(/在该主机执行一次本窗口生成的准备命令即可升级助手/)).toBeInTheDocument()
+    expect(within(dialog).getByText('仅直连（旧版升级助手）')).toBeInTheDocument()
   })
 
   it('holds the dialog open while generating and ignores a response after close', async () => {

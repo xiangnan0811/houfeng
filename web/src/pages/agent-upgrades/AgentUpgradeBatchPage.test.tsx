@@ -107,6 +107,26 @@ describe('AgentUpgradeBatchPage', () => {
     expect(batchActionLabels()).toEqual(['放行第 2 波', '暂停', '取消批次'])
   })
 
+  it('translates host source evidence and a rollback blocked by an old helper', async () => {
+    vi.mocked(getAgentUpgradeBatch).mockResolvedValue(batch({
+      targets: [target('mi_001', 1, 'succeeded', {
+        allowed_actions: [],
+        action_reasons: { rollback: 'release_source_unsupported' },
+      })],
+      audit: [
+        { at: '2026-08-20T09:04:00Z', actor: 'host', action: 'source_observed', instance_id: 'mi_001', reason: 'source:local' },
+        { at: '2026-08-20T09:02:00Z', actor: 'host', action: 'source_observed', instance_id: 'mi_001', reason: 'source:proxy' },
+      ],
+    }))
+    renderPage()
+
+    const local = await screen.findByText('实际来源：本地已验证的回滚镜像')
+    expect(local.closest('li')).toHaveTextContent('主机回报下载来源')
+    expect(screen.getByText('实际来源：经代理（回报不含代理地址）')).toBeInTheDocument()
+    expect(screen.queryByText('source:local')).toBeNull()
+    expect(screen.getByText(/回滚不可用：主机升级助手为旧版，只能直连 GitHub/)).toHaveTextContent('准备在线升级…')
+  })
+
   it('keeps the prior accepted sample and sequence under the original attempt', async () => {
     vi.mocked(getAgentUpgradeBatch).mockResolvedValue(batch({ targets: [target('mi_001', 1, 'authorized', {
       attempt_id: 'new-attempt',

@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,6 +115,14 @@ func TestExpiryBeforeStopDoesNotRestartAgent(t *testing.T) {
 
 func TestBackupPhaseRecoveryDoesNotRestartAgent(t *testing.T) {
 	h, _, o := testHost(t)
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	h.cfg.CenterOrigin = server.URL
+	h.centerClient = server.Client()
 	h.state.Pending = &pending{Attempt: o.AttemptID, Before: h.state.Installed, After: installed{Version: o.Release.Version, SHA256: o.TargetDigest}, Phase: "backup"}
 	h.state.Consumed[o.AttemptID] = true
 	h.digest = func(string) (string, error) { return o.SourceDigest, nil }
@@ -121,6 +132,9 @@ func TestBackupPhaseRecoveryDoesNotRestartAgent(t *testing.T) {
 	h.resolvePending()
 	if h.state.Pending != nil || h.report.State != "not_started" {
 		t.Fatal("backup-only recovery did not finish")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("recovery looked up release policy")
 	}
 }
 

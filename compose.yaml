@@ -15,6 +15,7 @@ services:
       - >-
         install -d -o 10002 -g 10002 -m 0750 /state &&
         install -d -o 10001 -g 10001 -m 0700 /state/attachments &&
+        install -d -o 10001 -g 10001 -m 0700 /state/agent-release-cache &&
         install -d -o 10002 -g 10002 -m 0755 /state/center-config &&
         install -d -o 10002 -g 10002 -m 0700 /state/secrets &&
         install -d -o 10002 -g 10002 -m 0700 /state/secrets/db-init &&
@@ -264,6 +265,7 @@ services:
       start_period: 10s
     volumes:
       - ./data/attachments:/var/lib/houfeng/attachments
+      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache
       - ./maintenance/backup:/run/houfeng-backup:ro
       - ./data/center-config:/run/houfeng/records-authority:ro
       - ./maintenance/record-deletion/center:/run/houfeng-deletion/center

@@ -14,7 +14,7 @@ import (
 )
 
 func TestRetrofitLegacySignedAgent(t *testing.T) {
-	for _, scenario := range []string{"success", "same-version-start-delay", "same-version-start-wrong", "same-version-start-wrong-inode", "same-version-start-unstable", "same-version-start-inactive", "separate-updater", "updater-digest", "managed-match", "wrong-host", "wrong-session", "wrong-producer", "resume-match", "resume-wrong", "interrupted-source", "interrupted-source-delay", "interrupted-source-budget", "interrupted-target", "interrupted-target-delay", "interrupted-target-wrong", "interrupted-target-init-exit", "interrupted-target-init-wrong", "interrupted-target-init-wrong-dropin", "interrupted-target-init-valid", "interrupted-target-init-exit-dropin", "interrupted-helper", "interrupted-helper-legacy", "interrupted-state", "regenerated-target", "regenerated-helper", "regenerated-tampered", "regenerated-later", "regenerated-later-source", "regenerated-later-independent", "regenerated-later-real", "regenerated-later-real-bad-signature", "regenerated-later-real-bad-bytes", "regenerated-later-bad-helper", "regenerated-later-bad-source", "regenerated-later-bad-target", "regenerated-later-bad-repo", "bad-backup", "old-signature", "old-digest", "duplicate-old", "downgrade", "metadata", "candidate-check", "start-failure"} {
+	for _, scenario := range []string{"source-center", "source-proxy", "source-proxy-separate", "source-broken", "interrupted-source-old-helper", "success", "same-version-start-delay", "same-version-start-wrong", "same-version-start-wrong-inode", "same-version-start-unstable", "same-version-start-inactive", "separate-updater", "updater-digest", "managed-match", "wrong-host", "wrong-session", "wrong-producer", "resume-match", "resume-wrong", "interrupted-source", "interrupted-source-delay", "interrupted-source-budget", "interrupted-target", "interrupted-target-delay", "interrupted-target-wrong", "interrupted-target-init-exit", "interrupted-target-init-wrong", "interrupted-target-init-wrong-dropin", "interrupted-target-init-valid", "interrupted-target-init-exit-dropin", "interrupted-helper", "interrupted-helper-legacy", "interrupted-state", "regenerated-target", "regenerated-helper", "regenerated-tampered", "regenerated-later", "regenerated-later-source", "regenerated-later-independent", "regenerated-later-real", "regenerated-later-real-bad-signature", "regenerated-later-real-bad-bytes", "regenerated-later-bad-helper", "regenerated-later-bad-source", "regenerated-later-bad-target", "regenerated-later-bad-repo", "bad-backup", "old-signature", "old-digest", "duplicate-old", "downgrade", "metadata", "candidate-check", "start-failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			env := newInstallerRuntimeTestEnv(t)
 			realSignatures := strings.HasPrefix(scenario, "regenerated-later-real")
@@ -32,12 +32,14 @@ func TestRetrofitLegacySignedAgent(t *testing.T) {
 			}
 			old := "#!/bin/sh\necho old-agent-must-not-run >&2\nexit 44\n"
 			candidate := "#!/bin/sh\ncase \"$1\" in upgrade-local-check) echo houfeng-upgrade-local-check: ready;; upgrade-local-authority) case \"$FAKE_SCENARIO\" in wrong-host|resume-wrong) id=mi_other;; *) id=mi_selected;; esac; printf '{\"instance_id\":\"%s\",\"session_id\":\"session\",\"producer_id\":\"producer\"}\\n' \"$id\";; *) exit 44;; esac\n"
-			if scenario == "separate-updater" || scenario == "updater-digest" || strings.HasPrefix(scenario, "resume-") || strings.HasPrefix(scenario, "same-version-") {
+			if scenario == "separate-updater" || scenario == "source-proxy-separate" || scenario == "updater-digest" || strings.HasPrefix(scenario, "resume-") || strings.HasPrefix(scenario, "same-version-") {
 				old = candidate
 			}
 			helper := `#!/bin/sh
 case "$1" in
+  release-source-capable) [ "$FAKE_SCENARIO" != interrupted-source-old-helper ] || exit 1;;
   init)
+    mkdir -p "$FAKE_ROOT/etc/houfeng-agent-updater"
     touch "$FAKE_INIT"
     case "$FAKE_SCENARIO" in
       interrupted-target-init-exit|interrupted-target-init-exit-dropin) rm -f "$FAKE_AGENT_ACTIVE";;
@@ -76,6 +78,11 @@ exit 0
 					t.Fatal(err)
 				}
 			}
+			if strings.HasPrefix(scenario, "source-") || scenario == "interrupted-source-old-helper" {
+				if err := os.WriteFile(filepath.Join(root, "etc/houfeng-agent/agent.env"), []byte("HOUFENG_AGENT_SERVER_URL=https://center.example/prefix\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			newVersion, oldVersion := "v1.30.0", "v1.29.1"
 			if scenario == "downgrade" {
 				newVersion = "v1.29.0"
@@ -110,7 +117,7 @@ exit 0
 				files[updaterVersion+"/sha256sums.txt"] = fmt.Sprintf("%s  %s\n", digest(helper), updaterAsset)
 				files[updaterVersion+"/sha256sums.txt.minisig"] = "signature"
 			}
-			if scenario == "separate-updater" || scenario == "updater-digest" {
+			if scenario == "separate-updater" || scenario == "source-proxy-separate" || scenario == "updater-digest" {
 				updaterVersion := "v1.30.1"
 				updaterAsset := "houfeng-agent-updater_" + updaterVersion + "_linux_amd64"
 				mustMkdir(t, filepath.Join(releases, updaterVersion))
@@ -127,7 +134,7 @@ exit 0
 				mustMkdir(t, backup)
 				mustWriteExecutable(t, filepath.Join(backup, "previous-agent"), old)
 				versions := fmt.Sprintf("%s\n%s\n%s\n%s\n", oldVersion, digest(old), newVersion, digest(candidate))
-				if scenario == "interrupted-helper" || scenario == "interrupted-state" || strings.HasPrefix(scenario, "regenerated-") {
+				if scenario == "interrupted-helper" || scenario == "interrupted-state" || scenario == "interrupted-source-old-helper" || strings.HasPrefix(scenario, "regenerated-") {
 					versions = fmt.Sprintf("%s\n%s\n%s\n%s\nowner/repo\n%s\nmi_selected\nsession\nproducer\n", oldVersion, digest(old), newVersion, digest(candidate), digest(helper))
 					if scenario == "regenerated-later-independent" || realSignatures {
 						versions += "v1.30.1\n"
@@ -147,7 +154,7 @@ exit 0
 					if scenario == "interrupted-helper" || scenario == "interrupted-state" || scenario == "regenerated-helper" || (strings.HasPrefix(scenario, "regenerated-later") && scenario != "regenerated-later-source") {
 						mustWriteExecutable(t, filepath.Join(root, "usr/local/bin/houfeng-agent-updater"), helper)
 					}
-					if scenario != "regenerated-later-source" {
+					if scenario != "regenerated-later-source" && scenario != "interrupted-source-old-helper" {
 						mustWriteExecutable(t, agent, candidate)
 					}
 					if scenario == "interrupted-state" {
@@ -292,7 +299,12 @@ exit 0
 			env.writeCommand(t, "curl", `#!/bin/sh
 url=""; dest=""
 while [ "$#" -gt 0 ]; do case "$1" in -o) dest="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
-path="${url#*/releases/download/}"
+printf '%s\n' "$url" >> "$FAKE_ROOT/downloads"
+[ "$FAKE_SCENARIO" != source-broken ] || exit 22
+case "$url" in
+  https://center.example/prefix/api/agent/releases/*) path="${url#*/api/agent/releases/}";;
+  *) path="${url#*/releases/download/}";;
+esac
 cp "$FAKE_RELEASES/$path" "$dest"
 `)
 			env.writeCommand(t, "systemd-run", `#!/bin/sh
@@ -336,7 +348,7 @@ esac
 			}
 			events := filepath.Join(env.dir, "events")
 			args := []string{env.script, "--version", newVersion, "--upgrade-from-version", oldVersion, "--enable-online-upgrades-existing", "--upgrade-center-key", "test-key", "--release-repo", "owner/repo"}
-			if scenario == "separate-updater" || scenario == "updater-digest" {
+			if scenario == "separate-updater" || scenario == "source-proxy-separate" || scenario == "updater-digest" {
 				args = []string{env.script, "--version", newVersion, "--upgrade-updater-version", "v1.30.1", "--enable-online-upgrades-existing", "--upgrade-center-key", "test-key", "--release-repo", "owner/repo"}
 			}
 			if strings.HasPrefix(scenario, "interrupted-") || strings.HasPrefix(scenario, "regenerated-") || scenario == "bad-backup" || scenario == "managed-match" || scenario == "wrong-host" || scenario == "wrong-session" || scenario == "wrong-producer" {
@@ -351,6 +363,13 @@ esac
 					args = append(args, "--upgrade-from-version", oldVersion)
 				} else {
 					args = append(args, "--upgrade-updater-version", "v1.31.0")
+				}
+			}
+			if strings.HasPrefix(scenario, "source-") || scenario == "interrupted-source-old-helper" {
+				if strings.HasPrefix(scenario, "source-proxy") {
+					args = append(args, "--release-source", "proxy", "--release-proxy", "https://proxy.example/cache/")
+				} else {
+					args = append(args, "--release-source", "center")
 				}
 			}
 			if scenario == "wrong-session" {
@@ -370,7 +389,7 @@ esac
 			cmd := exec.Command("/bin/sh", args...)
 			cmd.Stdin = strings.NewReader("secret-grant\n")
 			sleeps := filepath.Join(env.dir, "sleeps")
-			cmd.Env = []string{"PATH=" + env.binDir, "FAKE_INSTALLER_MARKERS=" + env.markers, "FAKE_RELEASES=" + releases, "FAKE_SCENARIO=" + scenario, "FAKE_EVENTS=" + events, "FAKE_AGENT_ACTIVE=" + active, "FAKE_UPDATER_ACTIVE=" + filepath.Join(env.dir, "updater-active"), "FAKE_FAILED=" + filepath.Join(env.dir, "failed"), "FAKE_SETUP=" + filepath.Join(env.dir, "setup"), "FAKE_REAL_STAT=" + realStat, "FAKE_SLEEPS=" + sleeps, "FAKE_AGENT=" + agent, "FAKE_PROCESS_EXE=" + processExe, "FAKE_WRONG_EXE=" + wrongExe, "FAKE_TARGET_STARTED=" + filepath.Join(env.dir, "target-started"), "FAKE_CUTOVER=" + filepath.Join(env.dir, "cutover"), "FAKE_REPLACED=" + filepath.Join(env.dir, "replaced"), "FAKE_INIT=" + filepath.Join(env.dir, "init")}
+			cmd.Env = []string{"PATH=" + env.binDir, "FAKE_ROOT=" + root, "FAKE_INSTALLER_MARKERS=" + env.markers, "FAKE_RELEASES=" + releases, "FAKE_SCENARIO=" + scenario, "FAKE_EVENTS=" + events, "FAKE_AGENT_ACTIVE=" + active, "FAKE_UPDATER_ACTIVE=" + filepath.Join(env.dir, "updater-active"), "FAKE_FAILED=" + filepath.Join(env.dir, "failed"), "FAKE_SETUP=" + filepath.Join(env.dir, "setup"), "FAKE_REAL_STAT=" + realStat, "FAKE_SLEEPS=" + sleeps, "FAKE_AGENT=" + agent, "FAKE_PROCESS_EXE=" + processExe, "FAKE_WRONG_EXE=" + wrongExe, "FAKE_TARGET_STARTED=" + filepath.Join(env.dir, "target-started"), "FAKE_CUTOVER=" + filepath.Join(env.dir, "cutover"), "FAKE_REPLACED=" + filepath.Join(env.dir, "replaced"), "FAKE_INIT=" + filepath.Join(env.dir, "init")}
 			output, err := cmd.CombinedOutput()
 			initFailure := scenario == "interrupted-target-init-exit" || scenario == "interrupted-target-init-wrong" || scenario == "interrupted-target-init-wrong-dropin"
 			success := scenario == "success" || scenario == "same-version-start-delay" || scenario == "separate-updater" || scenario == "managed-match" || scenario == "resume-match" || (strings.HasPrefix(scenario, "interrupted-") && scenario != "interrupted-target-wrong" && scenario != "interrupted-source-budget" && !initFailure) || scenario == "regenerated-target" || scenario == "regenerated-helper" || scenario == "regenerated-later" || scenario == "regenerated-later-source" || scenario == "regenerated-later-independent" || scenario == "regenerated-later-real"
@@ -378,6 +397,9 @@ esac
 				if _, err := os.Stat(filepath.Join(env.dir, "init")); err != nil {
 					t.Fatalf("updater initialization was not reached: %v\n%s", err, output)
 				}
+			}
+			if scenario == "source-center" || strings.HasPrefix(scenario, "source-proxy") {
+				success = true
 			}
 			if success && err != nil {
 				t.Fatalf("retrofit failed: %v\n%s", err, output)
@@ -396,14 +418,18 @@ esac
 			if string(got) != want {
 				t.Fatalf("installed agent not restored/published: %q\n%s", got, output)
 			}
-			for path, want := range map[string]string{"etc/houfeng-agent/agent.env": "existing config", "etc/houfeng-agent/token": "existing token", "var/lib/houfeng-agent/sync-buffer.json": "existing queue", "etc/systemd/system/houfeng-agent.service": "existing unit"} {
+			existingEnv := "existing config"
+			if strings.HasPrefix(scenario, "source-") || scenario == "interrupted-source-old-helper" {
+				existingEnv = "HOUFENG_AGENT_SERVER_URL=https://center.example/prefix\n"
+			}
+			for path, want := range map[string]string{"etc/houfeng-agent/agent.env": existingEnv, "etc/houfeng-agent/token": "existing token", "var/lib/houfeng-agent/sync-buffer.json": "existing queue", "etc/systemd/system/houfeng-agent.service": "existing unit"} {
 				got, err := os.ReadFile(filepath.Join(root, path))
 				if err != nil || string(got) != want {
 					t.Fatalf("%s changed: %q %v", path, got, err)
 				}
 			}
 			log, _ := os.ReadFile(events)
-			if scenario == "success" || strings.HasPrefix(scenario, "same-version-start-") || scenario == "separate-updater" || scenario == "managed-match" || strings.HasPrefix(scenario, "interrupted-source") || scenario == "regenerated-later-source" || scenario == "start-failure" {
+			if scenario == "success" || scenario == "source-center" || strings.HasPrefix(scenario, "source-proxy") || strings.HasPrefix(scenario, "same-version-start-") || scenario == "separate-updater" || scenario == "managed-match" || strings.HasPrefix(scenario, "interrupted-source") || scenario == "regenerated-later-source" || scenario == "start-failure" {
 				check, stop := strings.Index(string(log), "candidate-check"), strings.Index(string(log), "stop houfeng-agent\n")
 				if check < 0 || stop < check {
 					t.Fatalf("candidate check did not precede stop: %s", log)
@@ -483,6 +509,44 @@ esac
 				if !success {
 					if _, err := os.Stat(filepath.Join(env.dir, "setup")); !os.IsNotExist(err) {
 						t.Fatal("invalid record queued grant")
+					}
+				}
+			}
+			if scenario == "interrupted-source-old-helper" {
+				if !strings.Contains(string(output), "prepare online upgrades again") {
+					t.Fatalf("missing legacy helper notice: %s", output)
+				}
+				if _, err := os.Stat(filepath.Join(root, "etc/houfeng-agent-updater/release-source.json")); !os.IsNotExist(err) {
+					t.Fatalf("old helper received source configuration: %v", err)
+				}
+			}
+			if strings.HasPrefix(scenario, "source-") {
+				downloads, _ := os.ReadFile(filepath.Join(root, "downloads"))
+				prefix := "https://center.example/prefix/api/agent/releases/"
+				if strings.HasPrefix(scenario, "source-proxy") {
+					prefix = "https://proxy.example/cache/https://github.com/owner/repo/releases/download/"
+				}
+				for _, url := range strings.Fields(string(downloads)) {
+					if !strings.HasPrefix(url, prefix) || strings.Contains(url, "secret") {
+						t.Fatalf("unexpected download URL %q", url)
+					}
+				}
+				if scenario == "source-proxy-separate" && (!strings.Contains(string(downloads), "/v1.30.0/") || !strings.Contains(string(downloads), "/v1.30.1/")) {
+					t.Fatalf("separate release versions not downloaded: %s", downloads)
+				}
+				if success {
+					path := filepath.Join(root, "etc/houfeng-agent-updater/release-source.json")
+					data, err := os.ReadFile(path)
+					want := "{\"mode\":\"center\"}\n"
+					if strings.HasPrefix(scenario, "source-proxy") {
+						want = "{\"mode\":\"proxy\",\"proxy\":\"https://proxy.example/cache\"}\n"
+					}
+					if err != nil || string(data) != want {
+						t.Fatalf("source configuration: %q %v", data, err)
+					}
+					st, err := os.Stat(path)
+					if err != nil || st.Mode().Perm() != 0600 {
+						t.Fatalf("source file mode: %v %v", st, err)
 					}
 				}
 			}

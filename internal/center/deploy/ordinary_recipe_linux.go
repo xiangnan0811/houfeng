@@ -71,6 +71,10 @@ func ordinaryComposeProxySelection(body []byte) (string, error) {
 }
 
 func ordinaryCaptureComposeRecipe(work string) (ordinaryComposeRecipe, error) {
+	return ordinaryReadComposeRecipe(work, nil)
+}
+
+func ordinaryReadComposeRecipe(work string, base *[]byte) (ordinaryComposeRecipe, error) {
 	var recipe ordinaryComposeRecipe
 	dirs, err := openComposeLaunchDirectories(work)
 	if err != nil {
@@ -112,7 +116,11 @@ func ordinaryCaptureComposeRecipe(work string) (ordinaryComposeRecipe, error) {
 			}
 		}
 		identity = ordinaryRecipeFile{Device: uint64(before.Dev), Inode: before.Ino, SHA256: ordinaryDigestHex(body)}
-		clear(body)
+		if name == "compose.yaml" && base != nil {
+			*base = body
+		} else {
+			clear(body)
+		}
 		return identity, nil
 	}
 	recipe.Compose, err = read("compose.yaml", 2<<20)

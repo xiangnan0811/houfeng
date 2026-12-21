@@ -185,6 +185,25 @@ func imageID(ctx context.Context, ref string) (string, error) {
 	return id, nil
 }
 
+// composeAssetMatches permits the immediately preceding stock recipe for an
+// image-only upgrade. Derive it only from the selected image's exact bytes.
+func composeAssetMatches(name string, trusted, body []byte) bool {
+	if bytes.Equal(trusted, body) {
+		return true
+	}
+	if name != "compose.yaml" {
+		return false
+	}
+	const prepare = "        install -d -o 10001 -g 10001 -m 0700 /state/agent-release-cache &&\n"
+	const mount = "      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache\n"
+	if bytes.Count(trusted, []byte(prepare)) != 1 || bytes.Count(trusted, []byte(mount)) != 1 {
+		return false
+	}
+	previous := bytes.Replace(trusted, []byte(prepare), nil, 1)
+	previous = bytes.Replace(previous, []byte(mount), nil, 1)
+	return bytes.Equal(previous, body)
+}
+
 // verifyComposeAssets checks assets against the selected locally trusted image
 // before Compose is allowed to interpret any file from the recovery point.
 func verifyComposeAssets(ctx context.Context, dir, image string) error {
@@ -205,7 +224,7 @@ func verifyComposeAssets(ctx context.Context, dir, image string) error {
 		if err != nil {
 			return fmt.Errorf("read Compose recovery asset %s from the pinned image: %w", name, err)
 		}
-		if !bytes.Equal(trusted, body) {
+		if !composeAssetMatches(name, trusted, body) {
 			return fmt.Errorf("Compose recovery asset %s differs from the pinned image", name)
 		}
 	}

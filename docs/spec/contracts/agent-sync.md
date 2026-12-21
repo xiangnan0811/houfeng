@@ -372,11 +372,12 @@ if ok {
 2. **Signatures**
    - Config: `config.CenterConfig.PublicBaseURL` 来自 `HOUFENG_PUBLIC_BASE_URL`，必须是无 query/fragment 的 absolute `http(s)` URL，可为 domain 或 `IP:port`。
    - Public route: `GET agentapi.InstallScriptPath` -> embedded shell script，未登录可读，只允许读取脚本。
+   - 安装器的 `--release-source` 支持默认 `direct`、可信 HTTPS `center` 及显式 HTTPS 前缀 `proxy`。所有安装、重新接入、补装、历史核验和引导下载遵循[主机下载来源合同](agent-upgrade.md#主机下载来源)。发行请求不得附带接入令牌、准备授权或同步凭据。
    - Installer-pinned checksum public key: `HOUFENG_CHECKSUM_MINISIGN_PUBLIC_KEY` inside `internal/center/installer/houfeng-agent-install.sh`。
    - Release assets: two Linux Agent architectures, matching `houfeng-agent-updater_<version>_linux_<amd64|arm64>` binaries, `agent-upgrade.json`, the source archive, license bundle, `sha256sums.txt`, and `sha256sums.txt.minisig` as defined by the [Agent Online Upgrade contract](agent-upgrade.md).
    - Release workflow secrets: `HOUFENG_RELEASE_MINISIGN_PRIVATE_KEY` and optional `HOUFENG_RELEASE_MINISIGN_PASSWORD`。
    - Authenticated route: `POST /api/monitoring-instances/{monitoring_instance_id}/install-command` -> `monitoringinstances.InstallCommandIssue`。
-   - Response JSON: `{command, issued_at, expires_at, installer_url, public_base_url, agent_version, release_repo}`。
+   - Response JSON: `{command, issued_at, expires_at, installer_url, public_base_url, agent_version, release_repo, release_source_revision}`。安装和准备命令返回生成时使用的策略修订。重新读取发现修订变化后，清除旧命令并提示重新生成。
    - Installer token inputs:
      - generated commands use `--enrollment-token-stdin`
      - manual fallback may use exactly one of `--enrollment-token TOKEN`、`--enrollment-token-file PATH`、`--enrollment-token-stdin`

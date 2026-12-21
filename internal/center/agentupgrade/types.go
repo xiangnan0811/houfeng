@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"houfeng/internal/center/releasecache"
 	au "houfeng/internal/contracts/agentupgrade"
 )
 
@@ -31,6 +32,7 @@ type Service struct {
 	key             ed25519.PrivateKey
 	repo            string
 	client          *http.Client
+	cache           *releasecache.Cache
 	loadRelease     func(context.Context, string) (au.Release, error)
 	now             func() time.Time
 	verifySyncToken func(storedHash, token string) bool
@@ -54,6 +56,8 @@ func New(db *pgxpool.Pool, keyFile, repo string, sessionKey ...[]byte) (*Service
 	if _, err := au.AssetURL(s.repo, "v1.0.0", au.MetadataName); err != nil {
 		return nil, fmt.Errorf("invalid agent release repository: %w", err)
 	}
+	s.cache = releasecache.New("/var/lib/houfeng/agent-release-cache", s.repo, s.client)
+	s.loadRelease = s.cache.Release
 	if strings.TrimSpace(keyFile) == "" {
 		if len(sessionKey) == 0 || len(sessionKey[0]) < 32 {
 			return s, nil
@@ -63,9 +67,6 @@ func New(db *pgxpool.Pool, keyFile, repo string, sessionKey ...[]byte) (*Service
 			return nil, err
 		}
 		s.key = ed25519.NewKeyFromSeed(seed)
-		s.loadRelease = func(ctx context.Context, version string) (au.Release, error) {
-			return au.DownloadRelease(ctx, s.client, s.repo, version)
-		}
 		return s, nil
 	}
 	data, err := os.ReadFile(keyFile)
@@ -87,11 +88,11 @@ func New(db *pgxpool.Pool, keyFile, repo string, sessionKey ...[]byte) (*Service
 	default:
 		return nil, errors.New("agent upgrade signing key must be rawurl-encoded Ed25519 seed or private key")
 	}
-	s.loadRelease = func(ctx context.Context, version string) (au.Release, error) {
-		return au.DownloadRelease(ctx, s.client, s.repo, version)
-	}
 	return s, nil
 }
+
+// ReleaseCache serves the same verified artifacts used for exact version lookups.
+func (s *Service) ReleaseCache() *releasecache.Cache { return s.cache }
 
 // SetSyncTokenVerifier supplies the same session token verification used by sync.
 func (s *Service) SetSyncTokenVerifier(verify func(storedHash, token string) bool) {
@@ -132,32 +133,33 @@ type CreateInput struct {
 	PreviewDigest string `json:"preview_digest"`
 }
 type Target struct {
-	InstanceID           string            `json:"instance_id"`
-	Name                 string            `json:"name"`
-	CurrentVersion       string            `json:"current_version"`
-	Arch                 string            `json:"arch"`
-	TargetDigest         string            `json:"target_digest"`
-	RollbackVersion      string            `json:"rollback_version"`
-	Eligible             bool              `json:"eligible"`
-	Reason               string            `json:"reason"`
-	Wave                 int               `json:"wave"`
-	State                string            `json:"state,omitempty"`
-	AttemptID            string            `json:"attempt_id,omitempty"`
-	LiveSequence         int64             `json:"live_sequence,omitempty"`
-	BatchSequence        int64             `json:"batch_sequence,omitempty"`
-	ConfirmedAt          *time.Time        `json:"confirmed_at,omitempty"`
-	ObservedVersion      string            `json:"observed_version"`
-	AllowedActions       []string          `json:"allowed_actions"`
-	ActionRequiresReason []string          `json:"action_requires_reason"`
-	ActionReasons        map[string]string `json:"action_reasons"`
-	ExceptionAuthorized  bool              `json:"exception_authorized"`
-	RollbackReady        bool              `json:"rollback_ready"`
-	Attempts             []Attempt         `json:"attempts"`
-	AttemptsTruncated    bool              `json:"attempts_truncated"`
-	VPSID                string            `json:"-"`
-	HostPublicKey        string            `json:"-"`
-	SourceDigest         string            `json:"-"`
-	authorityCurrent     bool
+	InstanceID                string            `json:"instance_id"`
+	Name                      string            `json:"name"`
+	CurrentVersion            string            `json:"current_version"`
+	Arch                      string            `json:"arch"`
+	TargetDigest              string            `json:"target_digest"`
+	RollbackVersion           string            `json:"rollback_version"`
+	Eligible                  bool              `json:"eligible"`
+	Reason                    string            `json:"reason"`
+	Wave                      int               `json:"wave"`
+	State                     string            `json:"state,omitempty"`
+	AttemptID                 string            `json:"attempt_id,omitempty"`
+	LiveSequence              int64             `json:"live_sequence,omitempty"`
+	BatchSequence             int64             `json:"batch_sequence,omitempty"`
+	ConfirmedAt               *time.Time        `json:"confirmed_at,omitempty"`
+	ObservedVersion           string            `json:"observed_version"`
+	AllowedActions            []string          `json:"allowed_actions"`
+	ActionRequiresReason      []string          `json:"action_requires_reason"`
+	ActionReasons             map[string]string `json:"action_reasons"`
+	ExceptionAuthorized       bool              `json:"exception_authorized"`
+	RollbackReady             bool              `json:"rollback_ready"`
+	Attempts                  []Attempt         `json:"attempts"`
+	AttemptsTruncated         bool              `json:"attempts_truncated"`
+	VPSID                     string            `json:"-"`
+	HostPublicKey             string            `json:"-"`
+	SourceDigest              string            `json:"-"`
+	authorityCurrent          bool
+	rollbackSourceUnsupported bool
 }
 type Attempt struct {
 	ID          string          `json:"id"`

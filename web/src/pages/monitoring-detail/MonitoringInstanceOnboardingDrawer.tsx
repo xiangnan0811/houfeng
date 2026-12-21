@@ -6,6 +6,9 @@ import { CollapsibleSection } from '../../components/CollapsibleSection'
 import { ApiError, issueMonitoringInstanceInstallCommand, listMonitoringInstancePhases, resetMonitoringInstanceBinding } from '../../lib/api'
 import { useCopyToClipboard } from '../../lib/useCopyToClipboard'
 import type { MonitoringInstanceInstallCommandIssue, MonitoringInstancePhase, MonitoringInstanceRecord } from '../../lib/types'
+import type { AgentReleaseSourceState } from '../../lib/agentUpgradeApi'
+import { AgentReleaseSourceControl, type AgentReleaseSourcePending } from '../agent-upgrades/AgentReleaseSourceControl'
+import { isCommandSuperseded } from '../agent-upgrades/agentUpgradePresentation'
 
 const MANUAL_TOKEN_PLACEHOLDER = '<30-minute enrollment token>'
 const MANUAL_SERVER_PLACEHOLDER = '<center public base URL>'
@@ -34,6 +37,12 @@ function describeInstallCommandError(error: unknown) {
     }
     if (error.code === 'monitoring_instance_archived') {
       return '所属 VPS 已归档，无法生成安装命令。'
+    }
+    if (error.code === 'upgrade_setup_https_required') {
+      return 'Center 公开地址不是 HTTPS，不能按已保存的“经 Center 缓存”来源生成命令。请在下方下载来源改用直连或 HTTPS 代理，或先为 Center 配置 HTTPS。'
+    }
+    if (error.code === 'upgrade_unavailable') {
+      return 'Center 暂时无法读取下载来源策略，未生成命令。请稍后重试。'
     }
     return error.message
   }
@@ -72,6 +81,10 @@ type IssueState = {
   copyStatus: 'idle' | 'copied' | 'failed'
   /** 本次签发之后才开始、已连上的完整会话；与签发绑定，重新生成时清空。 */
   connectedSession: MonitoringInstancePhase | null
+  /** Center 显示的下载来源修订比命令更新：旧命令已移除，需重新生成。 */
+  sourceChanged: boolean
+  /** 被移除的旧命令可能已在剪贴板里（自动复制或手动复制），需提醒不要粘贴。 */
+  staleClipboard: boolean
 }
 
 const ONBOARDING_POLL_INTERVAL_MS = 5000
@@ -83,6 +96,8 @@ const EMPTY_ISSUE_STATE: IssueState = {
   hidden: false,
   copyStatus: 'idle',
   connectedSession: null,
+  sourceChanged: false,
+  staleClipboard: false,
 }
 
 // 以会话身份判断接入：完整（采集与命令）会话、已收到可信在线信号、开始时间不早于签发时间。
@@ -98,6 +113,9 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
   const location = useLocation()
   const { copy } = useCopyToClipboard()
   const [state, setState] = useState<IssueState>(EMPTY_ISSUE_STATE)
+  const [sourcePending, setSourcePending] = useState<AgentReleaseSourcePending>('idle')
+  /** 本次打开内 Center 显示过的最高下载来源修订；修订只增不减。 */
+  const policyRevisionRef = useRef(-1)
   const issueRequestRef = useRef(0)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
@@ -116,6 +134,7 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
       issueRequestRef.current += 1
       busyRef.current = false
       resetSubjectRef.current = null
+      policyRevisionRef.current = -1
     }
   }
   if (subjectRef.current !== subjectId) {
@@ -123,6 +142,7 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
     issueRequestRef.current += 1
     busyRef.current = false
     resetSubjectRef.current = null
+    policyRevisionRef.current = -1
   }
   if (seenIdentity.open !== open || seenIdentity.subjectId !== subjectId) {
     setSeenIdentity({ open, subjectId })
@@ -186,13 +206,15 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
     }
   }, [pollIssue, subjectId])
 
+  const savingSource = sourcePending === 'saving'
+
   function handleRequestClose() {
-    if (busyRef.current) return
+    if (busyRef.current || savingSource) return
     onClose()
   }
 
   async function handleIssue() {
-    if (busyRef.current) return
+    if (busyRef.current || sourcePending !== 'idle') return
     if (enrollmentBlocked) {
       setState((current) => ({
         ...current,
@@ -213,10 +235,21 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
       }
       const issue = await issueMonitoringInstanceInstallCommand(subjectId)
       if (!isLiveIssue(requestId, subjectId)) return
+      // 签发在途时完成的策略读取可能已比命令更新：不复制、不展示过时命令。
+      if (isCommandSuperseded(issue.release_source_revision ?? null, policyRevisionRef.current, 'read')) {
+        busyRef.current = false
+        setState((current) => ({ ...EMPTY_ISSUE_STATE, sourceChanged: true, staleClipboard: current.staleClipboard }))
+        return
+      }
       const copied = await copy(issue.command)
       if (!isLiveIssue(requestId, subjectId)) return
       busyRef.current = false
-      setState({ issue, busy: false, error: null, hidden: false, copyStatus: copied ? 'copied' : 'failed', connectedSession: null })
+      // 剪贴板写入等待期间也可能读到更新的修订：展示前再核对一次。
+      if (isCommandSuperseded(issue.release_source_revision ?? null, policyRevisionRef.current, 'read')) {
+        setState((current) => ({ ...EMPTY_ISSUE_STATE, sourceChanged: true, staleClipboard: current.staleClipboard || copied }))
+        return
+      }
+      setState({ ...EMPTY_ISSUE_STATE, issue, copyStatus: copied ? 'copied' : 'failed' })
     } catch (error: unknown) {
       if (!isLiveIssue(requestId, subjectId)) return
       busyRef.current = false
@@ -229,8 +262,20 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
     }
   }
 
+  // 命令在签发时带上当时已保存的来源；Center 显示更新的修订（保存或读取）就移除旧命令，避免把过时命令当成当前命令。
+  function handlePolicy(next: AgentReleaseSourceState, cause: 'read' | 'save') {
+    policyRevisionRef.current = Math.max(policyRevisionRef.current, next.revision)
+    setState((current) => (
+      current.issue && current.connectedSession === null
+        && isCommandSuperseded(current.issue.release_source_revision ?? null, next.revision, cause)
+        // 重新生成可能仍在途：保留 busy，由在途签发收尾。展示过的命令可能已被复制。
+        ? { ...EMPTY_ISSUE_STATE, busy: current.busy, sourceChanged: true, staleClipboard: true }
+        : current
+    ))
+  }
+
   function handleComplete() {
-    if (busyRef.current) return
+    if (busyRef.current || savingSource) return
     if (returnVPSId) {
       navigate(`/vps/${encodeURIComponent(returnVPSId)}`, { state: location.state })
       return
@@ -255,7 +300,7 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
     <Modal
       open={open}
       onClose={handleRequestClose}
-      persistent={busy}
+      persistent={busy || savingSource}
       title={title}
       ariaLabel="监控实例接入抽屉"
       size="lg"
@@ -266,11 +311,14 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
               <MonoDigits>{error}</MonoDigits>
             </p>
           ) : null}
+          {sourcePending !== 'idle' && !connectedSinceIssue ? (
+            <p className="agent-upgrade-quiet">{savingSource ? '正在保存下载来源…' : '先保存或撤销下载来源修改。'}</p>
+          ) : null}
           {connectedSinceIssue ? null : (
             <button
               type="button"
               className={`btn md ${issue ? 'secondary' : 'primary'}`}
-              disabled={busy || enrollmentBlocked}
+              disabled={busy || enrollmentBlocked || sourcePending !== 'idle'}
               onClick={() => void handleIssue()}
             >
               {busy ? '正在生成…' : primaryLabel}
@@ -278,7 +326,7 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
           )}
           {issue ? (
             // 命令生成后主操作是“完成”；重新生成会使刚复制的命令失效，降为次操作。
-            <button type="button" className="btn md primary" disabled={busy} onClick={handleComplete}>
+            <button type="button" className="btn md primary" disabled={busy || savingSource} onClick={handleComplete}>
               {completeLabel}
             </button>
           ) : null}
@@ -305,6 +353,25 @@ export function MonitoringInstanceOnboardingDrawer({ monitoringInstance, open, o
             : '命令已包含本系统的公开访问地址，在目标主机上直接执行即可。'}
           {' '}命令含 30 分钟一次性接入令牌，不要写入工单、聊天、日志或截图。重新生成会使上一条立即失效。
         </p>
+        <AgentReleaseSourceControl
+          key={subjectId}
+          context="install"
+          instanceId={subjectId}
+          disabled={busy}
+          blocksCommand={!connectedSinceIssue}
+          commandRevision={canShowCommand ? issue.release_source_revision ?? null : null}
+          onPendingChange={setSourcePending}
+          onPolicy={handlePolicy}
+        />
+        {state.sourceChanged ? (
+          <p
+            className={`monitoring-detail-onboarding__${state.staleClipboard ? 'status monitoring-detail-onboarding__status--error' : 'hint'}`}
+            role={state.staleClipboard ? 'alert' : 'status'}
+          >
+            Center 的下载来源已比命令更新，旧命令已从页面移除；请重新生成，新命令将使用当前保存的来源。
+            {state.staleClipboard ? '如已复制旧命令，剪贴板里的命令已过时，请勿粘贴执行。' : null}
+          </p>
+        ) : null}
         {connectedSinceIssue ? (
           <p className="monitoring-detail-onboarding__status" role="status">
             已收到新 agent 会话的心跳（<Timestamp value={state.connectedSession?.last_trusted_online_at ?? state.connectedSession?.started_at ?? null} mode="both" />），接入完成。

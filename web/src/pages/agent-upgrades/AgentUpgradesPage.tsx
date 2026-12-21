@@ -9,6 +9,7 @@ import {
   type AgentUpgradeBatch,
   type AgentUpgradeFailure,
 } from '../../lib/agentUpgradeApi'
+import { AgentReleaseSourceControl } from './AgentReleaseSourceControl'
 import { countBatchTargets, totalWaves } from './agentUpgradePresentation'
 import { AgentUpgradeStateBadge } from './AgentUpgradeStateBadge'
 import { agentUpgradeBatchPath, type AgentUpgradeNavigationState } from './agentUpgradeRoutes'
@@ -17,7 +18,13 @@ import './AgentUpgrade.css'
 export function AgentUpgradesPage() {
   const [searchParams] = useSearchParams()
   const instanceId = searchParams.get('instance_id')?.trim() || ''
-  return <AgentUpgradesView key={instanceId} instanceId={instanceId} />
+  // The view is keyed per filter; the global source control sits outside it so an open draft survives filter changes.
+  return (
+    <div className="page agent-upgrade-page">
+      <AgentUpgradesView key={instanceId} instanceId={instanceId} />
+      <AgentReleaseSourceControl context="page" />
+    </div>
+  )
 }
 
 function AgentUpgradesView({ instanceId }: { instanceId: string }) {
@@ -106,7 +113,7 @@ function AgentUpgradesView({ instanceId }: { instanceId: string }) {
   ]
 
   return (
-    <div className="page agent-upgrade-page">
+    <>
       <header className="page__head agent-upgrade-page__head">
         <div className="agent-upgrade-page__title">
           <p className="page-panel__eyebrow">监控</p>
@@ -174,6 +181,6 @@ function AgentUpgradesView({ instanceId }: { instanceId: string }) {
           </div>
         )}
       </div>
-    </div>
+    </>
   )
 }

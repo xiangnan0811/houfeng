@@ -88,7 +88,7 @@ func (s *Service) Exchange(ctx context.Context, tx pgx.Tx, in SyncInput) (*au.Sy
 		}
 		sourceVersion, sourceDigest := snapshot.Target.CurrentVersion, snapshot.SourceDigest
 		asset, ok := release.Assets[report.Arch]
-		if !ok || report.Arch != snapshot.Target.Arch || report.Version != sourceVersion || report.Digest != sourceDigest || report.UpdaterRevision < release.MinUpdater || release.Revision != au.SyncRevision || release.QueueFormat != au.QueueFormat || release.Compatibility != au.Compatibility {
+		if !ok || report.Arch != snapshot.Target.Arch || report.Version != sourceVersion || report.Digest != sourceDigest || report.UpdaterRevision < release.MinUpdater || (snapshot.ReleaseSource != nil && snapshot.ReleaseSource.Mode != "direct" && report.UpdaterRevision < au.SourceUpdaterRevision) || release.Revision != au.SyncRevision || release.QueueFormat != au.QueueFormat || release.Compatibility != au.Compatibility {
 			return nil, nil
 		}
 		attemptID, err = ids.New("upa")
@@ -315,6 +315,21 @@ func (s *Service) Exchange(ctx context.Context, tx pgx.Tx, in SyncInput) (*au.Sy
 		}
 		if err = markEvent(ctx, tx, batchID, in.InstanceID, "permit_issued", "", now); err != nil {
 			return nil, err
+		}
+		switch report.Reason {
+		case "source:center", "source:direct", "source:proxy", "source:local":
+			details, e := json.Marshal(struct {
+				Report   *au.SignedHostReport `json:"report"`
+				Session  string               `json:"session"`
+				Producer string               `json:"producer"`
+				Sequence int64                `json:"sequence"`
+			}{in.Report, in.SessionID, in.ProducerID, in.LiveSequence})
+			if e != nil {
+				return nil, e
+			}
+			if _, e = tx.Exec(ctx, `insert into agent_upgrade_audit(batch_id,instance_id,target_id,attempt_id,actor,action,details,created_at) values($1,$2,$3,$4,'system','source_observed',$5,$6)`, batchID, in.InstanceID, targetID, attemptID, details, now); e != nil {
+				return nil, e
+			}
 		}
 		return &au.SyncDirective{Offer: &offer, Permit: &permit}, nil
 	}

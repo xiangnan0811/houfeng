@@ -49,6 +49,15 @@ func TestOfferRejectsUnverifiedRollbackAndConsumedAttempt(t *testing.T) {
 	if err := validateOffer(o, h.state); err != nil {
 		t.Fatal(err)
 	}
+	o.Release.MinUpdater = au.SourceUpdaterRevision
+	if err := validateOffer(o, h.state); err != nil {
+		t.Fatal(err)
+	}
+	o.Release.MinUpdater = au.SourceUpdaterRevision + 1
+	if err := validateOffer(o, h.state); err == nil {
+		t.Fatal("offer requiring a newer updater was accepted")
+	}
+	o.Release.MinUpdater = au.UpdaterRevision
 	o.Rollback = true
 	if err := validateOffer(o, h.state); err == nil {
 		t.Fatal("rollback accepted without verified previous binary")

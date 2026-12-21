@@ -48,7 +48,7 @@ RUN set -eux; \
 	rm -rf /var/lib/apt/lists/*; \
 	groupadd --system --gid 10001 houfeng; \
 	useradd --system --uid 10001 --gid houfeng --home-dir /app --shell /usr/sbin/nologin houfeng; \
-	install -d -o houfeng -g houfeng -m 0700 /var/lib/houfeng/attachments /var/lib/houfeng/processor-workspace
+	install -d -o houfeng -g houfeng -m 0700 /var/lib/houfeng/attachments /var/lib/houfeng/processor-workspace /var/lib/houfeng/agent-release-cache
 
 RUN install -d -m 0755 /usr/share/houfeng/compose
 

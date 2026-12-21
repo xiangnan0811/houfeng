@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"houfeng/internal/center/agentupgrade"
 	"houfeng/internal/center/http/handlers"
 	"houfeng/internal/center/http/sessionctx"
 	"houfeng/internal/center/monitoringinstances"
+	au "houfeng/internal/contracts/agentupgrade"
 )
 
 type fakeMonitoringInstanceOnboardingRepository struct {
@@ -287,6 +289,13 @@ func (f installGrantIssuer) EnrollmentGrant(_ context.Context, instance, actor s
 	return "opaque-grant", f.issued.Add(time.Minute), nil
 }
 
+func (f installGrantIssuer) SourcePolicy(_ context.Context, instance string) (agentupgrade.PolicyView, error) {
+	if instance != "mi_001" {
+		f.t.Fatal("download policy did not use enrollment instance")
+	}
+	return agentupgrade.PolicyView{Revision: 2, Effective: au.ReleaseSource{Mode: "proxy", Proxy: "https://cdn.example/path"}}, nil
+}
+
 func TestMonitoringInstanceInstallCommandHTTPSIncludesSetupGrant(t *testing.T) {
 	issued := time.Date(2026, time.May, 15, 8, 30, 0, 0, time.UTC)
 	repo := &fakeMonitoringInstanceOnboardingRepository{issueEnrollmentTokenResult: monitoringinstances.EnrollmentTokenIssue{Token: "enroll-secret", TokenHash: "stored-token-hash", IssuedAt: issued, ExpiresAt: issued.Add(time.Hour)}}
@@ -301,6 +310,12 @@ func TestMonitoringInstanceInstallCommandHTTPSIncludesSetupGrant(t *testing.T) {
 	}
 	if !strings.Contains(result.Command, "--enrollment-token-stdin --upgrade-setup-stdin") || !strings.Contains(result.Command, "\nopaque-grant\nenroll-secret\nHOUFENG_ENROLLMENT_TOKEN") {
 		t.Fatal("HTTPS command omitted or reordered setup grant and enrollment token")
+	}
+	if result.ReleaseSourceRevision != 2 {
+		t.Fatal("command does not identify its source revision")
+	}
+	if !strings.Contains(result.Command, "--release-source 'proxy' --release-proxy 'https://cdn.example/path' <<") {
+		t.Fatal("proxy source missing before grant input")
 	}
 	if w.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatal("command is cacheable")

@@ -28,13 +28,19 @@ func (s *Service) hydrateReadModel(ctx context.Context, q queryer, batches []Bat
 		return nil
 	}
 	ids := make([]string, 0, len(batches))
+	var instances []string
 	byID := make(map[string]*Batch, len(batches))
 	for i := range batches {
 		ids = append(ids, batches[i].ID)
 		byID[batches[i].ID] = &batches[i]
 		for j := range batches[i].Targets {
 			batches[i].Targets[j].Attempts = []Attempt{}
+			instances = append(instances, batches[i].Targets[j].InstanceID)
 		}
+	}
+	events, err := sourceEvents(ctx, q, instances)
+	if err != nil {
+		return err
 	}
 	rows, err := q.Query(ctx, `select t.batch_id,t.instance_id,t.exception_authorized,t.host_public_key,t.snapshot->>'source_digest',coalesce(t.snapshot->>'session_id',''),h.last_report,h.last_report_at,coalesce(h.public_key,''),coalesce(h.last_session_id,''),coalesce(h.last_producer_id,''),coalesce(h.last_live_sequence,0),coalesce(s.session_id,''),coalesce(mi.lifecycle_status,''),coalesce(mi.binding_status,''),coalesce(mi.monitoring_status,''),coalesce(v.lifecycle_status,'') from agent_upgrade_targets t left join agent_upgrade_hosts h on h.instance_id=t.instance_id left join monitoring_instances mi on mi.monitoring_instance_id=t.instance_id left join vps_assets v on v.vps_id=mi.vps_id left join monitoring_agent_sessions s on s.monitoring_instance_id=t.instance_id and s.capability='full' and s.ended_at is null where t.batch_id=any($1)`, ids)
 	if err != nil {
@@ -72,6 +78,11 @@ func (s *Service) hydrateReadModel(ctx context.Context, q queryer, batches []Bat
 				t.ObservedVersion = signed.Body.Version
 			}
 			t.RollbackReady = valid && at != nil && s.now().Sub(*at) <= 5*time.Minute && lifecycle == "已接入" && binding == "已绑定" && monitoring != "暂停" && vpsState == "active" && signed.Body.Version == b.Version && signed.Body.Digest == t.TargetDigest && signed.Body.PreviousVersion == t.RollbackVersion && signed.Body.PreviousDigest == sourceDigest && (signed.Body.State == "idle" || signed.Body.State == "committed" || signed.Body.State == "rolled_back" || signed.Body.State == "not_started")
+			policy := effectiveSource(events, instanceID)
+			t.rollbackSourceUnsupported = t.RollbackReady && policy != nil && policy.Mode != "direct" && signed.Body.UpdaterRevision < au.SourceUpdaterRevision
+			if t.rollbackSourceUnsupported {
+				t.RollbackReady = false
+			}
 			break
 		}
 	}
@@ -173,6 +184,8 @@ func setActions(b *Batch) {
 			t.ActionReasons["rollback"] = "target_not_succeeded"
 		} else if b.State != "succeeded" && b.State != "completed_with_exceptions" && b.State != "cancelled" {
 			t.ActionReasons["rollback"] = "batch_not_finished"
+		} else if t.rollbackSourceUnsupported {
+			t.ActionReasons["rollback"] = "release_source_unsupported"
 		} else {
 			t.ActionReasons["rollback"] = "host_evidence_unavailable"
 		}

@@ -82,7 +82,7 @@ func newHost(c config, s diskState) *host {
 }
 
 func (h *host) base() au.HostReport {
-	return au.HostReport{PublicKey: h.public, Arch: runtime.GOARCH, Version: h.state.Installed.Version, Digest: h.state.Installed.SHA256, UpdaterRevision: au.UpdaterRevision}
+	return au.HostReport{PublicKey: h.public, Arch: runtime.GOARCH, Version: h.state.Installed.Version, Digest: h.state.Installed.SHA256, UpdaterRevision: au.SourceUpdaterRevision}
 }
 
 func (h *host) storeReport(r au.HostReport) error {
@@ -224,7 +224,7 @@ func (h *host) response(req au.HostRequest) au.SignedHostReport {
 			} else if h.prepared != nil && reflect.DeepEqual(*h.prepared, o) {
 				if permit == nil {
 					r.State = "ready"
-					r.Reason = ""
+					r.Reason = h.report.Reason
 				} else {
 					h.work = true
 					h.ready = false
@@ -280,9 +280,21 @@ func (h *host) startPrepare(o au.Offer) {
 	h.prepared = &o
 	snapshot := h.state
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		// Allow separate cold metadata and binary fills, bounded across retries.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		err := prepare(ctx, h.cfg, snapshot, o)
+		var source string
+		err := validateOffer(o, snapshot)
+		if err == nil {
+			var policy au.ReleaseSource
+			var center string
+			policy, center, err = resolveOfferSource(ctx, h.cfg, o, h.private, h.public, h.centerClient, agentCenterOrigin, readLocalAuthority, func() (au.ReleaseSource, error) {
+				return readReleaseSource(releaseSourcePath)
+			})
+			if err == nil {
+				source, err = prepare(ctx, h.cfg, snapshot, o, policy, center)
+			}
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.work = false
@@ -299,6 +311,7 @@ func (h *host) startPrepare(o au.Offer) {
 		h.report = h.base()
 		h.report.AttemptID = o.AttemptID
 		h.report.State = "ready"
+		h.report.Reason = "source:" + source
 		h.retryAfter = time.Time{}
 	}()
 }
