@@ -155,6 +155,13 @@
 * **web:** stabilize service Modal information groups and full-width entry copying, align stale observation source times and adjacent refresh actions, clarify actual report destinations and pending-cancellation billing dates, and prevent short dialogs from scrolling the main workspace underneath.
 * **web:** restore the monitoring detail mount guard during StrictMode effect replay so successful linked-VPS reads appear and the real VPS return link becomes available, while retaining route and request ownership guards.
 
+## [1.43.2](https://github.com/xiangnan0811/houfeng/compare/v1.43.1...v1.43.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* stabilize managed Compose startup and upgrade ClamAV to 1.4.7 ([#724](https://github.com/xiangnan0811/houfeng/issues/724)) ([7455f0d](https://github.com/xiangnan0811/houfeng/commit/7455f0d4650ed4500ebe7f8f9e49dac656334a28))
+
 ## [1.43.1](https://github.com/xiangnan0811/houfeng/compare/v1.43.0...v1.43.1) (2026-12-22)
 
 
