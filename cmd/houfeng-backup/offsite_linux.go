@@ -224,20 +224,21 @@ func scanOffsite(ctx context.Context, dir *os.File, identity, receipt string, pr
 		if readErr != nil || imageReadErr != nil || hashErr != nil || string(data) != expected || !offsiteStable(dir, name, archive, aStat) || !offsiteStable(dir, name+".sha256", sidecar, sStat) {
 			copy.Problem = "checksum mismatch or copy changed during scan"
 		} else {
-			var authenticated *recordbackup.ComposeBundleIdentity
+			var authenticated *recordbackup.ComposeBundleSummary
 			if identity != "" {
 				path := fmt.Sprintf("/proc/self/fd/%d", archive.Fd())
 				summary, _, verifyErr := recordbackup.VerifyComposeBundle(ctx, path, identity)
 				if verifyErr != nil {
 					copy.Problem = "full age verification failed"
 				} else {
-					authenticated = &summary.Identity
+					authenticated = &summary
 				}
 			}
 			if copy.Problem == "" {
 				cacheKey := string(imageData)
 				if authenticated != nil {
-					cacheKey += "\x00" + authenticated.Build + "\x00" + authenticated.DatabaseImage + "\x00" + authenticated.Platform
+					id := authenticated.Identity
+					cacheKey += "\x00" + id.Build + "\x00" + id.DatabaseImage + "\x00" + id.Platform + "\x00" + authenticated.ScannerRef
 				}
 				imageErr, checked := imageChecks[cacheKey]
 				if !checked {

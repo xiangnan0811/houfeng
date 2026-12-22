@@ -7,12 +7,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -216,6 +219,39 @@ func TestReadManagedLocalBootAdmission(t *testing.T) {
 	}
 }
 
+func TestManagedLocalBootStartupDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pending := true
+		if err := waitManagedBootPublication(t.Context(), func() error {
+			if pending {
+				pending = false
+				return errors.Join(ErrLocalIdentityChanged, errManagedBootPending)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("newly published receipt rejected: %v", err)
+		}
+		start := time.Now()
+		if err := waitManagedBootPublication(t.Context(), func() error { return ErrLocalIdentityChanged }); !errors.Is(err, ErrLocalIdentityChanged) || time.Since(start) != 0 {
+			t.Fatalf("identity failure did not stop startup immediately: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		err := waitManagedBootPublication(ctx, func() error { return errManagedBootPending })
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unpublished gate: %v", err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		err = waitManagedBootPublication(ctx, func() error {
+			stop()
+			return errManagedBootPending
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("shutdown during publication: %v", err)
+		}
+	})
+}
+
 func TestManagedLocalBootReadyRuntimeAndStore(t *testing.T) {
 	if os.Geteuid() != 0 || os.Getegid() != 0 {
 		t.Skip("root ownership required")
@@ -267,9 +303,62 @@ func TestManagedLocalBootReadyRuntimeAndStore(t *testing.T) {
 	read := func() (ManagedLocalBootAdmission, error) {
 		return readManagedLocalBootRuntimeWithMountPolicy(admissionPath, readyPath, operation, deployment, false)
 	}
-	if _, err := read(); err == nil {
-		t.Fatal("missing ready receipt accepted")
+	if _, err := read(); !errors.Is(err, errManagedBootPending) {
+		t.Fatalf("missing ready receipt: %v", err)
 	}
+	pendingHandoff := filepath.Join(dir, "handoff-"+operation+".json")
+	if err := os.WriteFile(pendingHandoff, []byte("revoked"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(); !errors.Is(err, ErrLocalIdentityChanged) || errors.Is(err, errManagedBootPending) {
+		t.Fatalf("revoked predecessor waited for missing ready: %v", err)
+	}
+	if err := os.Remove(pendingHandoff); err != nil {
+		t.Fatal(err)
+	}
+	publishReady := func(a ManagedLocalBootAdmission) {
+		body, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		published := ready
+		published.AdmissionSHA256 = fmt.Sprintf("%x", sha256.Sum256(append(body, '\n')))
+		writeReceipt(readyPath, published)
+	}
+	old := admission
+	old.OriginalBootID = "11111111-1111-4111-8111-111111111111"
+	old.CurrentBootID = old.OriginalBootID
+	current := old
+	current.CurrentBootID = n.BootID
+	writeReceipt(admissionPath, old)
+	publishReady(old)
+	startupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	step := 0
+	err = waitManagedBootPublication(startupCtx, func() error {
+		got, err := read()
+		switch step {
+		case 0, 1:
+			if !errors.Is(err, errManagedBootPending) {
+				t.Fatalf("premature startup at publication step %d: %v", step, err)
+			}
+			if step == 0 {
+				writeReceipt(admissionPath, current)
+			} else {
+				publishReady(current)
+			}
+		case 2:
+			if err != nil || got != current {
+				t.Fatalf("refused published boot: %v", err)
+			}
+		}
+		step++
+		return err
+	})
+	if err != nil {
+		t.Fatalf("startup did not resume after publication: %v", err)
+	}
+	writeReceipt(admissionPath, admission)
 	writeReceipt(readyPath, ready)
 	if got, err := read(); err != nil || got != admission {
 		t.Fatalf("valid ready receipt rejected: %v", err)
@@ -376,8 +465,8 @@ func TestManagedLocalBootReadyRuntimeAndStore(t *testing.T) {
 			bad := ready
 			tc.change(&bad)
 			writeReceipt(readyPath, bad)
-			if _, err := read(); err == nil {
-				t.Fatal("invalid ready receipt accepted")
+			if _, err := read(); err == nil || errors.Is(err, errManagedBootPending) {
+				t.Fatalf("invalid ready receipt must fail immediately: %v", err)
 			}
 			if err := store.validateIdentity(ctx); err != nil {
 				t.Fatalf("running store depends on changed ready receipt: %v", err)

@@ -43,6 +43,7 @@ type Report struct {
 	Files            int                                `json:"files,omitempty"`
 	Bytes            int64                              `json:"bytes,omitempty"`
 	AgentState       recordbackup.ComposeAgentCoverage  `json:"agent_state"`
+	ScannerRef       string                             `json:"-"`
 }
 
 const localDockerSocket = "/var/run/docker.sock"
@@ -185,14 +186,22 @@ func imageID(ctx context.Context, ref string) (string, error) {
 	return id, nil
 }
 
-// composeAssetMatches permits the immediately preceding stock recipe for an
-// image-only upgrade. Derive it only from the selected image's exact bytes.
+// composeAssetMatches permits retained stock recipes for an
+// image-only upgrade. Derive them only from the selected image's exact bytes.
 func composeAssetMatches(name string, trusted, body []byte) bool {
 	if bytes.Equal(trusted, body) {
 		return true
 	}
 	if name != "compose.yaml" {
 		return false
+	}
+	const scanner = "    image: clamav/clamav:1.4.7\n"
+	const legacyScanner = "    image: clamav/clamav:1.4.3\n"
+	if bytes.Contains(body, []byte(legacyScanner)) && bytes.Count(trusted, []byte(scanner)) == 1 {
+		trusted = bytes.Replace(trusted, []byte(scanner), []byte(legacyScanner), 1)
+		if bytes.Equal(trusted, body) {
+			return true
+		}
 	}
 	const prepare = "        install -d -o 10001 -g 10001 -m 0700 /state/agent-release-cache &&\n"
 	const mount = "      - ./data/agent-release-cache:/var/lib/houfeng/agent-release-cache\n"

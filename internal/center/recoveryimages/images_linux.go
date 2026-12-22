@@ -28,16 +28,29 @@ import (
 )
 
 const postgresTag = "postgres:16.12"
-const clamavTag = "clamav/clamav:1.4.3"
+const legacyClamavTag = "clamav/clamav:1.4.3"
+const clamavTag = "clamav/clamav:1.4.7"
 
 var imageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 type inventory struct {
-	Version  int    `json:"version"`
-	Build    string `json:"build"`
-	Database string `json:"database"`
-	Platform string `json:"platform"`
-	ClamAV   string `json:"clamav"`
+	Version   int    `json:"version"`
+	Build     string `json:"build"`
+	Database  string `json:"database"`
+	Platform  string `json:"platform"`
+	ClamAV    string `json:"clamav"`
+	ClamAVTag string `json:"clamav_tag,omitempty"`
+}
+
+func scannerTag(tag string) (string, bool) {
+	switch tag {
+	case "", legacyClamavTag:
+		return legacyClamavTag, true
+	case clamavTag:
+		return clamavTag, true
+	default:
+		return "", false
+	}
 }
 
 type imageInfo struct {
@@ -119,8 +132,13 @@ func validIdentity(id recordbackup.ComposeBundleIdentity) bool {
 	return imageID.MatchString(id.Build) && imageID.MatchString(id.DatabaseImage) && (id.Platform == "linux/amd64" || id.Platform == "linux/arm64")
 }
 
-func key(id recordbackup.ComposeBundleIdentity) string {
-	sum := sha256.Sum256([]byte(id.Build + "\n" + id.DatabaseImage + "\n" + id.Platform))
+func key(id recordbackup.ComposeBundleIdentity, scanner string) string {
+	// Preserve the exact key of pre-upgrade inventories and their .images links.
+	input := id.Build + "\n" + id.DatabaseImage + "\n" + id.Platform
+	if scanner != "" && scanner != legacyClamavTag {
+		input += "\n" + scanner
+	}
+	sum := sha256.Sum256([]byte(input))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -130,15 +148,17 @@ func key(id recordbackup.ComposeBundleIdentity) string {
 // together with the encrypted backups to the independent recovery location.
 // Since the bundle identity does not include ClamAV's image ID, the first
 // saved ClamAV image remains associated with that identity on later saves.
-func Save(ctx context.Context, archiveDirectory string, id recordbackup.ComposeBundleIdentity) error {
-	return withInventory(archiveDirectory, func(dir string) error { return save(ctx, localDocker{}, dir, id) })
+func Save(ctx context.Context, archiveDirectory string, id recordbackup.ComposeBundleIdentity, scannerRef, scannerID string) error {
+	return withInventory(archiveDirectory, func(dir string) error { return save(ctx, localDocker{}, dir, id, scannerRef, scannerID) })
 }
 
 // Ensure checks the exact images for the backup and loads missing ones only
 // from the operator-controlled recovery-images directory. Conflicting pinned
 // service tags are never replaced.
-func Ensure(ctx context.Context, archiveDirectory string, id recordbackup.ComposeBundleIdentity) error {
-	return withInventory(archiveDirectory, func(dir string) error { return ensure(ctx, localDocker{}, dir, id) })
+func Ensure(ctx context.Context, archiveDirectory string, summary recordbackup.ComposeBundleSummary) error {
+	return withInventory(archiveDirectory, func(dir string) error {
+		return ensure(ctx, localDocker{}, dir, summary.Identity, summary.ScannerRef)
+	})
 }
 
 func trustedDir(path string) error {
@@ -193,9 +213,12 @@ func inspectRequired(ctx context.Context, d dockerClient, ref, expected, platfor
 	return info.ID, nil
 }
 
-func save(ctx context.Context, d dockerClient, dir string, id recordbackup.ComposeBundleIdentity) error {
+func save(ctx context.Context, d dockerClient, dir string, id recordbackup.ComposeBundleIdentity, scannerRef, scannerID string) error {
 	if !validIdentity(id) {
 		return errors.New("unsupported recovery image identities or platform")
+	}
+	if _, ok := scannerTag(scannerRef); !ok || scannerRef == "" || !imageID.MatchString(scannerID) {
+		return errors.New("unsupported recovery scanner identity")
 	}
 	if _, err := inspectRequired(ctx, d, id.Build, id.Build, id.Platform); err != nil {
 		return err
@@ -203,16 +226,20 @@ func save(ctx context.Context, d dockerClient, dir string, id recordbackup.Compo
 	if _, err := inspectRequired(ctx, d, postgresTag, id.DatabaseImage, id.Platform); err != nil {
 		return err
 	}
-	clam, err := inspectRequired(ctx, d, clamavTag, "", id.Platform)
+	clam, err := inspectRequired(ctx, d, scannerRef, scannerID, id.Platform)
 	if err != nil {
 		return err
 	}
-	inv := inventory{Version: 1, Build: id.Build, Database: id.DatabaseImage, Platform: id.Platform, ClamAV: clam}
-	manifest := filepath.Join(dir, key(id)+".json")
+	inv := inventory{Version: 1, Build: id.Build, Database: id.DatabaseImage, Platform: id.Platform, ClamAV: clam, ClamAVTag: scannerRef}
+	manifest := filepath.Join(dir, key(id, scannerRef)+".json")
 	if body, err := os.ReadFile(manifest); err == nil {
 		var old inventory
 		if json.Unmarshal(body, &old) != nil || old.Version != 1 || old.Build != id.Build || old.Database != id.DatabaseImage || old.Platform != id.Platform || !imageID.MatchString(old.ClamAV) {
 			return errors.New("invalid recovery image inventory")
+		}
+		oldTag, ok := scannerTag(old.ClamAVTag)
+		if !ok || oldTag != scannerRef {
+			return errors.New("recovery scanner tag differs from existing inventory")
 		}
 		inv = old
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -242,20 +269,20 @@ func save(ctx context.Context, d dockerClient, dir string, id recordbackup.Compo
 	return directory.Sync()
 }
 
-func ensure(ctx context.Context, d dockerClient, dir string, id recordbackup.ComposeBundleIdentity) error {
+func ensure(ctx context.Context, d dockerClient, dir string, id recordbackup.ComposeBundleIdentity, scanner string) error {
 	if !validIdentity(id) {
 		return errors.New("unsupported recovery image identities or platform")
 	}
-	body, err := os.ReadFile(filepath.Join(dir, key(id)+".json"))
+	inv, err := inventoryForKey(dir, key(id, scanner))
 	if err != nil {
-		return fmt.Errorf("read recovery image inventory: %w", err)
+		return err
 	}
-	var inv inventory
-	if json.Unmarshal(body, &inv) != nil || inv.Version != 1 || inv.Build != id.Build || inv.Database != id.DatabaseImage || inv.Platform != id.Platform || !imageID.MatchString(inv.ClamAV) {
-		return errors.New("invalid recovery image inventory")
+	tag, ok := scannerTag(inv.ClamAVTag)
+	if !ok {
+		return errors.New("invalid recovery scanner tag")
 	}
 	// Check all service tags before any load or tag operation.
-	for _, pair := range [][2]string{{postgresTag, id.DatabaseImage}, {clamavTag, inv.ClamAV}} {
+	for _, pair := range [][2]string{{postgresTag, id.DatabaseImage}, {tag, inv.ClamAV}} {
 		info, found, err := d.inspect(ctx, pair[0])
 		if err != nil {
 			return err
@@ -296,7 +323,7 @@ func ensure(ctx context.Context, d dockerClient, dir string, id recordbackup.Com
 			return fmt.Errorf("loaded image %s does not match recovery identity or platform", image)
 		}
 	}
-	for _, pair := range [][2]string{{postgresTag, id.DatabaseImage}, {clamavTag, inv.ClamAV}} {
+	for _, pair := range [][2]string{{postgresTag, id.DatabaseImage}, {tag, inv.ClamAV}} {
 		info, found, err := d.inspect(ctx, pair[0])
 		if err != nil {
 			return err

@@ -1,10 +1,14 @@
 package attachments
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"os"
+	"time"
 )
 
 const ComposeLocalBootContinuityPath = "/run/houfeng-local-boot-continuity.json"
@@ -40,10 +44,15 @@ type ManagedLocalBootReady struct {
 
 // Valid checks the canonical ready receipt fields.
 func (ready ManagedLocalBootReady) Valid() bool {
-	if ready.Version != 1 || ready.DirectoryDevice == 0 || ready.DirectoryInode == 0 || len(ready.OperationID) == 0 || len(ready.OperationID) > 128 || len(ready.DeploymentID) != 67 || ready.DeploymentID[:3] != "dp-" || !lowercaseHex(ready.DeploymentID[3:]) || len(ready.AdmissionSHA256) != 64 || !lowercaseHex(ready.AdmissionSHA256) {
+	return ready.Version == 1 && ready.DirectoryDevice != 0 && ready.DirectoryInode != 0 &&
+		validManagedBootBinding(ready.OperationID, ready.DeploymentID) && len(ready.AdmissionSHA256) == 64 && lowercaseHex(ready.AdmissionSHA256)
+}
+
+func validManagedBootBinding(operation, deployment string) bool {
+	if len(operation) == 0 || len(operation) > 128 || len(deployment) != 67 || deployment[:3] != "dp-" || !lowercaseHex(deployment[3:]) {
 		return false
 	}
-	for _, c := range ready.OperationID {
+	for _, c := range operation {
 		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
 			return false
 		}
@@ -62,6 +71,42 @@ func (ready ManagedLocalBootReady) Matches(admission ManagedLocalBootAdmission, 
 	}
 	digest := sha256.Sum256(append(data, '\n'))
 	return ready.AdmissionSHA256 == hex.EncodeToString(digest[:])
+}
+
+var errManagedBootPending = errors.New("managed local boot publication pending")
+
+// WaitManagedLocalBootStartup waits before taking backup locks. Callers must
+// still check the verified launch binding at bootstrap and on storage access.
+func WaitManagedLocalBootStartup(ctx context.Context, deployment string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return waitManagedBootPublication(ctx, func() error {
+		_, err := ReadManagedLocalBootRuntime(deployment)
+		return err
+	})
+}
+
+func waitManagedBootPublication(ctx context.Context, check func() error) error {
+	var tick <-chan time.Time
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := check(); !errors.Is(err, errManagedBootPending) {
+			return err
+		}
+		if tick == nil {
+			slog.Info("waiting for managed local boot publication")
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			tick = ticker.C
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick:
+		}
+	}
 }
 
 // ReadManagedLocalBootRuntime verifies the active initializer receipt against

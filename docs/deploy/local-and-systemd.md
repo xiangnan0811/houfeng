@@ -859,6 +859,14 @@ additional space. Keep them for every retained recovery point. The directory
 contains no private recovery key. Protect its integrity, particularly the image
 inventory, which is operator-supplied input to Docker.
 
+**One-time verifier update for ClamAV 1.4.7.** Before the first daily or full
+check of backups made with the new scanner, replace the standalone
+`houfeng-backup` on each independent verifier with the binary from the same
+trusted Houfeng release as the new Center. The host upgrade cannot update
+that remote copy. Older tools reject the new image inventory key even without
+an identity file. The updated tool also verifies existing 1.4.3 inventories.
+Keep the existing schedules, archive files, sidecars and private key in place.
+
 Both checks support a read-only copy, including a mount owned by a different
 account. Check the independent copy daily. On a trusted verifier run the second command
 weekly using the separate `0600` identity. The first check compares hashes
@@ -1371,8 +1379,14 @@ The following uses `jq`, an existing project named `houfeng` in `/srv/houfeng`,
 and the immutable ID of the locally present target image. Before the first
 controller invocation, prepare the target release's selected Compose assets
 and set `HOUFENG_IMAGE` in the existing root-controlled `.env` to the exact
-target image reference resolving to that ID. Preserve the existing secret values
-and other deployment configuration. For an intentional proxy change, follow
+target image reference resolving to that ID. Stage both the target application
+and the scanner selected by those assets locally before starting the controller:
+use `docker compose pull houfeng clamav`, or preload both images from an offline
+source. If `clamav-image-preflight` fails, check that the scanner for the selected
+recipe is present locally for the target platform before retrying the same request.
+The controller recreates the scanner with `--pull never`. Preserve the
+existing secret values and other deployment configuration. For an intentional
+proxy change, follow
 [the custom-port migration procedure](#move-an-existing-custom-port-installation-to-a-published-mode).
 Keep the existing private `.env`. The running predecessor continues to use its
 existing containers until the controller performs the transition.
@@ -1522,19 +1536,27 @@ and physical namespace. It uses committed staged credentials and does not need
 `.env` or the seven original secret files. On a new boot it stages the current
 admission, runs the verify-only initializer and publishes `ready.json` after success.
 An interrupted initializer can be rerun. Docker retains the original restart
-policies for authority, Center and processor. They check the current boot and
-operation proof before starting. Docker may retry these services while the
-one-shot is running. Same-boot replay leaves
+policies for authority, Center, processor and the deletion worker. During managed
+startup these processes can wait up to two minutes for the current boot's
+verified ready receipt. A missing ready file or an earlier boot's proof can be
+normal during publication. The processes remain unavailable until verification
+succeeds. Invalid permissions, operation or deployment mismatches and revoked
+starts fail immediately. On timeout Docker can retry under the existing policy.
+After publication, the local deletion worker can wait another 30 seconds for
+a previously expired processor lease to be renewed. It cannot claim work until
+its normal admission checks succeed.
+Same-boot replay leaves
 the existing admission and ready gate unchanged and does not start or stop
 services, including a deliberately stopped service. Check `systemctl status "$unit"`
 and its journal if admission fails, and preserve its evidence.
 
 The root-protected `maintenance/ordinary-boot` directory is mounted read-only
-for authority, namespace initializer, Center and processor. Its root-owned,
+for authority, namespace initializer, Center, processor and the deletion worker
+when selected. Its root-owned,
 single-link mode-0444 `admission.json` records the original and current boot,
 marker digest and namespace, incarnation and request identities. The separate
 `ready.json` binds the operation and deployment to the exact admission bytes
-and the directory identity. Authority, Center and processor check the current
+and the directory identity. All four long-running processes check the current
 proof through the read-only bind before startup. The cold handoff stops new
 predecessor starts even if the previous ready file survives. Already-running
 processes keep their ordinary database, lease and storage checks until the cold
@@ -1563,7 +1585,7 @@ Use a disposable Linux VM with systemd, local rootful Docker, no user namespace,
 and free loopback port 16001. The same-boot test cleans up its own Compose
 project; the VM reboot fixture deliberately retains it until guest disposal.
 Never run these fixtures on a production host. Prepare local `postgres:16.12`,
-`clamav/clamav:1.4.3`, predecessor and candidate images without pulling during
+`clamav/clamav:1.4.3`, `clamav/clamav:1.4.7`, predecessor and candidate images without pulling during
 the test. Copy the candidate's three Compose files into `/root/fixture-input/`
 and real ClamAV `main.cvd`, `daily.cvd`, `bytecode.cvd` into its `clamdb/`
 subdirectory. Create `/root/fixture-evidence` mode 0700. Compile the fixture in

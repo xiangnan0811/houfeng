@@ -103,15 +103,28 @@ func readManagedLocalBootRuntimeWithMountPolicy(admissionPath, readyPath, operat
 		ready, readyErr = decodeManagedLocalBootReady(readyData)
 	}
 	boot, bootErr := LiveLocalBootID()
-	if admissionErr != nil || readyErr != nil || bootErr != nil || admission.CurrentBootID != boot || !ready.Matches(admission, operation, deployment) || !managedLocalBootReadyDirectoryMatches(ready, directory) {
+	missingReady := errors.Is(readyErr, unix.ENOENT)
+	if admissionErr != nil || bootErr != nil || !validManagedBootBinding(operation, deployment) ||
+		!missingReady && (readyErr != nil || ready.OperationID != operation || ready.DeploymentID != deployment || !managedLocalBootReadyDirectoryMatches(ready, directory)) {
 		return ManagedLocalBootAdmission{}, errors.Join(ErrLocalIdentityChanged, admissionErr, readyErr, bootErr)
 	}
 	// A handoff revokes the predecessor even if its ready file survived a crash.
 	var handoff unix.Stat_t
-	if err := unix.Fstatat(parent, "handoff-"+ready.OperationID+".json", &handoff, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
+	if err := unix.Fstatat(parent, "handoff-"+operation+".json", &handoff, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
 		return ManagedLocalBootAdmission{}, errors.Join(ErrLocalIdentityChanged, err)
 	}
 	if unix.Fstat(parent, &after) != nil || unix.Fstatat(unix.AT_FDCWD, parentPath, &named, unix.AT_SYMLINK_NOFOLLOW) != nil || directory.Dev != after.Dev || directory.Ino != after.Ino || directory.Mode != after.Mode || directory.Uid != after.Uid || directory.Gid != after.Gid || directory.Dev != named.Dev || directory.Ino != named.Ino || directory.Mode != named.Mode || directory.Uid != named.Uid || directory.Gid != named.Gid {
+		return ManagedLocalBootAdmission{}, ErrLocalIdentityChanged
+	}
+	// A new boot replaces admission before the initializer can refresh ready.
+	// Even in this window no receipt is usable until both agree exactly.
+	if missingReady || admission.CurrentBootID != boot {
+		return ManagedLocalBootAdmission{}, errors.Join(ErrLocalIdentityChanged, errManagedBootPending, readyErr)
+	}
+	if !ready.Matches(admission, operation, deployment) {
+		if admission.OriginalBootID != boot {
+			return ManagedLocalBootAdmission{}, errors.Join(ErrLocalIdentityChanged, errManagedBootPending)
+		}
 		return ManagedLocalBootAdmission{}, ErrLocalIdentityChanged
 	}
 	return admission, nil

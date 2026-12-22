@@ -378,7 +378,7 @@ func (s *server) preflight() {
 		return
 	}
 	s.set("images", "正在检查恢复镜像；首次准备可能需要一些时间。", "", true)
-	if err = recoveryimages.Ensure(s.ctx, s.archives, summary.Identity); err != nil {
+	if err = recoveryimages.Ensure(s.ctx, s.archives, summary); err != nil {
 		slog.Error("restore wizard image preflight", "error", err)
 		s.cleanInput()
 		s.set("error", "备份检查未完成。", "恢复镜像不可用或与备份不匹配，请检查镜像清单。", false)

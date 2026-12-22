@@ -42,12 +42,13 @@ printf '%s  %s\n' \
   0b2182d229f46981ec8f535382222f7c9dfdd656b250ad47988b910a8d302365 "$clamdb/main.cvd" \
   7a91bb7c2a34c3642385a75b7f1b0319efebfea8dcb88682ea620138c4ead2c9 "$clamdb/daily.cvd" \
   6d4aa01f219e988060fc419f495d07f27e0cdf1a2cccc065971da922c76f7ffb "$clamdb/bytecode.cvd" | sha256sum --check --status || { printf 'recovery: unexpected ClamAV fixture signatures\n' >&2; exit 1; }
-for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3; do
+for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7; do
   docker image inspect "$image" >/dev/null 2>&1 || { printf 'recovery: local image missing: %s\n' "$image" >&2; exit 1; }
 done
 [ "$(docker image inspect --format '{{.Id}}' docker:29-dind)" = sha256:9a5d43f7d02971b15763b4b88d0e44cfaa858ec8a04b2fd84057b03c6f0e0f96 ] || { printf 'recovery: unexpected dind image\n' >&2; exit 1; }
 [ "$(docker image inspect --format '{{.Id}}' postgres:16.12)" = sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610 ] || { printf 'recovery: unexpected PostgreSQL image\n' >&2; exit 1; }
 [ "$(docker image inspect --format '{{.Id}}' clamav/clamav:1.4.3)" = sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669 ] || { printf 'recovery: unexpected ClamAV image\n' >&2; exit 1; }
+[ "$(docker image inspect --format '{{.Id}}' clamav/clamav:1.4.7)" = sha256:ae51453d3ef151976c1c51ef961bcafd159093645fc4ad442b008a819b533efa ] || { printf 'recovery: unexpected ClamAV image\n' >&2; exit 1; }
 mixed=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_MIXED:-0}
 proxy=${HOUFENG_ORDINARY_COMPOSE_RECOVERY_PROXY:-network}
 [[ "$mixed" = 0 || "$mixed" = 1 ]] && [[ "$proxy" = network || "$proxy" = host ]] || { printf 'recovery: invalid fixture mode\n' >&2; exit 1; }
@@ -197,7 +198,7 @@ docker build --pull=false --network=host --label "com.houfeng.records.runner=$ru
 image=$(docker image inspect --format '{{.Id}}' "$tag")
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1 || { printf 'recovery: test compilation failed; see private evidence\n' >&2; exit 1; }
-images=("$tag" "$release" postgres:16.12 clamav/clamav:1.4.3)
+images=("$tag" "$release" postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7)
 if [ "$worker_e2e" = s3-c87 ]; then
   minio=minio/minio:RELEASE.2024-12-18T13-15-44Z
   minio_id=$(docker image inspect --format '{{.Id}}' "$minio")
@@ -267,7 +268,7 @@ fi
 docker exec "$container_id" sh -ec 'docker load -i /root/fixture-input/images.tar >/root/fixture-evidence/load.log 2>&1; rm /root/fixture-input/images.tar'
 [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$tag")" = "$image" ] || { printf 'recovery: candidate image ID changed\n' >&2; exit 1; }
 [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$release")" = "$release" ] || { printf 'recovery: loaded release image ID changed\n' >&2; exit 1; }
-for input in postgres:16.12 clamav/clamav:1.4.3; do
+for input in postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7; do
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$input")" = "$(docker image inspect --format '{{.Id}}' "$input")" ] || { printf 'recovery: loaded input image ID changed\n' >&2; exit 1; }
 done
 }

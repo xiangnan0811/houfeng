@@ -21,6 +21,8 @@ func TestComposeAssetMatchesPreviousCacheFreeRecipe(t *testing.T) {
 	}
 	previous := bytes.Replace(trusted, prepare, nil, 1)
 	previous = bytes.Replace(previous, mount, nil, 1)
+	legacy := bytes.Replace(trusted, []byte("clamav/clamav:1.4.7"), []byte("clamav/clamav:1.4.3"), 1)
+	legacyPrevious := bytes.Replace(previous, []byte("clamav/clamav:1.4.7"), []byte("clamav/clamav:1.4.3"), 1)
 	drift := bytes.Replace(previous, []byte("restart: unless-stopped"), []byte("restart: always"), 1)
 	if bytes.Equal(drift, previous) {
 		t.Fatal("unrelated drift fixture did not change the recipe")
@@ -32,6 +34,11 @@ func TestComposeAssetMatchesPreviousCacheFreeRecipe(t *testing.T) {
 		want               bool
 	}{
 		{"current", "compose.yaml", trusted, trusted, true},
+		{"retained scanner", "compose.yaml", trusted, legacy, true},
+		{"retained scanner without cache", "compose.yaml", trusted, legacyPrevious, true},
+		{"older image cannot authorize newer scanner", "compose.yaml", legacy, trusted, false},
+		{"other scanner", "compose.yaml", trusted, bytes.Replace(legacy, []byte("clamav/clamav:1.4.3"), []byte("clamav/clamav:latest"), 1), false},
+		{"retained scanner with unrelated drift", "compose.yaml", trusted, bytes.Replace(legacy, []byte("restart: unless-stopped"), []byte("restart: always"), 1), false},
 		{"previous", "compose.yaml", trusted, previous, true},
 		{"previous pinned image", "compose.yaml", previous, previous, true},
 		{"new recipe against old image", "compose.yaml", previous, trusted, false},

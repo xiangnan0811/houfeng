@@ -75,7 +75,7 @@ func offsiteTestPair(t *testing.T, dir string, when time.Time, number int, data 
 	t.Helper()
 	name := fmt.Sprintf("houfeng-%s-daily-%016x.age", when.UTC().Format("20060102T150405Z"), number)
 	identity := offsiteTestImages(t, dir)
-	if err := recoveryimages.Link(dir, name, identity); err != nil {
+	if err := recoveryimages.Link(dir, name, identity, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
@@ -252,7 +252,7 @@ func TestOffsitePruneRequiresFullVerification(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, first+".images")); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoveryimages.Link(dir, first, other); err != nil {
+	if err := recoveryimages.Link(dir, first, other, ""); err != nil {
 		t.Fatal(err)
 	}
 	if report, err := offsiteTestScan(t, dir, key, "", true, now); err == nil || report.WeeklyVerification != "failed" {
@@ -261,7 +261,7 @@ func TestOffsitePruneRequiresFullVerification(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, first+".images")); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoveryimages.Link(dir, first, identity); err != nil {
+	if err := recoveryimages.Link(dir, first, identity, ""); err != nil {
 		t.Fatal(err)
 	}
 	report, err := offsiteTestScan(t, dir, key, "", true, now)
@@ -313,7 +313,7 @@ func TestOffsiteStaleAndMissingImages(t *testing.T) {
 	if report, err := offsiteTestScan(t, dir, "", "", false, now); err == nil || len(report.Copies) != 1 || report.Copies[0].Problem == "" {
 		t.Fatalf("missing image reference accepted: %+v %v", report, err)
 	}
-	if err := recoveryimages.Link(dir, name, offsiteTestImages(t, dir)); err != nil {
+	if err := recoveryimages.Link(dir, name, offsiteTestImages(t, dir), ""); err != nil {
 		t.Fatal(err)
 	}
 	id := offsiteTestImages(t, dir)

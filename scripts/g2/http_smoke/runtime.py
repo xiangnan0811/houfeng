@@ -19,7 +19,7 @@ import urllib.request
 import browser_host
 
 IMAGE = "sha256:2174524f429a23e5bb319b5fbd66b7599263cc22fb86d76f600279ab5e6a9041"
-CLAM = "sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669"
+CLAM = "sha256:ae51453d3ef151976c1c51ef961bcafd159093645fc4ad442b008a819b533efa"
 PG_IMAGE = "sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610"
 HERE = Path(__file__).resolve().parent
 CLAM_PINS = {

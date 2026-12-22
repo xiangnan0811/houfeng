@@ -306,6 +306,13 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 			}
 			composeCtx, cancelCompose := context.WithTimeout(ctx, 30*time.Second)
 			override, err = ordinaryPrepareComposeOverride(composeCtx, operationDir, intent)
+			if err == nil {
+				err = ordinaryCheckScannerImage(composeCtx, intent, override, image.Platform)
+				if err != nil {
+					cancelCompose()
+					return ordinaryUpgradePhase("clamav-image-preflight", err)
+				}
+			}
 			if err != nil && composeCtx.Err() != nil {
 				err = composeCtx.Err()
 			}

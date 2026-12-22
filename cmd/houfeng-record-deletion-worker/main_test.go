@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestS3WorkerRequiresBoundConfiguration(t *testing.T) {
@@ -29,6 +30,24 @@ func TestWorkerRequiresBackupFence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInitialMembershipWait(t *testing.T) {
+	t.Run("cancel expired lease", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := waitForInitialMembership(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel wait: %v", err)
+		}
+	})
+	t.Run("deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		err := waitForInitialMembership(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expired wait deadline: %v", err)
+		}
+	})
 }
 
 func TestWorkerComparisonWaitStopsOnCancellation(t *testing.T) {

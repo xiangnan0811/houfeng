@@ -359,6 +359,7 @@ func runComposeRecordAuthorityWithDeps(ctx context.Context, args []string, deps 
 	if err := deps.run(ctx); err != nil {
 		for _, stage := range []error{
 			centerdeploy.ErrComposeAuthorityLoadState,
+			centerdeploy.ErrComposeAuthorityBootGate,
 			centerdeploy.ErrComposeAuthorityOpenDB,
 			centerdeploy.ErrComposeAuthorityListen,
 			centerdeploy.ErrComposeAuthorityHeartbeat,

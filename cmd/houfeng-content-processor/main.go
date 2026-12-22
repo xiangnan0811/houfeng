@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/backupfence"
 )
 
@@ -30,6 +31,11 @@ func runContentProcessorCommand() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" {
+		if err := attachments.WaitManagedLocalBootStartup(ctx, config.RecordDeploymentID); err != nil {
+			return err
+		}
+	}
 	var fence *backupfence.Participant
 	var releaseStartup func()
 	if os.Getenv(backupfence.RequiredEnv) == "true" {

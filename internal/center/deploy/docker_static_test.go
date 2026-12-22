@@ -183,7 +183,7 @@ func TestAttachmentRuntimeDeploymentIsPersistentAndIsolated(t *testing.T) {
 			t.Fatalf("processor Compose service must contain isolation/bound %q:\n%s", required, processor)
 		}
 	}
-	for _, required := range []string{"image: clamav/clamav:", "healthcheck:", "clamdcheck.sh"} {
+	for _, required := range []string{"image: clamav/clamav:1.4.7", "healthcheck:", "clamdcheck.sh"} {
 		if !strings.Contains(clamav, required) {
 			t.Fatalf("ClamAV Compose service must contain pinned readiness contract %q:\n%s", required, clamav)
 		}
