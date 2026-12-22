@@ -115,6 +115,8 @@ type Record struct {
 	Note                       string          `json:"note"`
 	CurrentHealthStatus        string          `json:"current_health_status"`
 	LastHeartbeatAt            *time.Time      `json:"last_heartbeat_at,omitempty"`
+	HeartbeatReconnectUntil    *time.Time      `json:"heartbeat_reconnect_until,omitempty"`
+	LastLiveHeartbeatAt        *time.Time      `json:"-"`
 	LastSyncAt                 *time.Time      `json:"last_sync_at,omitempty"`
 	CurrentActiveIncidentCount int             `json:"current_active_incident_count"`
 	CurrentPrimaryIssueSummary string          `json:"current_primary_issue_summary"`

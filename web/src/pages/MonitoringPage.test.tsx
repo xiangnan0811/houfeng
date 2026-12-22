@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -812,6 +812,55 @@ describe('MonitoringPage', () => {
     await waitFor(() => expect(screen.queryByText('Seoul Edge')).not.toBeInTheDocument())
     expect(screen.getByText('将对确认时选中的 2 个监控实例执行暂停操作。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '刷新' })).toBeDisabled()
+  })
+
+  it('keeps only eligible waiting instances out of normal health filters until the exact deadline', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime('2026-04-26T09:00:00Z')
+    const waiting = {
+      last_trusted_online_at: '2026-04-26T08:55:00Z',
+      heartbeat_reconnect_until: '2026-04-26T17:00:04+08:00',
+    }
+    const fetchMock = listFetch([
+      monitoringInstanceRecord(waiting),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_expired', display_name: 'Expired', heartbeat_reconnect_until: '2026-04-26T09:00:00Z' }),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_bad', display_name: 'Malformed', heartbeat_reconnect_until: '2026-04-31T09:01:00Z' }),
+    ])
+    vi.stubGlobal('fetch', fetchMock)
+    await act(async () => { renderMonitoring(['/monitoring?health=正常']) })
+    expect(screen.queryByText('Tokyo Edge')).not.toBeInTheDocument()
+    expect(screen.getByText('Expired')).toBeInTheDocument()
+    expect(screen.getByText('Malformed')).toBeInTheDocument()
+    await act(async () => vi.advanceTimersByTimeAsync(3999))
+    expect(screen.queryByText('Tokyo Edge')).not.toBeInTheDocument()
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(screen.getByRole('row', { name: /Tokyo Edge/ })).toHaveTextContent('数据陈旧')
+    const requests = fetchMock.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(10000))
+    expect(fetchMock).toHaveBeenCalledTimes(requests)
+  })
+
+  it('preserves active issues and leaves maintenance, pause and onboarding outside reconnect grace', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime('2026-04-26T09:00:00Z')
+    const waiting = { heartbeat_reconnect_until: '2026-04-26T09:02:00Z' }
+    vi.stubGlobal('fetch', listFetch([
+      monitoringInstanceRecord({ ...waiting, current_health_status: '严重', current_active_incident_count: 2, current_primary_issue_summary: '磁盘空间不足' }),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_pause', display_name: 'Paused', monitoring_status: '暂停' }),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_maint', display_name: 'Maintenance', monitoring_status: '维护中' }),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_bind', display_name: 'Bind', binding_status: '未绑定' }),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_pending', display_name: 'Pending', lifecycle_status: '待接入' }),
+      monitoringInstanceRecord({ ...waiting, monitoring_instance_id: 'mi_conflict', display_name: 'Conflict', binding_status: '指纹变更待确认' }),
+    ]))
+    renderMonitoring()
+    const row = await screen.findByRole('row', { name: /Tokyo Edge/ })
+    expect(screen.getByText('等待重新连接')).toBeVisible()
+    expect(row).toHaveTextContent('等待重新连接')
+    expect(row).toHaveTextContent('严重')
+    expect(row).toHaveTextContent('磁盘空间不足')
+    expect(within(row).getByText('2')).toBeVisible()
+    expect(row).not.toHaveTextContent(/未知|未收到心跳/)
+    expect(screen.getByRole('tab', { name: /^异常/ })).toHaveTextContent('1')
   })
 
   it('marks stale heartbeat with the notice badge', async () => {

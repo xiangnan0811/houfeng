@@ -12,6 +12,13 @@ type fencedWorker struct {
 }
 
 func (w fencedWorker) Run(ctx context.Context) error { return w.fence.Run(ctx, w.worker.Run) }
+func (w fencedWorker) OnReady(ctx context.Context) error {
+	starter, ok := w.worker.(StartingWorker)
+	if !ok {
+		return nil
+	}
+	return w.fence.Run(ctx, starter.OnReady)
+}
 func (w fencedWorker) SetReady(ready bool) {
 	if observer, ok := w.worker.(ReadyAwareWorker); ok {
 		observer.SetReady(ready)

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { SetURLSearchParams } from 'react-router-dom'
 
 import {
@@ -11,7 +11,9 @@ import {
 import { listEvents, listIncidents } from '../../lib/observabilityApi'
 import { resolveThresholds, type MetricThresholds } from '../../config/thresholds'
 import type { HostSample, HostSampleStreamMessage, OnlineEvidenceStreamMessage } from '../../lib/types'
+import { useVisibleRefresh } from '../../lib/useVisibleRefresh'
 import { readHeartbeatFreshnessPolicy } from '../monitoring/heartbeatFreshness'
+import { useHeartbeatReconnect } from '../monitoring/useHeartbeatReconnect'
 import type { HeartbeatFreshnessPolicy } from '../monitoring/types'
 import { INITIAL_MONITORING_DETAIL_STATE, describeError } from './monitoringDetailHelpers'
 import {
@@ -75,6 +77,7 @@ export function useMonitoringDetailSources({
   const timeWindow = parseTimeWindow(searchParams.get('window'))
   const [state, setState] = useState<MonitoringDetailPageState>(INITIAL_MONITORING_DETAIL_STATE)
   const [recordReloadKey, setRecordReloadKey] = useState(0)
+  const [reconnectError, setReconnectError] = useState<string | null>(null)
   const [runtimeReloadKey, setRuntimeReloadKey] = useState(0)
   const [settingsReloadKey, setSettingsReloadKey] = useState(0)
   const [incidentsReloadKey, setIncidentsReloadKey] = useState(0)
@@ -89,6 +92,7 @@ export function useMonitoringDetailSources({
   const [onlineEvidenceStatus, setOnlineEvidenceStatus] = useState<OnlineEvidenceStatus>('connecting')
   const onlineEvidenceRef = useRef<OnlineEvidenceStreamMessage | null>(null)
   const evidenceEstablishedRef = useRef(false)
+  const streamInstanceRef = useRef<string | null>(null)
   const [thresholds, setThresholds] = useState<MetricThresholds | null>(null)
   const [heartbeatPolicy, setHeartbeatPolicy] = useState<HeartbeatFreshnessPolicy | null>(null)
   const [settingsResolved, setSettingsResolved] = useState(false)
@@ -107,6 +111,41 @@ export function useMonitoringDetailSources({
   const realtimeLatestSampleRef = useRef<HostSample | null>(null)
   const currentRouteMonitoringInstanceIdRef = useRef<string | null>(monitoringInstanceId ?? null)
   const isMountedRef = useRef(true)
+
+  const record = state.requestedMonitoringInstanceId === monitoringInstanceId ? state.monitoringInstance : null
+  // A stream message cannot certify that Center cleared the deadline. Share one in-flight
+  // record read between the grace timer and the first evidence after a reconnect.
+  const { refresh: refreshReconnect } = useVisibleRefresh(async ({ isCurrent }) => {
+    if (!record || !monitoringInstanceId) return
+    try {
+      const updated = await getMonitoringInstance(monitoringInstanceId)
+      if (!isCurrent() || updated.monitoring_instance_id !== monitoringInstanceId) return
+      setReconnectError(null)
+      setState((current) => {
+        if (current.monitoringInstance !== record) return current
+        if (record.heartbeat_reconnect_until === updated.heartbeat_reconnect_until &&
+          record.last_trusted_online_at === updated.last_trusted_online_at) return current
+        // Leave drafts, command state, management versions and independent incident evidence alone.
+        return {
+          ...current,
+          monitoringInstance: {
+            ...record,
+            heartbeat_reconnect_until: updated.heartbeat_reconnect_until ?? null,
+            last_trusted_online_at: updated.last_trusted_online_at ?? null,
+          },
+        }
+      })
+    } catch (error) {
+      if (isCurrent()) setReconnectError(describeError(error, '读取实例失败'))
+    }
+  }, { enabled: false, refreshKey: `${monitoringInstanceId}:${recordReloadKey}:${observationEpoch}` })
+  const waiting = useHeartbeatReconnect(record, refreshReconnect, onlineEvidence?.read_at)
+  const waitingForHeartbeat = waiting.size > 0
+  const checkReconnect = useEffectEvent((reconnected: boolean, next: OnlineEvidenceStreamMessage) => {
+    if (reconnected || reconnectError || (waitingForHeartbeat && next.last_trusted_online_at !== record?.last_trusted_online_at)) {
+      void refreshReconnect()
+    }
+  })
 
   useEffect(() => {
     currentRouteMonitoringInstanceIdRef.current = monitoringInstanceId ?? null
@@ -170,6 +209,7 @@ export function useMonitoringDetailSources({
     getMonitoringInstance(monitoringInstanceId)
       .then((monitoringInstance) => {
         if (cancelled) return
+        setReconnectError(null)
         setState((current) => ({
           ...current,
           requestedMonitoringInstanceId: monitoringInstanceId,
@@ -318,6 +358,10 @@ export function useMonitoringDetailSources({
       setRuntimeStreamError(null)
       connectionOpenedAt = null
       lastEvidenceAt = null
+      // Manual retries and window changes also replace the stream, even if
+      // the previous connection never delivered evidence before the outage.
+      const replacement = streamInstanceRef.current === monitoringInstanceId
+      streamInstanceRef.current = monitoringInstanceId
       const connection = new WebSocket(monitoringInstanceRuntimeStreamURL(monitoringInstanceId, globalThis.location.origin, timeWindow === 'realtime'))
       socket = connection
       const isCurrent = () => !closed && socket === connection && observationEpochRef.current === connectionEpoch && currentRouteMonitoringInstanceIdRef.current === monitoringInstanceId
@@ -334,7 +378,8 @@ export function useMonitoringDetailSources({
           const message = JSON.parse(String(event.data)) as HostSampleStreamMessage
           if (message.type as string === 'online_evidence') {
             const next = acceptOnlineEvidence(onlineEvidenceRef.current, message, monitoringInstanceId)
-            if (next === onlineEvidenceRef.current) return
+            if (!next || next === onlineEvidenceRef.current) return
+            checkReconnect(replacement && lastEvidenceAt === null, next)
             onlineEvidenceRef.current = next
             setOnlineEvidence(next)
             evidenceEstablishedRef.current = true
@@ -510,6 +555,8 @@ export function useMonitoringDetailSources({
     runtimeStreamError,
     onlineEvidence,
     onlineEvidenceStatus,
+    waitingForHeartbeat,
+    reconnectError,
     retryOnlineEvidence: () => setStreamReloadKey((key) => key + 1),
     thresholds,
     heartbeatPolicy,

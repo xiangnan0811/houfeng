@@ -953,8 +953,7 @@ func TestReminderServiceDedupesDeliveriesBeforeAudit(t *testing.T) {
 		Channel: incidents.NotificationChannelTelegram,
 		Status:  incidents.DeliveryStatusSent,
 	}}}
-	audit := &fakeNotificationAudit{}
-	service := NewReminderService(repo, settings, dispatcher, audit, slog.Default())
+	service := NewReminderService(repo, settings, dispatcher, slog.Default())
 
 	if err := service.Scan(ctx); err != nil {
 		t.Fatalf("first Scan() error = %v", err)
@@ -968,14 +967,11 @@ func TestReminderServiceDedupesDeliveriesBeforeAudit(t *testing.T) {
 	if dispatcher.calls != 1 {
 		t.Fatalf("dispatcher calls = %d, want one after delivery reservation dedupe", dispatcher.calls)
 	}
-	if len(audit.records) != 1 {
-		t.Fatalf("audit records = %d, want one after dedupe", len(audit.records))
+	if len(repo.finalizations) != 1 || len(repo.finalizations[0].Deliveries) != 1 {
+		t.Fatalf("finalizations = %#v, want one channel after dedupe", repo.finalizations)
 	}
-	if audit.records[0].ObjectType != incidents.ObjectTypeSubscription || audit.records[0].ObjectID != "sub_001" {
-		t.Fatalf("audit object = %s/%s, want subscription sub_001", audit.records[0].ObjectType, audit.records[0].ObjectID)
-	}
-	if !strings.Contains(audit.records[0].Summary, "订阅续费提醒") {
-		t.Fatalf("summary = %q, want subscription reminder text", audit.records[0].Summary)
+	if !strings.Contains(repo.finalizations[0].Summary, "订阅续费提醒") {
+		t.Fatalf("summary = %q, want subscription reminder text", repo.finalizations[0].Summary)
 	}
 }
 
@@ -1108,6 +1104,8 @@ type fakeSubscriptionCostRepo struct {
 	candidates                []ReminderCandidate
 	deliveryKeys              map[string]string
 	deliveryAttempts          int
+	finalizations             []ReminderDeliveryUpdate
+	finalizeError             error
 }
 
 func (r *fakeSubscriptionCostRepo) ListCostRows(context.Context, centersettings.SubscriptionCostSettings) ([]CostRow, error) {
@@ -1285,8 +1283,9 @@ func (r *fakeSubscriptionCostRepo) TryCreateReminderDelivery(_ context.Context, 
 	return deliveryID, true, nil
 }
 
-func (r *fakeSubscriptionCostRepo) UpdateReminderDelivery(context.Context, string, ReminderDeliveryUpdate) error {
-	return nil
+func (r *fakeSubscriptionCostRepo) FinalizeReminderDelivery(_ context.Context, _ string, input ReminderDeliveryUpdate) error {
+	r.finalizations = append(r.finalizations, input)
+	return r.finalizeError
 }
 
 type fakeProvider struct {
@@ -1313,13 +1312,4 @@ type fakeDispatcher struct {
 func (d *fakeDispatcher) Dispatch(context.Context, string) []incidents.NotificationDelivery {
 	d.calls++
 	return d.deliveries
-}
-
-type fakeNotificationAudit struct {
-	records []incidents.NotificationRecordWrite
-}
-
-func (a *fakeNotificationAudit) AppendNotificationRecords(_ context.Context, records []incidents.NotificationRecordWrite) error {
-	a.records = append(a.records, records...)
-	return nil
 }

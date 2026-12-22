@@ -171,6 +171,26 @@ record, replayed, err := repo.CreateSubscriptionIdempotent(ctx, input, idempoten
   - `GET /api/subscriptions` appends cost, exchange, budget, and reminder derived fields.
 - Workers: exchange-rate refresh worker and subscription reminder worker are wired in `cmd/houfeng-center/bootstrap.go`.
 - Notification audit: subscription reminders reuse notifier dispatch capability and write `notification_records.object_type='subscription'` plus `subscription_reminder_deliveries` dedupe rows.
+- 每次提醒在任何外部发送前提交唯一 `(subscription_id, renew_at, offset_days)` 预留；预分配的 `notification_id` 保存在预留中。数据库状态约束仍只允许 `sent`、`failed`、`suppressed`：预留时用 `suppressed` 和精确 summary `[reminder pending]`，并且对应 primary notification 尚不存在，表示结果待核查，绝不是已确认抑制。旧数据的空 `notification_id` 保持原样，不能据此推断其是否发送。
+- 发送后在资产图锁下复核订阅归属及订阅和 VPS 均为 active，并以单个事务写入每个 channel 的 notification record 和更新聚合行。第一个 channel 使用预留 primary ID，其余使用 `primary_id || ':' || channel`，`incident_id` 为 NULL。重复 finalize 被拒绝；事务失败、进程退出或归档竞争均保留预留，不自动重发。聚合沿用 sent 优先、其次 failed、否则 suppressed；即使部分 channel 成功，存在 `SendFailureUnknown` 时聚合 summary 以 `[reminder outcome unknown]` 开头并视为待人工核查，对应 channel 的 audit summary 以 `[channel outcome unknown]` 开头。设置读取失败仍为 failed，无有效 channel 为 suppressed；不保存 provider 原始错误或凭据。
+- 只读核查 SQL（不修改或重发；`legacy_unlinked` 无法可靠反推历史通知，`pending_missing_primary` 可能已经发送，`pending_unknown` 表示 provider 返回不确定结果）：
+
+```sql
+select d.delivery_id, d.subscription_id, d.renew_at, d.offset_days,
+       d.notification_id as primary_notification_id, d.delivery_status,
+       case when d.notification_id is null then 'legacy_unlinked'
+            when p.notification_id is null then 'pending_missing_primary'
+            when d.summary like '[reminder outcome unknown]%' then 'pending_unknown'
+            else 'finalized' end as audit_state,
+       n.notification_id, n.channel, n.delivery_status as channel_status, n.summary as channel_summary
+from subscription_reminder_deliveries d
+left join notification_records p on p.notification_id = d.notification_id
+left join notification_records n on n.object_type = 'subscription'
+  and n.object_id = d.subscription_id
+  and (n.notification_id = d.notification_id
+       or n.notification_id = d.notification_id || ':' || n.channel)
+order by d.created_at desc, d.delivery_id, n.notification_id;
+```
 
 ### 3. Contracts
 
@@ -278,7 +298,7 @@ if err != nil || !inserted {
     return err
 }
 deliveries := dispatcher.Dispatch(ctx, summary)
-_ = repo.UpdateReminderDelivery(ctx, deliveryID, update)
+_ = repo.FinalizeReminderDelivery(ctx, deliveryID, update) // 聚合和所有 channel audit 同事务提交
 ```
 
 ```go

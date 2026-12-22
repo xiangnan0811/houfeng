@@ -99,6 +99,7 @@ func (o *ReceiverHealthObserver) observeTick(ctx context.Context, now time.Time)
 }
 
 func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reason string) error {
+	starting := reason == "center_restart"
 	observedFaultGeneration, faultReason := receiverHealthFaultSnapshot()
 	// Recheck at the write boundary as a fault may arrive between the Run
 	// loop's readiness check and this call.
@@ -122,6 +123,11 @@ func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reas
 	if receiverDatabaseClockJump(o.previousDB, o.previousDBProcess, dbNow, processNow) {
 		healthy = false
 		reason = "database_clock_jump"
+	}
+	if starting {
+		if err := recordPendingHeartbeatRecovery(ctx, tx, dbNow); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `insert into receiver_health(id,boot_id,healthy_since,checked_at,healthy,failure_reason)
 	 values(true,$1,case when $2 then $4::timestamptz else null end,$4,$2,$3)

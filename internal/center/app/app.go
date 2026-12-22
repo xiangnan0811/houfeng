@@ -19,6 +19,11 @@ type ReadyAwareWorker interface {
 	SetReady(bool)
 }
 
+// StartingWorker performs synchronous initialization after the listener binds.
+type StartingWorker interface {
+	OnReady(context.Context) error
+}
+
 type App struct {
 	server         *http.Server
 	workers        []Worker
@@ -67,6 +72,13 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
+	for _, worker := range a.workers {
+		if starter, ok := worker.(StartingWorker); ok {
+			if err := starter.OnReady(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	setReady := func(ready bool) {
 		for _, worker := range a.workers {
 			if observer, ok := worker.(ReadyAwareWorker); ok {

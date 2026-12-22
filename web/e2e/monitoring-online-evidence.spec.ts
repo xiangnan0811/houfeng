@@ -1,6 +1,7 @@
 import { test, expect } from './fixtures'
 import { apiRouteKey, type ApiFixtureProfile } from './fixtures/contracts'
-import { monitoringInstanceDetailProfile } from './fixtures/profiles'
+import { coreRouteProfile, monitoringInstanceDetailProfile } from './fixtures/profiles'
+import { expectNoDocumentOverflow } from './support/geometry'
 
 const INSTANCE = 'mi_001'
 const START = Date.parse('2026-08-20T09:00:00Z')
@@ -50,6 +51,90 @@ function evidence(readAt: number, heartbeatAt: number | null = readAt) {
     last_trusted_online_at: heartbeatAt === null ? null : iso(heartbeatAt), read_at: iso(readAt),
   }
 }
+
+const listPath = '/api/monitoring-instances'
+const recordPath = `${listPath}/${INSTANCE}`
+const recordKey = apiRouteKey('GET', recordPath)
+
+function reconnectRecord() {
+  const record = monitoringInstanceDetailProfile(INSTANCE)[recordKey]!.body as Record<string, unknown>
+  return {
+    ...record,
+    last_trusted_online_at: iso(START - 300000), heartbeat_reconnect_until: iso(START + 60000),
+    current_health_status: '告警', current_active_incident_count: 1, current_primary_issue_summary: '磁盘空间不足',
+  }
+}
+
+test('narrow monitoring list preserves active issues and rechecks only the list until Center clears grace', async ({ page, api }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.clock.install({ time: new Date(START) })
+  const base = coreRouteProfile('/monitoring')
+  const key = apiRouteKey('GET', listPath)
+  const waiting = reconnectRecord()
+  api.useProfile({ ...base, [key]: { status: 200, body: [waiting] } })
+  await page.goto('/monitoring')
+  const row = page.getByRole('row', { name: /Tokyo Monitor/ })
+  await expect(row.getByText('等待重新连接')).toBeVisible()
+  await expect(page.getByText(/Center 刚刚恢复/)).toBeVisible()
+  await expect(row).toContainText('5 分钟前')
+  await expect(row).toContainText('磁盘空间不足')
+  await expect(row).not.toContainText(/正常|失联|数据陈旧/)
+  await expectNoDocumentOverflow(page)
+  const live = { ...waiting, last_trusted_online_at: iso(START + 5000), heartbeat_reconnect_until: null }
+  api.useProfile({ ...base, [key]: { status: 200, body: [live] } })
+  await page.clock.fastForward(5000)
+  await expect(row).toContainText('刚刚')
+  await expect(row.getByText('等待重新连接')).toHaveCount(0)
+  await expect(row).toContainText('磁盘空间不足')
+  await page.clock.fastForward(10000)
+  expect(api.requestCount('GET', listPath)).toBe(2)
+  expect(api.requestCount('GET', `${listPath}/runtime-summaries`)).toBe(1)
+})
+
+test('narrow monitoring detail retains last trusted time and exits grace on confirmed live recovery', async ({ page, api }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.clock.install({ time: new Date(START) })
+  const base = profile('24h')
+  const waiting = reconnectRecord()
+  api.useProfile({ ...base, [recordKey]: { status: 200, body: waiting } })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  await expect(page.getByText('等待重新连接', { exact: true })).toBeVisible()
+  await api.assertRuntimeStreamConnected(INSTANCE, false)
+  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START, START - 300000))
+  const heartbeat = page.locator('.monitoring-detail-status__heartbeat')
+  await expect(heartbeat).toContainText('5 分钟前')
+  await expect(heartbeat).not.toContainText('心跳超时')
+  await expect(page.getByText(/Center 刚刚恢复/)).toBeVisible()
+  await expect(page.getByText('磁盘空间不足')).toBeVisible()
+  await expect(page.getByText('可信心跳已超时')).toHaveCount(0)
+  await expectNoDocumentOverflow(page)
+  const live = { ...waiting, last_trusted_online_at: iso(START + 1000), heartbeat_reconnect_until: null }
+  api.useProfile({ ...base, [recordKey]: { status: 200, body: live } })
+  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START + 1000))
+  await expect(page.getByText('等待重新连接')).toHaveCount(0)
+  await expect(heartbeat).toContainText('刚刚')
+  await expect(page.getByText('磁盘空间不足')).toBeVisible()
+  await page.clock.fastForward(6000)
+  expect(api.requestCount('GET', recordPath)).toBe(2)
+  expect(api.requestCount('GET', `${recordPath}/runtime-facts?window=24h`)).toBe(1)
+  expect(await api.snapshotRuntimeStreamSockets()).toHaveLength(1)
+})
+
+test('monitoring detail resumes ordinary timeout display when grace expires without a new heartbeat', async ({ page, api }) => {
+  await page.clock.install({ time: new Date(START) })
+  const waiting = { ...reconnectRecord(), heartbeat_reconnect_until: iso(START + 8000) }
+  api.useProfile({ ...profile('24h'), [recordKey]: { status: 200, body: waiting } })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  await expect(page.getByText('等待重新连接', { exact: true })).toBeVisible()
+  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START, START - 300000))
+  await expect(page.locator('.monitoring-detail-status__heartbeat')).toContainText('5 分钟前')
+  await page.clock.fastForward(8000)
+  await expect(page.getByText('等待重新连接')).toHaveCount(0)
+  await expect(page.getByText('可信心跳已超时')).toBeVisible()
+  await expect(page.getByText('磁盘空间不足')).toBeVisible()
+})
 
 test('four-day controlled stay keeps trusted header fresh and realtime samples moving', async ({ page, api }) => {
   await page.clock.install({ time: new Date(START) })
@@ -127,9 +212,14 @@ test('initial stream without evidence stops automatic reconnect and offers manua
   await expect(page.getByText('在线证据自动更新不可用', { exact: true })).toBeVisible()
   await page.clock.fastForward(30000)
   expect(await api.snapshotRuntimeStreamSockets()).toHaveLength(1)
+  api.useProfile({ ...profile('24h'), [recordKey]: { status: 200, body: reconnectRecord() } })
   await page.getByRole('button', { name: '重试在线证据', exact: true }).click()
   await expect.poll(() => api.snapshotRuntimeStreamSockets()).toHaveLength(2)
-  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START + 45000))
+  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START + 45000, START - 300000))
+  await expect(page.getByText('等待重新连接', { exact: true })).toBeVisible()
+  api.useProfile(profile('24h'))
+  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START + 50000))
+  await expect(page.getByText('等待重新连接')).toHaveCount(0)
   await expect(page.locator('.monitoring-detail-status__heartbeat')).toContainText('刚刚')
   await expect(page.getByText('在线证据自动更新不可用', { exact: true })).toHaveCount(0)
 })

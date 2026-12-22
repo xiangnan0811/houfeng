@@ -5,6 +5,7 @@ import { Button } from '../../components/atoms/Button'
 import { MonoDigits, Timestamp } from '../../components/atoms/Mono'
 import { formatElapsedSince } from '../../lib/format'
 import type { ActiveIncidentRecord, HostSample, MonitoringInstanceRecord } from '../../lib/types'
+import { HEARTBEAT_RECONNECT_DETAIL, HEARTBEAT_RECONNECT_LABEL } from '../monitoring/heartbeatFreshness'
 import type { HeartbeatFreshness } from '../monitoring/types'
 import type { OnlineEvidenceStatus } from './types'
 import { MONITORING_INSTANCE_BINDING_CONFLICT_STATUS } from './monitoringDetailConstants'
@@ -29,6 +30,8 @@ type Props = {
   onOpenBindingConflict: () => void
   onOpenIncidentHistory: () => void
   heartbeatFreshness?: HeartbeatFreshness
+  waitingForHeartbeat?: boolean
+  reconnectError?: string | null
   onlineEvidenceStatus?: OnlineEvidenceStatus
   onRetryOnlineEvidence?: () => void
   snapshotReadAt: Date | null
@@ -108,6 +111,8 @@ export function MonitoringDetailNotices({
   onOpenIncidentHistory,
   heartbeatFreshness,
   onlineEvidenceStatus,
+  waitingForHeartbeat,
+  reconnectError,
   onRetryOnlineEvidence,
   snapshotReadAt,
   sample,
@@ -129,7 +134,7 @@ export function MonitoringDetailNotices({
     firstIncident?.severity,
   )
   const heartbeatCovered = showActiveIncidents && coversHeartbeat(incidentSummary, incidents)
-  const evidenceCurrent = onlineEvidenceStatus === undefined || onlineEvidenceStatus === 'current'
+  const evidenceCurrent = !waitingForHeartbeat && (onlineEvidenceStatus === undefined || onlineEvidenceStatus === 'current')
   const showStale = evidenceCurrent && !retired && !unbound && heartbeatFreshness?.kind === 'stale' && !heartbeatCovered
   const showMissingHeartbeat = evidenceCurrent && !retired && !unbound && heartbeatFreshness?.kind === 'missing' && !heartbeatCovered
   const showMaintenance = monitoringInstance.monitoring_status === '维护中'
@@ -137,6 +142,7 @@ export function MonitoringDetailNotices({
   const evidenceUnavailable = onlineEvidenceStatus === 'unavailable'
   const evidenceInterrupted = onlineEvidenceStatus === 'interrupted'
   const hasAnyNotice =
+    waitingForHeartbeat || reconnectError ||
     evidenceUnavailable || evidenceInterrupted ||
     showBindingConflict ||
     showActiveIncidents ||
@@ -207,6 +213,14 @@ export function MonitoringDetailNotices({
             </Button>
           }
         />
+      ) : null}
+
+      {waitingForHeartbeat ? (
+        <NoticeRow tone="notice" mark="心跳" title={HEARTBEAT_RECONNECT_LABEL} detail={HEARTBEAT_RECONNECT_DETAIL} />
+      ) : null}
+
+      {reconnectError ? (
+        <NoticeRow tone="notice" mark="刷新失败" title="重连状态未更新，仍显示上次读取结果。" detail={reconnectError} />
       ) : null}
 
       {showStale ? (

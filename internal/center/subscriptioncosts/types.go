@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"houfeng/internal/center/incidents"
 	centersettings "houfeng/internal/center/settings"
 	"houfeng/internal/center/subscriptions"
 )
@@ -82,7 +83,7 @@ type Repository interface {
 	UpsertMonthEndExchangeRate(context.Context, MonthEndExchangeRateUpsert) error
 	ListReminderCandidates(context.Context, centersettings.SubscriptionCostSettings, []int) ([]ReminderCandidate, error)
 	TryCreateReminderDelivery(context.Context, ReminderDeliveryInput) (string, bool, error)
-	UpdateReminderDelivery(context.Context, string, ReminderDeliveryUpdate) error
+	FinalizeReminderDelivery(context.Context, string, ReminderDeliveryUpdate) error
 }
 
 type CostRow struct {
@@ -406,16 +407,17 @@ type ReminderDeliveryInput struct {
 	RenewAt        subscriptions.Date
 	OffsetDays     int
 	Kind           ReminderKind
-	Channel        string
-	Status         string
-	Summary        string
-	SentAt         *time.Time
 }
 
+const ReminderPendingSummary = "[reminder pending]"
+const ReminderAmbiguousSummary = "[reminder outcome unknown]"
+const ReminderChannelUnknownSummary = "[channel outcome unknown]"
+
 type ReminderDeliveryUpdate struct {
-	Status  string
-	Summary string
-	SentAt  *time.Time
+	Status     string
+	Summary    string
+	SentAt     *time.Time
+	Deliveries []incidents.NotificationDelivery
 }
 
 func NormalizeCreateBudgetInput(input CreateBudgetInput) CreateBudgetInput {

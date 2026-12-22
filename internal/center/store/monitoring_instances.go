@@ -390,6 +390,23 @@ func syncTokenHashesEqual(storedHash, candidateHash string) bool {
 	return constantTimeStringEqual(storedHash, candidateHash)
 }
 
+type heartbeatRecoveryScanner struct {
+	row           monitoringInstanceScanner
+	until, liveAt *time.Time
+}
+
+func (s *heartbeatRecoveryScanner) Scan(dest ...any) error {
+	return s.row.Scan(append(dest, &s.until, &s.liveAt)...)
+}
+
+func scanMonitoringInstanceRecovery(row monitoringInstanceScanner) (monitoringinstances.Record, error) {
+	scanner := &heartbeatRecoveryScanner{row: row}
+	record, err := scanMonitoringInstance(scanner)
+	record.HeartbeatReconnectUntil = scanner.until
+	record.LastLiveHeartbeatAt = scanner.liveAt
+	return record, err
+}
+
 func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx context.Context, scopes ...monitoringinstances.ListScope) ([]monitoringinstances.Record, error) {
 	scope := monitoringinstances.ListScopeActive
 	if len(scopes) > 0 {
@@ -406,7 +423,7 @@ func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx conte
 	case monitoringinstances.ListScopeAll:
 		filter = ""
 	}
-	rows, err := r.db.Query(ctx, `select `+monitoringInstanceSelectColumns+` from monitoring_instances where 1 = 1 `+filter+` order by created_at desc`)
+	rows, err := r.db.Query(ctx, `select `+monitoringInstanceSelectColumns+heartbeatRecoveryReadColumns+` from monitoring_instances `+heartbeatRecoveryReadJoin+` where 1 = 1 `+filter+` order by monitoring_instances.created_at desc`)
 	if err != nil {
 		return nil, fmt.Errorf("query monitoring instances: %w", err)
 	}
@@ -414,7 +431,7 @@ func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx conte
 
 	records := make([]monitoringinstances.Record, 0)
 	for rows.Next() {
-		record, err := scanMonitoringInstance(rows)
+		record, err := scanMonitoringInstanceRecovery(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan monitoring instance: %w", err)
 		}
@@ -429,10 +446,10 @@ func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx conte
 }
 
 func (r *PostgresMonitoringInstanceRepository) GetMonitoringInstance(ctx context.Context, monitoringInstanceID string) (monitoringinstances.Record, error) {
-	record, err := scanMonitoringInstance(r.db.QueryRow(ctx, `
-		select `+monitoringInstanceSelectColumns+`
-		from monitoring_instances
-		where monitoring_instance_id = $1`, monitoringInstanceID))
+	record, err := scanMonitoringInstanceRecovery(r.db.QueryRow(ctx, `
+		select `+monitoringInstanceSelectColumns+heartbeatRecoveryReadColumns+`
+		from monitoring_instances `+heartbeatRecoveryReadJoin+`
+		where monitoring_instances.monitoring_instance_id = $1`, monitoringInstanceID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return monitoringinstances.Record{}, monitoringinstances.ErrMonitoringInstanceNotFound
 	}
