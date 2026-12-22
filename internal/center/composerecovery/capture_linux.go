@@ -812,7 +812,7 @@ func BackupPlan(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	return Report{Stage: "backup_planned", Identity: s.identity, AgentState: coverage}, nil
+	return Report{Stage: "backup_planned", Identity: s.identity, AgentState: coverage, ScannerRef: s.config.Services["clamav"].Image}, nil
 }
 
 func captureCopy(ctx context.Context, source, target string) error {
@@ -1141,5 +1141,5 @@ func BackupCreate(ctx context.Context, o Options) (result Report, resultErr erro
 	if err != nil {
 		return Report{}, err
 	}
-	return Report{Stage: "backup_created", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes, AgentState: summary.AgentState}, nil
+	return Report{Stage: "backup_created", Identity: summary.Identity, Files: summary.Files, Bytes: summary.Bytes, AgentState: summary.AgentState, ScannerRef: summary.ScannerRef}, nil
 }

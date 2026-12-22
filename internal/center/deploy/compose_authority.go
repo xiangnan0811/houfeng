@@ -25,6 +25,7 @@ const (
 
 var (
 	ErrComposeAuthorityLoadState = errors.New("load Compose Records authority state failed")
+	ErrComposeAuthorityBootGate  = errors.New("verify Compose Records authority managed boot receipt failed")
 	ErrComposeAuthorityOpenDB    = errors.New("open Compose Records authority PostgreSQL connection failed")
 	ErrComposeAuthorityListen    = errors.New("start Compose Records authority health listener failed")
 	ErrComposeAuthorityHeartbeat = errors.New("renew Compose Records authority membership failed")
@@ -58,6 +59,7 @@ func (ticker systemComposeAuthorityTicker) Stop()               { ticker.ticker.
 
 type composeAuthorityServiceDependencies struct {
 	loadState     func(string) (recordauthority.VerifiedComposeState, error)
+	startupGate   func(context.Context, string) error
 	openPostgres  func(context.Context, composePostgresEndpoint) (*pgxpool.Pool, error)
 	closePostgres func(*pgxpool.Pool)
 	listen        func(string, string) (net.Listener, error)
@@ -70,17 +72,13 @@ type composeAuthorityServiceDependencies struct {
 // constrained heartbeat credential recovered from durable signed state.
 func RunComposeAuthority(ctx context.Context) error {
 	managedBoot := os.Getenv(attachments.ManagedLocalBootEnv) == "true"
+	var startupGate func(context.Context, string) error
 	if managedBoot {
-		state, stateErr := recordauthority.LoadComposeState(composeAuthorityStateRoot)
-		if stateErr != nil {
-			return ErrComposeAuthorityHeartbeat
-		}
-		if _, err := attachments.ReadManagedLocalBootRuntime(string(state.DeploymentID)); err != nil {
-			return ErrComposeAuthorityHeartbeat
-		}
+		startupGate = attachments.WaitManagedLocalBootStartup
 	}
 	return runComposeAuthorityWithDependencies(ctx, composeAuthorityStateRoot, composeAuthorityHealthAddress, composeAuthorityServiceDependencies{
 		loadState:    recordauthority.LoadComposeState,
+		startupGate:  startupGate,
 		openPostgres: openComposePostgres,
 		closePostgres: func(pool *pgxpool.Pool) {
 			pool.Close()
@@ -150,6 +148,15 @@ func runComposeAuthorityWithDependencies(
 	state, err := deps.loadState(stateRoot)
 	if err != nil {
 		return ErrComposeAuthorityLoadState
+	}
+	if deps.startupGate != nil {
+		if err := deps.startupGate(ctx, string(state.DeploymentID)); err != nil {
+			return ErrComposeAuthorityBootGate
+		}
+		current, err := deps.loadState(stateRoot)
+		if err != nil || !sameVerifiedComposeAuthorityState(current, state) {
+			return ErrComposeAuthorityLoadState
+		}
 	}
 	runtime, err := newComposeAuthorityRuntime(stateRoot, state)
 	if err != nil {

@@ -22,7 +22,7 @@ The source fixture verifies that both mount views load the same protected config
 Run from the checkout root on Linux amd64 with the Go version in `go.mod`,
 Python 3.9 or later, OpenSSL, rootful Docker, Btrfs under `.tmp/agent`, and free loopback
 ports 5432 and 16002. Use the same pinned ClamAV database as the ordinary
-recovery fixture. The local images are `postgres:16.12`, `clamav/clamav:1.4.3`
+recovery fixture. The local images are `postgres:16.12`, `clamav/clamav:1.4.7`
 and `linnea7171/houfeng:v1.19.0`. The last image supplies the container
 filesystem. The runner builds all four executables from the checkout and
 mounts them read-only. The `g2-http-smoke` mode of the PostgreSQL runner
@@ -79,7 +79,7 @@ These unqualified fixtures keep the public permanent deletion routes closed.
 ### Ordinary C90 installation, managed upgrades and recovery
 
 Use the Linux amd64, rootful Docker and offline ClamAV setup above with
-`docker:29-dind`, `postgres:16.12` and `clamav/clamav:1.4.3`. Keep the published
+`docker:29-dind`, `postgres:16.12`, `clamav/clamav:1.4.3` and `clamav/clamav:1.4.7`. Keep the published
 amd64 images for v1.36.0, v1.37.2, v1.38.0 and v1.40.0 available locally by
 image ID. Run from the checkout root with Btrfs under `.tmp/agent`.
 
@@ -163,7 +163,7 @@ Use `scripts/test-ordinary-cold-upgrade.sh` from the checkout root on a disposab
 Linux amd64 host with rootful Docker and no user namespaces. It starts an owned
 nested daemon. Supply `HOUFENG_ORDINARY_COLD_CLAMDB` with the path to real local
 `main.cvd`, `daily.cvd`, and `bytecode.cvd` files, and pre-load `docker:29-dind`,
-`postgres:16.12`, and `clamav/clamav:1.4.3`.
+`postgres:16.12`, `clamav/clamav:1.4.3`, and `clamav/clamav:1.4.7`.
 
 For the historical chain, use locally available `linnea7171/houfeng:v1.28.0`
 (C81), `linnea7171/houfeng:v1.31.0` (C82), and the published v1.33.3 Linux

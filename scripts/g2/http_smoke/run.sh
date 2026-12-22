@@ -34,7 +34,7 @@ check_image() {
 }
 check_image linnea7171/houfeng:v1.19.0 sha256:2174524f429a23e5bb319b5fbd66b7599263cc22fb86d76f600279ab5e6a9041
 check_image postgres:16.12 sha256:23d19d971a56051f2509bb6e20efb9a96e225a336ce8174ad78c3e5d050a3610
-check_image clamav/clamav:1.4.3 sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669
+check_image clamav/clamav:1.4.7 sha256:ae51453d3ef151976c1c51ef961bcafd159093645fc4ad442b008a819b533efa
 
 if [ "${G2_SMOKE_BROWSER:-0}" = 1 ]; then
   [ "$(node -p 'process.versions.node.split(".")[0]')" = 22 ] || { printf 'smoke: browser requires Node 22\n' >&2; exit 1; }

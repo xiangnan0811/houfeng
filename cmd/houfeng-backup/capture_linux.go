@@ -89,7 +89,11 @@ func (m *manager) create(parent context.Context, a archive) (archive, error) {
 	if err != nil {
 		return archive{}, fmt.Errorf("plan: %w", err)
 	}
-	if err = recoveryimages.Save(ctx, m.export, plan.Identity); err != nil {
+	scannerID, err := dockerOutput(ctx, "image", "inspect", "--format", "{{.Id}}", "--", plan.ScannerRef)
+	if err != nil {
+		return archive{}, fmt.Errorf("inspect scanner image: %w", err)
+	}
+	if err = recoveryimages.Save(ctx, m.export, plan.Identity, plan.ScannerRef, scannerID); err != nil {
 		return archive{}, fmt.Errorf("save image inventory: %w", err)
 	}
 	var disk unix.Statfs_t
@@ -107,10 +111,11 @@ func (m *manager) create(parent context.Context, a archive) (archive, error) {
 	if err != nil {
 		return archive{}, fmt.Errorf("capture: %w", err)
 	}
-	if report.Identity != plan.Identity {
+	currentScannerID, scannerErr := dockerOutput(ctx, "image", "inspect", "--format", "{{.Id}}", "--", report.ScannerRef)
+	if scannerErr != nil || report.Identity != plan.Identity || report.ScannerRef != plan.ScannerRef || currentScannerID != scannerID {
 		return archive{}, errors.New("image or deployment changed during capture")
 	}
-	if err = recoveryimages.Link(m.export, a.ID, report.Identity); err != nil {
+	if err = recoveryimages.Link(m.export, a.ID, report.Identity, report.ScannerRef); err != nil {
 		return archive{}, err
 	}
 	return publish(path, m.export, a)

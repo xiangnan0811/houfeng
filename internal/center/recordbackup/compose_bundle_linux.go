@@ -43,6 +43,20 @@ type ComposeBundleSummary struct {
 	Bytes          int64
 	ManifestSHA256 string
 	AgentState     ComposeAgentCoverage
+	ScannerRef     string `json:"-"`
+}
+
+// The stock scanner image is a literal in the authenticated deployment asset.
+// Extract only that bounded line, without interpreting Compose or expanding env.
+// Older bundles without a scanner declaration retain the legacy inventory key.
+func composeScannerRef(recipe []byte) string {
+	const prefix = "\n    image: clamav/clamav:"
+	_, rest, found := bytes.Cut(recipe, []byte(prefix))
+	if !found {
+		return ""
+	}
+	version, _, _ := bytes.Cut(rest, []byte{'\n'})
+	return "clamav/clamav:" + string(version)
 }
 
 // Format houfeng-compose-bundle/v1 is an age X25519 encrypted, uncompressed
@@ -331,6 +345,7 @@ func SealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 
 func sealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient string, identity ComposeBundleIdentity, source *ComposeSourceBundleMetadata, beforePublish func(ComposeSourceBundleSummary, string) error, omittedActiveSessions []string) (composeBundleResult, error) {
 	var result composeBundleResult
+	var recipe bytes.Buffer
 	if ctx == nil || !composeIdentityValid(identity) || source != nil && !composeSourceBundleValid(identity, *source) {
 		return result, errComposeBundle
 	}
@@ -483,7 +498,11 @@ func sealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 			return errComposeBundle
 		}
 		h := sha256.New()
-		if err := composeWritePayload(ctx, tw, f, e.Size, composeBundleChunkSize, h); err != nil {
+		var src io.Reader = f
+		if e.Path == "deployment/compose.yaml" && e.Size <= 64<<10 {
+			src = io.TeeReader(f, &recipe)
+		}
+		if err := composeWritePayload(ctx, tw, src, e.Size, composeBundleChunkSize, h); err != nil {
 			return errComposeBundle
 		}
 		var extra [1]byte
@@ -536,6 +555,7 @@ func sealComposeBundle(ctx context.Context, stageRoot, outputPath, recipient str
 	}
 	sum := sha256.Sum256(data)
 	result.summary = ComposeBundleSummary{Identity: identity, Files: manifest.Files, Bytes: manifest.Bytes, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}
+	result.summary.ScannerRef = composeScannerRef(recipe.Bytes())
 	if source != nil {
 		result.source = source
 		result.ciphertextSHA256 = composeHex(ciphertext.Sum(nil))
@@ -608,6 +628,7 @@ const (
 
 func openComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath string, mode composeOpenMode) (composeBundleResult, error) {
 	var result composeBundleResult
+	var recipe bytes.Buffer
 	if ctx == nil {
 		return result, errComposeBundle
 	}
@@ -729,6 +750,7 @@ func openComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 			}
 			sum := sha256.Sum256(data)
 			result.summary = ComposeBundleSummary{Identity: m.Identity, Files: files, Bytes: total, ManifestSHA256: composeHex(sum[:]), AgentState: coverage}
+			result.summary.ScannerRef = composeScannerRef(recipe.Bytes())
 			result.source = source
 			if source != nil {
 				result.ciphertextSHA256 = composeHex(ciphertext.Sum(nil))
@@ -805,6 +827,9 @@ func openComposeBundle(ctx context.Context, archivePath, stageRoot, identityPath
 		writer := io.Writer(hash)
 		if f != nil {
 			writer = io.MultiWriter(hash, f)
+		}
+		if e.Path == "deployment/compose.yaml" && e.Size <= 64<<10 {
+			writer = io.MultiWriter(writer, &recipe)
 		}
 		if copyErr := composeReadPayload(ctx, tr, writer, e.Size, composeBundleChunkSize); copyErr != nil {
 			if f != nil {

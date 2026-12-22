@@ -106,10 +106,10 @@ func TestSaveEnsureAndDeduplicate(t *testing.T) {
 	ctx := context.Background()
 	d, id := fixture(t)
 	dir := t.TempDir()
-	if err := save(ctx, d, dir, id); err != nil {
+	if err := save(ctx, d, dir, id, clamavTag, d.images[clamavTag].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := save(ctx, d, dir, id); err != nil {
+	if err := save(ctx, d, dir, id, clamavTag, d.images[clamavTag].ID); err != nil {
 		t.Fatal(err)
 	}
 	for image, count := range d.saves {
@@ -118,13 +118,13 @@ func TestSaveEnsureAndDeduplicate(t *testing.T) {
 		}
 	}
 	d.images = map[string]imageInfo{}
-	if err := ensure(ctx, d, dir, id); err != nil {
+	if err := ensure(ctx, d, dir, id, clamavTag); err != nil {
 		t.Fatal(err)
 	}
 	if d.loads != 3 || d.images[postgresTag].ID != id.DatabaseImage || d.images[clamavTag].ID == "" {
 		t.Fatalf("unexpected restored images: %#v, loads %d", d.images, d.loads)
 	}
-	if err := ensure(ctx, d, dir, id); err != nil {
+	if err := ensure(ctx, d, dir, id, clamavTag); err != nil {
 		t.Fatal(err)
 	}
 	if d.loads != 3 || d.tags != 2 {
@@ -136,7 +136,7 @@ func TestPreserveEarlierClamAVForSameIdentity(t *testing.T) {
 	ctx := context.Background()
 	d, id := fixture(t)
 	dir := t.TempDir()
-	if err := save(ctx, d, dir, id); err != nil {
+	if err := save(ctx, d, dir, id, clamavTag, d.images[clamavTag].ID); err != nil {
 		t.Fatal(err)
 	}
 	original := d.images[clamavTag].ID
@@ -144,15 +144,91 @@ func TestPreserveEarlierClamAVForSameIdentity(t *testing.T) {
 	d.assets[newID] = newTar
 	d.images[clamavTag] = imageInfo{ID: newID, OS: "linux", Architecture: "amd64"}
 	delete(d.images, original)
-	if err := save(ctx, d, dir, id); err != nil {
+	if err := save(ctx, d, dir, id, clamavTag, d.images[clamavTag].ID); err != nil {
 		t.Fatal(err)
 	}
 	d.images = map[string]imageInfo{}
-	if err := ensure(ctx, d, dir, id); err != nil {
+	if err := ensure(ctx, d, dir, id, clamavTag); err != nil {
 		t.Fatal(err)
 	}
 	if d.images[clamavTag].ID != original {
 		t.Fatal("earlier recovery inventory was replaced")
+	}
+}
+
+func TestLegacyScannerInventoryRemainsReadable(t *testing.T) {
+	ctx := context.Background()
+	d, id := fixture(t)
+	dir := t.TempDir()
+	d.images[legacyClamavTag] = d.images[clamavTag]
+	delete(d.images, clamavTag)
+	if err := save(ctx, d, dir, id, legacyClamavTag, d.images[legacyClamavTag].ID); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, key(id, legacyClamavTag)+".json")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv inventory
+	if err := json.Unmarshal(body, &inv); err != nil {
+		t.Fatal(err)
+	}
+	inv.ClamAVTag = ""
+	legacy, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(ctx, d, dir, id, legacyClamavTag, d.images[legacyClamavTag].ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, legacy) {
+		t.Fatalf("legacy inventory changed: %v", err)
+	}
+	d.images = map[string]imageInfo{}
+	if err := ensure(ctx, d, dir, id, legacyClamavTag); err != nil {
+		t.Fatal(err)
+	}
+	if d.images[legacyClamavTag].ID != inv.ClamAV || d.images[clamavTag].ID != "" {
+		t.Fatalf("legacy scanner restored with wrong tag: %#v", d.images)
+	}
+}
+
+func TestScannerInventoryRejectsMismatchedTagAndID(t *testing.T) {
+	ctx := context.Background()
+	d, id := fixture(t)
+	dir := t.TempDir()
+	scanner := d.images[clamavTag].ID
+	if err := save(ctx, d, dir, id, clamavTag, id.Build); err == nil {
+		t.Fatal("accepted scanner image ID mismatch")
+	}
+	if err := save(ctx, d, dir, id, clamavTag, scanner); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, key(id, clamavTag)+".json")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv inventory
+	if err := json.Unmarshal(body, &inv); err != nil {
+		t.Fatal(err)
+	}
+	inv.ClamAVTag = "clamav/clamav:unknown"
+	body, err = json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	d.images = map[string]imageInfo{}
+	if err := ensure(ctx, d, dir, id, clamavTag); err == nil || d.loads != 0 || d.tags != 0 {
+		t.Fatal("unknown scanner tag accepted or modified Docker")
 	}
 }
 
@@ -162,11 +238,11 @@ func TestEnsureRejectsConflictingTagsBeforeLoading(t *testing.T) {
 			ctx := context.Background()
 			d, id := fixture(t)
 			dir := t.TempDir()
-			if err := save(ctx, d, dir, id); err != nil {
+			if err := save(ctx, d, dir, id, clamavTag, d.images[clamavTag].ID); err != nil {
 				t.Fatal(err)
 			}
 			d.images = map[string]imageInfo{tag: {ID: "sha256:" + strings.Repeat("f", 64), OS: "linux", Architecture: "amd64"}}
-			if err := ensure(ctx, d, dir, id); err == nil {
+			if err := ensure(ctx, d, dir, id, clamavTag); err == nil {
 				t.Fatal("expected tag conflict")
 			}
 			if d.loads != 0 || d.tags != 0 {
@@ -180,7 +256,7 @@ func TestEnsureRejectsCorruptAndTaggedAssets(t *testing.T) {
 	ctx := context.Background()
 	d, id := fixture(t)
 	dir := t.TempDir()
-	if err := save(ctx, d, dir, id); err != nil {
+	if err := save(ctx, d, dir, id, clamavTag, d.images[clamavTag].ID); err != nil {
 		t.Fatal(err)
 	}
 	path := imagePath(dir, id.Build)
@@ -188,7 +264,7 @@ func TestEnsureRejectsCorruptAndTaggedAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.images = map[string]imageInfo{}
-	if err := ensure(ctx, d, dir, id); err == nil || d.loads != 0 {
+	if err := ensure(ctx, d, dir, id, clamavTag); err == nil || d.loads != 0 {
 		t.Fatal("corrupt image was accepted")
 	}
 	badID, bad := imageFixture(t, "tagged", []string{"postgres:16.12"})

@@ -640,6 +640,23 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		t.Fatal("managed successor request must omit the opt-in")
 	}
 	coldWrite(t, f.request, append(request, '\n'), 0o600)
+	if fixtureMode == "managed-c87" {
+		// Only this isolated daemon owns the scanner tag. Keep the image under
+		// a temporary tag so the exact request can resume without a pull.
+		const scanner = "clamav/clamav:1.4.7"
+		reserved := "houfeng-fixture-scanner:" + coldRandom(t, 8)
+		coldCommand(t, ctx, "/usr/bin/docker", "image", "tag", scanner, reserved)
+		coldCommand(t, ctx, "/usr/bin/docker", "image", "rm", scanner)
+		before := f.coldStackSnapshot(t)
+		cmd := exec.CommandContext(ctx, f.admin, "deploy-ordinary-upgrade", "--request-file", f.request)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent"}
+		output, err := cmd.CombinedOutput()
+		coldCommand(t, ctx, "/usr/bin/docker", "image", "tag", reserved, scanner)
+		if err == nil || !bytes.Contains(output, []byte("clamav-image-preflight")) || before != f.coldStackSnapshot(t) ||
+			coldExists(filepath.Join(f.work, "maintenance", "ordinary-boot", "handoff-"+f.previousOperation+".json")) || !bytes.Equal(priorReady, coldSuccessorRead(t, readyPath)) {
+			t.Fatal("missing scanner did not preserve the running predecessor before handoff")
+		}
+	}
 	// Let the real predecessor claim the final attempt only after the handoff
 	// is durable and the controller has been killed before activation.
 	pid, err := strconv.Atoi(strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.State.Pid}}", id))))
@@ -781,17 +798,26 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	if !bytes.Equal(ready, coldSuccessorRead(t, filepath.Join(f.work, "maintenance", "ordinary-boot", "ready.json"))) || !bytes.Equal(admission, coldSuccessorRead(t, admissionPath)) {
 		t.Fatal("same-boot successor restart changed its admission or ready gate")
 	}
-	if lifecycle {
+	if lifecycle || fixtureMode == "managed-c87" {
 		successorIntent := f.coldIntent(t)
 		live, err := ordinaryCaptureManagedInventory(ctx, successorIntent)
 		if err != nil {
 			t.Fatalf("capture successor inventory: %v", err)
 		}
 		liveIDs := ordinaryManagedInventoryIDs(live)
-		for _, service := range []string{"houfeng", "houfeng-record-deletion-worker"} {
+		if actual := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", liveIDs["clamav"]))); actual != strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "image", "inspect", "--format", "{{.Id}}", "clamav/clamav:1.4.7"))) {
+			t.Fatal("managed successor did not select the current scanner image")
+		}
+		for _, service := range []string{"houfeng", "houfeng-record-authority", "houfeng-content-processor", "houfeng-record-deletion-worker"} {
+			if restarts := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.RestartCount}}", liveIDs[service]))); restarts != "0" {
+				t.Fatalf("managed successor %s restarted %s times during startup", service, restarts)
+			}
 			if liveIDs[service] == "" || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", liveIDs[service]))) != successor {
 				t.Fatalf("successor %s does not use the selected image", service)
 			}
+		}
+		if !lifecycle {
+			return
 		}
 		states := make(map[string]string, len(liveIDs))
 		for service, id := range liveIDs {
@@ -1192,6 +1218,9 @@ func TestManagedLocalBootVMVerify(t *testing.T) {
 	for _, process := range processes {
 		if state.InventoryIDs[process.Service] != process.ContainerID {
 			t.Fatal("running process differs from the sealed managed inventory")
+		}
+		if restarts := strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.RestartCount}}", process.ContainerID))); restarts != "0" {
+			t.Fatalf("%s restarted %s times during managed VM boot", process.Service, restarts)
 		}
 	}
 	state.Admission, state.Ready = admission, ready

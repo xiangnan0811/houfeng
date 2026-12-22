@@ -120,7 +120,7 @@ func TestAutomaticBackupRecoveryE2E(t *testing.T) {
 	if owner == "" || string(label) != owner {
 		t.Fatal("unexpected fixture owner")
 	}
-	for _, ref := range []string{image, "postgres:16.12", "clamav/clamav:1.4.3"} {
+	for _, ref := range []string{image, "postgres:16.12", "clamav/clamav:1.4.7"} {
 		id := string(bytes.TrimSpace(coldCommand(t, ctx, "/usr/bin/docker", "image", "inspect", "--format", "{{.Id}}", ref)))
 		coldCommand(t, ctx, "/usr/bin/docker", "image", "rm", "--no-prune", ref)
 		if exec.CommandContext(ctx, "/usr/bin/docker", "image", "inspect", id).Run() == nil {

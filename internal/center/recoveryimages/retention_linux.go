@@ -71,7 +71,8 @@ func inventoryForKey(dir, ref string) (inventory, error) {
 		return inv, err
 	}
 	id := recordbackup.ComposeBundleIdentity{Build: inv.Build, DatabaseImage: inv.Database, Platform: inv.Platform}
-	if inv.Version != 1 || !validIdentity(id) || !imageID.MatchString(inv.ClamAV) || key(id) != ref {
+	_, validTag := scannerTag(inv.ClamAVTag)
+	if inv.Version != 1 || !validIdentity(id) || !imageID.MatchString(inv.ClamAV) || !validTag || key(id, inv.ClamAVTag) != ref {
 		return inv, errors.New("invalid recovery image inventory")
 	}
 	return inv, nil
@@ -141,20 +142,20 @@ func CheckPruneAccess(root string) error {
 }
 
 // Check validates the inventory and all image archives for the authenticated identity.
-func Check(dir string, id recordbackup.ComposeBundleIdentity) error {
+func Check(dir string, id recordbackup.ComposeBundleIdentity, scanner string) error {
 	if !validIdentity(id) {
 		return errors.New("unsupported recovery image identities or platform")
 	}
-	return readInventory(dir, func(images string) error { return checkInventory(images, key(id)) })
+	return readInventory(dir, func(images string) error { return checkInventory(images, key(id, scanner)) })
 }
 
 // Link publishes the minimal image inventory reference before its archive.
-func Link(dir, name string, id recordbackup.ComposeBundleIdentity) error {
+func Link(dir, name string, id recordbackup.ComposeBundleIdentity, scanner string) error {
 	if !archiveName(name) || !validIdentity(id) {
 		return errors.New("invalid recovery archive name or identity")
 	}
 	return withInventory(dir, func(images string) error {
-		ref := key(id)
+		ref := key(id, scanner)
 		if _, err := inventoryForKey(images, ref); err != nil {
 			return err
 		}
@@ -181,13 +182,13 @@ func Link(dir, name string, id recordbackup.ComposeBundleIdentity) error {
 
 // CheckReference verifies the sidecar and all images; when identity is non-nil,
 // the reference must also match the authenticated bundle identity.
-func CheckReference(dir, name string, identity *recordbackup.ComposeBundleIdentity) error {
+func CheckReference(dir, name string, summary *recordbackup.ComposeBundleSummary) error {
 	return readInventory(dir, func(images string) error {
 		ref, err := reference(dir, name)
 		if err != nil {
 			return err
 		}
-		if identity != nil && (!validIdentity(*identity) || ref != key(*identity)) {
+		if summary != nil && (!validIdentity(summary.Identity) || ref != key(summary.Identity, summary.ScannerRef)) {
 			return errors.New("recovery image reference does not match authenticated bundle")
 		}
 		return checkInventory(images, ref)

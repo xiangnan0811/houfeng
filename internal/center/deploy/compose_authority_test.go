@@ -128,13 +128,23 @@ func TestRunComposeAuthorityUsesOnlyVerifiedStateCredentialAndStopsCleanly(t *te
 	opened := 0
 	closed := 0
 	heartbeats := 0
+	gateOpen := true
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for authority test: %v", err)
 	}
 	err = runComposeAuthorityWithDependencies(ctx, root, listener.Addr().String(), composeAuthorityServiceDependencies{
 		loadState: recordauthority.LoadComposeState,
+		startupGate: func(_ context.Context, deployment string) error {
+			if !gateOpen || deployment != string(state.DeploymentID) {
+				return ErrComposeAuthorityBootGate
+			}
+			return nil
+		},
 		openPostgres: func(_ context.Context, endpoint composePostgresEndpoint) (*pgxpool.Pool, error) {
+			// An interrupted handoff revokes new starts while existing renewals
+			// remain subject to the ordinary management guard.
+			gateOpen = false
 			opened++
 			if endpoint.Host != composeDatabaseHost || endpoint.Port != composeDatabasePort || endpoint.Database != composeDatabaseName ||
 				endpoint.Role != composeAuthorityRole || endpoint.Password != state.DatabasePassword() {

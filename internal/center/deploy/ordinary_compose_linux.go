@@ -133,6 +133,34 @@ func ordinaryPrepareComposeOverride(ctx context.Context, operationDir int, inten
 	return override, nil
 }
 
+// The cold transition recreates ClamAV with --pull never. Check the sealed
+// recipe before handoff, while the predecessor is still available.
+func ordinaryCheckScannerImage(ctx context.Context, intent ordinaryUpgradeIntent, override, platform string) error {
+	body, err := ordinaryComposeCommand(ctx, intent, override, "config", "--format", "json", "clamav")
+	if err != nil {
+		return err
+	}
+	defer clear(body)
+	var config struct {
+		Services map[string]struct{ Image string }
+	}
+	if json.Unmarshal(body, &config) != nil {
+		return errOrdinaryUpgrade
+	}
+	return ordinaryInspectScannerImage(ctx, config.Services["clamav"].Image, platform)
+}
+
+func ordinaryInspectScannerImage(ctx context.Context, ref, platform string) error {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return errOrdinaryUpgrade
+	}
+	actual, err := fenceDocker(ctx, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", ref)
+	if err != nil || strings.TrimSpace(string(actual)) != platform {
+		return errOrdinaryUpgrade
+	}
+	return nil
+}
+
 func ordinaryStageIntentComposeOverride(operationDir int, request ordinaryUpgradeRequest, intent ordinaryUpgradeIntent, continuity bool) error {
 	return ordinaryStageComposeOverride(operationDir, request, intent.Recipe.OverrideSHA256, continuity, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent))
 }

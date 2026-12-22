@@ -53,9 +53,11 @@ c82_tag=linnea7171/houfeng:v1.31.0
 # The published amd64 manifest's config digest is also the Docker image ID.
 # Accept the pinned image by ID so an existing untagged cache or docker load works.
 c83_image=sha256:339bdede3bef993460bbd8a0f93b09decad1d0f3adfc035a59d36fa49db3c649
-for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3 "$committed_tag" "$c82_tag"; do
+for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7 "$committed_tag" "$c82_tag"; do
   docker image inspect "$image" >/dev/null 2>&1 || { printf 'ordinary cold: required local image missing: %s\n' "$image" >&2; exit 1; }
 done
+[ "$(docker image inspect --format '{{.Id}}' clamav/clamav:1.4.3)" = sha256:d70ad4caeba524025a5c53c23cc8a9eb0c0d75b2c332d9be58d1e634cb0b2669 ] || { printf 'ordinary cold: unexpected predecessor ClamAV image\n' >&2; exit 1; }
+[ "$(docker image inspect --format '{{.Id}}' clamav/clamav:1.4.7)" = sha256:ae51453d3ef151976c1c51ef961bcafd159093645fc4ad442b008a819b533efa ] || { printf 'ordinary cold: unexpected target ClamAV image\n' >&2; exit 1; }
 committed_image=$(docker image inspect --format '{{.Id}}' "$committed_tag")
 if [[ ! "$committed_image" =~ ^sha256:[0-9a-f]{64}$ ]] || ! docker image inspect --format '{{json .RepoDigests}}' "$committed_tag" |
   jq -e 'any(.[]; endswith("@sha256:104e49488fa6de333c004515dcd36a9aedde33103714aa35e7cb1559310cf775"))' >/dev/null; then
@@ -278,7 +280,7 @@ for recipe in compose.yaml compose.proxy-host.yaml compose.proxy-network.yaml; d
   git show "472089f7cae28c4b1f92d4638817fd187355258f:$recipe" >"$workspace/v1333-$recipe"
 done
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1
-docker save -o "$workspace/images.tar" "$old_tag" "$new_tag" "$old_base_tag" "$new_base_tag" "${released_save[@]}" "$committed_tag" "$c82_tag" "$c83_image" postgres:16.12 clamav/clamav:1.4.3
+docker save -o "$workspace/images.tar" "$old_tag" "$new_tag" "$old_base_tag" "$new_base_tag" "${released_save[@]}" "$committed_tag" "$c82_tag" "$c83_image" postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7
 volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
 [ "$volume_created" = "$volume" ] || exit 1
 container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" docker:29-dind --feature=containerd-snapshotter=false)

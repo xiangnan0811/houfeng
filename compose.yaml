@@ -182,7 +182,7 @@ services:
 
   clamav:
     logging: *bounded-logging
-    image: clamav/clamav:1.4.3
+    image: clamav/clamav:1.4.7
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/usr/local/bin/clamdcheck.sh"]

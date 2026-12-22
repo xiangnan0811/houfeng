@@ -192,6 +192,7 @@ func TestComposeRecordAuthorityRouteRejectsArgumentsAndPreservesSafeStage(t *tes
 	const secret = "authority-secret-must-not-leak"
 	for _, stage := range []error{
 		centerdeploy.ErrComposeAuthorityLoadState,
+		centerdeploy.ErrComposeAuthorityBootGate,
 		centerdeploy.ErrComposeAuthorityOpenDB,
 		centerdeploy.ErrComposeAuthorityListen,
 		centerdeploy.ErrComposeAuthorityHeartbeat,

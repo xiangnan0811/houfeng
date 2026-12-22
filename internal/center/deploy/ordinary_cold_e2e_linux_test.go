@@ -1959,6 +1959,15 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 		if err != nil || !((state.State == "ACTIVE" && state.OperationID == f.operation) || (state.State == "COMMITTED_READY_FOR_RESTART" && state.OperationID == f.previousOperation)) || !coldExists(filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation, "intent.json")) {
 			t.Fatal("successor staged cut requires the interrupted successor operation")
 		}
+	} else if stage == "successor-active" && coldExists(filepath.Join(f.work, "maintenance", "ordinary-operations", f.operation, "intent.json")) {
+		// A refused scanner preflight already sealed this exact request.
+		// Keep its evidence and observe the real retry at the handoff boundary.
+		intent := f.coldIntent(t)
+		request, err := ordinaryReadRequestFile(f.request)
+		state, stateErr := ordinaryObserveDisposition(filepath.Join(f.work, "maintenance", "ordinary"))
+		if err != nil || stateErr != nil || state.State != "COMMITTED_READY_FOR_RESTART" || state.OperationID != f.previousOperation || intent.Request != request || intent.Previous == nil || intent.Previous.OperationID != f.previousOperation {
+			t.Fatal("successor preflight retry did not retain its original request and predecessor")
+		}
 	} else {
 		f.coldPrepareCutDirectories(t)
 	}

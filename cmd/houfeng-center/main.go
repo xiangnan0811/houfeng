@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"houfeng/internal/center/attachments"
 	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/config"
 )
@@ -38,6 +39,11 @@ func runCenterCommand() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" {
+		if err := attachments.WaitManagedLocalBootStartup(ctx, cfg.RecordDeploymentID); err != nil {
+			return fmt.Errorf("managed local boot startup: %w", err)
+		}
+	}
 	var fence *backupfence.Participant
 	var releaseStartup func()
 	if os.Getenv(backupfence.RequiredEnv) == "true" {
