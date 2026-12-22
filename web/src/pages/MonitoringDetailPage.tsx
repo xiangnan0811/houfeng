@@ -93,6 +93,8 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
     realtimeLatestSample,
     onlineEvidence,
     onlineEvidenceStatus,
+    waitingForHeartbeat,
+    reconnectError,
     retryOnlineEvidence,
     loadedTimeWindow,
     runtimeFactsError,
@@ -1206,6 +1208,8 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
       realtimeLatestSample={realtimeLatestSample}
       snapshotReadAt={onlineEvidence ? new Date(onlineEvidence.read_at) : null}
       onlineEvidenceStatus={onlineEvidenceStatus}
+      waitingForHeartbeat={waitingForHeartbeat}
+      reconnectError={reconnectError}
       onRetryOnlineEvidence={retryOnlineEvidence}
       heartbeatFreshness={classifyHeartbeatFreshness(
         (onlineEvidence ? onlineEvidence.last_trusted_online_at : monitoringInstance.last_trusted_online_at) ?? undefined,

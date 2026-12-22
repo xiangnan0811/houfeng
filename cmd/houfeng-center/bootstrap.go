@@ -335,7 +335,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		string(centersettings.SubscriptionExchangeRateProviderFixer):       subscriptioncosts.NewSettingsAwareFixerProvider(nil, settingsRepo),
 	})
 	exchangeRateWorker := subscriptioncosts.NewExchangeRateWorker(subscriptionCostSvc, slog.Default(), subscriptioncosts.DefaultExchangeRateWorkerInterval)
-	subscriptionReminderSvc := subscriptioncosts.NewReminderService(subscriptionCostRepo, settingsRepo, subscriptionDispatcher, incidentRepo, slog.Default())
+	subscriptionReminderSvc := subscriptioncosts.NewReminderService(subscriptionCostRepo, settingsRepo, subscriptionDispatcher, slog.Default())
 	subscriptionReminderWorker := subscriptioncosts.NewReminderWorker(subscriptionReminderSvc, subscriptioncosts.DefaultReminderWorkerInterval)
 	incidentSvc := incidentservice.NewSettingsBackedService(
 		monitoringInstanceRepo,

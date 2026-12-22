@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	centerapp "houfeng/internal/center/app"
+	"houfeng/internal/center/backupfence"
 )
 
 type fakeWorker struct {
@@ -50,6 +52,100 @@ func TestReceiverReadinessRequiresListenerAndEndsOnShutdown(t *testing.T) {
 	}
 	if worker.ready.Load() {
 		t.Fatal("stopped receiver remains ready")
+	}
+}
+
+type startupWorker struct {
+	started     bool
+	readyErr    error
+	beforeReady func()
+}
+
+func (w *startupWorker) OnReady(context.Context) error {
+	if w.beforeReady != nil {
+		w.beforeReady()
+	}
+	return w.readyErr
+}
+
+func (w *startupWorker) Run(context.Context) error {
+	w.started = true
+	return nil
+}
+
+func TestStartupHookFailurePreventsServingAndWorkers(t *testing.T) {
+	want := errors.New("startup initialization failed")
+	worker := &startupWorker{readyErr: want}
+	application := centerapp.New("127.0.0.1:0", http.NewServeMux(), worker)
+	worker.beforeReady = func() {
+		if worker.started {
+			t.Fatal("worker started before startup initialization")
+		}
+	}
+	if err := application.Run(context.Background()); !errors.Is(err, want) {
+		t.Fatalf("Run() = %v, want startup failure", err)
+	}
+	if worker.started {
+		t.Fatal("worker started after startup failure")
+	}
+}
+
+func TestStartupHookWaitsForBackupFence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dir := filepath.Join(t.TempDir(), "fence")
+	if err := backupfence.Prepare(dir); err != nil {
+		t.Fatal(err)
+	}
+	center, release, err := backupfence.Join(ctx, dir, "center")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	defer center.Close()
+	processor, release, err := backupfence.Join(ctx, dir, "processor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	defer processor.Close()
+	frozen, thaw := make(chan struct{}), make(chan struct{})
+	freezeDone := make(chan error, 1)
+	go func() {
+		freezeDone <- backupfence.WithFreeze(ctx, dir, func(context.Context) error {
+			close(frozen)
+			<-thaw
+			return nil
+		})
+	}()
+	select {
+	case <-frozen:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	started := make(chan struct{})
+	want := errors.New("ready failure")
+	worker := &startupWorker{readyErr: want, beforeReady: func() { close(started) }}
+	application := centerapp.New("127.0.0.1:0", nil, centerapp.FenceWorkers(center, []centerapp.Worker{worker})...)
+	done := make(chan error, 1)
+	go func() { done <- application.Run(ctx) }()
+	select {
+	case <-started:
+		close(thaw)
+		t.Fatal("startup ran inside backup freeze")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(thaw)
+	if err := <-freezeDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, want) {
+		t.Fatalf("Run() = %v, want startup error", err)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("startup hook was not forwarded after thaw")
 	}
 }
 

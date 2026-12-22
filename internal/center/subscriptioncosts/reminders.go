@@ -8,29 +8,24 @@ import (
 	"time"
 
 	"houfeng/internal/center/incidents"
+	"houfeng/internal/center/notify"
 )
 
 const DefaultReminderWorkerInterval = 6 * time.Hour
-const reminderDispatchChannel = "dispatch"
 
 type NotificationDispatcher interface {
 	Dispatch(context.Context, string) []incidents.NotificationDelivery
-}
-
-type NotificationAuditWriter interface {
-	AppendNotificationRecords(context.Context, []incidents.NotificationRecordWrite) error
 }
 
 type ReminderService struct {
 	repo       Repository
 	settings   SettingsRepository
 	dispatcher NotificationDispatcher
-	audit      NotificationAuditWriter
 	now        func() time.Time
 	logger     *slog.Logger
 }
 
-func NewReminderService(repo Repository, settings SettingsRepository, dispatcher NotificationDispatcher, audit NotificationAuditWriter, logger *slog.Logger) *ReminderService {
+func NewReminderService(repo Repository, settings SettingsRepository, dispatcher NotificationDispatcher, logger *slog.Logger) *ReminderService {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -38,7 +33,6 @@ func NewReminderService(repo Repository, settings SettingsRepository, dispatcher
 		repo:       repo,
 		settings:   settings,
 		dispatcher: dispatcher,
-		audit:      audit,
 		now:        time.Now,
 		logger:     logger,
 	}
@@ -70,9 +64,6 @@ func (s *ReminderService) deliverCandidate(ctx context.Context, candidate Remind
 		RenewAt:        candidate.RenewAt,
 		OffsetDays:     candidate.OffsetDays,
 		Kind:           candidate.Kind,
-		Channel:        reminderDispatchChannel,
-		Status:         string(incidents.DeliveryStatusSuppressed),
-		Summary:        summary,
 	})
 	if err != nil {
 		return fmt.Errorf("reserve subscription reminder delivery: %w", err)
@@ -93,34 +84,16 @@ func (s *ReminderService) deliverCandidate(ctx context.Context, candidate Remind
 	}
 
 	status, sentAt := summarizeDeliveries(deliveries, s.now)
-	if err := s.repo.UpdateReminderDelivery(ctx, deliveryID, ReminderDeliveryUpdate{
-		Status:  string(status),
-		Summary: summary,
-		SentAt:  sentAt,
-	}); err != nil {
-		return fmt.Errorf("update subscription reminder delivery: %w", err)
-	}
-
-	auditRecords := make([]incidents.NotificationRecordWrite, 0, len(deliveries))
 	for _, delivery := range deliveries {
-		recordSentAt := (*time.Time)(nil)
-		if delivery.Status == incidents.DeliveryStatusSent {
-			now := s.now().UTC()
-			recordSentAt = &now
+		if class, ok := notify.ClassifySendFailure(delivery.Error); ok && class == notify.SendFailureUnknown {
+			summary = ReminderAmbiguousSummary + " " + summary
+			break
 		}
-		auditRecords = append(auditRecords, incidents.NotificationRecordWrite{
-			ObjectType:     incidents.ObjectTypeSubscription,
-			ObjectID:       candidate.SubscriptionID,
-			Channel:        delivery.Channel,
-			DeliveryStatus: delivery.Status,
-			Summary:        summary,
-			SentAt:         recordSentAt,
-		})
 	}
-	if len(auditRecords) > 0 && s.audit != nil {
-		if err := s.audit.AppendNotificationRecords(ctx, auditRecords); err != nil {
-			return fmt.Errorf("append subscription notification audit records: %w", err)
-		}
+	if err := s.repo.FinalizeReminderDelivery(ctx, deliveryID, ReminderDeliveryUpdate{
+		Status: string(status), Summary: summary, SentAt: sentAt, Deliveries: deliveries,
+	}); err != nil {
+		return fmt.Errorf("finalize subscription reminder delivery: %w", err)
 	}
 	return nil
 }

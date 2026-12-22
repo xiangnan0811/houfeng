@@ -487,6 +487,10 @@ replaceActive(ctx, tx, mutation.Active)
 ### 3. Contracts
 
 - `N` 是首次事件边界：`N <= missed < 2N` 为关注、`2N <= missed < 4N` 为告警、`missed >= 4N` 为严重。默认 `N=12`；自定义 `N=20` 的精确边界是 20/40/80。
+- Center 重启时按实例等待 Agent 重新连接。以 PostgreSQL 时钟计算上次接收检查到 HTTP 监听就绪的间隔，按间隔的两倍加 30 秒等待，最短 30 秒、最长 330 秒，覆盖普通离线重试的 300 秒上限和 30 秒调度余量。`state_change_events` 中 `center/heartbeat-recovery` 的启动记录在重置接收健康时保留上次检查时间，监听成功后在开始处理请求前保存各绑定的截止时间。未成功监听的启动不消耗恢复机会。同一实例未重新连接时再次重启，保留首次截止时间，包括已过期的时间。不能改写真实心跳或以此延长归档所需的连续健康证据。
+- `center/heartbeat-recovery` 记录只供 Center 内部恢复使用，不进入事件列表、工作台最近事件或事件统计。
+- 列表和详情的可选字段 `heartbeat_reconnect_until` 为该实例尚未收到新实时心跳时的截止时间。仅未来值表示正在等待。历史回填不能解除等待或推进失联计时。收到当前绑定的新实时心跳后解除等待，使用服务端实际接收时间判断后续失联。维护、暂停、退役及归档仍按原管理规则处理。
+- 定时扫描和同步后评估均在等待期间保留已有心跳事件，不新建、不升级、不恢复。到期仍未重新连接时，从截止时间计算缺失周期。例如 5 秒间隔、N=12、等待 330 秒时，首次关注、告警和严重分别最早发生在就绪后 390、450、570 秒。旧事件保留开始时间和已有级别，只有更高级别才升级。截止时间不能作为恢复证据。其它告警维度继续独立评估。
 - periodic sweep 与 `AfterSuccessfulSync` 必须通过同一个权威 resolver 读取 persisted policy。settings read/decode/validation error 返回内部评估边界且不产生新的 heartbeat mutation/notification；periodic 返回该错误，公开 `AfterSuccessfulSync` 因 sync 事实已提交而记录稳定日志并返回 `nil`，交给 periodic 后续收敛，避免 Agent 重试命中 `exact_duplicate` 后永久跳过 post-sync。CAS retry 必须重读 record、active incidents、settings、notification toggles 与 recovery receipts。
 - 非空 heartbeat carrier 全为 `is_backfilled=true` 时，公开 post-sync full attempt 必须跳过 heartbeat start/escalate/recover 并保留 active heartbeat incident，但同批其他维度仍按既有 provenance 规则评估；空 carrier 为兼容 fixture 正常评估，mixed/live carrier 也正常评估。CAS retry 保留首次触发 provenance，但仍重读上述事实与策略。
 - settings 校验必须限制 `seconds * time.Second`、`2 * heartbeat interval` 与 `4 * N` 的平台安全上界，domain policy validation 也拒绝越界直接构造；missed-interval 转换必须饱和，不能因 `int` 宽度回绕。

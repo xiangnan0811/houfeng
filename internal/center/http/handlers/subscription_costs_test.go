@@ -112,7 +112,7 @@ func (r *fakeSubscriptionCostRepository) TryCreateReminderDelivery(context.Conte
 	return "", false, nil
 }
 
-func (r *fakeSubscriptionCostRepository) UpdateReminderDelivery(context.Context, string, subscriptioncosts.ReminderDeliveryUpdate) error {
+func (r *fakeSubscriptionCostRepository) FinalizeReminderDelivery(context.Context, string, subscriptioncosts.ReminderDeliveryUpdate) error {
 	return nil
 }
 

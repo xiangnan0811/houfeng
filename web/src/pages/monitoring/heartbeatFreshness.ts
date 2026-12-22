@@ -1,5 +1,27 @@
-import type { IncidentDefaults } from '../../lib/types'
+import type { IncidentDefaults, MonitoringInstanceRecord } from '../../lib/types'
 import type { HeartbeatFreshness, HeartbeatFreshnessPolicy } from './types'
+
+export const HEARTBEAT_RECONNECT_LABEL = '等待重新连接'
+export const HEARTBEAT_RECONNECT_DETAIL = 'Center 刚刚恢复，正在等待 Agent 上报新的可信心跳。'
+
+// Server evidence and deadlines must carry their timezone. Reject dates that JS silently rolls forward.
+export function validHeartbeatTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value)
+  if (!parts || !Number.isFinite(Date.parse(value))) return false
+  const [, year, month, day, hour, minute, second, offsetHour, offsetMinute] = parts
+  const date = new Date(0)
+  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day))
+  return date.getUTCFullYear() === Number(year) && date.getUTCMonth() === Number(month) - 1 && date.getUTCDate() === Number(day) &&
+    Number(hour) < 24 && Number(minute) < 60 && Number(second) < 60 && Number(offsetHour ?? 0) < 24 && Number(offsetMinute ?? 0) < 60
+}
+
+export function heartbeatReconnectDeadline(record: MonitoringInstanceRecord): number {
+  if (!validHeartbeatTimestamp(record.heartbeat_reconnect_until) || record.archived_at ||
+    record.is_current === false || record.vps_lifecycle_status === 'archived' ||
+    record.lifecycle_status !== '已接入' || record.monitoring_status !== '启用' || record.binding_status !== '已绑定') return 0
+  return Date.parse(record.heartbeat_reconnect_until)
+}
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0

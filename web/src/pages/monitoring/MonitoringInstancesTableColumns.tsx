@@ -9,13 +9,13 @@ import {
 } from '../../components/atoms'
 import type { MetricThresholds } from '../../config/thresholds'
 import type {
-  MonitoringInstanceRecord,
   MonitoringInstanceRuntimeSummariesResponse,
   MonitoringInstanceSparklinesResponse,
 } from '../../lib/types'
 import { heartbeatFreshnessLabel } from './heartbeatFreshness'
 import {
   monitoringInstanceAttentionBadges,
+  type MonitoringListRow,
   formatNetworkRate,
   formatSampledUptime,
   monitoringIssueSummary,
@@ -51,7 +51,7 @@ export function buildMonitoringInstancesTableColumns({
   onToggleSelected,
   onToggleSelectAll,
   runtimeSummaries,
-}: BuildMonitoringInstancesTableColumnsArgs): DataTableColumn<MonitoringInstanceRecord>[] {
+}: BuildMonitoringInstancesTableColumnsArgs): DataTableColumn<MonitoringListRow>[] {
   const selectedSet = new Set(selectedIds)
   const summaryReadAt = (() => {
     if (!runtimeSummaries?.read_at) return null
@@ -134,8 +134,8 @@ export function buildMonitoringInstancesTableColumns({
         const freshness = freshnessById.get(monitoringInstance.monitoring_instance_id)
         const hasHeartbeat = freshness != null && freshness.kind !== 'missing' && freshness.kind !== 'invalid'
         const badges = monitoringInstanceAttentionBadges(monitoringInstance, hasHeartbeat)
-        const summary = monitoringIssueSummary(monitoringInstance)
         const incidentCount = monitoringInstance.current_active_incident_count
+        const summary = monitoringInstance.waitingForHeartbeat && !incidentCount ? '' : monitoringIssueSummary(monitoringInstance)
         return (
           <div className="monitoring-table__health">
             {badges.length > 0 ? (
@@ -168,15 +168,14 @@ export function buildMonitoringInstancesTableColumns({
         const freshness = freshnessById.get(monitoringInstance.monitoring_instance_id) ?? { kind: 'missing' as const }
         return (
           <div className="monitoring-table__heartbeat">
-            {renderHeartbeatEvidence(freshness, snapshotReadAt)}
-            <span className="monitoring-table__runtime-flags">
-              {freshness.kind === 'stale' ? (
+            {monitoringInstance.waitingForHeartbeat && (freshness.kind === 'missing' || freshness.kind === 'invalid')
+              ? <span className="monitoring-table__heartbeat-label">尚无可信心跳</span>
+              : renderHeartbeatEvidence(freshness, snapshotReadAt)}
+            {!monitoringInstance.waitingForHeartbeat && (freshness.kind === 'stale' || freshness.kind === 'policy-unavailable') ? (
+              <span className="monitoring-table__runtime-flags">
                 <Badge variant="state" tone="notice">{heartbeatFreshnessLabel(freshness)}</Badge>
-              ) : null}
-              {freshness.kind === 'policy-unavailable' ? (
-                <Badge variant="state" tone="notice">{heartbeatFreshnessLabel(freshness)}</Badge>
-              ) : null}
-            </span>
+              </span>
+            ) : null}
           </div>
         )
       },

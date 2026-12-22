@@ -1,7 +1,7 @@
 import type { BadgeTone, HealthState } from '../../components/atoms'
 import type { MonitoringInstanceRecord } from '../../lib/types'
 import { formatBytesPerSecond, formatUptime } from '../../lib/format'
-import { parseHeartbeatTimestamp } from './heartbeatFreshness'
+import { HEARTBEAT_RECONNECT_LABEL, parseHeartbeatTimestamp } from './heartbeatFreshness'
 import type { HeartbeatFreshness, MonitoringInstanceFilterState, MonitoringInstanceQuickView } from './types'
 
 export const MONITORING_INSTANCE_LIFECYCLE_FILTER_OPTIONS = [
@@ -74,9 +74,11 @@ export function isKnownHealthStatus(status: string): boolean {
   return KNOWN_HEALTH[status] !== undefined
 }
 
+export type MonitoringListRow = MonitoringInstanceRecord & { waitingForHeartbeat?: boolean }
+
 /** 推导监控状态所需的最小事实；VPS 列表的当前实例摘要也满足它。 */
 export type MonitoringHealthFacts = Pick<MonitoringInstanceRecord, 'lifecycle_status' | 'monitoring_status' | 'binding_status' | 'current_health_status'>
-  & { archived_at?: string | null; last_trusted_online_at?: string | null }
+  & Pick<MonitoringListRow, 'archived_at' | 'last_trusted_online_at' | 'waitingForHeartbeat'>
 
 /** Online evidence is distinct from lifecycle, collection control and health. */
 export function monitoringInstanceHasHeartbeatEvidence(monitoringInstance: MonitoringHealthFacts): boolean {
@@ -91,6 +93,11 @@ export function monitoringInstanceEffectiveHealth(
   if (monitoringInstance.lifecycle_status === '待接入' || monitoringInstance.binding_status === '未绑定') return '待接入'
   if (monitoringInstance.monitoring_status === '维护中') return '维护中'
   if (monitoringInstance.monitoring_status === '暂停') return '暂停'
+  if (monitoringInstance.waitingForHeartbeat) {
+    return isKnownAbnormalHealth(monitoringInstance.current_health_status)
+      ? monitoringInstance.current_health_status
+      : HEARTBEAT_RECONNECT_LABEL
+  }
   if (!hasHeartbeat) return '未知'
   if (isKnownHealthStatus(monitoringInstance.current_health_status)) {
     return monitoringInstance.current_health_status
@@ -123,7 +130,7 @@ export type MonitoringAttentionBadge = { label: string; tone: BadgeTone }
 
 /** List attention cell: never 正常, never 未知 stacked on 未绑定. */
 export function monitoringInstanceAttentionBadges(
-  monitoringInstance: MonitoringInstanceRecord,
+  monitoringInstance: MonitoringListRow,
   hasHeartbeat = monitoringInstanceHasHeartbeatEvidence(monitoringInstance),
 ): MonitoringAttentionBadge[] {
   const badges: MonitoringAttentionBadge[] = []
@@ -143,6 +150,7 @@ export function monitoringInstanceAttentionBadges(
   } else if (health === '未知' && monitoringInstance.binding_status !== MONITORING_INSTANCE_BINDING_UNBOUND_STATUS) {
     badges.push({ label: '未知', tone: 'offline' })
   }
+  if (monitoringInstance.waitingForHeartbeat) badges.push({ label: HEARTBEAT_RECONNECT_LABEL, tone: 'neutral' })
   return badges
 }
 

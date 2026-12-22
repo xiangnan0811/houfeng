@@ -30,7 +30,8 @@ import { MonitoringInstancesFilterPanel } from './monitoring/MonitoringInstances
 import { MonitoringInstancesListSection } from './monitoring/MonitoringInstancesListSection'
 import { buildMonitoringInstancesTableColumns } from './monitoring/MonitoringInstancesTableColumns'
 import { MonitoringToolbar } from './monitoring/MonitoringToolbar'
-import { classifyHeartbeatFreshness, readHeartbeatFreshnessPolicy } from './monitoring/heartbeatFreshness'
+import { classifyHeartbeatFreshness, HEARTBEAT_RECONNECT_DETAIL, readHeartbeatFreshnessPolicy } from './monitoring/heartbeatFreshness'
+import { useHeartbeatReconnect } from './monitoring/useHeartbeatReconnect'
 import {
   compareMonitoringHealth,
   compareMonitoringHeartbeat,
@@ -79,7 +80,7 @@ export function MonitoringPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [monitoring, setMonitoringInstances] = useState<MonitoringInstanceRecord[]>([])
+  const [records, setMonitoringInstances] = useState<MonitoringInstanceRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -120,6 +121,12 @@ export function MonitoringPage() {
   const detailState = monitoringListNavigationState(location.state, listHref)
   const navigationLocked = pendingBatchAction !== null || commandOpen || batchSubmitting || upgradeOpen
   const selectionSnapshotReady = snapshotReadAt !== null
+  const waiting = useHeartbeatReconnect(records, () => {
+    if (!refreshing) setListReloadKey((key) => key + 1)
+  })
+  const monitoring = useMemo(() => waiting.size === 0 ? records : records.map((record) =>
+    waiting.has(record.monitoring_instance_id) ? { ...record, waitingForHeartbeat: true } : record,
+  ), [records, waiting])
 
   useEffect(() => {
     const generation = ++listGeneration.current
@@ -679,6 +686,9 @@ export function MonitoringPage() {
         }}
       />
 
+      {waiting.size > 0 && sortedFilteredMonitoringInstances.some((record) => waiting.has(record.monitoring_instance_id)) ? (
+        <div className="text-muted" role="status">{HEARTBEAT_RECONNECT_DETAIL}</div>
+      ) : null}
       {error && monitoring.length > 0 ? (
         <p className="monitoring-page__source-error" role="alert">
           列表刷新失败，仍显示上次读取结果。{error}

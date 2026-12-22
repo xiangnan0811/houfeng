@@ -27,11 +27,12 @@ type subscriptionCostDB interface {
 }
 
 type PostgresSubscriptionCostRepository struct {
-	db subscriptionCostDB
+	db      subscriptionCostDB
+	beginTx func(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
 func NewPostgresSubscriptionCostRepository(db *pgxpool.Pool) *PostgresSubscriptionCostRepository {
-	return &PostgresSubscriptionCostRepository{db: db}
+	return &PostgresSubscriptionCostRepository{db: db, beginTx: db.BeginTx}
 }
 
 func (r *PostgresSubscriptionCostRepository) ListCostRows(ctx context.Context, settings centersettings.SubscriptionCostSettings) ([]subscriptioncosts.CostRow, error) {
@@ -1231,6 +1232,10 @@ func (r *PostgresSubscriptionCostRepository) TryCreateReminderDelivery(ctx conte
 	if err != nil {
 		return "", false, fmt.Errorf("generate subscription reminder delivery id: %w", err)
 	}
+	notificationID, err := ids.New("notif")
+	if err != nil {
+		return "", false, fmt.Errorf("generate subscription notification id: %w", err)
+	}
 	var insertedID string
 	err = r.db.QueryRow(ctx, `
 		insert into subscription_reminder_deliveries (
@@ -1243,8 +1248,9 @@ func (r *PostgresSubscriptionCostRepository) TryCreateReminderDelivery(ctx conte
 			channel,
 			delivery_status,
 			summary,
-			sent_at
-		) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			sent_at,
+			notification_id
+		) values ($1,$2,$3,$4,$5,$6,'dispatch','suppressed',$7,null,$8)
 			on conflict (subscription_id, renew_at, offset_days) do nothing
 		returning delivery_id`,
 		deliveryID,
@@ -1253,10 +1259,8 @@ func (r *PostgresSubscriptionCostRepository) TryCreateReminderDelivery(ctx conte
 		input.RenewAt.Time,
 		input.OffsetDays,
 		string(input.Kind),
-		input.Channel,
-		input.Status,
-		input.Summary,
-		input.SentAt,
+		subscriptioncosts.ReminderPendingSummary,
+		notificationID,
 	).Scan(&insertedID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
@@ -1268,24 +1272,6 @@ func (r *PostgresSubscriptionCostRepository) TryCreateReminderDelivery(ctx conte
 		return "", false, fmt.Errorf("insert subscription reminder delivery: %w", err)
 	}
 	return insertedID, true, nil
-}
-
-func (r *PostgresSubscriptionCostRepository) UpdateReminderDelivery(ctx context.Context, deliveryID string, input subscriptioncosts.ReminderDeliveryUpdate) error {
-	if _, err := r.db.Exec(ctx, `
-		update subscription_reminder_deliveries
-		set delivery_status = $2,
-		    summary = $3,
-		    sent_at = $4,
-		    updated_at = now()
-		where delivery_id = $1`,
-		deliveryID,
-		input.Status,
-		input.Summary,
-		input.SentAt,
-	); err != nil {
-		return fmt.Errorf("update subscription reminder delivery %q: %w", deliveryID, err)
-	}
-	return nil
 }
 
 func scanSubscriptionBudget(row subscriptionBudgetScanner) (subscriptioncosts.BudgetRecord, error) {

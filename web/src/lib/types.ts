@@ -6,6 +6,7 @@ export type MonitoringInstanceRecord = {
   is_current?: boolean
   ever_connected?: boolean
   last_trusted_online_at?: string | null
+  heartbeat_reconnect_until?: string | null
   monitoring_instance_id: string
   display_name: string
   group: string

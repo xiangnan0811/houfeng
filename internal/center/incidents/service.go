@@ -468,13 +468,13 @@ func (s *Service) evaluateMonitoringInstanceHeartbeatOnlyAttempt(ctx context.Con
 		return evaluationAttemptResult{err: err}
 	}
 	heartbeatPrevious := previousByClass[IncidentMonitoringInstanceHeartbeatMissing]
-	recoveryReceipts, err := s.heartbeatRecoveryReceipts(ctx, monitoringInstanceID, now, record.LastHeartbeatAt, heartbeatPrevious, policySnapshot.heartbeat)
+	heartbeat, err := s.evaluateHeartbeat(ctx, &record, now, heartbeatPrevious, policySnapshot.heartbeat)
 	if err != nil {
 		return evaluationAttemptResult{err: err}
 	}
 	evaluations := []classEvaluation{{
 		class:  IncidentMonitoringInstanceHeartbeatMissing,
-		result: EvaluateMonitoringInstanceHeartbeatMissing(heartbeatPrevious, monitoringInstanceID, now, record.LastHeartbeatAt, policySnapshot.heartbeat, recoveryReceipts),
+		result: heartbeat,
 	}}
 	mutation := buildMutation(ObjectTypeMonitoringInstance, monitoringInstanceID, rowVersion, previous, evaluations)
 	result := s.applyEvaluationAttempt(ctx, mutation, evaluations, true)
@@ -514,11 +514,10 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 	heartbeatPrevious := previousByClass[IncidentMonitoringInstanceHeartbeatMissing]
 	heartbeatEvaluation := skip(heartbeatPrevious)
 	if !heartbeatTrigger.suppressTransitions {
-		recoveryReceipts, err := s.heartbeatRecoveryReceipts(ctx, monitoringInstanceID, now, record.LastHeartbeatAt, heartbeatPrevious, policySnapshot.heartbeat)
+		heartbeatEvaluation, err = s.evaluateHeartbeat(ctx, &record, now, heartbeatPrevious, policySnapshot.heartbeat)
 		if err != nil {
 			return evaluationAttemptResult{err: err}
 		}
-		heartbeatEvaluation = EvaluateMonitoringInstanceHeartbeatMissing(heartbeatPrevious, monitoringInstanceID, now, record.LastHeartbeatAt, policySnapshot.heartbeat, recoveryReceipts)
 	}
 	resourcePolicy, err := s.resourcePressurePolicy(ctx, record.Labels, now)
 	if err != nil {
@@ -988,19 +987,33 @@ func (s *Service) resolveIncidentPolicySnapshot(ctx context.Context) (incidentPo
 	}, nil
 }
 
-func (s *Service) heartbeatRecoveryReceipts(ctx context.Context, monitoringInstanceID string, now time.Time, lastHeartbeatAt *time.Time, previous *IncidentRecord, policy HeartbeatIncidentPolicy) ([]LiveHeartbeatReceipt, error) {
-	if previous == nil || lastHeartbeatAt == nil || !validHeartbeatIncidentPolicy(policy) {
-		return nil, nil
+func (s *Service) evaluateHeartbeat(ctx context.Context, record *monitoringinstances.Record, now time.Time, previous *IncidentRecord, policy HeartbeatIncidentPolicy) (EvaluationResult, error) {
+	if deadline := record.HeartbeatReconnectUntil; deadline != nil {
+		// A deadline only starts the missing clock. It cannot establish recovery,
+		// even if the database still has three receipts from before the outage.
+		if now.Before(*deadline) {
+			return noop(previous), nil
+		}
+		result := EvaluateMonitoringInstanceHeartbeatMissing(previous, record.MonitoringInstanceID, now, deadline, policy, nil)
+		if previous != nil && result.Transition != TransitionEscalated {
+			return noop(previous), nil
+		}
+		return result, nil
 	}
-	missed := heartbeatMissedIntervals(now, *lastHeartbeatAt, policy.HeartbeatInterval)
-	if missed >= policy.MissingThreshold {
-		return nil, nil
+
+	last := record.LastLiveHeartbeatAt
+	if last == nil {
+		last = record.LastHeartbeatAt
 	}
-	receipts, err := s.snapshots.ListRecentLiveHeartbeatReceipts(ctx, monitoringInstanceID, previous.StartedAt)
-	if err != nil {
-		return nil, fmt.Errorf("list recent live heartbeat receipts for %q: %w", monitoringInstanceID, err)
+	var receipts []LiveHeartbeatReceipt
+	if previous != nil && last != nil && validHeartbeatIncidentPolicy(policy) && heartbeatMissedIntervals(now, *last, policy.HeartbeatInterval) < policy.MissingThreshold {
+		var err error
+		receipts, err = s.snapshots.ListRecentLiveHeartbeatReceipts(ctx, record.MonitoringInstanceID, previous.StartedAt)
+		if err != nil {
+			return EvaluationResult{}, fmt.Errorf("list recent live heartbeat receipts for %q: %w", record.MonitoringInstanceID, err)
+		}
 	}
-	return receipts, nil
+	return EvaluateMonitoringInstanceHeartbeatMissing(previous, record.MonitoringInstanceID, now, last, policy, receipts), nil
 }
 
 func (s *Service) notificationPolicyFor(ctx context.Context) notificationPolicy {

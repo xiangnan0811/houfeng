@@ -10,6 +10,7 @@ import type { OnlineEvidenceStatus } from './types'
 type Props = {
   monitoringInstance: MonitoringInstanceRecord
   heartbeatFreshness?: HeartbeatFreshness
+  waitingForHeartbeat?: boolean
   onlineEvidenceStatus?: OnlineEvidenceStatus
   snapshotReadAt: Date | null
   sample: HostSample | null
@@ -19,8 +20,9 @@ function heartbeatEvidence(
   freshness: HeartbeatFreshness | undefined,
   snapshotReadAt: Date | null,
   fallbackAt: string | undefined,
+  waiting: boolean,
 ): ReactNode {
-  if (freshness?.kind === 'missing') return '未收到心跳'
+  if (freshness?.kind === 'missing') return waiting ? '尚无' : '未收到心跳'
   if (freshness?.kind === 'invalid') return '时间无效'
   const at = freshness && 'at' in freshness ? freshness.at : fallbackAt
   if (!at) return '—'
@@ -31,7 +33,7 @@ function heartbeatEvidence(
       ) : (
         <Timestamp value={at} mode="absolute" />
       )}
-      {freshness?.kind === 'stale' ? <span className="monitoring-detail-status__stale"> · 心跳超时</span> : null}
+      {!waiting && freshness?.kind === 'stale' ? <span className="monitoring-detail-status__stale"> · 心跳超时</span> : null}
       {freshness?.kind === 'policy-unavailable' ? ' · 新鲜度策略不可用' : null}
     </>
   )
@@ -41,6 +43,7 @@ export function MonitoringDetailStatusBand({
   monitoringInstance,
   heartbeatFreshness,
   onlineEvidenceStatus,
+  waitingForHeartbeat = false,
   snapshotReadAt,
   sample,
 }: Props) {
@@ -55,7 +58,8 @@ export function MonitoringDetailStatusBand({
     <div className="monitoring-detail-status" aria-label="心跳与采样">
       <StatusBadge label={monitoringInstance.lifecycle_status} />
       <span className="monitoring-detail-status__heartbeat">
-        在线证据 {heartbeatEvidence(heartbeatFreshness, snapshotReadAt, monitoringInstance.last_trusted_online_at ?? undefined)}
+        {waitingForHeartbeat ? '上次可信心跳' : '在线证据'}{' '}
+        {heartbeatEvidence(heartbeatFreshness, snapshotReadAt, monitoringInstance.last_trusted_online_at ?? undefined, waitingForHeartbeat)}
         {onlineEvidenceStatus && onlineEvidenceStatus !== 'current' ? (
           <span> · {snapshotReadAt ? '上次读取结果，当前状态待确认' : '等待可信在线证据'}</span>
         ) : null}

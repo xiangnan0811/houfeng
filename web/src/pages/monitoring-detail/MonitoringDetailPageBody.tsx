@@ -102,6 +102,8 @@ type MonitoringDetailPageBodyProps = {
   realtimeLatestSample: HostSample | null
   snapshotReadAt: Date | null
   heartbeatFreshness: HeartbeatFreshness
+  waitingForHeartbeat: boolean
+  reconnectError: string | null
   onlineEvidenceStatus: OnlineEvidenceStatus
   onRetryOnlineEvidence: () => void
   runtimeFactsError: string | null
@@ -199,6 +201,8 @@ export function MonitoringDetailPageBody({
   snapshotReadAt,
   heartbeatFreshness,
   onlineEvidenceStatus,
+  waitingForHeartbeat,
+  reconnectError,
   onRetryOnlineEvidence,
   runtimeFactsError,
   runtimeFactsLoading,
@@ -375,6 +379,7 @@ export function MonitoringDetailPageBody({
           <MonitoringDetailStatusBand
             monitoringInstance={monitoringInstance}
             heartbeatFreshness={heartbeatFreshness}
+            waitingForHeartbeat={waitingForHeartbeat}
             onlineEvidenceStatus={onlineEvidenceStatus}
             snapshotReadAt={snapshotReadAt}
             sample={sample}
@@ -400,6 +405,8 @@ export function MonitoringDetailPageBody({
         onOpenBindingConflict={() => setBindingDialogOpen(true)}
         onOpenIncidentHistory={() => onOpenHistory('incidents')}
         heartbeatFreshness={heartbeatFreshness}
+        waitingForHeartbeat={waitingForHeartbeat}
+        reconnectError={reconnectError}
         onlineEvidenceStatus={onlineEvidenceStatus}
         onRetryOnlineEvidence={onRetryOnlineEvidence}
         snapshotReadAt={snapshotReadAt}

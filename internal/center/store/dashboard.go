@@ -93,8 +93,9 @@ func dashboardCurrentEventVisibilitySQL(alias string) string {
 			where t.target_id = %s.object_id
 			  and `+dashboardCurrentTargetVisibilitySQL("t")+`
 		))
-		or %s.object_type not in ('monitoring_instance', 'target')
-	)`, alias, alias, alias, alias, alias)
+		or (%s.object_type not in ('monitoring_instance', 'target')
+			and not (%s.object_type = 'center' and %s.object_id = '`+heartbeatRecoveryObjectID+`'))
+	)`, alias, alias, alias, alias, alias, alias, alias)
 }
 
 func (r *PostgresDashboardRepository) GetDashboardOverview(ctx context.Context, limit int) (incidents.DashboardOverview, error) {

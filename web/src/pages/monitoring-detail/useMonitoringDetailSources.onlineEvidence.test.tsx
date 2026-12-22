@@ -59,6 +59,74 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('monitoring online evidence stream', () => {
+  it('waits for the server to clear grace, then stops polling without replacing metadata or chart history', async () => {
+    const waiting = {
+      monitoring_instance_id: 'mi_001', lifecycle_status: '已接入', monitoring_status: '启用', binding_status: '已绑定',
+      last_trusted_online_at: at(-300), heartbeat_reconnect_until: at(30), note: 'saved', metadata_updated_at: start, updated_at: start,
+    } as MonitoringInstanceRecord
+    vi.mocked(getMonitoringInstance).mockResolvedValue(waiting)
+    const { result } = setup()
+    await flush()
+    const history = result.current.state.runtimeFacts
+    act(() => { currentSocket().open(); currentSocket().send(evidence(1)) })
+    await flush()
+    expect(result.current.waitingForHeartbeat).toBe(true)
+    vi.mocked(getMonitoringInstance).mockResolvedValue({
+      ...waiting, last_trusted_online_at: at(1), heartbeat_reconnect_until: null, note: 'other', metadata_updated_at: at(1), updated_at: at(1),
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect(result.current.waitingForHeartbeat).toBe(false)
+    expect(result.current.state.monitoringInstance).toMatchObject({
+      last_trusted_online_at: at(1), note: 'saved', metadata_updated_at: start, updated_at: start,
+    })
+    const reads = vi.mocked(getMonitoringInstance).mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(getMonitoringInstance).toHaveBeenCalledTimes(reads)
+    expect(result.current.state.runtimeFacts).toBe(history)
+    expect(Socket.instances).toHaveLength(1)
+  })
+
+  it('discovers a recovery window on a reconnected stream and expires it even if the next read fails', async () => {
+    const initial = {
+      monitoring_instance_id: 'mi_001', lifecycle_status: '已接入', monitoring_status: '启用', binding_status: '已绑定', last_trusted_online_at: at(-300),
+    } as MonitoringInstanceRecord
+    vi.mocked(getMonitoringInstance).mockResolvedValue(initial)
+    const { result } = setup()
+    await flush()
+    act(() => { currentSocket().open(); currentSocket().send(evidence(0, -300)); currentSocket().disconnect() })
+    act(() => vi.advanceTimersByTime(2000))
+    vi.mocked(getMonitoringInstance).mockResolvedValueOnce({ ...initial, heartbeat_reconnect_until: at(4) })
+    act(() => { currentSocket().open(); currentSocket().send(evidence(2, -300)) })
+    await flush()
+    expect(result.current.waitingForHeartbeat).toBe(true)
+    vi.mocked(getMonitoringInstance).mockRejectedValueOnce(new Error('读取失败'))
+    await act(async () => vi.advanceTimersByTimeAsync(2000))
+    expect(result.current.waitingForHeartbeat).toBe(false)
+    expect(result.current.reconnectError).toBe('读取失败')
+    expect(result.current.state.monitoringInstance?.last_trusted_online_at).toBe(at(-300))
+  })
+
+  it.each(['manual', 'window'])('rediscovers grace after %s stream replacement despite a failed first read', async (mode) => {
+    const initial = {
+      monitoring_instance_id: 'mi_001', lifecycle_status: '已接入', monitoring_status: '启用', binding_status: '已绑定', last_trusted_online_at: at(-300),
+    } as MonitoringInstanceRecord
+    vi.mocked(getMonitoringInstance).mockResolvedValue(initial)
+    const { result } = setup()
+    await flush()
+    act(() => { currentSocket().open(); currentSocket().send(evidence(0, -300)) })
+    act(() => mode === 'manual' ? result.current.retryOnlineEvidence() : result.current.setTimeWindow('7d'))
+    await flush()
+    vi.mocked(getMonitoringInstance).mockRejectedValueOnce(new Error('读取失败'))
+    act(() => { currentSocket().open(); currentSocket().send(evidence(5, -300)) })
+    await flush()
+    expect(result.current.reconnectError).toBe('读取失败')
+    vi.mocked(getMonitoringInstance).mockResolvedValueOnce({ ...initial, heartbeat_reconnect_until: at(60) })
+    act(() => currentSocket().send(evidence(10, -300)))
+    await flush()
+    expect(result.current.reconnectError).toBeNull()
+    expect(result.current.waitingForHeartbeat).toBe(true)
+  })
+
   it('keeps heartbeat and live samples fresh over four days without changing metadata', async () => {
     const { result } = setup('realtime')
     await flush()
