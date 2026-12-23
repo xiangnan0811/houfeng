@@ -212,7 +212,7 @@ jobs:
           VERSION: v${{ needs.resolve.outputs.version }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
         run: |
-          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/agent-release-verification/tag"; then
+          if ! git fetch --no-tags origin "+refs/tags/${VERSION}:refs/agent-release-verification/tag"; then
             echo "Cannot fetch required release tag ${VERSION}; agent assets will not be signed or uploaded." >&2
             exit 1
           fi
@@ -266,7 +266,7 @@ jobs:
           VERSION: v${{ needs.resolve.outputs.version }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
         run: |
-          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/agent-release-verification/tag"; then
+          if ! git fetch --no-tags origin "+refs/tags/${VERSION}:refs/agent-release-verification/tag"; then
             echo "Cannot fetch required release tag ${VERSION}; agent assets will not be signed or uploaded." >&2
             exit 1
           fi
@@ -591,7 +591,7 @@ jobs:
           VERSION: v${{ needs.resolve.outputs.version }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
         run: |
-          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/deployment-release-verification/tag"; then
+          if ! git fetch --no-tags origin "+refs/tags/${VERSION}:refs/deployment-release-verification/tag"; then
             echo "Cannot fetch required release tag ${VERSION}; deployment assets will not be signed or uploaded." >&2
             exit 1
           fi
@@ -638,7 +638,7 @@ jobs:
           VERSION: v${{ needs.resolve.outputs.version }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
         run: |
-          if ! git fetch --no-tags --depth=1 origin "+refs/tags/${VERSION}:refs/deployment-release-verification/tag"; then
+          if ! git fetch --no-tags origin "+refs/tags/${VERSION}:refs/deployment-release-verification/tag"; then
             echo "Cannot fetch required release tag ${VERSION}; deployment assets will not be uploaded." >&2
             exit 1
           fi

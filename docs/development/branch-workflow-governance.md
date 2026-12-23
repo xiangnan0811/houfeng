@@ -190,7 +190,9 @@ A matching existing tag is reusable. A matching public Release is retained and i
 updates resume without republishing. A conflicting tag or Release requires investigation.
 
 For partial publication rerun the failed jobs or dispatch `publish-images` from main with the
-published version and exact matching source. Only manual recovery of a Release published over
+published version and exact matching source. Manual recovery uses the verifier from the dispatched
+main revision while building the original release commit. Tag checks before signing and uploading
+must preserve its first-parent history for repeated CI verification. Only manual recovery of a Release published over
 90 days ago can tolerate an empty CI history, and only with its existing signed Agent checksum
 manifest verified against the rebuilt assets. The existing build contract requires the two Agent
 binaries, two Updaters, upgrade metadata, source archive and licenses. Releases with older two-file

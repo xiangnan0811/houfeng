@@ -14,14 +14,13 @@ import (
 
 // Run the actual workflow shell blocks against a local release and deterministic
 // signature stand-in, so reconciliation never needs credentials or a network.
-func composeWorkflowScript(t *testing.T, name string) string {
+func publicationScript(t *testing.T, job, name string) string {
 	t.Helper()
 	workflow := readText(t, filepath.Join(repoRoot(t), ".github", "workflows", "publish-images.yml"))
-	job := strings.Index(workflow, "\n  deployment-assets:\n")
-	if job < 0 {
-		t.Fatal("deployment-assets job missing")
+	_, workflow, ok := strings.Cut(workflow, "\n  "+job+":\n")
+	if !ok {
+		t.Fatalf("%s job missing", job)
 	}
-	workflow = workflow[job:]
 	start := strings.Index(workflow, "      - name: "+name+"\n")
 	if start < 0 {
 		t.Fatalf("step %q missing", name)
@@ -101,16 +100,6 @@ read -r expected rest < "$signature"
 actual="$(sha256sum "$message")"
 [[ "${actual%% *}" == "$expected" ]]
 `)
-	f.putExecutable(t, "git", `#!/bin/bash
-set -eu
-if [[ "$1" == fetch ]]; then
-  [[ "${TAG_FETCH_OK:-yes}" == yes ]]
-elif [[ "$*" == *'HEAD^{commit}'* ]]; then
-  printf '%s\n' "${CHECKOUT_SHA:-abc}"
-else
-  printf '%s\n' "${TAG_SHA:-abc}"
-fi
-`)
 	return f
 }
 
@@ -128,7 +117,7 @@ func (f composePublicationFixture) putExecutable(t *testing.T, name, content str
 }
 func (f composePublicationFixture) run(t *testing.T, name string, extra ...string) error {
 	t.Helper()
-	cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", composeWorkflowScript(t, name))
+	cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", publicationScript(t, "deployment-assets", name))
 	cmd.Dir = f.root
 	cmd.Env = append(os.Environ(), "PATH="+f.bin+":"+os.Getenv("PATH"), "HOME="+f.root,
 		"ROOT_DIR="+f.root, "RELEASE_DIR="+f.release, "VERSION=v1.2.3", "SOURCE_SHA=abc",
@@ -191,16 +180,64 @@ func TestComposePublicationWorkflowStagesAndBindsImage(t *testing.T) {
 	}
 }
 
-func TestComposePublicationWorkflowChecksReleaseTag(t *testing.T) {
-	f := newComposePublicationFixture(t)
-	for _, step := range []string{"Verify deployment release tag before signing", "Recheck deployment release tag before upload"} {
-		if err := f.run(t, step); err != nil {
+func TestPublicationTagChecksPreserveReleaseHistory(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin")
+	checkout := filepath.Join(root, "checkout")
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file"}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(root, "init", "-q", "-b", "main", origin)
+	git(origin, "config", "user.name", "Fixture")
+	git(origin, "config", "user.email", "fixture@example.invalid")
+	const manifest = ".release-please-manifest.json"
+	for _, version := range []string{"1.2.2", "1.2.3"} {
+		if err := os.WriteFile(filepath.Join(origin, manifest), []byte(`{".":"`+version+`"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, env := range []string{"TAG_FETCH_OK=no", "TAG_SHA=other", "CHECKOUT_SHA=other"} {
-			if f.run(t, step, env) == nil {
-				t.Fatalf("%s accepted %s", step, env)
+		git(origin, "add", manifest)
+		git(origin, "commit", "-qm", version)
+	}
+	source := git(origin, "rev-parse", "HEAD")
+	git(origin, "tag", "v1.2.3")
+	git(origin, "commit", "-q", "--allow-empty", "-m", "newer workflow")
+	git(root, "clone", "-q", "--no-local", origin, checkout)
+	git(checkout, "checkout", "-q", "--detach", source)
+	for _, kind := range []string{"agent", "deployment"} {
+		for _, step := range []string{"Verify " + kind + " release tag before signing", "Recheck " + kind + " release tag before upload"} {
+			script := publicationScript(t, kind+"-assets", step)
+			check := func(wantSuccess bool) {
+				t.Helper()
+				cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
+				cmd.Dir = checkout
+				cmd.Env = append(env, "VERSION=v1.2.3", "SOURCE_SHA="+source)
+				if out, err := cmd.CombinedOutput(); (err == nil) != wantSuccess {
+					t.Fatalf("%s: want success=%v, got %v\n%s", step, wantSuccess, err, out)
+				}
 			}
+			for range 2 {
+				check(true)
+				if previous := git(checkout, "show", "HEAD^1:"+manifest); previous != `{".":"1.2.2"}` {
+					t.Fatalf("%s: wrong previous release %s", step, previous)
+				}
+			}
+			// A previously verified local ref must not mask a missing or moved remote tag.
+			git(origin, "tag", "-d", "v1.2.3")
+			check(false)
+			git(origin, "tag", "v1.2.3", "main")
+			check(false)
+			git(origin, "tag", "-f", "v1.2.3", source)
+			git(checkout, "checkout", "-q", "--detach", "origin/main")
+			check(false)
+			git(checkout, "checkout", "-q", "--detach", source)
 		}
 	}
 }

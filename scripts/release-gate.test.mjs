@@ -13,7 +13,7 @@ const tag = 'v1.10.0';
 const chain = [{ sha, scope: {} }];
 const candidate = { repo, sha, tag, chain, notes: '## [1.10.0](link)' };
 const event = { ...candidate, event: 'release', eventSha: sha, releaseId: '42' };
-const manual = { ...candidate, event: 'workflow_dispatch' };
+const manual = { ...candidate, event: 'workflow_dispatch', eventSha: 'b'.repeat(40) };
 const released = { id: 42, tag_name: tag, target_commitish: sha, draft: false, prerelease: false,
   published_at: '2020-01-01T00:00:00Z', assets: ['sha256sums.txt', 'sha256sums.txt.minisig'].map(name => ({ name, state: 'uploaded' })) };
 
