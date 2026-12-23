@@ -65,8 +65,15 @@ test('VPS preserves continuous search input and selection across workspace chang
   const search = page.getByRole('searchbox', { name: '搜索 VPS' })
   await search.pressSequentially('东京 Tokyo')
   await expect(search).toHaveValue('东京 Tokyo')
+  // 清单和订阅分别加载，续费日期挂载后才会请求对应字体。
+  const waitForTable = async () => {
+    const inventory = page.getByRole('region', { name: 'VPS 清单' })
+    await expect(inventory.getByRole('button', { name: '选择 东京 Tokyo Edge', exact: true })).toBeVisible()
+    await expect(inventory.getByText('2026-08-01', { exact: true })).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+  }
   await page.getByRole('button', { name: '表格视图', exact: true }).click()
-  await expect(page.getByRole('button', { name: '选择 东京 Tokyo Edge', exact: true })).toBeVisible()
+  await waitForTable()
   await expect(page).toHaveURL(url => url.searchParams.get('q') === '东京 Tokyo' && url.searchParams.get('selected') === 'vps_001' && url.searchParams.get('source') === 'review')
   await page.getByRole('button', { name: '目录视图', exact: true }).click()
   await expect(page.getByRole('region', { name: 'VPS 检查器' }).getByRole('heading', { name: '东京 Tokyo Edge' })).toBeVisible()
@@ -74,6 +81,7 @@ test('VPS preserves continuous search input and selection across workspace chang
   await expect(search).toHaveValue('东京 Tokyo')
   await page.goto('/vps?workspace=workbench')
   await expect(page.getByRole('button', { name: '表格视图', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await waitForTable()
   await page.goBack()
   await expect(page.getByRole('button', { name: '目录视图', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(search).toHaveValue('东京 Tokyo')
