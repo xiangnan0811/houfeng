@@ -147,7 +147,7 @@ describe('RecordDetailPage', () => {
     fireEvent.click(confirm)
 
     const recheck = await screen.findByRole('button', { name: '重查状态' })
-    expect(recheck).toHaveFocus()
+    await waitFor(() => expect(recheck).toHaveFocus())
     expect(screen.queryByRole('link', { name: '编辑' })).toBeNull()
     expect(screen.queryByRole('button', { name: '归档' })).toBeNull()
 
@@ -156,7 +156,7 @@ describe('RecordDetailPage', () => {
     expect(api.archiveRecord).toHaveBeenCalledTimes(1)
     expect(api.archiveRecord).toHaveBeenCalledWith('rec_001', expect.any(String))
     expect(api.getRecord).toHaveBeenCalledTimes(3)
-    expect(screen.getByRole('button', { name: '取消归档' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: '取消归档' })).toHaveFocus())
     expect(screen.queryByRole('link', { name: '编辑' })).toBeNull()
   })
 
@@ -169,7 +169,7 @@ describe('RecordDetailPage', () => {
     renderDetail()
 
     await confirmArchive()
-    expect(await screen.findByText(RETRY_MESSAGE)).toHaveFocus()
+    await waitFor(() => expect(screen.getByText(RETRY_MESSAGE)).toHaveFocus())
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
 
@@ -219,7 +219,7 @@ describe('RecordDetailPage', () => {
     renderDetail()
 
     await confirmArchive()
-    expect(await screen.findByRole('button', { name: '重查状态' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: '重查状态' })).toHaveFocus())
     expect(screen.getByRole('heading', { name: 'Details' })).toBeInTheDocument()
 
     await act(async () => {
@@ -239,7 +239,7 @@ describe('RecordDetailPage', () => {
     renderDetail()
 
     await confirmArchive()
-    expect(await screen.findByRole('button', { name: '重查状态' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: '重查状态' })).toHaveFocus())
     expect(screen.getByRole('heading', { name: '记录访问待确认' })).toBeInTheDocument()
     expect(screen.queryByText('Database outage')).toBeNull()
 
