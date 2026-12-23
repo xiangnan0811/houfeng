@@ -26,7 +26,9 @@
 
 ## 聚合与事务
 
-每次启动及每小时，worker 重新读取并校验设置。原始数据与日聚合在一个 Repeatable Read 事务中处理：先计算当天之前的完整 UTC 日桶，再删除过期原始数据与过期聚合。任一步失败回滚这一事务全部变更。事务通过 `pg_try_advisory_xact_lock(hashtextextended('houfeng:retention',0))` 排除重叠 worker；未取到锁返回 `Skipped=true` 并回滚，不记录 completed，也不清理命令输出。
+Center 新建的 worker 首次立即运行，以后从每轮结束起间隔一小时，每轮重新读取并校验设置。备份围栏解冻时，同一 worker 未到期只等剩余时间，恰好到期或已逾期立即补一轮，不追跑多个周期。读取设置或原始数据与日聚合事务被围栏取消、尚未提交时，解冻后重新尝试；若已提交，即使独立的命令输出清理被取消，也不提前重做聚合。普通失败和跳过仍按原间隔调度，不计为成功。进程重启不继承上次到期时间。
+
+原始数据与日聚合在一个 Repeatable Read 事务中处理：先计算当天之前的完整 UTC 日桶，再删除过期原始数据与过期聚合。任一步失败回滚这一事务全部变更。事务通过 `pg_try_advisory_xact_lock(hashtextextended('houfeng:retention',0))` 排除重叠 worker；未取到锁返回 `Skipped=true` 并回滚，不记录 completed，也不清理命令输出。
 
 仅 PostgreSQL `40001`（序列化失败）与 `40P01`（死锁）会触发整笔重试，最多三次 RR 尝试；每次失败先完成 rollback，再等待 50ms、100ms，等待可被 context 取消。三次使用同一 now/policy；只报告最终已提交事务的计数，不累加失败尝试。同步身份校验与同步后、周期巡检的 incident 非键投影使用 `NO KEY UPDATE`，允许日桶外键的 `KEY SHARE`。保留原对象版本 `xmin` 校验、写写互斥与退役/降权保护。
 
@@ -43,6 +45,8 @@ CPU usage/iowait/steal 的 avg/max 只纳入整组可用行：`cpu_rates_valid i
 ## 运行和容量核对
 
 在当前部署的 Center 日志中检查最近一次 `retention pass completed` 和之后的失败记录。成功日志包含用时、原始层和实时心跳的观测截止时刻、日聚合的 UTC 上界、汇总行数以及到期删除总数。其中 `deleted_live_heartbeats_early` 是 `deleted_heartbeats` 的子集。失败日志保留阶段与数据库错误。日聚合上界只代表本轮处理范围，实际覆盖以落库桶为准。原始数据尚未到期时，零删除可以正常。
+
+`elapsed_ms` 包含整笔保留事务的重试及等待，不含独立命令输出清理。成功日志另列最终提交尝试中各条 SQL 的耗时（毫秒）：主机和探测聚合 `aggregate_hosts_ms`、`aggregate_probes_ms`，原始心跳、短窗口心跳、主机采样、探测观测清理 `delete_heartbeats_ms`、`prune_live_heartbeats_ms`、`delete_host_samples_ms`、`delete_probe_observations_ms`，过期日桶清理 `delete_host_buckets_ms`、`delete_probe_buckets_ms`。不足一毫秒或未启用短窗口时相应值为零。分段之和不代表总耗时。
 
 用间隔采样比较实际增长。下面的 PostgreSQL 查询为只读，`n_live_tup`、`n_dead_tup` 为估算，写入与删除计数须在同一统计周期比较。
 

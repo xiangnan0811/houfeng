@@ -389,6 +389,7 @@ type commandAuditActorResponse struct {
 7. **先提交原始观测，再评估投影**：handler 经 `internal/center/syncing/` 原子提交 heartbeat / host sample / probe observation 后，调用 post-sync hook；`incidentSvc` 同时提供周期 worker 收敛。不得在 raw-ingest transaction 内发送通知，也不得用 post-sync 评估失败反转已提交的 sync 成功结果。具体 provenance、重复批次与 CAS 规则见后续场景。
 8. **回填观测 (`is_backfilled = true`) 必须落库但不得触发实时告警**。请求路径仍旧 `insert`（参见 `store/sync_batches.go:188`），但 incident service 在 select 阶段对历史数据的处理需带条件分支。**不要在 incident 判定里忽略 `is_backfilled` 字段，也不要在写路径里干脆丢弃这条数据**。
 9. **notification_records.channel 是真实发送通道，不是 evaluator 默认值**。`incidents.NotificationChannel` 当前只允许 `telegram` / `feishu` 作为生产通道语义；Feishu-only 发送只写 `channel='feishu'`，Telegram+Feishu 混合发送必须按 channel 写多条 record，单个 channel 失败只能把该 channel 标为 `failed`。通知策略关闭、维护/回填抑制或无可用 channel 时写 `suppressed`，但不能把 Feishu-only 或 mixed delivery 误记成 Telegram-only。
+10. **告警回执与结果未知**。Telegram `sendMessage` 成功回执会回显正文，按 64 KiB 上限读取；飞书仍为 4 KiB。仅在 HTTP 2xx 且完整、单一的 JSON 回执确认成功（Telegram `ok=true`、飞书 `code=0`）时记 `sent`。发出后断连、超时、回执超限或无法确认结果时，日志以不含凭据、正文或原始响应的 `notification provider outcome unknown` 区别于临时失败和明确拒绝；告警记录仍为 `failed`，不代表已确认漏送，不自动重发。
 
 ## Scenario: Replay-safe latest reads and incident projection row-version CAS
 
@@ -414,6 +415,9 @@ type commandAuditActorResponse struct {
 - service 对首次 typed conflict 只做一次完整重读/重评；retry 时间使用 `max(originalTriggerTime, serviceNow)`。第二次 conflict 脱敏、60 秒按对象类型限频记录并安全 yield，已提交 sync response/plan 仍返回成功，由后续 sweep 收敛。
 - inactive object 且没有 previous active incident 时不写空 mutation，避免每轮无意义推进 `xmin`。对象在枚举后、fresh Get/row-version 读取前，或完整评估后、writer guard 前被删除，都必须通过稳定 missing-object classification 安全 yield；普通 repository error 与未分类 `pgx.ErrNoRows` 保持 `errors.Is` 并 fail closed。
 - notification dispatch/append 只在 mutation commit 成功后发生；CAS 不宣称外部 exactly-once，但 stale/duplicate mutation 不得主动增加 event 或 notification record。
+- 已排队的同步评估在每个对象开始评估时取当前时间，纳入等待期间到达的样本和实时心跳，不把恢复时间倒记到触发批次的接收时刻。保留原触发批次的回填抑制和事件来源。
+- 同步任务的渠道仍顺序发送，单渠道 10 秒上限还受[任务剩余预算](agent-sync.md)限制。发送截止后在同一租约内用预留的短时预算追加各渠道实际结果，保留先前成功渠道，结果未知不重发。服务停止仍取消收尾；周期扫描等其他调用不得越过原取消或冻结边界。
+- 同一批次有多个告警决策时，发送预算耗尽即停止后续决策。读取渠道配置时耗尽预算且未取得渠道结果，不为该决策补写默认 Telegram 失败或抑制记录。已实际取得的渠道结果仍在收尾阶段一并保存，包括超时的飞书投递。
 - incident row-version guard 本身不新增 schema revision；C80 的协议迁移是独立的已注册 exact successor，见 [APP 当前迁移合同](platform/app-acl-current.md)。未知 future migration 仍 fail closed，不能借 incident 修复偷偷新增 ACL 或现场 GRANT。base monitoring instance/target 的既有 runtime table SELECT/UPDATE 足以完成 token guard 与 summary update，column ACL 必须仍为零。
 
 ### 4. Validation & Error Matrix

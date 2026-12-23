@@ -20,6 +20,8 @@ type receiverHealthTestDB struct {
 	checkedAt    time.Time
 	reason       string
 	beginErr     error
+	clockErr     error
+	writeErr     error
 	commitErr    error
 	onCommit     func()
 }
@@ -51,10 +53,16 @@ type receiverHealthTestTx struct {
 }
 
 func (tx *receiverHealthTestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if tx.db.clockErr != nil {
+		return fakeRow{scan: func(...any) error { return tx.db.clockErr }}
+	}
 	return tx.db.QueryRow(ctx, sql, args...)
 }
 
 func (tx *receiverHealthTestTx) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	if tx.db.writeErr != nil {
+		return pgconn.CommandTag{}, tx.db.writeErr
+	}
 	tx.db.writes++
 	tx.healthy = args[1].(bool)
 	tx.reason = args[2].(string)
@@ -211,22 +219,19 @@ func TestReceiverHealthFaultDuringCommitIsNotAcknowledged(t *testing.T) {
 }
 
 func TestReceiverHealthDatabaseFailureRecoveryResetsContinuity(t *testing.T) {
-	for _, stage := range []string{"begin", "commit"} {
+	for _, stage := range []string{"begin", "clock", "write", "commit"} {
 		t.Run(stage, func(t *testing.T) {
 			o, db := newReceiverHealthTestObserver(t)
-			failure := errors.New("database unavailable")
-			if stage == "begin" {
-				db.beginErr = failure
-			} else {
-				db.commitErr = failure
-			}
-			if err := o.observeTick(context.Background(), time.Now()); !errors.Is(err, failure) {
-				t.Fatalf("observation error=%v, want unavailable", err)
+			failure := errors.Join(context.DeadlineExceeded, errors.New("private connection details"))
+			field := map[string]*error{"begin": &db.beginErr, "clock": &db.clockErr, "write": &db.writeErr, "commit": &db.commitErr}[stage]
+			*field = failure
+			if err := o.observeTick(context.Background(), time.Now()); !errors.Is(err, failure) || err.Error() != stage+": timeout" {
+				t.Fatalf("expected sanitized %s timeout, got %v", stage, err)
 			}
 			if receiverHealthTestEvidence(t, db).ReceiverHealthy {
 				t.Fatal("database failure retained healthy in-process evidence")
 			}
-			db.beginErr, db.commitErr = nil, nil
+			*field = nil
 			if err := o.observeTick(context.Background(), time.Now()); err != nil {
 				t.Fatal(err)
 			}

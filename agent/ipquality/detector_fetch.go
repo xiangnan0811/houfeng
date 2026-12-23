@@ -297,6 +297,11 @@ func fetchDetectorEndpoint(ctx context.Context, client *http.Client, id, target 
 		return facts, nil
 	}
 	facts = extractDetectorFacts(id, response.StatusCode, final, body)
+	// Check.Place may refuse anonymous lookups with an ordinary 403 page.
+	// Preserve challenge classification and let target mismatch take precedence.
+	if id == "geo-maxmind" && response.StatusCode == http.StatusForbidden && !facts.Challenge {
+		facts.ErrorCode = "http_status"
+	}
 	if facts.JSON != nil && (id == "geo-maxmind" || id == "geo-ipinfo") {
 		payload := facts.JSON
 		returned := make([]any, 0, 5)

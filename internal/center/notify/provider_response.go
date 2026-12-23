@@ -5,14 +5,12 @@ import (
 	"io"
 )
 
-const maxProviderResponseBytes = 4096
-
-func decodeBoundedProviderResponse(body io.Reader, target any) bool {
+func decodeBoundedProviderResponse(body io.Reader, target any, maxBytes int64) bool {
 	if body == nil || target == nil {
 		return false
 	}
-	payload, err := io.ReadAll(io.LimitReader(body, maxProviderResponseBytes+1))
-	if err != nil || len(payload) == 0 || len(payload) > maxProviderResponseBytes {
+	payload, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
+	if err != nil || len(payload) == 0 || int64(len(payload)) > maxBytes {
 		return false
 	}
 	return json.Unmarshal(payload, target) == nil

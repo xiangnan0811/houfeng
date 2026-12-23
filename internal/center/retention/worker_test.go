@@ -5,10 +5,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"houfeng/internal/center/backupfence"
 	centersettings "houfeng/internal/center/settings"
 )
 
@@ -19,6 +22,7 @@ type fakeRepository struct {
 	nows         []time.Time
 	block        chan struct{}
 	entered      chan struct{}
+	cleanupDelay time.Duration
 	cleanupCount int64
 	cleanupErr   error
 	cleanupNows  []time.Time
@@ -44,8 +48,15 @@ func (f *fakeRepository) ApplyRetention(ctx context.Context, policy Policy, now 
 	return Result{}, nil
 }
 
-func (f *fakeRepository) ClearExpiredCommandOutputs(_ context.Context, now time.Time) (int64, error) {
+func (f *fakeRepository) ClearExpiredCommandOutputs(ctx context.Context, now time.Time) (int64, error) {
 	f.cleanupNows = append(f.cleanupNows, now)
+	if f.cleanupDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(f.cleanupDelay):
+		}
+	}
 	return f.cleanupCount, f.cleanupErr
 }
 
@@ -229,6 +240,35 @@ func TestWorkerStopsWhileSleepingOnTimer(t *testing.T) {
 	}
 }
 
+func TestWorkerLogsCommittedStagesInMilliseconds(t *testing.T) {
+	var logs strings.Builder
+	repo := &fakeRepository{results: []Result{{Stages: StageDurations{
+		AggregateHosts:          1 * time.Millisecond,
+		AggregateProbes:         2 * time.Millisecond,
+		DeleteHeartbeats:        3 * time.Millisecond,
+		PruneLiveHeartbeats:     4 * time.Millisecond,
+		DeleteHostSamples:       5 * time.Millisecond,
+		DeleteProbeObservations: 6 * time.Millisecond,
+		DeleteHostBuckets:       7 * time.Millisecond,
+		DeleteProbeBuckets:      8 * time.Millisecond,
+	}}}}
+	worker := NewWorker(repo, &fakeSettingsRepository{}, slog.New(slog.NewTextHandler(&logs, nil)), time.Hour)
+	worker.runOnce(t.Context())
+	for _, field := range []string{
+		"aggregate_hosts_ms=1 ",
+		"aggregate_probes_ms=2 ",
+		"delete_heartbeats_ms=3 ",
+		"prune_live_heartbeats_ms=4 ",
+		"delete_host_samples_ms=5 ",
+		"delete_probe_observations_ms=6 ",
+		"delete_host_buckets_ms=7 ",
+		"delete_probe_buckets_ms=8 ",
+	} {
+		if !strings.Contains(logs.String(), field) {
+			t.Fatalf("missing %q in %q", field, logs.String())
+		}
+	}
+}
 func TestWorkerLogsCommandActionOutputCleanupCount(t *testing.T) {
 	repo := &fakeRepository{cleanupCount: 3}
 	settingsRepo := &fakeSettingsRepository{records: []centersettings.CenterSettings{settingsWithRetention(30, 365)}}
@@ -278,6 +318,129 @@ func TestWorkerSkippedOrFailedPassDoesNotReportCompletionOrCleanOutputs(t *testi
 	}
 }
 
+func TestWorkerBackupFencePreservesRemainingInterval(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fence")
+	if err := backupfence.Prepare(dir); err != nil {
+		t.Fatal(err)
+	}
+	join := func(name string) *backupfence.Participant {
+		p, release, err := backupfence.Join(t.Context(), dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		t.Cleanup(func() { p.Close() })
+		return p
+	}
+	center := join("center")
+	join("processor")
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		repo := &fakeRepository{cleanupDelay: 100 * time.Millisecond}
+		worker := NewWorker(repo, &fakeSettingsRepository{}, nil, time.Second)
+		done := make(chan error, 1)
+		go func() { done <- center.Run(ctx, worker.Run) }()
+		time.Sleep(200 * time.Millisecond)
+		if err := backupfence.WithFreeze(ctx, dir, func(context.Context) error {
+			time.Sleep(200 * time.Millisecond)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(800 * time.Millisecond)
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("fence returned %v", err)
+		}
+		if len(repo.nows) != 2 || repo.nows[1].Sub(repo.nows[0]) != 1100*time.Millisecond {
+			t.Fatalf("expected one interval after cleanup, got %v", repo.nows)
+		}
+	})
+}
+
+func TestWorkerThawAtOrAfterDueRunsOnlyOnce(t *testing.T) {
+	for _, pause := range []time.Duration{time.Hour, 4*time.Hour + time.Minute} {
+		t.Run(pause.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				repo := &fakeRepository{}
+				worker := NewWorker(repo, &fakeSettingsRepository{}, nil, time.Hour)
+				ctx, cancel := context.WithCancel(t.Context())
+				worker.afterPass = cancel
+				if err := worker.Run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(pause)
+				worker.afterPass = nil
+				ctx, stop := context.WithTimeout(t.Context(), 90*time.Minute)
+				defer stop()
+				if err := worker.Run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if len(repo.nows) != 3 || repo.nows[1].Sub(repo.nows[0]) != pause || repo.nows[2].Sub(repo.nows[1]) != time.Hour {
+					t.Fatalf("unexpected catch-up schedule: %v", repo.nows)
+				}
+			})
+		})
+	}
+}
+
+func TestWorkerThawDistinguishesInterruptedPassFromCommittedCleanup(t *testing.T) {
+	for _, stage := range []string{"settings", "apply", "cleanup", "failure", "skip"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs strings.Builder
+				repo := &fakeRepository{}
+				settings := &fakeSettingsRepository{}
+				worker := NewWorker(repo, settings, slog.New(slog.NewTextHandler(&logs, nil)), time.Hour)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				entered := make(chan struct{}, 1)
+				switch stage {
+				case "settings":
+					settings.entered, settings.block = entered, make(chan struct{})
+				case "apply":
+					repo.entered, repo.block = entered, make(chan struct{})
+				case "cleanup":
+					repo.cleanupDelay = time.Hour
+				case "failure":
+					repo.errs = []error{errors.New("failed")}
+				case "skip":
+					repo.results = []Result{{Skipped: true}}
+				}
+				done := make(chan error, 1)
+				go func() { done <- worker.Run(ctx) }()
+				synctest.Wait()
+				cancel()
+				if settings.block != nil {
+					close(settings.block)
+				}
+				if repo.block != nil {
+					close(repo.block)
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(logs.String(), "retention pass completed") != (stage == "cleanup") || strings.Contains(logs.String(), "command output cleanup completed") {
+					t.Fatalf("incorrect commit status: %s", logs.String())
+				}
+				settings.block, repo.block, repo.cleanupDelay = nil, nil, 0
+				resume, stop := context.WithTimeout(t.Context(), 12*time.Minute)
+				defer stop()
+				if err := worker.Run(resume); err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				if stage == "settings" || stage == "apply" {
+					want = 2
+				}
+				if settings.calls != want {
+					t.Fatalf("attempts = %d, want %d", settings.calls, want)
+				}
+			})
+		})
+	}
+}
 func settingsWithRetention(raw, aggregate int) centersettings.CenterSettings {
 	record := centersettings.Default()
 	record.RetentionPolicy = centersettings.RetentionPolicy{

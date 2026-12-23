@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -296,7 +297,7 @@ func (c *HTTPCollector) collectDefault(ctx context.Context, plan *agentapi.IPQua
 	canonicalBudget, dependentBudget, _ := collectionBudgets(timeout)
 	providerSlots, serviceSlots := make(chan struct{}, 4), make(chan struct{}, 7)
 	mailSlots := make(chan struct{}, 6)
-	canonicalSources, _ := defaultProviderSources()
+	canonicalSources, _, ipWho := defaultProviderSources()
 	canonicalCtx, canonicalCancel := context.WithTimeout(collectCtx, canonicalBudget)
 	var canonical [2][]providerSourceOutcome
 	var workers sync.WaitGroup
@@ -308,7 +309,16 @@ func (c *HTTPCollector) collectDefault(ctx context.Context, plan *agentapi.IPQua
 		workers.Add(1)
 		go func(index, family int) {
 			defer workers.Done()
-			canonical[index] = c.collectProviderSources(canonicalCtx, canonicalSources, "", minDuration(canonicalBudget, 5*time.Second), providerSlots, family)
+			limit := minDuration(canonicalBudget, 5*time.Second)
+			outcomes := c.collectProviderSources(canonicalCtx, canonicalSources, "", limit, providerSlots, family)
+			// Both primary hosts can lack AAAA. Spend only the remaining
+			// discovery budget and move ipwho.is here rather than retrying it.
+			if family == 6 && canonicalCtx.Err() == nil && !slices.ContainsFunc(outcomes, func(o providerSourceOutcome) bool {
+				return o.Result.Status == sourceStatusSuccess
+			}) {
+				outcomes = append(outcomes, c.collectProviderSources(canonicalCtx, []providerSource{ipWho}, "", limit, providerSlots, family)...)
+			}
+			canonical[index] = outcomes
 		}(index, family)
 	}
 	// A global barrier prevents dependent work from taking discovery slots.
@@ -341,7 +351,10 @@ func (c *HTTPCollector) collectDefaultFamily(ctx context.Context, plan *agentapi
 	if productEnabled {
 		report.Product = &agentapi.IPQualityAgentProduct{Revision: 1, PTRNames: []string{}, Mail: []agentapi.IPQualityMailResult{}}
 	}
-	canonicalSources, targetDependentSources := defaultProviderSources()
+	canonicalSources, targetDependentSources, ipWho := defaultProviderSources()
+	if len(canonicalOutcomes) <= len(canonicalSources) {
+		targetDependentSources = append(targetDependentSources, ipWho)
+	}
 	if availability == agentapi.IPQualityFamilyUnavailable {
 		report.ErrorCode = "address_family_unavailable"
 		report.ErrorSummary = "no usable local address for this IP family"
@@ -389,10 +402,10 @@ func (c *HTTPCollector) collectDefaultFamily(ctx context.Context, plan *agentapi
 	var services []serviceProbeOutcome
 	if targetIP != "" {
 		// Only successful discovery rows for a different IP are queried again.
-		// The three dependent providers plus at most one requery stay bounded.
+		// A self lookup of ipwho.is is already in the discovery results.
 		dependentSources := append([]providerSource(nil), targetDependentSources...)
 		var requeryIndices []int
-		for index, outcome := range canonicalOutcomes {
+		for index, outcome := range canonicalOutcomes[:len(canonicalSources)] {
 			if outcome.Result.Status == sourceStatusSuccess && ipidentity.Changed(outcome.IPAddress, targetIP) {
 				dependentSources = append(dependentSources, canonicalSources[index])
 				requeryIndices = append(requeryIndices, index)

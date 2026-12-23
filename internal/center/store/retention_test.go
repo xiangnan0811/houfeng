@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,35 @@ func TestRetentionRetriesOnlyWholeRetryableTransactions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRetentionReportsOnlyCommittedStageDurations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempt := 0
+		repo := &PostgresRetentionRepository{beginTx: func(context.Context, pgx.TxOptions) (retentionTx, error) {
+			attempt++
+			tx := &fakeRetentionTx{locked: true, step: time.Millisecond}
+			if attempt == 1 {
+				tx.step, tx.failAt, tx.err = time.Second, 3, &pgconn.PgError{Code: "40001"}
+			}
+			return tx, nil
+		}}
+		policy := retention.Policy{RawLayerDays: 30, AggregateLayerDays: 365, LiveHeartbeatDays: 2}
+		result, err := repo.ApplyRetention(t.Context(), policy, time.Now())
+		want := retention.StageDurations{
+			AggregateHosts:          1 * time.Millisecond,
+			AggregateProbes:         2 * time.Millisecond,
+			DeleteHeartbeats:        3 * time.Millisecond,
+			PruneLiveHeartbeats:     4 * time.Millisecond,
+			DeleteHostSamples:       5 * time.Millisecond,
+			DeleteProbeObservations: 6 * time.Millisecond,
+			DeleteHostBuckets:       7 * time.Millisecond,
+			DeleteProbeBuckets:      8 * time.Millisecond,
+		}
+		if err != nil || result.Stages != want {
+			t.Fatalf("committed stages = %+v, want %+v; err=%v", result.Stages, want, err)
+		}
+	})
 }
 
 func TestRetentionSuccessfulRetryReportsOnlyCommittedCounts(t *testing.T) {
@@ -118,6 +148,7 @@ func TestCommandOutputCleanupUsesIndependentReadCommittedCommit(t *testing.T) {
 type fakeRetentionTx struct {
 	locked        bool
 	failAt        int
+	step          time.Duration
 	err           error
 	execs         int
 	commits       int
@@ -128,6 +159,7 @@ type fakeRetentionTx struct {
 
 func (f *fakeRetentionTx) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
 	f.execs++
+	time.Sleep(time.Duration(f.execs) * f.step)
 	f.args = append(f.args, args)
 	if f.execs == f.failAt {
 		return pgconn.CommandTag{}, f.err

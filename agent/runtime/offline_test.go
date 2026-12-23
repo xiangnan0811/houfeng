@@ -373,9 +373,13 @@ func TestOfflineRestartNeverTransmitsBeforeProtocolValidation(t *testing.T) {
 		t.Fatal("sent without protocol validation")
 		return nil, nil
 	}
-	r = NewWithRuntimeDeps(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), client, replayCredentials{}, replayFingerprint{}, &offlineHost{}, nil, time.Millisecond, syncqueue.NewFileStore(path, syncqueue.Options{SkipFsync: true}), func() time.Time { clock = clock.Add(5 * time.Minute); return clock })
+	var logs bytes.Buffer
+	r = NewWithRuntimeDeps(cfg, slog.New(slog.NewTextHandler(&logs, nil)), client, replayCredentials{}, replayFingerprint{}, &offlineHost{}, nil, time.Millisecond, syncqueue.NewFileStore(path, syncqueue.Options{SkipFsync: true}), func() time.Time { clock = clock.Add(5 * time.Minute); return clock })
 	if err := r.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	if got := bytes.Count(logs.Bytes(), []byte("operation=check_sync_protocol")); got != 4 {
+		t.Fatalf("expected startup and three unavailable rechecks, got %d", got)
 	}
 	if client.checks < 5 || client.sends != 0 || client.enrolls != 0 {
 		t.Fatalf("checks=%d sends=%d enrolls=%d", client.checks, client.sends, client.enrolls)

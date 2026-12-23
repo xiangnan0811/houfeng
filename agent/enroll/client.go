@@ -67,16 +67,18 @@ func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 		return fmt.Errorf("build sync protocol check: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req, trace := traceRequest(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProtocolUnavailable, err)
+		return trace.failure("", 0, fmt.Errorf("%w: %w", ErrProtocolUnavailable, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		err := errors.New("unexpected health status")
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			return fmt.Errorf("%w: health status %d", ErrProtocolUnavailable, resp.StatusCode)
+			err = ErrProtocolUnavailable
 		}
-		return fmt.Errorf("check sync protocol: health status %d", resp.StatusCode)
+		return trace.failure("http_status", resp.StatusCode, err)
 	}
 	var health struct {
 		Name                      string `json:"name"`
@@ -87,18 +89,21 @@ func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 	const maxHealthBytes = 64 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBytes+1))
 	if err != nil {
-		return fmt.Errorf("read sync protocol health: %w", err)
+		if interruptedRead(err) {
+			err = fmt.Errorf("%w: %w", ErrProtocolUnavailable, err)
+		}
+		return trace.failure("read_response", resp.StatusCode, err)
 	}
 	if len(body) > maxHealthBytes {
-		return fmt.Errorf("check sync protocol: health response too large")
+		return trace.failure("response_too_large", resp.StatusCode, errors.New("health response too large"))
 	}
 	if err := json.Unmarshal(body, &health); err != nil {
-		return fmt.Errorf("decode sync protocol health: %w", err)
+		return trace.failure("decode_response", resp.StatusCode, err)
 	}
 	if health.Name != "houfeng-center" || health.Status != "ok" ||
 		health.AgentSyncProtocolRevision != agentapi.SyncProtocolRevision ||
 		health.AgentSyncReplayWindow != agentapi.SyncReplayWindow {
-		return fmt.Errorf("check sync protocol: incompatible Center health capabilities")
+		return trace.failure("incompatible_protocol", resp.StatusCode, errors.New("incompatible Center health capabilities"))
 	}
 	return nil
 }
@@ -180,23 +185,28 @@ func (c *Client) postJSON(ctx context.Context, path string, requestBody any, res
 		}
 	}
 
+	req, trace := traceRequest(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("do request: %w", err)
+		return trace.failure("", 0, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= http.StatusBadRequest {
 		body, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
-			return fmt.Errorf("request failed with status %d; read body: %w", resp.StatusCode, readErr)
+			return trace.failure("read_response", resp.StatusCode, readErr)
 		}
 
-		return decodeRemoteError(resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Now())
+		return trace.failure("http_status", resp.StatusCode, decodeRemoteError(resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Now()))
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(responseBody); err != nil {
-		return fmt.Errorf("decode response: %w", err)
+	if err := json.NewDecoder(responseReader{resp.Body}).Decode(responseBody); err != nil {
+		var readErr *responseReadError
+		if errors.As(err, &readErr) {
+			return trace.failure("read_response", resp.StatusCode, err)
+		}
+		return trace.failure("decode_response", resp.StatusCode, err)
 	}
 
 	return nil

@@ -155,6 +155,11 @@ func (n *settingsAwareNotifier) NotificationChannels(ctx context.Context) []Noti
 
 func (n *settingsAwareNotifier) Dispatch(ctx context.Context, summary string) []NotificationDelivery {
 	settings, err := n.notificationSettings(ctx)
+	// A queued task may still persist earlier outcomes after its send deadline.
+	// If lookup consumed the budget, no channel was attempted for this decision.
+	if ctx.Err() != nil && syncing.IsIncidentTask(ctx) {
+		return nil
+	}
 	if err != nil {
 		return []NotificationDelivery{{
 			Channel: NotificationChannelTelegram,
@@ -313,20 +318,38 @@ func NewSettingsBackedService(monitoringInstancesRepo MonitoringInstanceReposito
 }
 
 func (s *Service) AfterSuccessfulSync(ctx context.Context, batch syncing.Batch, result syncing.Result) error {
-	now := result.AcceptedAt
-	if now.IsZero() {
-		now = s.now()
+	// While queued, newer receipts and samples may already have committed.
+	// Keep the carrier's provenance but timestamp each fresh snapshot at use.
+	evaluationTime := func() time.Time {
+		if syncing.IsIncidentTask(ctx) || result.AcceptedAt.IsZero() {
+			return s.now()
+		}
+		return result.AcceptedAt
 	}
 	heartbeatTrigger := heartbeatEvaluationTriggerForSync(batch.Heartbeats)
-	if err := s.evaluateMonitoringInstanceWithTrigger(ctx, batch.MonitoringInstanceID, now, heartbeatTrigger); err != nil {
-		s.logger.Error("evaluate monitoring instance incidents after sync failed", "monitoring_instance_id", batch.MonitoringInstanceID, "error", err)
+	if err := s.evaluateMonitoringInstanceWithTrigger(ctx, batch.MonitoringInstanceID, evaluationTime(), heartbeatTrigger); err != nil {
+		s.logger.Error("evaluate monitoring instance incidents after sync failed", "monitoring_instance_id", batch.MonitoringInstanceID, "error", incidentFailureReason(err))
 	}
 	for _, targetID := range uniqueTargetIDs(batch.Observations.ProbeObservations) {
-		if err := s.evaluateTarget(ctx, targetID, now); err != nil {
-			s.logger.Error("evaluate target incidents after sync failed", "target_id", targetID, "error", err)
+		if ctx.Err() != nil {
+			break
+		}
+		if err := s.evaluateTarget(ctx, targetID, evaluationTime()); err != nil {
+			s.logger.Error("evaluate target incidents after sync failed", "target_id", targetID, "error", incidentFailureReason(err))
 		}
 	}
 	return nil
+}
+
+func incidentFailureReason(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "evaluation_failed"
+	}
 }
 
 func (s *Service) Run(ctx context.Context) error {
@@ -1081,6 +1104,9 @@ func (s *Service) appendNotificationRecords(ctx context.Context, objectType Obje
 func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objectType ObjectType, objectID string, evaluations []classEvaluation, policy notificationPolicy, monitoringInstance *monitoringinstances.Record) error {
 	records := make([]NotificationRecordWrite, 0)
 	for _, evaluation := range evaluations {
+		if ctx.Err() != nil {
+			break
+		}
 		if evaluation.result.Notification == nil {
 			continue
 		}
@@ -1091,6 +1117,9 @@ func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objec
 		shouldSend := decision.ShouldSend && policy.enabled(decision.Reason)
 		if shouldSend && s.dispatcher != nil {
 			deliveries := s.dispatcher.Dispatch(ctx, deliverySummary)
+			if len(deliveries) == 0 && ctx.Err() != nil {
+				break
+			}
 			records = append(records, s.notificationRecordsFromDeliveries(base, deliveries)...)
 			continue
 		}
@@ -1099,7 +1128,9 @@ func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objec
 	if len(records) == 0 {
 		return nil
 	}
-	return s.writer.AppendNotificationRecords(ctx, records)
+	writeCtx, cancel := syncing.IncidentRecordContext(ctx)
+	defer cancel()
+	return s.writer.AppendNotificationRecords(writeCtx, records)
 }
 
 func incidentNotificationDeliverySummary(evaluation classEvaluation, objectType ObjectType, objectID string, decision *NotificationDecision, monitoringInstance *monitoringinstances.Record) string {
@@ -1198,7 +1229,13 @@ func (s *Service) notificationRecordsFromDeliveries(base NotificationRecordWrite
 			record.SentAt = &now
 		}
 		if record.DeliveryStatus == DeliveryStatusFailed && delivery.Error != nil {
-			s.logger.Error("send incident notification failed", "object_type", base.ObjectType, "object_id", base.ObjectID, "channel", record.Channel, "error", delivery.Error)
+			reason := "delivery_failed"
+			if class, ok := notify.ClassifySendFailure(delivery.Error); ok {
+				reason = notify.NewSendFailure(class).Error()
+			} else if errors.Is(delivery.Error, errNotificationSettingsUnavailable) {
+				reason = errNotificationSettingsUnavailable.Error()
+			}
+			s.logger.Error("send incident notification failed", "object_type", base.ObjectType, "object_id", base.ObjectID, "channel", record.Channel, "error", reason)
 		}
 		records = append(records, record)
 	}
@@ -1209,6 +1246,9 @@ func (s *Service) suppressedNotificationRecords(ctx context.Context, base Notifi
 	channels := []NotificationChannel(nil)
 	if resolver, ok := s.dispatcher.(NotificationChannelResolver); ok {
 		channels = resolver.NotificationChannels(ctx)
+	}
+	if len(channels) == 0 && ctx.Err() != nil {
+		return nil
 	}
 	if len(channels) == 0 {
 		channels = []NotificationChannel{base.Channel}

@@ -2932,6 +2932,9 @@ func TestServiceHeartbeatPolicySettingsFailureFailsClosed(t *testing.T) {
 		if !strings.Contains(logOutput.String(), "evaluate monitoring instance incidents after sync failed") {
 			t.Fatalf("logs = %q, want stable post-sync evaluation failure message", logOutput.String())
 		}
+		if !strings.Contains(logOutput.String(), "level=ERROR") || !strings.Contains(logOutput.String(), "error=evaluation_failed") || strings.Contains(logOutput.String(), settingsErr.Error()) {
+			t.Fatalf("unsafe evaluation diagnostic: %s", logOutput.String())
+		}
 	})
 }
 func TestServiceResourcePressurePolicySettingsReadFailureFailsClosed(t *testing.T) {

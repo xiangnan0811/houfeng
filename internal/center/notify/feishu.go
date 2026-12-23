@@ -13,6 +13,8 @@ type FeishuNotifier struct {
 	client     *http.Client
 }
 
+const maxFeishuResponseBytes = 4096
+
 type feishuProviderResponse struct {
 	Code *int `json:"code"`
 }
@@ -59,7 +61,7 @@ func (n *FeishuNotifier) Send(ctx context.Context, summary string) error {
 		return NewSendFailure(failureClass)
 	}
 	var providerResponse feishuProviderResponse
-	if !decodeBoundedProviderResponse(resp.Body, &providerResponse) || providerResponse.Code == nil {
+	if !decodeBoundedProviderResponse(resp.Body, &providerResponse, maxFeishuResponseBytes) || providerResponse.Code == nil {
 		return NewSendFailure(SendFailureUnknown)
 	}
 	if *providerResponse.Code == 0 {

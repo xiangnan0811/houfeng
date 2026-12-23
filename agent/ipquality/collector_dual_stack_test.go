@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -140,13 +141,60 @@ func TestHTTPCollectorUnknownAvailabilityStillAttemptsBothFamilies(t *testing.T)
 		return nil, errors.New("transport failed")
 	})}
 	reports := agentipquality.NewHTTPCollector(agentipquality.HTTPCollectorOptions{Client: client, LocalAddresses: func() ([]netip.Addr, error) { return nil, errors.New("interface enumeration failed") }}).Collect(context.Background(), &agentapi.IPQualityPlan{Enabled: true, TimeoutSeconds: 1}, time.Now())
-	if requests != 4 || len(reports) != 2 {
+	if requests != 5 || len(reports) != 2 {
 		t.Fatalf("requests=%d reports=%#v", requests, reports)
 	}
 	for _, r := range reports {
 		if r.Status != "failure" || r.ErrorCode != "lookup_failed" || agentapi.ParseCollectionMetadata(r.DiagnosticsJSON).Availability != "unknown" {
 			t.Fatalf("report=%#v", r)
 		}
+	}
+}
+
+func TestIPv6DiscoveryReusesIPWhoOnce(t *testing.T) {
+	const target = "2001:db8::10"
+	for _, tc := range []struct{ name, body, code string }{
+		{"success", `{"success":true,"ip":"2001:db8::10","country_code":"JP"}`, ""},
+		{"wrong_family", `{"success":true,"ip":"198.51.100.10"}`, "ip_mismatch"},
+		{"refused", `{"success":false}`, "provider_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := map[string]int{}
+			six := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				mu.Lock()
+				calls[r.URL.Host]++
+				mu.Unlock()
+				switch r.URL.Host {
+				case "api.ipapi.is", "api.ipquery.io":
+					return nil, &net.DNSError{IsNotFound: true}
+				case "ipwho.is":
+					if r.URL.String() != "https://ipwho.is/" {
+						t.Errorf("not self discovery: %s", r.URL)
+					}
+					return jsonResponse(r, tc.body)
+				default:
+					return dualFixtureResponse(r, target, "JP", "AS64501")
+				}
+			})}
+			never := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				t.Errorf("cross-family request: %s", r.URL)
+				return nil, errors.New("wrong transport")
+			})}
+			collector := agentipquality.NewHTTPCollector(agentipquality.HTTPCollectorOptions{Client: never, Client6: six, LocalAddresses: dualLocalAddresses})
+			r := collector.Collect(context.Background(), &agentapi.IPQualityPlan{Enabled: true, TimeoutSeconds: 5, CollectionRevision: 5, CollectRequestID: "v6", CollectIPVersions: []int{6}}, time.Now())[0]
+			rows := providerResultsByName(r.ProviderResults)
+			if len(rows) != len(r.ProviderResults) || calls["ipwho.is"] != 1 || rows["ipwho.is"].ErrorCode != tc.code || rows["ipapi.is"].ErrorCode != "dns_failed" || rows["ipquery.io"].ErrorCode != "dns_failed" {
+				t.Fatalf("calls=%v rows=%+v", calls, rows)
+			}
+			if tc.code != "" {
+				if r.Status != "failure" || r.IPAddress != "::" || r.ErrorCode != "lookup_failed" || len(calls) != 3 || rows["proxycheck.io"].ErrorCode != "missing_target_ip" || rows["ip2location.io"].ErrorCode != "missing_target_ip" {
+					t.Fatalf("calls=%v report=%+v", calls, r)
+				}
+			} else if r.Status != "partial" || r.IPAddress != target || rows["ipwho.is"].Status != "success" || rows["proxycheck.io"].Status != "success" || rows["ip2location.io"].Status != "success" {
+				t.Fatalf("calls=%v report=%+v", calls, r)
+			}
+		})
 	}
 }
 
@@ -454,7 +502,11 @@ func TestHTTPCollectorSelectiveScopeNeverDiscoversUnselectedFamily(t *testing.T)
 			if !meta.Valid || meta.Revision != 5 || len(meta.ExpectedIPVersions) != 1 || meta.ExpectedIPVersions[0] != selected {
 				t.Fatalf("scope metadata=%#v", meta)
 			}
-			if calls[(selected-4)/2] != 2 || calls[(6-selected)/2] != 0 {
+			want := 2
+			if selected == 6 {
+				want++ // ipwho.is self fallback
+			}
+			if calls[(selected-4)/2] != want || calls[(6-selected)/2] != 0 {
 				t.Fatalf("selected IPv%d discovery calls=%v", selected, calls)
 			}
 		})

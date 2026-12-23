@@ -16,6 +16,9 @@ type TelegramNotifier struct {
 	httpClient *http.Client
 }
 
+// sendMessage echoes up to 4096 characters, plus JSON escaping and Message metadata.
+const maxTelegramResponseBytes = 64 << 10
+
 type telegramProviderResponse struct {
 	OK        *bool `json:"ok"`
 	ErrorCode *int  `json:"error_code"`
@@ -62,7 +65,7 @@ func (n *TelegramNotifier) Send(ctx context.Context, summary string) error {
 		return NewSendFailure(failureClass)
 	}
 	var providerResponse telegramProviderResponse
-	if !decodeBoundedProviderResponse(response.Body, &providerResponse) || providerResponse.OK == nil {
+	if !decodeBoundedProviderResponse(response.Body, &providerResponse, maxTelegramResponseBytes) || providerResponse.OK == nil {
 		return NewSendFailure(SendFailureUnknown)
 	}
 	if *providerResponse.OK {

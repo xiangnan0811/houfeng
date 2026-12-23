@@ -209,6 +209,35 @@ func TestDetectorActualBashPrimeCompleteResponse(t *testing.T) {
 		})
 	}
 }
+func TestDetectorMaxMindRefusalKeepsGeoFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, code string
+		status           int
+	}{
+		{"refused", `<html>Forbidden</html>`, "http_status", 403},
+		{"refused_with_country", `{"Country":{"IsoCode":"CA"}}`, "http_status", 403},
+		{"challenge", `<div class="g-recaptcha">Verify you are human</div>`, "challenge_detected", 403},
+		{"mismatch", `{"IP":"23.160.160.62","Country":{"IsoCode":"CA"}}`, "ip_mismatch", 403},
+		{"missing_country", `{}`, "invalid_response", 200},
+		{"non_json", `not json`, "invalid_response", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := shellReport(t, "geo", map[string]detectorFixture{
+				"geo-maxmind": {tc.status, tc.body, nil},
+				"geo-ipinfo":  {200, `{"data":{"ip":"23.160.160.61","country":"US"}}`, nil},
+			})
+			if len(r.Diagnostics) != 2 || r.Diagnostics[0].HTTPStatus != tc.status || r.Diagnostics[0].ErrorCode != tc.code || r.Diagnostics[0].Outcome != "unknown" {
+				t.Fatal(r.Diagnostics)
+			}
+			now := time.Now().UTC()
+			rows := scriptGeoOutcomes(r, "23.160.160.61", now, now)
+			if len(rows) != 2 || rows[0].Result.Provider != "ipinfo" || rows[0].Result.Status != "success" || rows[1].Result.Provider != "maxmind" || rows[1].Result.Status != "failure" || rows[1].Result.ErrorCode != tc.code {
+				t.Fatal(rows)
+			}
+		})
+	}
+}
+
 func TestDetectorActualBashGeoFallbackAndIdentity(t *testing.T) {
 	for _, test := range []struct {
 		name, body string

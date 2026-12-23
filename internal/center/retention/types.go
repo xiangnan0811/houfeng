@@ -22,7 +22,20 @@ func (p Policy) EffectiveLiveHeartbeatDays() int {
 	return p.LiveHeartbeatDays
 }
 
+// StageDurations measures SQL execution in the committed attempt only.
+type StageDurations struct {
+	AggregateHosts          time.Duration
+	AggregateProbes         time.Duration
+	DeleteHeartbeats        time.Duration
+	PruneLiveHeartbeats     time.Duration
+	DeleteHostSamples       time.Duration
+	DeleteProbeObservations time.Duration
+	DeleteHostBuckets       time.Duration
+	DeleteProbeBuckets      time.Duration
+}
+
 type Result struct {
+	Stages                              StageDurations
 	MonitoringInstanceAggregateRows     int64
 	TargetAggregateRows                 int64
 	DeletedHeartbeats                   int64
