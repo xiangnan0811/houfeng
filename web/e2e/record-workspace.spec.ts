@@ -786,6 +786,51 @@ test('record archive lifecycle keeps keyboard focus in the pending confirmation 
   expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
 })
 
+for (const recovery of ['retry', 'recheck', 'revoked'] as const) {
+  test(`record archive keeps keyboard focus during ${recovery} recovery`, async ({ api, page }) => {
+    const base = recordDetailProfile({ populated: true })
+    const active = lifecycleDetail(base, { lifecycle: 'active', lockVersion: 4 })
+    const unavailable = { status: 503, body: { code: 'unavailable', message: 'unavailable' } }
+    const denied = { status: 404, body: OPAQUE_NOT_FOUND }
+    api.useProfile({ ...base, [RECORD_KEY]: active })
+    await page.goto(RECORD_PAGE)
+    const archive = page.locator('.page__head').getByRole('button', { name: '归档', exact: true })
+    await archive.press('Enter')
+    const reads = api.requestCount('GET', RECORD_PATH)
+    api.useProfile({
+      ...base,
+      [ARCHIVE_KEY]: { ...(recovery === 'revoked' ? denied : unavailable), expectNoBody: true },
+      [RECORD_KEY]: recovery === 'retry' ? active : unavailable,
+    })
+    await page.getByRole('alertdialog').getByRole('button', { name: '确认归档' }).press('Enter')
+    const target = recovery === 'retry'
+      ? page.getByText(/沿用同一请求重试/)
+      : page.getByRole('button', { name: '重查状态' })
+    await expect(target).toBeFocused()
+    await expect(page.getByRole('article', { name: '记录正文' })).toHaveCount(recovery === 'revoked' ? 0 : 1)
+    // 焦点交接后的下一次绘制也不能被弹窗清理抢回。
+    expect(await target.evaluate(element => new Promise<boolean>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(element === document.activeElement)))
+    }))).toBe(true)
+    if (recovery === 'retry') {
+      await page.keyboard.press('Escape')
+      await expect(archive).toBeFocused()
+    } else {
+      api.useProfile({
+        ...base,
+        [RECORD_KEY]: recovery === 'revoked' ? denied : lifecycleDetail(base, { lifecycle: 'archived', lockVersion: 5, changedAt: ARCHIVED_AT }),
+      })
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      const finalTarget = recovery === 'revoked'
+        ? page.getByRole('heading', { name: '记录访问已撤销' })
+        : page.locator('.page__head').getByRole('button', { name: '取消归档', exact: true })
+      await expect(finalTarget).toBeFocused()
+    }
+    expect(api.requestCount('GET', RECORD_PATH)).toBe(reads + (recovery === 'retry' ? 1 : 2))
+    expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
+  })
+}
+
 test('record archive lifecycle hides the record after a denied archive and re-reads it without the revoked action', async ({ api, page }) => {
   const base = recordDetailProfile({ populated: true })
   const deniedRead = fixtureGate()
