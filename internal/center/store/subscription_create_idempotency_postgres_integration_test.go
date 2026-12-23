@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	storemigrate "houfeng/internal/center/store/migrate"
@@ -152,7 +154,12 @@ func openTemporarySubscriptionIdempotencyPostgresSchema(t *testing.T, ctx contex
 	if err != nil {
 		t.Fatalf("parse HOUFENG_DATABASE_URL error type = %T", err)
 	}
-	databaseName := fmt.Sprintf("houfeng_sub_idemp_%d_%d", time.Now().UnixNano(), os.Getpid())
+	// Parallel tests in this process can observe the same clock tick.
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatalf("generate temporary database name error type = %T", err)
+	}
+	databaseName := fmt.Sprintf("houfeng_sub_idemp_%x", nonce)
 	if !regexp.MustCompile(`^[a-z_][a-z0-9_]*$`).MatchString(databaseName) {
 		t.Fatal("generated database name failed the identifier allowlist")
 	}
@@ -164,6 +171,10 @@ func openTemporarySubscriptionIdempotencyPostgresSchema(t *testing.T, ctx contex
 	t.Cleanup(adminPool.Close)
 	quotedDatabase := `"` + strings.ReplaceAll(databaseName, `"`, `""`) + `"`
 	if _, err := adminPool.Exec(ctx, `create database `+quotedDatabase); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && regexp.MustCompile(`^[0-9A-Z]{5}$`).MatchString(pgErr.Code) {
+			t.Fatalf("create temporary postgres database: SQLSTATE %q", pgErr.Code)
+		}
 		t.Fatalf("create temporary postgres database error type = %T", err)
 	}
 	t.Cleanup(func() {
