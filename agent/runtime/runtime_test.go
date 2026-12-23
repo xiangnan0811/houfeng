@@ -517,7 +517,12 @@ func TestRuntimeEnrollsBeforeSyncLoop(t *testing.T) {
 
 func TestRuntimeUsesPersistedSyncCredentialsWithoutReusingEnrollmentToken(t *testing.T) {
 	cfg := agentconfig.AgentConfig{ServerURL: "http://center", TokenFile: "/tmp/token"}
-	client := &fakeClient{}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	client := &fakeClient{syncFunc: func(agentapi.SyncRequest) (*agentapi.SyncResponse, error) {
+		cancel()
+		return &agentapi.SyncResponse{AcceptedAt: time.Now().UTC(), Status: "ok"}, nil
+	}}
 	tokenSource := &syncCredentialTokenSource{
 		monitoringInstanceID: "monitoringInstance-456",
 		syncToken:            "sync-token-persisted",
@@ -525,11 +530,11 @@ func TestRuntimeUsesPersistedSyncCredentialsWithoutReusingEnrollmentToken(t *tes
 	}
 	rt := newRuntimeWithDeps(t, cfg, nil, client, tokenSource, staticFingerprint{}, 10*time.Millisecond)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer cancel()
-
 	if err := rt.Run(ctx); err != nil {
 		t.Fatalf("Run() error type = %T", err)
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("timed out waiting for Sync() with persisted credentials")
 	}
 	if client.enrollCalls != 0 {
 		t.Fatalf("Enroll() calls = %d, want 0 with persisted sync credentials", client.enrollCalls)
