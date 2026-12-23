@@ -80,6 +80,10 @@ CI 比较实际 PR merge candidate 与 event base，main push 比较 before 与 
 不可靠 event baseline 跑全套。旧 PR run 可取消，main run 不因此中断。
 本地聚焦测试不能代替 CI；数据库 skip 不能写成真实 PostgreSQL 验收通过。
 
+main 的各次 push 独立运行。正式发行只接受已合并发行 PR 对应 SHA 和适用业务提交的
+当前 push/main CI，详见[发行资格与重试](docs/development/branch-workflow-governance.md#release-eligibility-and-retries)。
+`make test-ci-tools` 包含隔离的发行资格测试，不创建真实 tag、Release 或制品。
+
 合并、发布、部署需要对应授权；按 [交付规范](docs/development/branch-workflow-governance.md)
 处理适用的合并后检查。真实 staging 有 main 限制和独立凭据，见
 [浏览器验收](docs/development/ui-preview-and-browser-sanity.md)；本地 mock 不能替代真实环境。

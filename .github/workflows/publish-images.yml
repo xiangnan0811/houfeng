@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: publish-images-${{ github.ref }}
-  cancel-in-progress: false
+  queue: max
 
 env:
   REGISTRY_IMAGE: docker.io/linnea7171/houfeng
@@ -26,10 +26,14 @@ env:
 jobs:
   resolve:
     runs-on: ubuntu-latest
+    permissions: &verify
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       source_ref: ${{ steps.source.outputs.sha }}
-      update_latest: ${{ steps.version.outputs.update_latest }}
+      release_id: ${{ steps.gate.outputs.release_id }}
+      historical: ${{ steps.gate.outputs.historical }}
     steps:
       - id: version
         shell: bash
@@ -47,11 +51,9 @@ jobs:
             fi
             raw_version="$RELEASE_TAG_NAME"
             source_ref="$RELEASE_TAG_NAME"
-            update_latest="true"
           else
             raw_version="$INPUT_VERSION"
             source_ref="$INPUT_SOURCE_REF"
-            update_latest="false"
           fi
 
           version="${raw_version#refs/tags/}"
@@ -70,27 +72,45 @@ jobs:
           {
             printf 'version=%s\n' "$version"
             printf 'source_ref=%s\n' "$source_ref"
-            printf 'update_latest=%s\n' "$update_latest"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v6
         with:
           ref: ${{ steps.version.outputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Pin source revision for every publication job
         id: source
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Verify published release and current main CI
+        id: gate
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          CI_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        # Historical source trees need not contain the verifier. Always run
+        # the copy pinned by this workflow, outside the build context.
+        run: &gate |
+          gate_dir=$(mktemp -d)
+          trap 'rm -rf "$gate_dir"' EXIT
+          git archive "$GITHUB_WORKFLOW_SHA" scripts/release-gate.mjs scripts/ci-scope.mjs scripts/verify-ci.mjs | tar -x -C "$gate_dir"
+          node "$gate_dir/scripts/release-gate.mjs"
+
   agent-assets:
     needs: resolve
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.resolve.outputs.source_ref }}
+          fetch-depth: 0
 
       - uses: actions/setup-go@v6
         with:
@@ -164,6 +184,28 @@ jobs:
             fi
           done
 
+      - name: Verify release eligibility before signing
+        env: &identity
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_ref }}
+          RELEASE_ID: ${{ needs.resolve.outputs.release_id }}
+          HISTORICAL: ${{ needs.resolve.outputs.historical }}
+          CI_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: *gate
+
+      - name: Authenticate historical recovery against the original signed manifest
+        if: needs.resolve.outputs.historical == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: v${{ needs.resolve.outputs.version }}
+        run: |
+          existing=$(mktemp -d)
+          trap 'rm -rf "$existing"' EXIT
+          gh release download "$VERSION" --pattern sha256sums.txt --pattern sha256sums.txt.minisig --dir "$existing"
+          cmp dist/sha256sums.txt "$existing/sha256sums.txt"
+          minisign -Vm dist/sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x "$existing/sha256sums.txt.minisig"
+
       - name: Verify agent release tag before signing
         shell: bash
         env:
@@ -212,6 +254,11 @@ jobs:
 
           test -s dist/sha256sums.txt.minisig
           minisign -Vm dist/sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x dist/sha256sums.txt.minisig
+
+      - &recheck
+        name: Recheck release and current main CI
+        env: *identity
+        run: *gate
 
       - name: Recheck agent release tag before upload
         shell: bash
@@ -302,6 +349,7 @@ jobs:
           fi
 
   build:
+    permissions: *verify
     needs:
       - resolve
       - credentials
@@ -321,6 +369,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.resolve.outputs.source_ref }}
+          fetch-depth: 0
 
       - name: Resolve source revision
         id: source
@@ -335,6 +384,8 @@ jobs:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - *recheck
 
       - name: Build and push digest
         id: build
@@ -370,6 +421,10 @@ jobs:
           retention-days: 1
 
   publish:
+    permissions: *verify
+    concurrency:
+      group: houfeng-release-latest
+      queue: max
     needs:
       - resolve
       - build
@@ -378,6 +433,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.resolve.outputs.source_ref }}
+          fetch-depth: 0
 
       - name: Resolve source revision
         id: source
@@ -393,6 +449,17 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - uses: actions/download-artifact@v7
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Recheck release and determine current latest under the publication lock
+        id: gate
+        env: *identity
+        run: *gate
+
       - uses: docker/metadata-action@v6
         id: meta
         with:
@@ -400,17 +467,11 @@ jobs:
           tags: |
             type=raw,value=v${{ needs.resolve.outputs.version }}
             type=raw,value=${{ needs.resolve.outputs.version }}
-            type=raw,value=latest,enable=${{ needs.resolve.outputs.update_latest == 'true' }}
+            type=raw,value=latest,enable=${{ steps.gate.outputs.update_latest == 'true' }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
             org.opencontainers.image.version=v${{ needs.resolve.outputs.version }}
-
-      - uses: actions/download-artifact@v7
-        with:
-          path: /tmp/digests
-          pattern: digests-*
-          merge-multiple: true
 
       - name: Create and push manifest
         working-directory: /tmp/digests
@@ -434,7 +495,7 @@ jobs:
           VERSION: v${{ needs.resolve.outputs.version }}
           SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
-          UPDATE_LATEST: ${{ needs.resolve.outputs.update_latest }}
+          UPDATE_LATEST: ${{ steps.gate.outputs.update_latest }}
         run: |
           {
             echo "## Docker image published"
@@ -459,10 +520,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.resolve.outputs.source_ref }}
+          fetch-depth: 0
 
       - name: Install minisign
         shell: bash
@@ -519,6 +582,10 @@ jobs:
             sha256sum compose.yaml compose.proxy-network.yaml compose.proxy-host.yaml compose.env.example > compose-sha256sums.txt
           )
 
+      - name: Verify deployment release eligibility before signing
+        env: *identity
+        run: *gate
+
       - name: Verify deployment release tag before signing
         shell: bash
         env:
@@ -561,6 +628,10 @@ jobs:
           fi
           test -s dist/compose-sha256sums.txt.minisig
           minisign -Vm dist/compose-sha256sums.txt -P RWS4uZTCLx9cUtaBrFBtbPxBmqIcEPiKAcQcAD4M63rnLndpdC/KvYNz -x dist/compose-sha256sums.txt.minisig
+
+      - name: Verify deployment release eligibility before upload
+        env: *identity
+        run: *gate
 
       - name: Recheck deployment release tag before upload
         shell: bash

@@ -5,22 +5,61 @@ on:
     branches:
       - main
 
-concurrency:
-  group: release-please-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: write
   pull-requests: write
 
 jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.detect.outputs.release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - id: detect
+        run: node scripts/release-gate.mjs detect
+
+  release:
+    needs: candidate
+    if: needs.candidate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: houfeng-release-latest
+      queue: max
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish the exact approved release after main CI
+        env:
+          CI_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: node scripts/release-gate.mjs
+
   release-please:
     name: Prepare Release PR
+    needs: [candidate, release]
+    if: >-
+      !cancelled() && needs.candidate.result == 'success' &&
+      (needs.release.result == 'success' || needs.candidate.outputs.release != 'true')
+    concurrency:
+      group: release-please-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - name: Run release-please
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          skip-github-release: true
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
