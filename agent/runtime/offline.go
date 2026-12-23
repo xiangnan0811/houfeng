@@ -170,7 +170,6 @@ func (r *Runtime) clearOfflineFailure() {
 	r.lastOfflineCheckpoint = time.Time{}
 	r.nextRetry = time.Time{}
 	r.retryFailures = 0
-	r.lastRetryLog = time.Time{}
 }
 
 func (r *Runtime) collectOffline(ctx context.Context, authority syncAuthority, now time.Time) error {

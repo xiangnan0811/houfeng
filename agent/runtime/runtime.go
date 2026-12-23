@@ -127,7 +127,11 @@ type runtimeOperationError struct {
 }
 
 func (e *runtimeOperationError) Error() string {
-	return fmt.Sprintf("runtime operation failed operation=%s", e.operation)
+	message := fmt.Sprintf("runtime operation failed operation=%s", e.operation)
+	if stage, elapsed, status := enroll.FailureDetails(e.cause); stage != "" {
+		message += fmt.Sprintf(" stage=%s elapsed_ms=%d status=%d", stage, elapsed.Milliseconds(), status)
+	}
+	return message
 }
 
 func (e *runtimeOperationError) Unwrap() error {
@@ -403,6 +407,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 			return &runtimeOperationError{operation: "check_sync_protocol", cause: protocolErr}
 		}
 		r.recordOfflineFailure(r.now())
+		r.logProtocolRetry(protocolErr)
 	}
 	openCtx := ctx
 	if protocolErr != nil {
@@ -453,6 +458,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 							return &runtimeOperationError{operation: "check_sync_protocol", cause: err}
 						}
 						r.recordOfflineFailure(observedAt)
+						r.logProtocolRetry(err)
 						continue
 					}
 					r.protocolValidated = true
@@ -907,13 +913,25 @@ func (r *Runtime) logSyncQueueReplayProgress(round syncRoundResult) {
 	)
 }
 
+func (r *Runtime) logProtocolRetry(err error) {
+	policy := classifySyncFailure(err)
+	if _, _, status := enroll.FailureDetails(err); status >= 400 {
+		policy.kind = syncFailureKindRemote
+	}
+	r.logRetry("check_sync_protocol", nil, policy)
+}
+
 func (r *Runtime) logSyncQueueReplayRetry(round syncRoundResult, policyErr *syncPolicyError) {
+	r.logRetry("sync", &round, policyErr)
+}
+
+func (r *Runtime) logRetry(operation string, round *syncRoundResult, policyErr *syncPolicyError) {
 	now := r.now()
 	if !r.lastRetryLog.IsZero() && now.Before(r.lastRetryLog.Add(time.Minute)) {
 		return
 	}
 	r.lastRetryLog = now
-	if round.remainingEntries > 0 {
+	if round != nil && round.remainingEntries > 0 {
 		r.replayActive = true
 	}
 	attributes := []any{
@@ -921,18 +939,29 @@ func (r *Runtime) logSyncQueueReplayRetry(round syncRoundResult, policyErr *sync
 		"state", "retrying",
 		"kind", policyErr.kind,
 		"action", policyErr.action,
+		"operation", operation,
+	}
+	stage, elapsed, status := enroll.FailureDetails(policyErr)
+	if stage != "" {
+		attributes = append(attributes, "stage", stage, "elapsed_ms", elapsed.Milliseconds())
 	}
 	if policyErr.statusCode > 0 {
-		attributes = append(attributes, "status", policyErr.statusCode)
+		status = policyErr.statusCode
+	}
+	if status > 0 {
+		attributes = append(attributes, "status", status)
 	}
 	if policyErr.code != "" {
 		attributes = append(attributes, "code", policyErr.code)
 	}
-	attributes = append(
-		attributes,
-		"acked_entries", round.ackedEntries,
-		"remaining_entries", round.remainingEntries,
-	)
+	if !r.nextRetry.IsZero() {
+		attributes = append(attributes, "retry_not_before", r.nextRetry)
+	} else if r.backlogRetryNotBefore.After(now) {
+		attributes = append(attributes, "backlog_retry_not_before", r.backlogRetryNotBefore)
+	}
+	if round != nil {
+		attributes = append(attributes, "acked_entries", round.ackedEntries, "remaining_entries", round.remainingEntries)
+	}
 	r.logger.Error(replayProgressLogMessage, attributes...)
 }
 

@@ -2048,6 +2048,8 @@ func TestRuntimeTransientQueueFailuresRemainRetryableAndBackfilled(t *testing.T)
 			for _, wanted := range []string{
 				"sync queue replay progress",
 				"state=retrying",
+				"operation=sync",
+				"retry_not_before=",
 				"error=\"sync queue replay retry pending\"",
 				"acked_entries=0",
 				"remaining_entries=1",

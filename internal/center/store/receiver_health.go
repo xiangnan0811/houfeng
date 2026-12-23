@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -60,6 +60,24 @@ func (o *ReceiverHealthObserver) SetReady(ready bool) {
 	}
 }
 
+type receiverObservationError struct {
+	stage string
+	cause error
+}
+
+func (e *receiverObservationError) Unwrap() error { return e.cause }
+
+func (e *receiverObservationError) Error() string {
+	reason := "database_error"
+	switch {
+	case errors.Is(e.cause, context.DeadlineExceeded):
+		reason = "timeout"
+	case errors.Is(e.cause, context.Canceled):
+		reason = "canceled"
+	}
+	return e.stage + ": " + reason
+}
+
 func (o *ReceiverHealthObserver) Run(ctx context.Context) error {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -112,12 +130,12 @@ func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reas
 	// long graph mutation must not prevent the health observation from ticking.
 	tx, err := o.beginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return err
+		return &receiverObservationError{"begin", err}
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var dbNow time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&dbNow); err != nil {
-		return err
+		return &receiverObservationError{"clock", err}
 	}
 	processNow := time.Now()
 	if receiverDatabaseClockJump(o.previousDB, o.previousDBProcess, dbNow, processNow) {
@@ -135,10 +153,10 @@ func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reas
  healthy_since=case when excluded.healthy then case when receiver_health.healthy and receiver_health.boot_id=excluded.boot_id and receiver_health.checked_at <= excluded.checked_at and receiver_health.checked_at >= excluded.checked_at - interval '15 seconds' then receiver_health.healthy_since else excluded.checked_at end else null end,
 	 checked_at=excluded.checked_at,healthy=excluded.healthy,failure_reason=excluded.failure_reason`, o.bootID, healthy, reason, dbNow)
 	if err != nil {
-		return fmt.Errorf("observe receiver health: %w", err)
+		return &receiverObservationError{"write", err}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return err
+		return &receiverObservationError{"commit", err}
 	}
 	o.previousDB = dbNow
 	o.previousDBProcess = processNow

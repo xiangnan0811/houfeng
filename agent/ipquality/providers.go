@@ -69,7 +69,7 @@ func (s jsonProviderSource) Collect(ctx context.Context, collector *HTTPCollecto
 	return outcome
 }
 
-func defaultProviderSources() (canonical []providerSource, targetDependent []providerSource) {
+func defaultProviderSources() (canonical []providerSource, targetDependent []providerSource, ipWho providerSource) {
 	return []providerSource{
 			jsonProviderSource{
 				name:       "ipapi.is",
@@ -112,15 +112,13 @@ func defaultProviderSources() (canonical []providerSource, targetDependent []pro
 				},
 				parse: parseIP2LocationProvider,
 			},
-			jsonProviderSource{
-				name:       "ipwho.is",
-				sourceType: sourceTypeDefault,
-				needsIP:    true,
-				urlForIP: func(ip string) string {
-					return "https://ipwho.is/" + url.PathEscape(strings.TrimSpace(ip))
-				},
-				parse: parseIPWhoIsProvider,
+		}, jsonProviderSource{
+			name:       "ipwho.is",
+			sourceType: sourceTypeDefault,
+			urlForIP: func(ip string) string {
+				return "https://ipwho.is/" + url.PathEscape(strings.TrimSpace(ip))
 			},
+			parse: parseIPWhoIsProvider,
 		}
 }
 

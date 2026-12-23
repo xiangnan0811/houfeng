@@ -88,35 +88,41 @@ func (r *PostgresRetentionRepository) applyRetentionAttempt(ctx context.Context,
 	rawCutoff := now.UTC().AddDate(0, 0, -policy.RawLayerDays)
 	aggregateCutoff := startOfUTCDay(now.UTC().AddDate(0, 0, -policy.AggregateLayerDays))
 
+	timedExec := func(elapsed *time.Duration, sql, label string, args ...any) (int64, error) {
+		start := time.Now()
+		count, err := execRows(ctx, tx, sql, label, args...)
+		*elapsed = time.Since(start)
+		return count, err
+	}
 	var result retention.Result
-	if result.MonitoringInstanceAggregateRows, err = execRows(ctx, tx, upsertMonitoringInstanceHostDailyAggregatesSQL, "upsert monitoringInstance host daily aggregates", stableBefore, rawCutoff); err != nil {
+	if result.MonitoringInstanceAggregateRows, err = timedExec(&result.Stages.AggregateHosts, upsertMonitoringInstanceHostDailyAggregatesSQL, "upsert monitoringInstance host daily aggregates", stableBefore, rawCutoff); err != nil {
 		return retention.Result{}, err
 	}
-	if result.TargetAggregateRows, err = execRows(ctx, tx, upsertTargetProbeDailyAggregatesSQL, "upsert target probe daily aggregates", stableBefore, rawCutoff); err != nil {
+	if result.TargetAggregateRows, err = timedExec(&result.Stages.AggregateProbes, upsertTargetProbeDailyAggregatesSQL, "upsert target probe daily aggregates", stableBefore, rawCutoff); err != nil {
 		return retention.Result{}, err
 	}
-	if result.DeletedHeartbeats, err = execRows(ctx, tx, deleteExpiredHeartbeatsSQL, "delete expired heartbeats", rawCutoff); err != nil {
+	if result.DeletedHeartbeats, err = timedExec(&result.Stages.DeleteHeartbeats, deleteExpiredHeartbeatsSQL, "delete expired heartbeats", rawCutoff); err != nil {
 		return retention.Result{}, err
 	}
 	if days := policy.EffectiveLiveHeartbeatDays(); days < policy.RawLayerDays {
 		liveCutoff := now.UTC().AddDate(0, 0, -days)
-		result.DeletedLiveHeartbeatsEarly, err = execRows(ctx, tx, pruneLiveHeartbeatsSQL, "prune short-window live heartbeats",
+		result.DeletedLiveHeartbeatsEarly, err = timedExec(&result.Stages.PruneLiveHeartbeats, pruneLiveHeartbeatsSQL, "prune short-window live heartbeats",
 			liveCutoff, incidents.HeartbeatRecoveryCandidateLimit, earlyHeartbeatPruneLimitPerInstance)
 		if err != nil {
 			return retention.Result{}, err
 		}
 		result.DeletedHeartbeats += result.DeletedLiveHeartbeatsEarly
 	}
-	if result.DeletedHostSamples, err = execRows(ctx, tx, deleteExpiredHostSamplesSQL, "delete expired host samples", rawCutoff); err != nil {
+	if result.DeletedHostSamples, err = timedExec(&result.Stages.DeleteHostSamples, deleteExpiredHostSamplesSQL, "delete expired host samples", rawCutoff); err != nil {
 		return retention.Result{}, err
 	}
-	if result.DeletedProbeObservations, err = execRows(ctx, tx, deleteExpiredProbeObservationsSQL, "delete expired probe observations", rawCutoff); err != nil {
+	if result.DeletedProbeObservations, err = timedExec(&result.Stages.DeleteProbeObservations, deleteExpiredProbeObservationsSQL, "delete expired probe observations", rawCutoff); err != nil {
 		return retention.Result{}, err
 	}
-	if result.DeletedMonitoringInstanceAggregates, err = execRows(ctx, tx, deleteExpiredMonitoringInstanceAggregatesSQL, "delete expired monitoringInstance aggregates", aggregateCutoff); err != nil {
+	if result.DeletedMonitoringInstanceAggregates, err = timedExec(&result.Stages.DeleteHostBuckets, deleteExpiredMonitoringInstanceAggregatesSQL, "delete expired monitoringInstance aggregates", aggregateCutoff); err != nil {
 		return retention.Result{}, err
 	}
-	if result.DeletedTargetAggregates, err = execRows(ctx, tx, deleteExpiredTargetAggregatesSQL, "delete expired target aggregates", aggregateCutoff); err != nil {
+	if result.DeletedTargetAggregates, err = timedExec(&result.Stages.DeleteProbeBuckets, deleteExpiredTargetAggregatesSQL, "delete expired target aggregates", aggregateCutoff); err != nil {
 		return retention.Result{}, err
 	}
 

@@ -14,6 +14,8 @@ type Worker struct {
 	interval     time.Duration
 	now          func() time.Time
 	afterPass    func()
+	// The backup fence waits for Run to exit before resuming this same instance.
+	nextDue time.Time
 }
 
 func NewWorker(repo Repository, settingsRepo SettingsRepository, logger *slog.Logger, interval time.Duration) *Worker {
@@ -38,44 +40,43 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.repo == nil || w.settingsRepo == nil {
 		return nil
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
+	for ctx.Err() == nil {
+		if remaining := time.Until(w.nextDue); remaining > 0 {
+			timer := time.NewTimer(remaining)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			continue // Recheck cancellation even if the timer was also ready.
 		}
 
-		w.runOnce(ctx)
+		committed := w.runOnce(ctx)
+		if committed || ctx.Err() == nil {
+			w.nextDue = time.Now().Add(w.interval)
+		}
 		if w.afterPass != nil {
 			w.afterPass()
 		}
-
-		timer := time.NewTimer(w.interval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return nil
-		case <-timer.C:
-		}
 	}
+	return nil
 }
 
-func (w *Worker) runOnce(ctx context.Context) {
+// runOnce reports the raw/aggregate commit, independent of output cleanup.
+func (w *Worker) runOnce(ctx context.Context) bool {
 	record, err := w.settingsRepo.GetSettings(ctx)
 	if err != nil {
-		if isContextDone(err) {
-			return
+		if !isContextDone(err) {
+			w.logger.Error("load retention settings failed", "error", err)
 		}
-		w.logger.Error("load retention settings failed", "error", err)
-		return
+		return false
 	}
 
 	policy, err := PolicyFromSettings(record)
 	if err != nil {
 		w.logger.Error("validate retention settings failed", "error", err)
-		return
+		return false
 	}
 
 	now := w.now().UTC()
@@ -84,19 +85,26 @@ func (w *Worker) runOnce(ctx context.Context) {
 	liveCutoff := now.AddDate(0, 0, -policy.EffectiveLiveHeartbeatDays())
 	result, err := w.repo.ApplyRetention(ctx, policy, now)
 	if err != nil {
-		if isContextDone(err) {
-			return
+		if !isContextDone(err) {
+			w.logger.Error("apply retention failed", "error", err, "elapsed_ms", time.Since(started).Milliseconds())
 		}
-		w.logger.Error("apply retention failed", "error", err, "elapsed_ms", time.Since(started).Milliseconds())
-		return
+		return false
 	}
 	if result.Skipped {
-		return
+		return false
 	}
 
 	w.logger.Info(
 		"retention pass completed",
 		"elapsed_ms", time.Since(started).Milliseconds(),
+		"aggregate_hosts_ms", result.Stages.AggregateHosts.Milliseconds(),
+		"aggregate_probes_ms", result.Stages.AggregateProbes.Milliseconds(),
+		"delete_heartbeats_ms", result.Stages.DeleteHeartbeats.Milliseconds(),
+		"prune_live_heartbeats_ms", result.Stages.PruneLiveHeartbeats.Milliseconds(),
+		"delete_host_samples_ms", result.Stages.DeleteHostSamples.Milliseconds(),
+		"delete_probe_observations_ms", result.Stages.DeleteProbeObservations.Milliseconds(),
+		"delete_host_buckets_ms", result.Stages.DeleteHostBuckets.Milliseconds(),
+		"delete_probe_buckets_ms", result.Stages.DeleteProbeBuckets.Milliseconds(),
 		"raw_observed_before", rawCutoff,
 		"live_heartbeat_observed_before", liveCutoff,
 		"aggregated_utc_before", now.Truncate(24*time.Hour),
@@ -114,9 +122,10 @@ func (w *Worker) runOnce(ctx context.Context) {
 		if !isContextDone(err) {
 			w.logger.Error("clear expired command outputs failed", "error", err)
 		}
-		return
+		return true
 	}
 	w.logger.Info("command output cleanup completed", "cleared_command_action_outputs", cleared)
+	return true
 }
 
 func isContextDone(err error) bool {

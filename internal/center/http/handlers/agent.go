@@ -39,6 +39,8 @@ const (
 	agentRawJSONMaxBytes       = 128 << 10
 )
 
+var errSyncStopping = errors.New("sync receiver stopping")
+
 type AgentEndpointOptions struct {
 	TrustedProxies []string
 	RateLimit      AgentRateLimitOptions
@@ -46,6 +48,7 @@ type AgentEndpointOptions struct {
 	// ReceptionFailure invalidates archive observation when the receiver cannot
 	// accept traffic. Rejected traffic is never evidence that any Agent is online.
 	ReceptionFailure func(context.Context, string)
+	IncidentTasks    *SyncIncidentTasks
 }
 
 type AgentRateLimitOptions struct {
@@ -306,7 +309,8 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			rejectAgentUnavailable(w)
 			return
 		}
-		defer inflight.release()
+		slot := newSyncLease(inflight.release)
+		defer slot.release()
 		protocolHeaders := r.Header.Values(agentapi.SyncProtocolHeader)
 		if len(protocolHeaders) != 1 || protocolHeaders[0] != strconv.Itoa(agentapi.SyncProtocolRevision) {
 			writeAgentAPIError(w, http.StatusUpgradeRequired, agentapi.ErrorCodeSyncProtocolRequired, "sync protocol required")
@@ -345,10 +349,16 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		var result syncing.Result
 		err = syncing.ValidateBatchProtocol(batch)
 		if err == nil {
-			result, err = svc.SyncBatch(r.Context(), batch)
+			if opts.IncidentTasks != nil {
+				result, err = opts.IncidentTasks.syncBatch(r.Context(), svc, batch, slot)
+			} else {
+				result, err = svc.SyncBatch(r.Context(), batch)
+			}
 		}
 		if err != nil {
 			switch {
+			case errors.Is(err, errSyncStopping):
+				rejectAgentUnavailable(w)
 			case errors.Is(err, syncing.ErrSyncProtocolRequired):
 				writeAgentAPIError(w, http.StatusUpgradeRequired, agentapi.ErrorCodeSyncProtocolRequired, "sync protocol required")
 			case errors.Is(err, syncing.ErrSyncProducerMismatch):

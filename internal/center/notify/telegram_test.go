@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"houfeng/internal/center/notify"
 )
@@ -84,7 +86,7 @@ func TestTelegramNotifierRequiresSingleBoundedVerifiedProviderJSON(t *testing.T)
 		{name: "empty", body: "", want: telegramFailureClass(notify.SendFailureUnknown)},
 		{name: "malformed", body: `{"ok":credential=secret}`, want: telegramFailureClass(notify.SendFailureUnknown)},
 		{name: "multiple values", body: `{"ok":true}{"ok":true}`, want: telegramFailureClass(notify.SendFailureUnknown)},
-		{name: "oversized", body: `{"ok":true,"padding":"` + strings.Repeat("x", 8192) + `"}`, want: telegramFailureClass(notify.SendFailureUnknown)},
+		{name: "oversized", body: `{"ok":true,"padding":"` + strings.Repeat("x", 64<<10) + `"}`, want: telegramFailureClass(notify.SendFailureUnknown)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -102,6 +104,55 @@ func TestTelegramNotifierRequiresSingleBoundedVerifiedProviderJSON(t *testing.T)
 				return
 			}
 			assertTelegramSendFailure(t, err, *test.want)
+		})
+	}
+}
+
+func TestTelegramNotifierAcceptsLongMessageEcho(t *testing.T) {
+	message := strings.Repeat("续费", 2048)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Text != message {
+			t.Error("expected the complete outgoing message")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":1,"text":"`+request.Text+`"}}`)
+	}))
+	defer ts.Close()
+	notifier := notify.NewTelegramNotifierWithBaseURL("bot-token-secret", "chat-001", ts.URL, ts.Client())
+	if err := notifier.Send(context.Background(), message); err != nil {
+		t.Fatalf("Send() with a valid long echo: %v", err)
+	}
+}
+
+func TestTelegramNotifierUnknownAfterRequestReceived(t *testing.T) {
+	for _, scenario := range []string{"disconnect", "timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			var received atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error("request body incomplete")
+					return
+				}
+				received.Add(1)
+				w.Header().Set("Content-Length", "100")
+				_, _ = io.WriteString(w, `{"ok":true,"result":"credential=secret"}`)
+				w.(http.Flusher).Flush()
+				if scenario == "timeout" {
+					<-r.Context().Done()
+				}
+			}))
+			defer ts.Close()
+			client := ts.Client()
+			client.Timeout = time.Second
+			notifier := notify.NewTelegramNotifierWithBaseURL("bot-token-secret", "chat-secret", ts.URL, client)
+			assertTelegramSendFailure(t, notifier.Send(context.Background(), "message-secret"), notify.SendFailureUnknown)
+			if got := received.Load(); got != 1 {
+				t.Fatalf("received %d requests, want exactly one", got)
+			}
 		})
 	}
 }

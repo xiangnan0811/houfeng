@@ -349,7 +349,8 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		time.Duration(deploymentDefaults.IncidentSweepIntervalSeconds)*time.Second,
 	)
 	ipQualityCollectRequests := ipquality.NewCollectRequests(func() (string, error) { return ids.New("ipqc") })
-	syncSvc := syncing.NewService(syncRepo, syncing.NewCompositePostSyncProcessor(incidentSvc, streamHub)).
+	incidentTasks := handlers.NewSyncIncidentTasks(incidentSvc)
+	syncSvc := syncing.NewService(syncRepo, syncing.NewCompositePostSyncProcessor(nil, streamHub)).
 		WithIPQualityCollectCoordinator(ipQualityCollectRequests)
 
 	userRepo := store.NewPostgresUserRepository(db.Pool())
@@ -590,6 +591,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		AgentEnrollHandler:                            handlers.AgentEnrollWithOptions(enrollmentSvc, handlers.AgentEndpointOptions{TrustedProxies: cfg.TrustedProxies}),
 		AgentSyncHandler: handlers.AgentSyncWithOptions(syncSvc, handlers.AgentEndpointOptions{
 			TrustedProxies: cfg.TrustedProxies,
+			IncidentTasks:  incidentTasks,
 			ReceptionFailure: func(_ context.Context, reason string) {
 				store.NoteReceiverHealthFault(reason)
 			},
@@ -641,6 +643,9 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		workers = append(workers, activityWorker)
 	}
 	fencedWorkers := centerapp.FenceWorkers(deps.backupFence, workers)
+	// Each incident task holds its HTTP effect through completion. A freeze
+	// drains those leases rather than cancelling and restarting the supervisor.
+	fencedWorkers = append(fencedWorkers, incidentTasks)
 	fencedWorkers = append(fencedWorkers, &backupHealthWorker{client: backupClient, dispatcher: subscriptionDispatcher, enabledMarker: "/run/houfeng-backup/automatic.enabled"})
 	if matrixObserver != nil {
 		fencedWorkers = append(fencedWorkers, matrixObserver)

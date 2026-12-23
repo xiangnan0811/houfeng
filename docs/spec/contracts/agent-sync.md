@@ -156,6 +156,18 @@ where enrollment_token_hash = $1
 | `suppressed` | 保留 stop_collection 抑制语义；最小在线 seq=0 不构成 batch ack | 仅匹配非零 batch 可按 ack 删除；执行 stop_collection 清理 |
 | `deferred` | 窗口外仅提交合法 floor/live 证据，不写 facts/receipt、不执行命令；无 plan | 保留 entry，可重试，不应用命令计划或计入成功 ack |
 
+`recorded` 表示接收事务已提交，不表示告警评估或外发成功。Center 在提交后发布实时样本并移交告警任务，
+完整响应（含计划、命令和升级指令）不等待评估或通知。请求断开或响应写失败不取消已移交任务；
+其他 disposition 不移交，精确重复不补发。只保留实例、心跳回填标记、目标及接收时间等触发信息，
+按同实例提交顺序重读当前事实并沿用投影版本检查。排队后的评估采用实际执行时间，保留原 ACK 接收时间、
+触发来源和回填标记，回填不追发。不同实例可以并行。
+
+接收和提交后处理共用原 32 个在途槽，响应与评估均结束才释放；满载在接收前按容量 503 拒绝，
+不在提交后因容量丢弃任务。移交起总预算 15 秒，排队、评估和发送共用前 13 秒，通知结果写入最多 2 秒且受总截止时间约束。
+排队到期不再启动评估，超时和失败以 Error 级别记录阶段及固定脱敏 `error`。服务停止取消任务并等待退出，
+备份冻结等待既有租约排空，写入收尾也受租约保护，不延长原 20 秒冻结与切点总预算。
+任务只在进程内存中，不保证崩溃后恢复或通知恰好一次。
+
 错误必须保留 typed `RemoteError.StatusCode/Code`；426 和下列 409 均 terminal、保留队列，
 不自动重新注册、不向服务端学习最大序号后重编号：
 
@@ -556,8 +568,11 @@ type RemoteError struct {
 - 未受信任的 socket peer 提供的 XFF 一律忽略。空 `HOUFENG_TRUSTED_PROXIES` 会把代理/NAT 后请求计入同一 peer IP 预算；按实际 socket peer 配置精确可信代理 CIDR，不自动信任整个 Docker 网段或 `0.0.0.0/0`、`::/0`。真实共享 NAT 即使正确解析也仍共享 IP 预算。
 - 接收预算 429 与容量 503 都返回 `Retry-After: 5`。client 对这两个 status 解析正整数秒或合法 HTTP 日期，等待限制在 1～60 秒；缺失/非法值回退 5 秒。其他 status 不消费该 header，不改变既有 400 丢弃与其他 4xx 保留/终止策略。
 - 临时同步或协议健康检查失败后，采集与重试分开调度：离线前 10 分钟每 30 秒采样，之后至一小时每分钟，随后每 5 分钟；跳过 Docker、探测及 IP-quality 等昂贵采集。网络重试指数退避并加抖动，最长 5 分钟，尊重 429/503 的 Retry-After；恢复后 FIFO 补传每轮最多两个历史项，另送新鲜 live。重试日志最多每分钟一次。
+- 同步上报（`operation=sync`）与协议健康检查（`operation=check_sync_protocol`）共用每分钟一次的重试日志预算，恢复不重置预算。仅记录固定阶段（DNS、连接、TLS、写请求、等待响应、读响应、解码、HTTP 状态或能力校验）、请求总耗时 `elapsed_ms`、已收到的状态码及已调度的最早重试时间 `retry_not_before`（仅积压冷却时为 `backlog_retry_not_before`）；复检不虚报队列计数。阶段反映最后观测位置，不判定故障归属，不增加探测或记录原始错误、URL、凭据、响应内容。
+- 健康响应体传输中断（意外 EOF、连接重置/中止或读取超时）按临时不可用处理，仍须通过原有离线身份和检查点校验；复检成功前禁止发送。完整收到但内容截断的 JSON、非 JSON、超限、能力不匹配及其他非临时读取错误仍严格拒绝，终止错误仅在入口记录。
 - 离线样本先在内存合并，最多 10 个 heartbeat 或 10 个当前采样周期后 durable enqueue（长期断线最长约 50 分钟）；重试发送前和正常退出时先保存内存尾部，未持久化尾部可能因崩溃丢失。命令结果与已完成 IP report 立即入队；不得发送未分配和持久化的 sequence。缓存仅保存主机采集频率、维护上下文与 stop_collection，不含探测、命令、升级或 IP-quality 计划；仅在已验证身份和能力的同步响应后保存，绑定完整身份，不保存明文 token。
 - 接收拒绝只调用 `store.NoteReceiverHealthFault(reason)`：立即递增内存 generation 并保存最新 allowlisted reason，不逐请求写 SQL 或日志。五秒 Observer 合并持久化；每个周期都出现故障时该周期保持 unhealthy，不能合并成健康。归档证据的 generation 差异即时失效；观察事务期间新到的 fault 不得在 commit 后被提前 acknowledge。其他持久化故障继续使用 `MarkReceiverHealthFault` 的现有立即落库路径；Observer 数据库异常日志最多每观察周期一次。
+- 接收端健康观察仍以 4 秒预算检查、15 秒有效期判定；失败区分事务开始、读时钟、写健康行和提交阶段，只记录固定原因，不输出数据库连接细节。
 - 只有核验 session/producer/seq/digest、disposition 合格的非零 batch ack 才能 durable `Delete`；
   成功删除后再计入 ack 并应用 plan。`deferred` 保留队列且不应用 plan，seq=0 不构成 batch ack。
   backlog plan 可依次应用，但 current response 最后应用，避免旧空 plan 覆盖 fresh plan。

@@ -245,6 +245,8 @@ if unlocked := boolFromMap(payload, "unlocked"); unlocked != nil && *unlocked {
 
 每族按ipapi.is→IPQuery确定target；dependent显式查询该target，只有另一成功canonical地址不同才重查一次，整轮不隐式重试。canonical发现、dependent及canonical重查均强制所选族tcp4/tcp6，并校验返回地址族；dependent及重查结果还必须匹配target。脚本的所有补充请求同样强制所选族，禁止普通tcp跨族拨号。跨族不比较出口；同族egress_ambiguous禁止脚本，不能猜归属。默认Proxy=nil，不跨族fallback。
 
+仅IPv6两个首选发现源均失败且发现预算未耗尽时，将本轮ipwho.is查询提前为一次强制tcp6的 `https://ipwho.is/` 出口发现，与首选源共享原发现截止时间和并发限制，仍须通过来源、地址及族校验。成功后复用该行，不再向ipwho.is指定IP查询；保留两个首选源失败和整份partial。后备失败保留其实际错误，其他依赖源仍为missing_target_ip。IPv4、缺族或任一首选源成功时不启用此后备。
+
 target确定后dependent、geo、服务并行；共享provider4槽、service7槽，等待受父context约束。dependent min(total/3,5s)，服务取得槽后min(parent剩余,10s)，总timeout仍默认60秒。全部worker回收后按选集组装；deadline产生选集完整终态，Stop丢弃整轮。manager一次mutex写同一ID并原子append，runtime/queue保留整批。
 
 ### 9. 数据库字段与风险边界
@@ -425,6 +427,7 @@ finalize 重新比较当前凭据指纹，撤销先提交则该来源事实/cach
 - Bash --noprofile --norc、白名单环境、关闭stdin、私有0700 cwd；独立进程组，取消/超时/输出超限杀并回收后代、关管道后清目录。stderr≤64KiB且不原样进报告。不是OS沙箱，不能声称封锁任意本机代码联网。
 - HTTP由同Agent二进制私有ip-quality-fetch子命令在读取配置/token前分流，仅封闭endpoint ID及合法canonical IP/family；不接受任意URL/header/shell/config path。端点仅三个Netflix title、YouTube Premium、Prime home、OpenAI cookie/iOS、Check.Place target、IPinfo widget target。强制tcp4/tcp6、禁环境代理、HTTPS/host/跳数/公网地址限制；完整body流式写worker固定独占0600文件，不把大HTML塞JSON或argv。
 - geo先Check.Place MaxMind，无效/挑战/缺必要国家才IPinfo widget后备；返回IP存在须匹配，IPinfo data.ip必须匹配。实际maxmind registered国只读Country.RegisteredCountry.IsoCode；IPinfo使用国data.country，data.abuse.country仅带来源的分类依据，绝不写RegisteredCountryCode。保留失败诊断与成功后备；布尔缺失为null，Details为agent_public/anonymous。
+- Check.Place匿名查询普通HTTP 403记录为 `http_status`，保留诊断状态码；明确挑战及返回IP不符仍分别记录 `challenge_detected`、`ip_mismatch`。不绕过拒绝，不以IPinfo后备成功覆盖MaxMind失败或消除partial，独立于Center官方GeoLite认证查询。
 - release source archive `houfeng-agent_<version>_source.tar.gz`来自同一干净发布HEAD完整tracked源码，含detector资产、许可证/来源/修改/哈希、Go源码/go.mod/go.sum、Makefile与发布workflow。与两个二进制同进sha256sums.txt，沿用minisign签名和上传机制。dirty本地build不构成对应源码或发布证据。
 - release target构建前必须拒绝tracked工作树/index与HEAD不同、或存在非ignored untracked文件；不创建构建/发布输出。ignored scratch允许且不修改，dirty开发候选走build-agent，不允许当前树二进制与HEAD源码静默混配。
 - Houfeng自有代码经权利人明确授权采用根目录LICENSE的AGPL-3.0-only；第三方组件保留各自许可证及声明，子进程调用不构成豁免。公开组合分发保留完整对应源码、构建材料及归属；修改后通过网络提供交互的版本须按AGPL第13条向用户提供实际运行版本的对应源码，不能仅链接未修改上游。本地READY仍不等于已发布或生产部署，发布/部署分别需要操作授权。

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"houfeng/internal/center/backupfence"
+	"houfeng/internal/center/http/handlers"
+	"houfeng/internal/contracts/agentapi"
 )
 
 // BackupFence gates mutation methods and the cleanup websocket, whose GET
@@ -27,6 +29,11 @@ func BackupFence(fence *backupfence.Participant, next http.Handler) http.Handler
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "backup in progress", http.StatusServiceUnavailable)
 			return
+		}
+		if r.URL.Path == agentapi.SyncPath {
+			var ctx context.Context
+			ctx, release = handlers.WithSyncFence(r.Context(), release)
+			r = r.WithContext(ctx)
 		}
 		defer release()
 		if !cleanupStream {

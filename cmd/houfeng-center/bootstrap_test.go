@@ -21,6 +21,7 @@ import (
 	"houfeng/internal/center/auth"
 	"houfeng/internal/center/config"
 	centerhttp "houfeng/internal/center/http"
+	"houfeng/internal/center/http/handlers"
 	"houfeng/internal/center/http/sessionctx"
 	incidentservice "houfeng/internal/center/incidents"
 	"houfeng/internal/center/ipquality"
@@ -29,6 +30,7 @@ import (
 	"houfeng/internal/center/recordsearch"
 	centersettings "houfeng/internal/center/settings"
 	"houfeng/internal/center/store"
+	"houfeng/internal/contracts/agentapi"
 )
 
 func TestBootstrapCenterReturnsOpenPostgresError(t *testing.T) {
@@ -627,6 +629,7 @@ func TestBootstrapCenterBuildsAppOnSuccess(t *testing.T) {
 	var gotHandler http.Handler
 	var gotSettingsSource centersettings.NotificationSettingsSource
 	var gotSessionHMACKey []byte
+	var incidentTasks *handlers.SyncIncidentTasks
 
 	builtApp, cleanup, err := bootstrapCenter(context.Background(), cfg, "dev", bootstrapDeps{
 		newReceiverHealthObserver: func(context.Context, *pgxpool.Pool) (centerapp.Worker, error) { return fakeReceiverHealthWorker{}, nil },
@@ -662,6 +665,12 @@ func TestBootstrapCenterBuildsAppOnSuccess(t *testing.T) {
 			gotHandler = handler
 			intelligenceCount := 0
 			for i, worker := range workers {
+				if tasks, ok := worker.(*handlers.SyncIncidentTasks); ok {
+					if incidentTasks != nil {
+						t.Fatal("duplicate sync incident supervisor")
+					}
+					incidentTasks = tasks
+				}
 				if _, ok := worker.(*ipquality.IntelligenceWorker); ok {
 					intelligenceCount++
 				}
@@ -733,6 +742,24 @@ func TestBootstrapCenterBuildsAppOnSuccess(t *testing.T) {
 	}
 	if db.closed {
 		t.Fatal("DB closed before cleanup")
+	}
+	if incidentTasks == nil {
+		t.Fatal("missing sync incident supervisor")
+	}
+	stopping, stop := context.WithCancel(t.Context())
+	stop()
+	if err := incidentTasks.Run(stopping); err != nil {
+		t.Fatal(err)
+	}
+	// The installed handler must observe this exact supervisor's shutdown
+	// before touching the repository, even for a minimal online request.
+	req = httptest.NewRequest(http.MethodPost, agentapi.SyncPath, strings.NewReader(`{"protocol_revision":2,"producer_id":"c393d63b-3128-489f-89ca-109be0de137d","session_id":"mas_1","monitoring_instance_id":"mi_1"}`))
+	req.Header.Set("Authorization", "Bearer sync-test")
+	req.Header.Set(agentapi.SyncProtocolHeader, "2")
+	recorder = httptest.NewRecorder()
+	gotOpts.AgentSyncHandler.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "5" {
+		t.Fatalf("sync after supervisor shutdown: status=%d", recorder.Code)
 	}
 
 	cleanup()
