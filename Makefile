@@ -158,7 +158,7 @@ verify:
 	./scripts/verify.sh
 
 test-ci-tools:
-	node --test scripts/ci-scope.test.mjs scripts/verify-ci.test.mjs scripts/verify-candidate.test.mjs scripts/check-ci-results.test.mjs
+	node --test scripts/ci-scope.test.mjs scripts/verify-ci.test.mjs scripts/verify-candidate.test.mjs scripts/check-ci-results.test.mjs scripts/release-gate.test.mjs
 	$(MAKE) --no-print-directory test-g2-layout
 
 test-g2-layout:

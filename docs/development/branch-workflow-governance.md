@@ -173,6 +173,32 @@ When syncing with the remote default branch, fetch first and only update local `
 
 ---
 
+## Release eligibility and retries
+
+A main push prepares the rolling Release Please PR without waiting for CI on ordinary changes.
+Only a merged `release-please--branches--main` PR with the corresponding version increase and
+`autorelease: pending` authorizes creation. The release uses the exact merge SHA, version and
+matching changelog section. The existing Release Please token creates the public Release so that
+`release.published` still starts publication. Preparation runs again after labeling the PR as tagged.
+
+Creation and publication check this repository's `ci.yml` push on main. For each SHA the newest
+run must succeed, with `changes`, all seven required jobs and the selected business jobs. Partial
+reruns keep only the last result for each job within that run. First-parent comparisons continue
+through metadata, docs and partial selections to a full business selection. A missing, canceled,
+failed or changing run blocks creation. After CI recovers, rerun the original Release Please run.
+A matching existing tag is reusable. A matching public Release is retained and interrupted label
+updates resume without republishing. A conflicting tag or Release requires investigation.
+
+For partial publication rerun the failed jobs or dispatch `publish-images` from main with the
+published version and exact matching source. Only manual recovery of a Release published over
+90 days ago can tolerate an empty CI history, and only with its existing signed Agent checksum
+manifest verified against the rebuilt assets. The existing build contract requires the two Agent
+binaries, two Updaters, upgrade metadata, source archive and licenses. Releases with older two-file
+manifests cannot be rebuilt by this workflow. API errors and negative evidence remain blocking.
+Recovery retains matching assets and uploads only missing files. Manual dispatch never updates
+Docker `latest`. Automatic retries may update it only for the current GitHub latest Release.
+Release creation and Docker manifest publication serialize that decision. Neither path moves tags.
+
 ## PR And Post-Merge Workflow
 
 When the user asks to continue through delivery, or task requirements include PR delivery:
