@@ -155,6 +155,19 @@
 * **web:** stabilize service Modal information groups and full-width entry copying, align stale observation source times and adjacent refresh actions, clarify actual report destinations and pending-cancellation billing dates, and prevent short dialogs from scrolling the main workspace underneath.
 * **web:** restore the monitoring detail mount guard during StrictMode effect replay so successful linked-VPS reads appear and the real VPS return link becomes available, while retaining route and request ownership guards.
 
+## [1.43.3](https://github.com/xiangnan0811/houfeng/compare/v1.43.2...v1.43.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ci:** 发行前校验精确 main CI 并绑定制品来源 ([#730](https://github.com/xiangnan0811/houfeng/issues/730)) ([2da5a40](https://github.com/xiangnan0811/houfeng/commit/2da5a408ff6a178157ec29c884bdb59a57dc8d59))
+* 缩短 Agent 同步响应等待并修复告警回执与采集恢复 ([#733](https://github.com/xiangnan0811/houfeng/issues/733)) ([bbc7fc7](https://github.com/xiangnan0811/houfeng/commit/bbc7fc7baa3a3fdc4cf8530b41800c114da4efc2))
+
+
+### Performance
+
+* **ci:** 停止正式镜像构建导出 GHA 缓存 ([#732](https://github.com/xiangnan0811/houfeng/issues/732)) ([0ddfb79](https://github.com/xiangnan0811/houfeng/commit/0ddfb79f97a833067221143e50ed73cd4325e8a0))
+
 ## [1.43.2](https://github.com/xiangnan0811/houfeng/compare/v1.43.1...v1.43.2) (2026-12-22)
 
 
