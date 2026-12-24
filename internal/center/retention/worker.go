@@ -15,7 +15,9 @@ type Worker struct {
 	now          func() time.Time
 	afterPass    func()
 	// The backup fence waits for Run to exit before resuming this same instance.
-	nextDue time.Time
+	nextDue  time.Time
+	nextFull time.Time
+	more     bool
 }
 
 func NewWorker(repo Repository, settingsRepo SettingsRepository, logger *slog.Logger, interval time.Duration) *Worker {
@@ -54,7 +56,11 @@ func (w *Worker) Run(ctx context.Context) error {
 
 		committed := w.runOnce(ctx)
 		if committed || ctx.Err() == nil {
-			w.nextDue = time.Now().Add(w.interval)
+			delay := w.interval
+			if committed && w.more {
+				delay = time.Minute
+			}
+			w.nextDue = time.Now().Add(delay)
 		}
 		if w.afterPass != nil {
 			w.afterPass()
@@ -65,6 +71,8 @@ func (w *Worker) Run(ctx context.Context) error {
 
 // runOnce reports the raw/aggregate commit, independent of output cleanup.
 func (w *Worker) runOnce(ctx context.Context) bool {
+	compactOnly := w.more && time.Now().Before(w.nextFull)
+	w.more = false
 	record, err := w.settingsRepo.GetSettings(ctx)
 	if err != nil {
 		if !isContextDone(err) {
@@ -79,6 +87,7 @@ func (w *Worker) runOnce(ctx context.Context) bool {
 		return false
 	}
 
+	policy.CompactOnly = compactOnly
 	now := w.now().UTC()
 	started := time.Now()
 	rawCutoff := now.AddDate(0, 0, -policy.RawLayerDays)
@@ -92,6 +101,14 @@ func (w *Worker) runOnce(ctx context.Context) bool {
 	}
 	if result.Skipped {
 		return false
+	}
+	w.more = result.More
+	if !compactOnly {
+		w.nextFull = time.Now().Add(w.interval)
+	}
+	if result.Telemetry {
+		rawCutoff = now.Add(-72 * time.Hour)
+		liveCutoff = rawCutoff
 	}
 
 	w.logger.Info(

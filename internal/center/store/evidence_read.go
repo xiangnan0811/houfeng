@@ -446,18 +446,23 @@ func decodeEvidencePayloadBytes(compressed []byte, canonicalSize, compressedSize
 		uint64(compressedSize) > maxEvidenceCompressedBytes || int64(len(compressed)) != compressedSize {
 		return nil, ErrEvidencePersistenceConflict
 	}
-	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	// V1 writes a single member with no optional fields, zero mtime,
+	// best compression and unknown OS. DEFLATE bytes vary by Go version.
+	if !bytes.HasPrefix(compressed, []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255}) {
+		return nil, ErrEvidencePersistenceConflict
+	}
+	input := bytes.NewReader(compressed)
+	reader, err := gzip.NewReader(input)
 	if err != nil {
 		return nil, ErrEvidencePersistenceConflict
 	}
-	canonical, readErr := io.ReadAll(io.LimitReader(reader, int64(evidence.MaxCanonicalPayloadBytes)+1))
+	// Read one byte beyond the declared size to force the trailer CRC and
+	// ISIZE checks at EOF. bytes.Reader also exposes any unconsumed suffix.
+	reader.Multistream(false)
+	canonical, readErr := io.ReadAll(io.LimitReader(reader, canonicalSize+1))
 	closeErr := reader.Close()
-	if readErr != nil || closeErr != nil || int64(len(canonical)) != canonicalSize ||
-		uint64(len(canonical)) > evidence.MaxCanonicalPayloadBytes || evidence.CanonicalPayloadDigest(canonical) != digest {
-		return nil, ErrEvidencePersistenceConflict
-	}
-	deterministic, err := deterministicEvidenceGzip(canonical)
-	if err != nil || !bytes.Equal(deterministic, compressed) {
+	if readErr != nil || closeErr != nil || input.Len() != 0 || int64(len(canonical)) != canonicalSize ||
+		evidence.CanonicalPayloadDigest(canonical) != digest {
 		return nil, ErrEvidencePersistenceConflict
 	}
 	return canonical, nil

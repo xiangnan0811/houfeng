@@ -497,10 +497,10 @@ func seedHostSamples(t *testing.T, ctx context.Context, db *pgxpool.Pool, now, p
 		insert into host_samples (
 			monitoring_instance_id, observed_at, received_at, agent_version,
 			cpu_usage_pct, load_1, load_5, load_15, mem_used_pct, mem_available_bytes,
-			swap_used_pct, disk_used_pct, inode_used_pct, net_in_bytes_per_sec, net_out_bytes_per_sec,
+			swap_used_pct, disk_used_pct, inode_used_pct, net_in_bytes_per_sec, net_out_bytes_per_sec, network_rates_valid,
 			cpu_iowait_pct, cpu_steal_pct, disk_read_bytes_per_sec, disk_write_bytes_per_sec,
 			disk_busy_pct, uptime_seconds, maintenance_context, is_backfilled, sync_batch_id
-		) values ($1, $2::timestamptz, $2::timestamptz + interval '1 minute', 'agent/v1', 25, 0.5, 0.7, 0.9, 55, 1000000, 0, 40, 10, 100, 200, 2, 1, 10, 20, 30, 1000, $3, $4, 'sync-evidence')`
+		) values ($1, $2::timestamptz, $2::timestamptz + interval '1 minute', 'agent/v1', 25, 0.5, 0.7, 0.9, 55, 1000000, 0, 40, 10, 100, 200, true, 2, 1, 10, 20, 30, 1000, $3, $4, 'sync-evidence')`
 	execEvidenceSQL(t, ctx, db, insert, "mi_0123456789abcdef", now.Add(-2*time.Hour), false, false)
 	execEvidenceSQL(t, ctx, db, insert, "mi_0123456789abcdef", partialDay.Add(12*time.Hour), true, true)
 }

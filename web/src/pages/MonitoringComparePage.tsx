@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 
 import { ObservabilityNotice } from '../components/observability'
-import { Hostname } from '../components/atoms'
+import { Hostname, SegmentedControl } from '../components/atoms'
+import { timeWindowLabel } from '../components/monitoring-detail/metricSeries'
+import { TIME_WINDOW_ITEMS } from './monitoring-detail/monitoringDetailConstants'
+import { isEligibleHostSample, parseTimeWindow, runtimeFactsMatchWindow } from './monitoring-detail/runtimeObservation'
+import type { TimeWindow } from './monitoring-detail/types'
 import { PageState } from '../components/PageState'
 import { DEFAULT_THRESHOLDS, resolveThresholds, type MetricThresholds } from '../config/thresholds'
 import { READ_ONLY_PREVIEW } from '../lib/readOnlyPreview'
@@ -40,7 +44,8 @@ type MonitoringInstanceState = {
   retryRuntime: () => void
 }
 
-type StoredSource<T> = SourceState<T> & { monitoringInstanceId: string }
+type StoredSource<T> = SourceState<T> & { monitoringInstanceId: string; load: (id: string) => Promise<T> }
+const COMPARE_WINDOWS = TIME_WINDOW_ITEMS.filter((item) => item.value !== 'realtime')
 
 const LOADING_SOURCE = { loading: true, error: null, value: null } as const
 
@@ -52,7 +57,7 @@ function formatMonitoringLoadError(error: unknown): string {
   return '加载失败'
 }
 
-// Identity and the 24h runtime snapshot load and retry independently: a runtime retry never
+// Identity and the runtime snapshot load and retry independently: a runtime retry never
 // re-reads or unmounts a healthy identity, and an identity retry never discards loaded metrics.
 function useMonitoringSource<T>(
   monitoringInstanceId: string | null,
@@ -72,25 +77,30 @@ function useMonitoringSource<T>(
     load(monitoringInstanceId).then(
       (value) => {
         if (cancelled) return
-        setState({ monitoringInstanceId, loading: false, error: null, value })
+        setState({ monitoringInstanceId, load, loading: false, error: null, value })
       },
       (error: unknown) => {
         if (cancelled) return
-        setState({ monitoringInstanceId, loading: false, error: formatMonitoringLoadError(error), value: null })
+        setState({ monitoringInstanceId, load, loading: false, error: formatMonitoringLoadError(error), value: null })
       },
     )
     return () => { cancelled = true }
   }, [monitoringInstanceId, reloadKey, load])
 
-  if (!monitoringInstanceId || state?.monitoringInstanceId !== monitoringInstanceId) {
+  if (!monitoringInstanceId || state?.monitoringInstanceId !== monitoringInstanceId || state.load !== load) {
     return { ...LOADING_SOURCE, retry }
   }
   return { loading: state.loading, error: state.error, value: state.value, retry }
 }
 
-function useMonitoringInstanceData(monitoringInstanceId: string | null): MonitoringInstanceState {
+function useMonitoringInstanceData(monitoringInstanceId: string | null, timeWindow: TimeWindow): MonitoringInstanceState {
   const identity = useMonitoringSource(monitoringInstanceId, getMonitoringInstance)
-  const runtime = useMonitoringSource(monitoringInstanceId, getMonitoringInstanceRuntimeFacts)
+  const loadRuntime = useCallback(async (id: string) => {
+    const facts = await getMonitoringInstanceRuntimeFacts(id, timeWindow)
+    if (facts.monitoring_instance_id !== id || !runtimeFactsMatchWindow(facts, timeWindow)) throw new Error('运行指标与所选实例或时间窗口不符。')
+    return facts
+  }, [timeWindow])
+  const runtime = useMonitoringSource(monitoringInstanceId, loadRuntime)
 
   if (!monitoringInstanceId) {
     return {
@@ -119,7 +129,9 @@ function useMonitoringInstanceData(monitoringInstanceId: string | null): Monitor
 
 export function MonitoringComparePage() {
   const location = useLocation()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requested = parseTimeWindow(searchParams.get('window'))
+  const timeWindow = requested === 'realtime' ? '24h' : requested
   const rawIds = searchParams.getAll('id').map((id) => id.trim()).filter(Boolean)
   const uniqueIds = Array.from(new Set(rawIds))
   const hasEnoughRawIds = rawIds.length >= 2
@@ -132,8 +144,8 @@ export function MonitoringComparePage() {
   const [hoveredAt, setHoveredAt] = useState<string | null>(null)
   const [thresholds, setThresholds] = useState<MetricThresholds>(DEFAULT_THRESHOLDS)
 
-  const monitoringInstanceA = useMonitoringInstanceData(idA)
-  const monitoringInstanceB = useMonitoringInstanceData(idB)
+  const monitoringInstanceA = useMonitoringInstanceData(idA, timeWindow)
+  const monitoringInstanceB = useMonitoringInstanceData(idB, timeWindow)
 
   useEffect(() => {
     if (!idsReady) return
@@ -200,9 +212,18 @@ export function MonitoringComparePage() {
         <div>
           <h1>{title}</h1>
           <p className="monitoring-compare__sub">
-            近 24h
+            {timeWindowLabel(timeWindow)}
             {READ_ONLY_PREVIEW ? ' · 只读预览' : ''}
           </p>
+        </div>
+        <div className="monitoring-detail-window-tabs">
+          <SegmentedControl label="对比时间窗口" items={COMPARE_WINDOWS} value={timeWindow} onChange={(next) => {
+            const params = new URLSearchParams(searchParams)
+            if (next === '24h') params.delete('window')
+            else params.set('window', next)
+            setHoveredAt(null)
+            setSearchParams(params, { state: location.state })
+          }} />
         </div>
         <Link className="btn sm ghost" to={listHref} state={location.state}>返回监控实例列表</Link>
       </header>
@@ -210,6 +231,7 @@ export function MonitoringComparePage() {
         <ComparePane
           state={monitoringInstanceA}
           side="left"
+          timeWindow={timeWindow}
           hoveredAt={hoveredAt}
           onHoverAtChange={setHoveredAt}
           thresholds={thresholds}
@@ -218,6 +240,7 @@ export function MonitoringComparePage() {
         <ComparePane
           state={monitoringInstanceB}
           side="right"
+          timeWindow={timeWindow}
           hoveredAt={hoveredAt}
           onHoverAtChange={setHoveredAt}
           thresholds={thresholds}
@@ -234,6 +257,7 @@ function sideLabel(side: CompareSide): 'A' | 'B' {
 
 function ComparePane({
   state,
+  timeWindow,
   side,
   hoveredAt,
   onHoverAtChange,
@@ -241,6 +265,7 @@ function ComparePane({
   loadYMax,
 }: {
   state: MonitoringInstanceState
+  timeWindow: TimeWindow
   side: CompareSide
   hoveredAt: string | null
   onHoverAtChange: (at: string | null) => void
@@ -258,7 +283,7 @@ function ComparePane({
         <PageState
           kind="loading"
           title={`${label} 读取中`}
-          description="正在读取身份与近 24h 运行事实。"
+          description={`正在读取身份与${timeWindowLabel(timeWindow)}运行事实。`}
           surface="empty"
           compact
         />
@@ -290,7 +315,7 @@ function ComparePane({
   const monitoringInstance = state.monitoringInstance
   const facts = state.runtimeFacts
   const detailTo = withReturnVPSQuery(
-    `/monitoring/${monitoringInstance.monitoring_instance_id}`,
+    `/monitoring/${monitoringInstance.monitoring_instance_id}${timeWindow === '24h' ? '' : `?window=${timeWindow}`}`,
     searchParams.get('return_vps'),
   )
   const provider = formatMonitoringInstanceProvider(monitoringInstance.provider)
@@ -347,6 +372,10 @@ function ComparePane({
       {facts && !state.runtimeError ? (
         <MonitoringCompareMetrics
           metricPoints={facts.host_metric_points ?? []}
+          latestSample={isEligibleHostSample(facts.latest_host_sample, monitoringInstance.monitoring_instance_id, { allowBackfilled: true }) ? facts.latest_host_sample : null}
+          historyWindows={facts.history_windows}
+          heartbeatHistory={facts.heartbeat_history}
+          timeWindow={timeWindow}
           hoveredAt={hoveredAt}
           onHoverAtChange={onHoverAtChange}
           thresholds={thresholds}
@@ -357,7 +386,7 @@ function ComparePane({
         <PageState
           kind="loading"
           title="指标读取中"
-          description="正在读取近 24h 运行事实。"
+          description={`正在读取${timeWindowLabel(timeWindow)}运行事实。`}
           surface="empty"
           compact
         />

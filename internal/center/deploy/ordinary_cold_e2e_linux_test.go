@@ -348,7 +348,7 @@ type ordinaryColdFixture struct {
 	overlay, proxyNetwork                                                             string
 	previousOperation                                                                 string
 	targetWorker                                                                      bool
-	targetC85, targetC87, targetC88, targetC89, targetC90                             bool
+	targetC85, targetC87, targetC88, targetC89, targetC90, targetC91                  bool
 }
 
 func coldCommand(t *testing.T, ctx context.Context, args ...string) []byte {
@@ -717,10 +717,11 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	}
 	f.targetWorker = contract.RecordDeletionWorker
 	f.targetC85 = contract.SchemaVersion == 85
-	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90
-	f.targetC88 = contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90
-	f.targetC89 = contract.SchemaVersion == 89 || contract.SchemaVersion == 90
-	f.targetC90 = contract.SchemaVersion == 90
+	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91
+	f.targetC88 = contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91
+	f.targetC89 = contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91
+	f.targetC90 = contract.SchemaVersion == 90 || contract.SchemaVersion == 91
+	f.targetC91 = contract.SchemaVersion == 91
 	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
 		if contract.SchemaVersion != 81 {
 			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
@@ -2211,7 +2212,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	if stage == "intent" || stage == "override" {
 		request, err := ordinaryReadRequestFile(f.request)
 		intent := f.coldIntent(t)
-		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent))
+		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent))
 		actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 		if err != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 			t.Fatal("exact retry did not preserve the canonical Compose override")

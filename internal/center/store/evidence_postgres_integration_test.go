@@ -205,6 +205,50 @@ func TestPostgresIntegrationEvidenceIntentPayloadAndOrphanLifecycle(t *testing.T
 	if !bytes.Equal(decompressed, storedSnapshot.Bytes()) {
 		t.Fatalf("persisted payload bytes = %q, want %q", decompressed, storedSnapshot.Bytes())
 	}
+	// An older writer can have a different legal block layout. Make the
+	// existing member differ without changing its header or decoded bytes.
+	var prior bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&prior, gzip.BestCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.Write(decompressed[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.Write(decompressed[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(prior.Bytes(), storedCompressed) {
+		t.Fatal("fixture did not change the block layout")
+	}
+	load, err := fixture.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer load.Rollback(ctx)
+	if _, err = load.Exec(ctx, `set local session_replication_role=replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = load.Exec(ctx, `update public.evidence_payloads set compressed_payload=$1, compressed_size_bytes=$2 where payload_digest=$3`, prior.Bytes(), prior.Len(), first.Digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err = load.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := persistEvidencePayloadFixture(ctx, repository, storedSnapshot, evidenceCaptureFixtureRoute(stored, allocation.AllocationID))
+	if err != nil || replay.CompressedSizeBytes != uint64(prior.Len()) {
+		t.Fatalf("cross-encoder replay = %#v, err=%v", replay, err)
+	}
+	if err := fixture.db.QueryRow(ctx, `select compressed_payload from public.evidence_payloads where payload_digest=$1`, first.Digest[:]).Scan(&storedCompressed); err != nil || !bytes.Equal(storedCompressed, prior.Bytes()) {
+		t.Fatalf("replay changed immutable payload: %v", err)
+	}
+
 	conflicting := storePreparedEvidenceCapture(t, allocation.RecordID, "evs_evidenceconflict", "evi_565656565656565656565656", databaseNow.UTC())
 	if err := persistEvidenceCaptureIntentFixture(ctx, repository, conflicting.RecordID(), conflicting.SnapshotID(), conflicting.Intent(), conflicting.Preview(), allocation.AllocationID); err != nil {
 		t.Fatal(err)

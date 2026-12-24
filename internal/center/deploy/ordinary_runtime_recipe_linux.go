@@ -185,7 +185,7 @@ func ordinaryVerifyComposeRuntime(ctx context.Context, intent ordinaryUpgradeInt
 			if ordinaryVerifyCenterIngress(ctx, id, item.networks, config.Services[item.anchor.Service], config.Networks) != nil || !ordinaryWorkerMountsMatch(intent, item.mounts, config.Services[item.anchor.Service].Volumes) {
 				return errOrdinaryUpgrade
 			}
-			if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) {
+			if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent) {
 				observed, observeErr := ordinaryReadAttachmentRecipe(ctx, id)
 				actualStorage, storageErr := ordinaryWorkerAttachmentStorage(observed)
 				center := config.Services["houfeng"]
@@ -285,7 +285,7 @@ func ordinaryWorkerMountsMatch(intent ordinaryUpgradeIntent, actual []fenceRunti
 	work := intent.Request.WorkingDirectory
 	managed, continuity := intent.ManagedBoot != nil, intent.LocalBootContinuity.Valid()
 	backend := ""
-	if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) {
+	if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent) {
 		for _, volume := range recipe {
 			if volume.Target == ordinaryS3SecretMount {
 				for _, candidate := range []string{"local", "s3"} {

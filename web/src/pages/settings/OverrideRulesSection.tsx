@@ -99,10 +99,6 @@ function sourceText(source: PreviewSourceKind, ruleNumber: number | null): strin
   }
 }
 
-function fallbackText(preview: FrequencyPreview): string {
-  const source = sourceText(preview.fallbackSource, preview.fallbackRuleNumber)
-  return `${source} ${frequencyTierLabel(preview.fallbackValue)}`
-}
 
 export function OverrideRulesSection({
   monitoringInstanceLabelOverrides,
@@ -261,8 +257,8 @@ export function OverrideRulesSection({
         <p id="override-preview-base-help" className="override-rules__preview-note">
           未手改时，这里按所选探测类型填入当前全局默认，只代表假设中的新探测项。已有探测项请改成它保存的频率；保存过的探测项不会自动改用全局默认。
         </p>
-        <PreviewFacts title="主机采样预览" preview={hostPreview} />
-        <PreviewFacts title="探测频率预览" preview={probePreview} />
+        <PreviewFacts title="主机采样预览" kind="host" preview={hostPreview} />
+        <PreviewFacts title="探测频率预览" kind="probe" preview={probePreview} />
         <p className="override-rules__unapplied">异常判定覆盖当前运行链路未应用，这里不把它显示成已经生效的策略。</p>
       </section>
       <div className="override-rules__json-wrap">
@@ -290,19 +286,19 @@ export function OverrideRulesSection({
   )
 }
 
-function PreviewFacts({ title, preview }: { title: string; preview: FrequencyPreview }) {
+function PreviewFacts({ title, kind, preview }: { title: string; kind: 'host' | 'probe'; preview: FrequencyPreview }) {
   return (
     <section aria-label={title}>
       <h4 className="override-rules__title">{title}</h4>
       <dl className="override-rules__facts">
         <dt>值</dt>
-        <dd>{frequencyTierLabel(preview.value)}</dd>
+        <dd>{frequencyTierLabel(preview.value, kind)}</dd>
         <dt>来源</dt>
         <dd>{sourceText(preview.source, preview.ruleNumber)}</dd>
         <dt>规则号</dt>
         <dd>{preview.ruleNumber ?? '无'}</dd>
         <dt>回退</dt>
-        <dd>{fallbackText(preview)}</dd>
+        <dd>{sourceText(preview.fallbackSource, preview.fallbackRuleNumber)} {frequencyTierLabel(preview.fallbackValue, kind)}</dd>
       </dl>
     </section>
   )
@@ -445,6 +441,7 @@ function RuleEditor({
         <FrequencyControl
           legend={`${heading} 主机采样`}
           name={`${rule.key}-host`}
+          kind="host"
           leaf={rule.leaves.hostSampleFrequencyTier}
           onMode={(mode) => onChange(setHostMode(rule, mode, globalHostFrequency))}
           onValue={(value) => onChange(setHostValue(rule, value))}
@@ -458,6 +455,7 @@ function RuleEditor({
               visibleLabel={kind.label}
               legend={`${heading} ${kind.label}`}
               name={`${rule.key}-probe-${kind.value}`}
+              kind="probe"
               leaf={rule.leaves.probe[kind.value]}
               onMode={(mode) => onChange(setProbeMode(rule, kind.value, mode, globalProbeDefaults[kind.value]))}
               onValue={(value) => onChange(setProbeValue(rule, kind.value, value))}
@@ -505,6 +503,7 @@ function RuleEditor({
 }
 
 function FrequencyControl({
+  kind,
   legend,
   visibleLabel,
   name,
@@ -513,6 +512,7 @@ function FrequencyControl({
   onValue,
 }: {
   legend: string
+  kind: 'host' | 'probe'
   visibleLabel?: string
   name: string
   leaf: FrequencyLeafDraft
@@ -526,7 +526,7 @@ function FrequencyControl({
       {leaf.mode === 'override' ? (
         <select className="input input--compact" aria-label={`${legend}频率`} value={leaf.value} onChange={(event) => onValue(event.target.value)}>
           {FREQUENCY_TIER_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
+            <option key={option.value} value={option.value}>{frequencyTierLabel(option.value, kind)}</option>
           ))}
           {isKnownFrequency(leaf.value) ? null : <option value={leaf.value}>{leaf.value}</option>}
         </select>

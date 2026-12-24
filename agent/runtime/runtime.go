@@ -25,7 +25,9 @@ import (
 )
 
 const (
-	defaultInterval                = 5 * time.Second
+	defaultInterval = 3 * time.Second
+	// Allow small scheduling jitter without losing an entire sync interval.
+	hostSampleScheduleTolerance    = 100 * time.Millisecond
 	maxBacklogSyncAttemptsPerRound = 2
 	replayProgressLogInterval      = time.Minute
 	replayProgressLogMessage       = "sync queue replay progress"
@@ -1204,7 +1206,13 @@ func (r *Runtime) collectHostSample(observedAt time.Time, fingerprint, syncBatch
 	sample.Fingerprint = fingerprint
 	sample.SyncBatchID = syncBatchID
 	sample.MaintenanceContext = r.currentPlan.HostSampleMaintenanceContext
-	r.lastHostSampleAt = observedAt
+	interval, _ := frequencyTierDuration(r.currentPlan.HostSampleFrequencyTier)
+	if r.lastHostSampleAt.IsZero() {
+		r.lastHostSampleAt = observedAt
+	} else {
+		steps := observedAt.Add(hostSampleScheduleTolerance).Sub(r.lastHostSampleAt) / interval
+		r.lastHostSampleAt = r.lastHostSampleAt.Add(steps * interval)
+	}
 
 	// Attach Docker container info if available. Failure is silent
 	// — container collection is best-effort and must not block host
@@ -1274,13 +1282,13 @@ func hostSampleDue(frequencyTier string, lastAt, observedAt time.Time) bool {
 	if lastAt.IsZero() {
 		return true
 	}
-	return !observedAt.Before(lastAt.Add(duration))
+	return !observedAt.Add(hostSampleScheduleTolerance).Before(lastAt.Add(duration))
 }
 
 func frequencyTierDuration(tier string) (time.Duration, bool) {
 	switch tier {
 	case agentapi.FrequencyTier5s:
-		return 5 * time.Second, true
+		return 3 * time.Second, true
 	case agentapi.FrequencyTier1m:
 		return time.Minute, true
 	case agentapi.FrequencyTier5m:

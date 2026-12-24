@@ -209,8 +209,8 @@ func composeRestoreVerifyCurrent(ctx context.Context, pool *pgxpool.Pool, state 
 	if err := composeBackupImportSnapshot(ctx, tx, snapshotID); err != nil {
 		return err
 	}
-	snapshot, err := migrate.ReadOrdinaryComposeC90SnapshotInTransaction(ctx, tx)
-	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 {
+	snapshot, err := migrate.ReadOrdinaryComposeC91SnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || snapshot.LegacyC90 {
 		return errors.New("restore APP catalog differs from current build")
 	}
 	var proof ordinaryUpgradeIntent
@@ -560,7 +560,7 @@ func restoreComposeLocalNamespace(ctx context.Context, pool *pgxpool.Pool, root,
 	if err = composeRestoreQualify(ctx, tx, intent); err != nil {
 		return err
 	}
-	// composeRestoreVerifyCurrent already checked the signed C90 catalog in
+	// composeRestoreVerifyCurrent already checked the signed current catalog in
 	// its read-only snapshot. Recheck the deployment under the rebind locks.
 	if !verify {
 		if _, err = tx.Exec(ctx, `lock table public.local_blob_namespaces,public.local_blob_namespace_incarnations,public.local_blob_key_anchors,public.record_write_obligations,public.local_blob_restore_provenance,public.local_blob_gc_obligations,public.blob_gc_deletions,public.blob_objects,public.attachment_upload_parts,public.blob_publication_intents,public.record_import_artifacts,public.record_export_artifacts,public.record_purge_operations,public.source_authority_admission,record_platform_internal.record_birth_lineage in share row exclusive mode nowait`); err != nil {

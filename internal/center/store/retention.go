@@ -84,6 +84,25 @@ func (r *PostgresRetentionRepository) applyRetentionAttempt(ctx context.Context,
 		return retention.Result{Skipped: true}, nil
 	}
 
+	// Older supported database profiles do not have the telemetry table.
+	// Keep their existing retention behavior rather than referring to it.
+	if queryTx, ok := tx.(retentionQueryTx); ok {
+		var available bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.telemetry_windows') is not null`).Scan(&available); err != nil {
+			return retention.Result{}, fmt.Errorf("detect telemetry retention schema: %w", err)
+		}
+		if available {
+			result, err := applyTelemetryRetention(ctx, tx, queryTx, policy, now)
+			if err != nil {
+				return retention.Result{}, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return retention.Result{}, fmt.Errorf("commit retention transaction: %w", err)
+			}
+			return result, nil
+		}
+	}
+
 	stableBefore := startOfUTCDay(now)
 	rawCutoff := now.UTC().AddDate(0, 0, -policy.RawLayerDays)
 	aggregateCutoff := startOfUTCDay(now.UTC().AddDate(0, 0, -policy.AggregateLayerDays))
@@ -167,7 +186,7 @@ func startOfUTCDay(t time.Time) time.Time {
 // A UTC day becomes immutable before any of its raw rows can be removed.
 // Later passes may still see survivors or late backfill for that day; those
 // incomplete inputs must never replace its complete pre-cleanup aggregate.
-const upsertMonitoringInstanceHostDailyAggregatesSQL = `
+const hostDailyAggregateSelectSQL = `
 	insert into monitoring_instance_host_sample_daily_aggregates (
 		monitoring_instance_id, bucket_date, sample_count,
 		cpu_valid_sample_count, cpu_valid_backfilled_sample_count, cpu_valid_maintenance_sample_count,
@@ -245,15 +264,17 @@ const upsertMonitoringInstanceHostDailyAggregatesSQL = `
 		count(*) filter (where is_backfilled)::integer,
 		count(*) filter (where maintenance_context)::integer,
 		now(),
-		((observed_at at time zone 'UTC')::date::timestamp at time zone 'UTC') < $2::timestamptz
-	from host_samples raw
-	where observed_at < $1
+		((observed_at at time zone 'UTC')::date::timestamp at time zone 'UTC') < $2::timestamptz`
+
+const hostDailyUnfinalizedSQL = `
 		and not exists (
 			select 1 from monitoring_instance_host_sample_daily_aggregates finalized_bucket
 			where finalized_bucket.monitoring_instance_id = raw.monitoring_instance_id
 				and finalized_bucket.bucket_date = (raw.observed_at at time zone 'UTC')::date
 				and finalized_bucket.finalized
-		)
+		)`
+
+const hostDailyAggregateUpsertSQL = `
 	group by monitoring_instance_id, (observed_at at time zone 'UTC')::date
 	on conflict (monitoring_instance_id, bucket_date) do update set
 		sample_count = excluded.sample_count,
@@ -277,6 +298,8 @@ const upsertMonitoringInstanceHostDailyAggregatesSQL = `
 		updated_at = now(),
 		finalized = excluded.finalized
 	where not monitoring_instance_host_sample_daily_aggregates.finalized`
+
+const upsertMonitoringInstanceHostDailyAggregatesSQL = hostDailyAggregateSelectSQL + ` from host_samples raw where observed_at < $1` + hostDailyUnfinalizedSQL + hostDailyAggregateUpsertSQL
 
 const upsertTargetProbeDailyAggregatesSQL = `
 	insert into target_probe_daily_aggregates (

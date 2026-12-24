@@ -16,6 +16,7 @@ export type MetricTimeWindow = TimeWindow
 export type HostMetricSeriesPoint = Pick<
   HostMetricPoint,
   | 'observed_at'
+  | 'precision_seconds'
   | 'sample_count'
   | 'cpu_usage_pct'
   | 'mem_used_pct'
@@ -116,6 +117,8 @@ export function networkRateScopeChanged(previous: HostMetricSeriesPoint, current
 function nearestByObservedAt<T extends object>(items: readonly T[], observedAtOf: (item: T) => string, observedAt: string): T | null {
   const target = new Date(observedAt).getTime()
   if (Number.isNaN(target) || items.length === 0) return null
+  const exact = items.find((item) => observedAtOf(item) === observedAt)
+  if (exact) return exact
   let nearest: T = items[0]!
   let nearestDiff = Number.POSITIVE_INFINITY
   for (const item of items) {
@@ -190,7 +193,5 @@ export function formatCapacityBytes(value?: number | null): string {
 
 export function timeWindowLabel(timeWindow: MetricTimeWindow): string {
   if (timeWindow === 'realtime') return '实时'
-  if (timeWindow === '24h') return '近 24h'
-  if (timeWindow === '7d') return '近 7d'
-  return '近 30d'
+  return timeWindow === 'all' ? '全部历史' : `近 ${timeWindow}`
 }

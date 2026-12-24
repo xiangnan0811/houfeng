@@ -30,7 +30,16 @@ func MonitoringInstanceSparklines(repo store.MonitoringInstanceSparklinesReposit
 			return
 		}
 
-		window, _, err := parseWindow(q.Get("window"))
+		var window time.Duration
+		switch strings.TrimSpace(q.Get("window")) {
+		case "90d":
+			window = 90 * 24 * time.Hour
+		case "1y":
+			window = 365 * 24 * time.Hour
+		case "all":
+		default:
+			window, _, err = parseWindow(q.Get("window"))
+		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid window: "+err.Error())
 			return
@@ -43,6 +52,9 @@ func MonitoringInstanceSparklines(repo store.MonitoringInstanceSparklinesReposit
 		}
 
 		since := time.Now().Add(-window)
+		if strings.TrimSpace(q.Get("window")) == "all" {
+			since = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+		}
 
 		result, err := repo.GetMonitoringInstanceSparklines(r.Context(), metrics, since, downsample)
 		if err != nil {
@@ -55,12 +67,18 @@ func MonitoringInstanceSparklines(repo store.MonitoringInstanceSparklinesReposit
 			result = map[string]map[string][]*float64{}
 		}
 
-		writeJSON(w, http.StatusOK, sparklinesResponse{MonitoringInstances: result})
+		response := sparklinesResponse{MonitoringInstances: result}
+		switch strings.TrimSpace(q.Get("window")) {
+		case "7d", "30d", "90d", "1y", "all":
+			response.HistoryBucketAlignment = "may_be_approximate"
+		}
+		writeJSON(w, http.StatusOK, response)
 	})
 }
 
 type sparklinesResponse struct {
-	MonitoringInstances map[string]map[string][]*float64 `json:"monitoring_instances"`
+	MonitoringInstances    map[string]map[string][]*float64 `json:"monitoring_instances"`
+	HistoryBucketAlignment string                           `json:"history_bucket_alignment,omitempty"`
 }
 
 // parseMetricList splits a comma-separated metrics string and validates each

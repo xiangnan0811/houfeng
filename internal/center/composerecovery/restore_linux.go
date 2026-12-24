@@ -1151,6 +1151,15 @@ func RestoreApply(ctx context.Context, o Options) (Report, error) {
 	if restoreEvidenceVersion(op.Version) {
 		out, err = restoreParticipantCommand(ctx, op, deployment, "_ordinary-recover-restored-evidence")
 		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				switch exit.ExitCode() {
+				case recordbackup.RestoreInvalidOrphanExit:
+					return Report{}, errors.New("restore evidence recovery failed: invalid orphan payload")
+				case recordbackup.RestoreInvalidAuditExit:
+					return Report{}, errors.New("restore evidence recovery failed: inconsistent survivor notification audit")
+				}
+			}
 			return Report{}, errors.New("restore evidence recovery failed")
 		}
 		switch string(out) {

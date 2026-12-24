@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"houfeng/internal/center/evidence"
 	"houfeng/internal/center/evidence/adapters"
+	"houfeng/internal/contracts/agentapi"
 )
 
 const monitoringEvidenceHostRawSQL = `
@@ -65,6 +67,7 @@ const monitoringEvidenceHostRawSQL = `
 		and h.observed_at >= $2
 		and h.observed_at < $3
 		and metric.name = any($4::text[])
+		and (metric.name not in ('net_in_bytes_per_sec', 'net_out_bytes_per_sec') or h.network_rates_valid is true)
 		and (metric.name not in ('cpu_usage_pct', 'cpu_iowait_pct', 'cpu_steal_pct')
 			or (h.cpu_rates_valid is not false
 				and h.cpu_usage_pct between 0 and 100
@@ -289,22 +292,45 @@ type evidenceMetricRow struct {
 	Average, Minimum, Maximum, P95                 *float64
 	ObservedStart, ObservedEnd, Watermark          time.Time
 	ProducerVersions                               []string
+	NetworkScope                                   string
 }
 
 func (r *PostgresRuntimeFactsRepository) LoadMonitoringHostEvidence(
 	ctx context.Context, sourceID string, window evidence.TimeWindow, precision time.Duration, metrics []string,
 ) (adapters.MonitoringSeriesCapture, error) {
-	return r.loadMonitoringEvidence(ctx, true, sourceID, window, precision, metrics)
+	if r != nil {
+		if pool, ok := r.db.(*pgxpool.Pool); ok {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				return adapters.MonitoringSeriesCapture{}, fmt.Errorf("begin monitoring evidence snapshot: %w", err)
+			}
+			defer tx.Rollback(ctx)
+			var hasWindows bool
+			if err := tx.QueryRow(ctx, `select pg_catalog.to_regclass('public.telemetry_windows') is not null`).Scan(&hasWindows); err != nil {
+				return adapters.MonitoringSeriesCapture{}, fmt.Errorf("detect telemetry evidence: %w", err)
+			}
+			snapshot := &PostgresRuntimeFactsRepository{db: tx}
+			capture, err := snapshot.loadMonitoringEvidence(ctx, true, hasWindows, sourceID, window, precision, metrics)
+			if err != nil {
+				return adapters.MonitoringSeriesCapture{}, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return adapters.MonitoringSeriesCapture{}, fmt.Errorf("commit monitoring evidence snapshot: %w", err)
+			}
+			return capture, nil
+		}
+	}
+	return r.loadMonitoringEvidence(ctx, true, true, sourceID, window, precision, metrics)
 }
 
 func (r *PostgresRuntimeFactsRepository) LoadMonitoringProbeEvidence(
 	ctx context.Context, sourceID string, window evidence.TimeWindow, precision time.Duration, metrics []string,
 ) (adapters.MonitoringSeriesCapture, error) {
-	return r.loadMonitoringEvidence(ctx, false, sourceID, window, precision, metrics)
+	return r.loadMonitoringEvidence(ctx, false, false, sourceID, window, precision, metrics)
 }
 
 func (r *PostgresRuntimeFactsRepository) loadMonitoringEvidence(
-	ctx context.Context, host bool, sourceID string, window evidence.TimeWindow, precision time.Duration, metrics []string,
+	ctx context.Context, host, hasWindows bool, sourceID string, window evidence.TimeWindow, precision time.Duration, metrics []string,
 ) (adapters.MonitoringSeriesCapture, error) {
 	if r == nil || r.db == nil {
 		return adapters.MonitoringSeriesCapture{}, fmt.Errorf("monitoring evidence source unavailable")
@@ -322,15 +348,56 @@ func (r *PostgresRuntimeFactsRepository) loadMonitoringEvidence(
 		return adapters.MonitoringSeriesCapture{}, err
 	}
 	actualPrecision := precision
-	if uncoveredDaily(raw, daily) {
+	var windows []TelemetryWindow
+	partial := false
+	if host && hasWindows {
+		windows, err = LoadTelemetryWindows(ctx, r.db, sourceID, "host", window.Start, window.End)
+		if err != nil {
+			return adapters.MonitoringSeriesCapture{}, err
+		}
+		for _, archived := range windows {
+			end := archived.BucketAt.Add(time.Duration(archived.SpanSeconds) * time.Second)
+			if archived.BucketAt.Before(window.Start) || end.After(window.End) {
+				partial = true
+				continue
+			}
+			if span := time.Duration(archived.SpanSeconds) * time.Second; span > actualPrecision {
+				actualPrecision = span
+			}
+		}
+		if len(windows) > 0 {
+			actualPrecision = evidenceWindowPrecision(actualPrecision)
+			// Align raw buckets to the UTC archive boundaries, so no aggregate is split.
+			rawSQL = strings.Replace(rawSQL,
+				"$2::timestamptz + floor(extract(epoch from (h.observed_at - $2::timestamptz)) / $5::double precision) * ($5::double precision * interval '1 second')",
+				"to_timestamp(floor(extract(epoch from h.observed_at) / $5::double precision) * $5::double precision)", 1)
+			raw, err = queryEvidenceMetricRows(ctx, r.db, rawSQL, sourceID, window, actualPrecision, metrics)
+			if err != nil {
+				return adapters.MonitoringSeriesCapture{}, err
+			}
+		}
+	}
+	archivedRows, err := evidenceRowsFromTelemetry(windows, window, actualPrecision, metrics)
+	if err != nil {
+		return adapters.MonitoringSeriesCapture{}, err
+	}
+	combined := combineEvidenceRows(raw, archivedRows)
+	if uncoveredDaily(combined, daily) {
 		actualPrecision = 24 * time.Hour
 		raw, err = queryEvidenceMetricRows(ctx, r.db, rawSQL, sourceID, window, actualPrecision, metrics)
 		if err != nil {
 			return adapters.MonitoringSeriesCapture{}, err
 		}
+		archivedRows, err = evidenceRowsFromTelemetry(windows, window, actualPrecision, metrics)
+		if err != nil {
+			return adapters.MonitoringSeriesCapture{}, err
+		}
+		combined = combineEvidenceRows(raw, archivedRows)
 	}
-	rows := mergeEvidenceMetricRows(raw, daily, actualPrecision, host)
-	return evidenceCaptureFromRows(window, actualPrecision, rows, host), nil
+	rows := mergeEvidenceMetricRows(combined, daily, actualPrecision, host)
+	capture := evidenceCaptureFromRows(window, actualPrecision, rows, host)
+	capture.Partial = partial
+	return capture, nil
 }
 
 func queryEvidenceMetricRows(ctx context.Context, db monitoringEvidenceRows, sql string, sourceID string, window evidence.TimeWindow, precision time.Duration, metrics []string) ([]evidenceMetricRow, error) {
@@ -353,7 +420,26 @@ func queryEvidenceMetricRows(ctx context.Context, db monitoringEvidenceRows, sql
 		); err != nil {
 			return nil, fmt.Errorf("scan monitoring evidence row: %w", err)
 		}
+		if row.Metric == "net_in_bytes_per_sec" || row.Metric == "net_out_bytes_per_sec" {
+			for _, version := range row.ProducerVersions {
+				scope := "legacy"
+				if strings.HasSuffix(version, agentapi.HostNetworkUplinkVersionSuffix) {
+					scope = "uplink"
+				}
+				if row.NetworkScope != "" && row.NetworkScope != scope {
+					row.NetworkScope = "mixed"
+					break
+				}
+				row.NetworkScope = scope
+			}
+			if row.NetworkScope == "" {
+				row.NetworkScope = "mixed"
+			}
+		}
 		out = append(out, row)
+		if uint64(len(out)) > evidence.MaxSnapshotDataPoints {
+			return nil, adapters.ErrMonitoringEvidenceLimitExceeded
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate monitoring evidence rows: %w", err)

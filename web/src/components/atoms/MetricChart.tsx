@@ -29,6 +29,8 @@ export type MetricChartMaintenanceWindow = {
 
 export interface MetricChartProps {
   samples: MetricChartSample[]
+  /** Optional elapsed-time projection for ordered samples at irregular intervals. */
+  timeScale?: { startMs: number; endMs: number; times: readonly number[] }
   /**
    * Optional second series drawn in the same plot. Must be the same length as
    * `samples` and share every `observedAt`; otherwise it is ignored.
@@ -154,6 +156,8 @@ function computeXTickIndices(sampleCount: number, tickCount = 5): number[] {
 
 function indexForObservedAt(samples: MetricChartSample[], observedAt: string | null | undefined): number | null {
   if (!observedAt) return null
+  const exact = samples.findIndex((sample) => sample.observedAt === observedAt)
+  if (exact !== -1) return exact
   const target = new Date(observedAt).getTime()
   if (Number.isNaN(target)) return null
   let nearestIndex = 0
@@ -172,6 +176,7 @@ function indexForObservedAt(samples: MetricChartSample[], observedAt: string | n
 
 export function MetricChart({
   samples,
+  timeScale,
   secondarySamples,
   secondaryTone = 'accent-2',
   tertiarySamples,
@@ -293,6 +298,7 @@ export function MetricChart({
   const innerW = width - PADDING.left - PADDING.right
   const innerH = height - PADDING.top - PADDING.bottom
   const isSingle = samples.length === 1
+  const interactive = !isSingle || (allowSinglePoint && !!timeScale)
   // A lone finite primary sample can be drawn as a dot instead of the "样本不足" hint.
   const singlePointDot = isSingle && allowSinglePoint && isPresentValue(firstSample?.value)
   const firstNumeric = numericValues[0] ?? 0
@@ -326,6 +332,7 @@ export function MetricChart({
 
   // Coordinate projection
   const projectX = (i: number): number => {
+    if (timeScale) return PADDING.left + ((timeScale.times[i]! - timeScale.startMs) / (timeScale.endMs - timeScale.startMs)) * innerW
     if (isSingle) return PADDING.left + innerW
     return PADDING.left + (i / (samples.length - 1)) * innerW
   }
@@ -389,7 +396,8 @@ export function MetricChart({
   const yTicks = Array.from(uniqueYTicksMap.values())
 
   // X ticks (sample indices)
-  const xTickIndices = computeXTickIndices(samples.length, innerW < 260 ? 3 : 5)
+  const tickCount = innerW < 260 ? 3 : 5
+  const xTickIndices = computeXTickIndices(timeScale ? tickCount : samples.length, tickCount)
 
   // Handle hover
   const selectIndex = (index: number) => {
@@ -397,7 +405,6 @@ export function MetricChart({
     else setHoverIndex(index)
   }
   const handleMove = (e: MouseEvent<SVGSVGElement>) => {
-    if (isSingle) return
     const rect = e.currentTarget.getBoundingClientRect()
     if (rect.width === 0) return
     const relX = e.clientX - rect.left
@@ -413,6 +420,18 @@ export function MetricChart({
       return
     }
     const dataX = vbX - PADDING.left
+    if (timeScale) {
+      const target = timeScale.startMs + (dataX / innerW) * (timeScale.endMs - timeScale.startMs)
+      let left = 0
+      let right = lastIdx
+      while (left < right) {
+        const mid = (left + right) >>> 1
+        if (timeScale.times[mid]! < target) left = mid + 1
+        else right = mid
+      }
+      selectIndex(left > 0 && target - timeScale.times[left - 1]! <= timeScale.times[left]! - target ? left - 1 : left)
+      return
+    }
     const idx = Math.round((dataX / innerW) * (samples.length - 1))
     selectIndex(Math.max(0, Math.min(lastIdx, idx)))
   }
@@ -424,7 +443,7 @@ export function MetricChart({
 
   // Tooltip (anchored near the hovered sample point inside the chart)
   const tooltipNode = (() => {
-    if (!showTooltip || effectiveHoverIndex == null || isSingle) return null
+    if (!showTooltip || effectiveHoverIndex == null || !interactive) return null
     const x = projectX(effectiveHoverIndex)
     const sample = sampleAt(effectiveHoverIndex)
     const y = isPresentValue(sample.value) ? projectY(sample.value) : PADDING.top + innerH / 2
@@ -471,8 +490,8 @@ export function MetricChart({
   // Maintenance window rectangles (rendered first → behind grid + line)
   const maintenanceRects = (() => {
     if (!maintenanceWindows || maintenanceWindows.length === 0 || isSingle) return null
-    const firstTime = new Date(firstSample.observedAt).getTime()
-    const lastTime = new Date(lastSample.observedAt).getTime()
+    const firstTime = timeScale?.startMs ?? new Date(firstSample.observedAt).getTime()
+    const lastTime = timeScale?.endMs ?? new Date(lastSample.observedAt).getTime()
     const span = lastTime - firstTime
     if (span <= 0) return null
     return maintenanceWindows.map((win, i) => {
@@ -575,7 +594,7 @@ export function MetricChart({
     <svg
       className={[
         'metric-chart',
-        isSingle ? 'metric-chart--single' : 'metric-chart--interactive',
+        interactive ? 'metric-chart--interactive' : 'metric-chart--single',
         className,
       ].filter(Boolean).join(' ')}
       width={propsWidth ? width : '100%'}
@@ -583,8 +602,8 @@ export function MetricChart({
       viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={ariaLabel ?? `时序图 ${samples.length} 个采样`}
-      onMouseMove={isSingle ? undefined : handleMove}
-      onMouseLeave={isSingle ? undefined : handleLeave}
+      onMouseMove={interactive ? handleMove : undefined}
+      onMouseLeave={interactive ? handleLeave : undefined}
     >
       {/* Maintenance windows (background layer) */}
       {maintenanceRects}
@@ -622,11 +641,14 @@ export function MetricChart({
 
       {/* X-axis tick labels */}
       {xTickIndices.map((idx) => {
-        const x = projectX(idx)
-        const sample = sampleAt(idx)
+        const fraction = idx / (tickCount - 1)
+        const x = timeScale ? PADDING.left + fraction * innerW : projectX(idx)
+        const tickTime = timeScale
+          ? new Date(timeScale.startMs + fraction * (timeScale.endMs - timeScale.startMs)).toISOString()
+          : sampleAt(idx).observedAt
         let anchor: 'start' | 'middle' | 'end' = 'middle'
         if (idx === 0) anchor = 'start'
-        else if (idx === samples.length - 1) anchor = 'end'
+        else if (idx === xTickIndices.at(-1)) anchor = 'end'
 
         return (
           <text
@@ -638,7 +660,7 @@ export function MetricChart({
             dominantBaseline="hanging"
             opacity={0.8}
           >
-            {formatTime(sample.observedAt)}
+            {formatTime(tickTime)}
           </text>
         )
       })}
@@ -747,7 +769,7 @@ export function MetricChart({
       ) : null}
 
       {/* Hover crosshair */}
-      {effectiveHoverIndex != null && !isSingle && (() => {
+      {effectiveHoverIndex != null && interactive && (() => {
         const hovered = sampleAt(effectiveHoverIndex)
         const x = projectX(effectiveHoverIndex)
         return (

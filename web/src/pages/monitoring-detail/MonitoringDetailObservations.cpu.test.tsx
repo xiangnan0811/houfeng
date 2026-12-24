@@ -103,6 +103,41 @@ describe('MonitoringDetailObservations CPU availability', () => {
     }),
   ]
 
+  it('reads the latest bound sample across mixed charts and keeps both plotted sources available on hover', () => {
+    const raw = point({ observed_at: '2026-04-24T10:00:00Z', sample_count: 20, cpu_usage_pct: 44, mem_used_pct: 52 })
+    const archived = point({ observed_at: '2026-04-24T10:01:00Z', precision_seconds: 300, cpu_usage_pct: 98, mem_used_pct: 79 })
+    const latest = hostSample({ cpu_rates_valid: true, cpu_usage_pct: 22, cpu_iowait_pct: 6, disk_busy_pct: 11,
+      disk_read_bytes_per_sec: 1024, disk_write_bytes_per_sec: 2048 })
+    renderObservations([raw, archived], latest)
+    const cpu = screen.getByRole('region', { name: 'CPU 使用率' })
+    const memory = screen.getByRole('region', { name: '内存使用率' })
+    expect(cpu.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('22.0%')
+    expect(memory.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('40.0% · 0.0%')
+    expect(screen.getByRole('region', { name: 'I/O 等待' })).toHaveTextContent('6.0% · 11.0%')
+    expect(screen.getByRole('region', { name: '磁盘读写' })).toHaveTextContent('↓ 1.0 KB/s ↑ 2.0 KB/s')
+    const svg = within(cpu).getByRole('img')
+    svg.getBoundingClientRect = () => new DOMRect(0, 0, 360, 160)
+    fireEvent.mouseMove(svg, { clientX: 8, clientY: 40 })
+    expect(cpu.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('44.0%')
+    expect(screen.getByText('桶均值')).toBeVisible()
+    fireEvent.mouseMove(svg, { clientX: 359, clientY: 40 })
+    expect(cpu.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('98.0%')
+    expect(memory.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('79.0%')
+    fireEvent.mouseLeave(svg)
+    expect(cpu.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('22.0%')
+  })
+
+  it('keeps invalid latest CPU missing even when a same-time replay has a finite CPU rate', () => {
+    const latest = hostSample()
+    renderObservations([
+      point({ observed_at: '2026-04-24T10:00:00Z', cpu_usage_pct: 44 }),
+      point({ observed_at: latest.observed_at, precision_seconds: 300, cpu_usage_pct: 98, cpu_iowait_pct: 12 }),
+    ], latest)
+    for (const name of ['CPU 使用率', 'I/O 等待']) {
+      expect(screen.getByRole('region', { name }).querySelector('.monitoring-detail-chart__current')).toHaveTextContent('CPU 采样不可用')
+    }
+  })
+
   it('shows the last host row as unavailable instead of an earlier rate or a placeholder zero', () => {
     renderObservations(unavailablePoints)
     const cpu = screen.getByRole('region', { name: 'CPU 使用率' })

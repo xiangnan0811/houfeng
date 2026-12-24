@@ -299,7 +299,7 @@ describe('MonitoringDetailPage source semantics', () => {
     // The late 24h payload is not relabelled as the requested 7d window.
     expect(screen.queryByText('66.0%')).not.toBeInTheDocument()
     expect(screen.queryByText(/近 24h/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/近 7d · 0 个原始样本/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /近 7d · 0 个统计样本/ })).not.toBeInTheDocument()
     expect(screen.getByText('运行指标不可用。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试运行指标' })).toBeInTheDocument()
     // No retained window means no fabricated sample either.

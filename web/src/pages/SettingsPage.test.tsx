@@ -224,13 +224,17 @@ describe('SettingsPage', () => {
     switchTab('监控策略')
     expect(screen.getByText(/本分区保存在数据库中/)).toBeInTheDocument()
     expect(screen.getByLabelText('当前监控实例主机样本频率')).toHaveValue('5s')
+    expect(screen.getByLabelText('当前监控实例主机样本频率')).toHaveDisplayValue('3 秒')
+    expect(screen.getByLabelText('TCP 默认频率')).toHaveDisplayValue('5 秒')
+    expect(screen.getByText(/72 小时主机和心跳明细/)).toBeInTheDocument()
+    expect(screen.getByText(/主机历史按 5 分钟汇总至第 30 天/)).toHaveTextContent('心跳历史按小时长期保留')
     expect(screen.getByRole('switch', { name: '启用 IP 质量采集' })).toBeChecked()
     expect(screen.getByLabelText('IP 质量采集周期秒数')).toHaveValue('86400')
     // 秒数旁给出换算，免去手算。
     expect(screen.getByLabelText('IP 质量采集周期秒数').parentElement).toHaveTextContent('（1 天）')
     expect(screen.getByLabelText('IP 质量采集服务集合')).toHaveValue('netflix, chatgpt, youtube-premium')
-    expect(screen.getByLabelText('原始层保留天数')).toHaveValue('30')
-    expect(screen.getByLabelText('聚合层保留天数')).toHaveValue('365')
+    expect(screen.getByLabelText('探测原始层保留天数')).toHaveValue('30')
+    expect(screen.getByLabelText('主机和探测日基线保留天数')).toHaveValue('365')
     for (const removed of ['事件层保留天数', '通知层保留天数', 'IP 质量原始 JSON 保留天数', 'IP 质量历史保留天数']) {
       expect(screen.queryByLabelText(removed)).not.toBeInTheDocument()
     }
@@ -280,7 +284,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
 
-    expect(screen.getByText('首次达到 N 次遗漏周期时判定失联；默认 N = 12，按 5 秒心跳约 60 秒。')).toBeInTheDocument()
+    expect(screen.getByText(/默认 N = 12，5 秒 × 12 = 60 秒。计算周期只用于判定失联/)).toBeInTheDocument()
     expect(screen.getByText('达到 2N 时升级为告警，达到 4N 时升级为严重；恢复需连续 3 次非回填实时心跳。')).toBeInTheDocument()
     expect(screen.getByLabelText('失联判定阈值')).toHaveValue('20')
 
@@ -398,7 +402,7 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('当前监控实例主机样本频率'), {
       target: { value: '1m' },
     })
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), {
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), {
       target: { value: '45' },
     })
 
@@ -838,7 +842,7 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('当前监控实例主机样本频率'), {
       target: { value: '1m' },
     })
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), {
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), {
       target: { value: '45' },
     })
 
@@ -862,7 +866,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), { target: { value: '45' } })
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), { target: { value: '45' } })
     expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
 
     // 未保存就切到外观：应弹窗且不真正切换
@@ -926,7 +930,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), {
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), {
       target: { value: '14' },
     })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
@@ -941,7 +945,7 @@ describe('SettingsPage', () => {
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), { target: { value: '366' } })
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), { target: { value: '366' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('原始层天数不能超过 365 天。'))
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -961,7 +965,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
 
-    const field = screen.getByLabelText('实时心跳保留天数')
+    const field = screen.getByLabelText('旧部署实时心跳保留天数')
     expect(field).toHaveValue('')
     fireEvent.change(field, { target: { value: '31' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
@@ -976,7 +980,7 @@ describe('SettingsPage', () => {
     })
     await waitFor(() => expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument())
 
-    fireEvent.change(screen.getByLabelText('实时心跳保留天数'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('旧部署实时心跳保留天数'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     expect(JSON.parse(fetchMock.mock.calls[2]?.[1]?.body as string).retention_policy.live_heartbeat_days).toBe(0)
@@ -1263,7 +1267,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('高级')
     const hostPreview = screen.getByRole('region', { name: '主机采样预览' })
-    expect(within(hostPreview).getByText('5 秒')).toBeInTheDocument()
+    expect(within(hostPreview).getByText('3 秒')).toBeInTheDocument()
     expect(within(hostPreview).getByText('全局')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('预览监控实例标签'), { target: { value: ' edge ' } })
     expect(within(hostPreview).getByText('1 分钟')).toBeInTheDocument()
@@ -1377,20 +1381,20 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('心跳间隔秒数'), {
+    fireEvent.change(screen.getByLabelText('失联计算周期秒数'), {
       target: { value: '30abc' },
     })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
 
-    expect(screen.getByText('心跳间隔必须为正整数。')).toBeInTheDocument()
+    expect(screen.getByText('失联计算周期必须为正整数。')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
-    fireEvent.change(screen.getByLabelText('心跳间隔秒数'), {
+    fireEvent.change(screen.getByLabelText('失联计算周期秒数'), {
       target: { value: '1.5' },
     })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
 
-    expect(screen.getByText('心跳间隔必须为正整数。')).toBeInTheDocument()
+    expect(screen.getByText('失联计算周期必须为正整数。')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -1565,7 +1569,7 @@ describe('SettingsPage', () => {
     renderSettingsPage('/settings', { user: sessionUser(true) })
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), { target: { value: '45' } })
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), { target: { value: '45' } })
     switchTab('用户与权限')
 
     expect(screen.getByRole('button', { name: '不保存' })).toBeInTheDocument()
@@ -1677,7 +1681,7 @@ describe('SettingsPage', () => {
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), { target: { value: '45' } })
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const submitted = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
@@ -1687,11 +1691,11 @@ describe('SettingsPage', () => {
     expect(submitted.incident_defaults.heartbeat_interval_seconds).toBe(5)
     expect(submitted.incident_defaults.sweep_interval_seconds).toBe(5)
 
-    fireEvent.change(screen.getByLabelText('心跳间隔秒数'), { target: { value: '9' } })
+    fireEvent.change(screen.getByLabelText('失联计算周期秒数'), { target: { value: '9' } })
     resolveSave?.(mockJSONResponse(concurrent))
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '保存设置' })).toBeEnabled()
-      expect(screen.getByLabelText('心跳间隔秒数')).toHaveValue('9')
+      expect(screen.getByLabelText('失联计算周期秒数')).toHaveValue('9')
       expect(screen.getByLabelText('扫描间隔秒数')).toHaveValue('17')
     })
     expect(screen.getByLabelText('扫描间隔秒数')).not.toHaveAttribute('readonly')
@@ -1963,7 +1967,7 @@ describe('SettingsPage', () => {
     renderSettingsPage('/settings', { user: sessionUser(true) })
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('原始层保留天数'), { target: { value: '45' } })
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), { target: { value: '45' } })
     switchTab('部署配置')
     expect(screen.getByRole('button', { name: '不保存' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '监控策略' })).toHaveAttribute('aria-selected', 'true')

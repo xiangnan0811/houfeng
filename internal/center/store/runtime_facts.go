@@ -267,7 +267,9 @@ type runtimeFactsQueryer interface {
 }
 
 type PostgresRuntimeFactsRepository struct {
-	db runtimeFactsQueryer
+	db                  runtimeFactsQueryer
+	readHistory         bool
+	hasTelemetryWindows bool
 }
 
 func NewPostgresRuntimeFactsRepository(db *pgxpool.Pool) *PostgresRuntimeFactsRepository {
@@ -277,6 +279,37 @@ func NewPostgresRuntimeFactsRepository(db *pgxpool.Pool) *PostgresRuntimeFactsRe
 var _ runtimefacts.Repository = (*PostgresRuntimeFactsRepository)(nil)
 
 func (r *PostgresRuntimeFactsRepository) GetMonitoringInstanceRuntimeFacts(ctx context.Context, monitoringInstanceID string, window runtimefacts.WindowRequest) (runtimefacts.MonitoringInstanceRuntimeFacts, error) {
+	if pool, ok := r.db.(*pgxpool.Pool); ok {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("begin runtime history snapshot: %w", err)
+		}
+		defer tx.Rollback(ctx)
+		var hasWindows bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.telemetry_windows') is not null`).Scan(&hasWindows); err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("detect telemetry history: %w", err)
+		}
+		snapshot := &PostgresRuntimeFactsRepository{db: tx, readHistory: true, hasTelemetryWindows: hasWindows}
+		facts, err := snapshot.getMonitoringInstanceRuntimeFacts(ctx, monitoringInstanceID, window)
+		if err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("commit runtime history snapshot: %w", err)
+		}
+		return facts, nil
+	}
+	return r.getMonitoringInstanceRuntimeFacts(ctx, monitoringInstanceID, window)
+}
+
+func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx context.Context, monitoringInstanceID string, window runtimefacts.WindowRequest) (runtimefacts.MonitoringInstanceRuntimeFacts, error) {
+	if window.Key == "all" {
+		start, err := r.earliestRuntimeHistory(ctx, monitoringInstanceID, window.EndedAt)
+		if err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, err
+		}
+		window.StartedAt = start
+	}
 	// pgx encodes timestamptz at microsecond precision. Use those same bounds
 	// for the returned window, SQL predicates, and bucket width.
 	window.StartedAt = window.StartedAt.Truncate(time.Microsecond)
@@ -352,6 +385,11 @@ func (r *PostgresRuntimeFactsRepository) GetMonitoringInstanceRuntimeFacts(ctx c
 		}
 	}
 
+	if r.readHistory {
+		if err := r.addRuntimeHistory(ctx, monitoringInstanceID, window, readAt, &facts); err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, err
+		}
+	}
 	return facts, nil
 }
 

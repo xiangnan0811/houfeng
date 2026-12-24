@@ -298,8 +298,7 @@ export function MonitoringDetailPageBody({
     timeWindow === 'realtime'
       ? realtimeSamples.map(hostSampleToMetricPoint)
       : runtimeFacts?.host_metric_points ?? []
-  // The current network rate reads only the displayed window's own raw sample: realtime's snapshot or stream, or the
-  // window-gated historical snapshot. A sample retained from another window must not outlive its charts.
+  // Network and mixed-history readouts use only the displayed window's own latest sample.
   const snapshotSample = runtimeFacts?.latest_host_sample
   const networkSample =
     timeWindow === 'realtime'
@@ -414,6 +413,9 @@ export function MonitoringDetailPageBody({
       />
 
       <MonitoringDetailObservations
+        key={monitoringInstance.monitoring_instance_id}
+        historyWindows={runtimeFacts?.history_windows}
+        heartbeatHistory={runtimeFacts?.heartbeat_history}
         timeRangeControl={
           <MonitoringInstanceTimeWindowTabs
             value={timeWindow}

@@ -1,3 +1,4 @@
+import { withHostEventPoints } from './hostEventPoints'
 import type { VPSAssociationRecord, VPSFollowupRecord } from './types'
 import type {
   AssetDomainListFilter,
@@ -170,7 +171,7 @@ export function updateMonitoringInstanceMetadata(
 export function getMonitoringInstanceRuntimeFacts(monitoringInstanceId: string, timeWindow = '24h') {
   return requestJSON<MonitoringInstanceRuntimeFacts>(
     `/api/monitoring-instances/${monitoringInstanceId}/runtime-facts?window=${timeWindow}`,
-  )
+  ).then(withHostEventPoints)
 }
 
 export function monitoringInstanceRuntimeStreamURL(monitoringInstanceId: string, origin = globalThis.location.origin, includeSamples = true) {

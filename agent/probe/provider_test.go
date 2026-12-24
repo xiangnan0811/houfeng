@@ -132,6 +132,30 @@ func TestCollectDueOnlyRunsAssignmentsWhenDue(t *testing.T) {
 	}
 }
 
+func TestCollectDueKeepsFiveSecondCadenceAcrossThreeSecondSyncs(t *testing.T) {
+	calls := 0
+	provider := probe.NewWithDeps(func(context.Context, agentapi.ProbeAssignment) (int, error) {
+		calls++
+		return 1, nil
+	}, nil, nil)
+	plan := &agentapi.SyncPlan{ProbeAssignments: []agentapi.ProbeAssignment{{
+		TargetID: "tg", ProbeItemID: "pb", ProbeKind: agentapi.ProbeKindTCP,
+		FrequencyTier: agentapi.FrequencyTier5s, TimeoutSeconds: 5, Config: []byte(`{"port":443}`),
+	}}}
+	start := time.Date(2026, time.April, 24, 12, 0, 0, 0, time.UTC)
+	for i, want := range []int{1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7} {
+		_, err := provider.CollectDue(context.Background(), plan, start.Add(time.Duration(i)*3*time.Second))
+		if err != nil || calls != want {
+			t.Fatalf("tick %d: calls=%d, want %d, error=%v", i, calls, want, err)
+		}
+	}
+	// After a long pause only one observation is made, without replaying missed probes.
+	_, err := provider.CollectDue(context.Background(), plan, start.Add(5*time.Minute))
+	if err != nil || calls != 8 {
+		t.Fatalf("after pause: calls=%d, want 8, error=%v", calls, err)
+	}
+}
+
 type timeoutErr struct{}
 
 func (timeoutErr) Error() string   { return "timeout" }

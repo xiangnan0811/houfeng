@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"math"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"houfeng/internal/center/telemetry"
 	"houfeng/internal/contracts/agentapi"
 )
 
@@ -28,7 +30,8 @@ type sparklinesQueryer interface {
 // PostgresMonitoringInstanceSparklinesRepository implements MonitoringInstanceSparklinesRepository against
 // the host_samples table.
 type PostgresMonitoringInstanceSparklinesRepository struct {
-	db sparklinesQueryer
+	db                  sparklinesQueryer
+	hasTelemetryWindows bool
 }
 
 func NewPostgresMonitoringInstanceSparklinesRepository(db *pgxpool.Pool) *PostgresMonitoringInstanceSparklinesRepository {
@@ -105,6 +108,45 @@ const getRecentMonitoringInstanceSparklinesSQL = `
 	) hs`
 
 func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (map[string]map[string][]*float64, error) {
+	if pool, ok := r.db.(*pgxpool.Pool); ok {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, fmt.Errorf("begin sparkline history snapshot: %w", err)
+		}
+		defer tx.Rollback(ctx)
+		var hasWindows bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.telemetry_windows') is not null`).Scan(&hasWindows); err != nil {
+			return nil, fmt.Errorf("detect telemetry history: %w", err)
+		}
+		if since.Year() == 1 {
+			query := `select min(observed_at) from host_samples`
+			if hasWindows {
+				query = `select least((select min(observed_at) from host_samples), (select min(bucket_at) from public.telemetry_windows where kind='host'))`
+			}
+			var earliest sql.NullTime
+			if err := tx.QueryRow(ctx, query).Scan(&earliest); err != nil {
+				return nil, fmt.Errorf("query earliest sparkline history: %w", err)
+			}
+			if earliest.Valid {
+				since = earliest.Time
+			} else {
+				since = time.Now().Add(-24 * time.Hour)
+			}
+		}
+		snapshot := &PostgresMonitoringInstanceSparklinesRepository{db: tx, hasTelemetryWindows: hasWindows}
+		result, err := snapshot.getMonitoringInstanceSparklines(ctx, metrics, since, downsample)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("commit sparkline history snapshot: %w", err)
+		}
+		return result, nil
+	}
+	return r.getMonitoringInstanceSparklines(ctx, metrics, since, downsample)
+}
+
+func (r *PostgresMonitoringInstanceSparklinesRepository) getMonitoringInstanceSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (map[string]map[string][]*float64, error) {
 	if downsample <= 0 {
 		return nil, fmt.Errorf("downsample must be positive, got %d", downsample)
 	}
@@ -289,6 +331,69 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSp
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate host_samples: %w", err)
+	}
+
+	if r.hasTelemetryWindows {
+		archiveRows, err := r.db.Query(ctx, `select monitoring_instance_id, bucket_at, span_seconds, payload
+			from public.telemetry_windows where kind='host' and bucket_at >= $1 and bucket_at + span_seconds * interval '1 second' <= $2
+			order by monitoring_instance_id, bucket_at`, since, now)
+		if err != nil {
+			return nil, fmt.Errorf("query sparkline telemetry windows: %w", err)
+		}
+		defer archiveRows.Close()
+		for archiveRows.Next() {
+			var id string
+			var bucketAt time.Time
+			var span int
+			var encoded []byte
+			if err := archiveRows.Scan(&id, &bucketAt, &span, &encoded); err != nil {
+				return nil, fmt.Errorf("scan sparkline telemetry window: %w", err)
+			}
+			var window telemetry.Window
+			if err := json.Unmarshal(encoded, &window); err != nil {
+				return nil, fmt.Errorf("decode sparkline telemetry window: %w", err)
+			}
+			at := window.First
+			if at.IsZero() {
+				at = bucketAt
+			}
+			bucketIdx := int(float64(at.Sub(since)) / float64(windowDuration) * float64(downsample))
+			if bucketIdx < 0 {
+				bucketIdx = 0
+			}
+			if bucketIdx >= downsample {
+				bucketIdx = downsample - 1
+			}
+			ma, ok := monitoringInstanceAcc[id]
+			if !ok {
+				ma = make(metricAcc, len(metrics))
+				for _, m := range metrics {
+					ma[m] = make([]bucketAcc, downsample)
+				}
+				monitoringInstanceAcc[id] = ma
+			}
+			for _, m := range metrics {
+				stat, ok := window.Stats[m]
+				if !ok || stat.N == 0 {
+					continue
+				}
+				if m == "net_in_bytes_per_sec" || m == "net_out_bytes_per_sec" {
+					switch window.NetworkScope {
+					case "legacy":
+						ma[m][bucketIdx].networkScopes |= 1
+					case "uplink":
+						ma[m][bucketIdx].networkScopes |= 2
+					default:
+						ma[m][bucketIdx].networkScopes |= 3
+					}
+				}
+				ma[m][bucketIdx].sum += stat.Sum
+				ma[m][bucketIdx].count += int(stat.N)
+			}
+		}
+		if err := archiveRows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate sparkline telemetry windows: %w", err)
+		}
 	}
 
 	// Build the result map. MonitoringInstances with no rows in the window are absent.

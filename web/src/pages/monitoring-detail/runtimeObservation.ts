@@ -1,12 +1,11 @@
 import type { HostMetricPoint, HostSample, MonitoringInstanceRuntimeFacts, NetworkRateScope } from '../../lib/types'
+import { TIME_WINDOW_ITEMS } from './monitoringDetailConstants'
 import type { TimeWindow } from './types'
 
 export const DEFAULT_TIME_WINDOW: TimeWindow = '24h'
-export const TIME_WINDOW_VALUES: readonly TimeWindow[] = ['realtime', '24h', '7d', '30d']
 
 export function parseTimeWindow(value: string | null | undefined): TimeWindow {
-  if (value === 'realtime' || value === '24h' || value === '7d' || value === '30d') return value
-  return DEFAULT_TIME_WINDOW
+  return TIME_WINDOW_ITEMS.find((item) => item.value === value)?.value ?? DEFAULT_TIME_WINDOW
 }
 
 export function parseReadAt(value: string | null | undefined): Date | null {

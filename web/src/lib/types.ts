@@ -321,6 +321,7 @@ export type NetworkRateScope = 'uplink' | 'legacy'
 
 export type HostMetricPoint = {
   observed_at: string
+  precision_seconds?: number
   sample_count: number
   cpu_usage_pct: number | null
   mem_used_pct: number | null
@@ -354,12 +355,57 @@ export type OnlineEvidenceStreamMessage = {
   read_at: string
 }
 
+export type TelemetryPoint = {
+  At: string
+  NetworkScope?: string
+  Values?: Record<string, number>
+  Maintenance?: boolean
+  Backfilled?: boolean
+  Event?: boolean
+}
+
+export type TelemetryStat = {
+  N: number
+  EstimatedBytes?: number
+  CoveredSeconds?: number
+  Sum: number
+  Min: number
+  Max: number
+  MinAt: string
+  MaxAt: string
+}
+
+export type TelemetryWindow = {
+  kind: 'host' | 'heartbeat'
+  bucket_at: string
+  approximate?: boolean
+  span_seconds: number
+  payload: {
+    N: number
+    First: string
+    Last: string
+    Backfilled: number
+    Maintenance: number
+    Stats: Record<string, TelemetryStat> | null
+    Points: TelemetryPoint[] | null
+    Events: TelemetryPoint[] | null
+    NetworkScope?: string
+    LiveFirst?: string
+    LiveLast?: string
+    MaxGapMS: number
+    Gaps: number
+    Partial: boolean
+  }
+}
+
 export type MonitoringInstanceRuntimeFacts = {
   monitoring_instance_id: string
   read_at?: string
   window?: MonitoringRuntimeWindow
   latest_host_sample: HostSample | null
   host_metric_points?: HostMetricPoint[]
+  history_windows?: TelemetryWindow[]
+  heartbeat_history?: TelemetryWindow[]
   recent_host_samples?: HostSample[]
 }
 
@@ -948,6 +994,7 @@ export type IPQualitySettingsUpdateInput = {
 }
 
 export type MonitoringInstanceSparklinesResponse = {
+  history_bucket_alignment?: 'may_be_approximate'
   monitoring_instances: Record<string, Record<string, (number | null)[]>>
 }
 

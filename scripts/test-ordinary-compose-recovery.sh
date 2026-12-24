@@ -193,8 +193,15 @@ if [ "$worker_e2e" = lifecycle ]; then
     extract_release_assets "${!version}" "$workspace/$version-assets/"
   done
 fi
+# Use the checkout's Go release for the fixture and image. Keep the host
+# version in the receipt as well, so an accidental toolchain drift is visible.
+fixture_go=$(awk '$1=="go" {print $2; exit}' go.mod)
+[[ "$fixture_go" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+go version >"$workspace/host-go-version.txt"
+export GOTOOLCHAIN="go$fixture_go"
+go version >"$workspace/go-version.txt"
 printf 'RUN candidate image build\n'
-docker build --pull=false --network=host --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --build-arg "VERSION=$run" -t "$tag" . >"$workspace/build.log" 2>&1 || { printf 'recovery: image build failed; see private evidence\n' >&2; exit 1; }
+docker build --pull=false --network=host --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --build-arg "GO_VERSION=$fixture_go" --build-arg "VERSION=$run" -t "$tag" . >"$workspace/build.log" 2>&1 || { printf 'recovery: image build failed; see private evidence\n' >&2; exit 1; }
 image=$(docker image inspect --format '{{.Id}}' "$tag")
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1 || { printf 'recovery: test compilation failed; see private evidence\n' >&2; exit 1; }
@@ -295,7 +302,6 @@ if [ "$worker_e2e" = lifecycle ]; then
   test_digest=$(sha256sum "$workspace/deploy.test")
   test_digest=${test_digest%% *}
   printf 'c84-recipe-image=%s\n' "$release" >"$workspace/release-sources.txt"
-  go version >"$workspace/go-version.txt"
   for case_name in "${lifecycle_cases[@]}"; do
     case_dir="$workspace/$case_name"
     mkdir -m 0700 "$case_dir"

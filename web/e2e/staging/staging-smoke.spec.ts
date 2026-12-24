@@ -319,7 +319,7 @@ async function restoreRawLayerDays(
     } catch (error) {
       headerFailure = error
     }
-    const input = page.getByLabel('原始层保留天数')
+    const input = page.getByLabel('探测原始层保留天数')
     await expect(input).toBeVisible()
     await input.fill(String(rawLayerDays))
     await page.getByRole('button', { name: '保存设置' }).click()
@@ -491,7 +491,7 @@ test('audits the authenticated staging release without retaining credentials or 
         path: '/settings?tab=monitoring',
         heading: /^系统设置$/,
       })
-      const rawLayerInput = page.getByLabel('原始层保留天数')
+      const rawLayerInput = page.getByLabel('探测原始层保留天数')
       await expect(rawLayerInput).toBeVisible()
       originalRawLayerDays = Number.parseInt(await rawLayerInput.inputValue(), 10)
       if (!Number.isInteger(originalRawLayerDays) || originalRawLayerDays < 30) {

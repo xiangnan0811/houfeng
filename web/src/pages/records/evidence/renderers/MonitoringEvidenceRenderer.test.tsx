@@ -56,6 +56,25 @@ describe('MonitoringEvidenceRenderer metric sources', () => {
     expect(screen.queryByText('混合来源')).not.toBeInTheDocument()
   })
 
+  it.each([['telemetry_window', '压缩窗口'], ['mixed', '混合来源']])('renders %s metrics and matching peaks without imputing p95', (layer, label) => {
+    const source = { source_layer: layer, source_granularity_seconds: 3600, sample_count: 3, maintenance_count: 0, backfilled_count: 0 }
+    const start = '2026-08-16T00:00:00Z'
+    const end = '2026-08-17T00:00:00Z'
+    const decoded = decodeMonitoringEvidenceReadModel({
+      version: 'monitoring_host_read_model/v1', calculation_version: 'monitoring-evidence/v2',
+      requested_start: start, requested_end: end, coverage_start: start, coverage_end: end, actual_precision_seconds: 86400,
+      buckets: [{ ...source, series_id: 'host', series_kind: 'host', start, end,
+        metrics: [{ ...source, name: 'cpu_usage_pct', unit: 'percent', average: 20, max: 98 }] }],
+      gaps: [], peaks: [{ series_id: 'host', metric: 'cpu_usage_pct', value: 98, at: start, source_layer: layer }],
+      quality: { ...quality, bucket_count: 1, gap_count: 0, data_point_count: 1, peak_count: 1 },
+    }, 'monitoring_host_read_model/v1')
+    expect(decoded?.buckets[0]?.metrics[0]?.p95).toBeUndefined()
+    render(<MonitoringEvidenceRenderer title="趋势" model={decoded!} />)
+    expect(screen.getByText('CPU 使用率').closest('figure')).toHaveTextContent(`有效样本 3 · ${label}`)
+    expect(screen.getByText('来源最粗粒度 1 小时')).toBeInTheDocument()
+    expect(screen.getByText('压缩数据 P95 不可用')).toBeInTheDocument()
+    expect(screen.getByText(/98%/)).toBeInTheDocument()
+  })
   it('labels mixed buckets and keeps the CPU count apart from the reference count', () => {
     const model: MonitoringEvidenceReadModel = {
       version: 'monitoring_host_read_model/v1',

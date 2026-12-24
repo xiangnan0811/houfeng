@@ -31,8 +31,8 @@ func TestOrdinaryPDFContinuityE2E(t *testing.T) {
 	f := newOrdinaryColdFixtureMode(t, ctx, old, candidate, "host")
 	defer f.proxy.Close()
 	var predecessor ordinaryTargetContract
-	if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 89 || !f.targetC90 {
-		t.Fatal("fixture requires an exact C89 predecessor and C90 candidate")
+	if err := json.Unmarshal(f.probeContract(t, filepath.Join(f.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 89 || !f.targetC91 {
+		t.Fatal("fixture requires an exact C89 predecessor and C91 candidate")
 	}
 	for _, dir := range []string{"optional-secrets", "optional-secrets/comparison-keyring", "optional-secrets/s3"} {
 		path := filepath.Join(f.work, dir)
@@ -156,7 +156,7 @@ func TestOrdinaryPDFContinuityE2E(t *testing.T) {
 	if _, err := os.Lstat(blockedArchive); !os.IsNotExist(err) {
 		t.Fatal("pending deletion published a backup")
 	}
-	// The real controller preserves the durable operation while selecting C90.
+	// The real controller preserves the durable operation while selecting C91.
 	envPath := filepath.Join(f.work, ".env")
 	env := coldSuccessorRead(t, envPath)
 	updated := bytes.Replace(env, []byte("HOUFENG_IMAGE="+old+"\n"), []byte("HOUFENG_IMAGE="+candidate+"\n"), 1)
@@ -201,15 +201,15 @@ func TestOrdinaryPDFContinuityE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	coldWrite(t, f.request, append(encoded, '\n'), 0600)
-	f.coldRunUpgrade(t, ctx, "pdf-c89-c90-managed")
+	f.coldRunUpgrade(t, ctx, "pdf-c89-c91-managed")
 	f.waitHTTP(t)
 	f.requestHTTP(t, 200, "GET", "/api/auth/me", nil, nil)
 	ordinaryAssertPackagedPrograms(t, f)
 	db = recoveryDatabase(t, f)
-	recoveryAssertC87Ledger(t, ctx, db, true, true, true)
-	binding := `select coalesce((encode(b.predecessor_manifest,'hex')='` + predecessorHead + `' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c90_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`
+	recoveryAssertC87Ledger(t, ctx, db, true, true, true, true)
+	binding := `select coalesce((encode(b.predecessor_manifest,'hex')='` + predecessorHead + `' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c91_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`
 	if strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, binding))) != "true" {
-		t.Fatal("C90 did not carry the C89 membership manifest")
+		t.Fatal("C91 did not carry the C89 membership manifest")
 	}
 	privileges := `select has_table_privilege('houfeng_record_deletion_worker','public.record_export_jobs','SELECT')::text || '|' || has_table_privilege('houfeng_record_deletion_worker','public.record_purge_operations','SELECT')::text`
 	if strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, privileges))) != "false|false" {
@@ -242,7 +242,7 @@ func TestOrdinaryPDFContinuityE2E(t *testing.T) {
 	restore := recoveryExtractCLI(t, ctx, candidate, parent, "houfeng-restore")
 	recoveryCLI(t, ctx, "pdf-backup-create", true, backup, append(append([]string{"create"}, backupArgs...), "--archive", archive, "--recipient", identity.Recipient().String())...)
 	recoveryCLI(t, ctx, "pdf-backup-verify", true, backup, "verify", "--project-directory", f.work, "--archive", archive, "--identity-file", key)
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfpdft" + id, operation: "pdft" + id, overlay: f.overlay, targetC88: true, targetC89: true, targetC90: true}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfpdft" + id, operation: "pdft" + id, overlay: f.overlay, targetC88: true, targetC89: true, targetC90: true, targetC91: true}
 	t.Cleanup(func() { target.cleanup(t) })
 	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", key}
 	recoveryCLI(t, ctx, "pdf-restore-plan", true, restore, append([]string{"plan"}, args...)...)
@@ -284,5 +284,5 @@ func TestOrdinaryPDFContinuityE2E(t *testing.T) {
 			t.Fatalf("replay changed receipts: %s", got)
 		}
 	}
-	t.Logf("C89 pending PDF operation %s and fresh C90 operation %s retained receipts through backup and restore", operation, freshOperation)
+	t.Logf("C89 pending PDF operation %s and fresh C91 operation %s retained receipts through backup and restore", operation, freshOperation)
 }

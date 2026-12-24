@@ -11,7 +11,7 @@ const IP_SOURCE_STATUSES = new Set(['success', 'failure', 'skipped', 'not_config
 const IP_SOURCE_TYPES = new Set(['default', 'optional', 'custom'])
 const IP_SERVICE_STATUSES = new Set(['unlocked', 'blocked', 'unknown'])
 const MONITORING_SOURCE_LAYERS = new Set(['raw', 'daily_aggregate'])
-const MONITORING_BUCKET_SOURCE_LAYERS = new Set(['raw', 'daily_aggregate', 'mixed'])
+const HOST_V2_SOURCE_LAYERS = new Set([...MONITORING_SOURCE_LAYERS, 'telemetry_window', 'mixed'])
 const HOST_MONITORING_EVIDENCE_V1 = 'monitoring-evidence/v1'
 const HOST_MONITORING_EVIDENCE_V2 = 'monitoring-evidence/v2'
 const MONITORING_METRIC_METADATA_KEYS = [
@@ -630,7 +630,7 @@ function decodeMonitoringMetricMetadata(
   const sampleCount = positiveIntegerField(input, 'sample_count')
   const maintenanceCount = countField(input, 'maintenance_count')
   const backfilledCount = countField(input, 'backfilled_count')
-  const sourceLayer = enumField(input, 'source_layer', MONITORING_SOURCE_LAYERS)
+  const sourceLayer = enumField(input, 'source_layer', required ? HOST_V2_SOURCE_LAYERS : MONITORING_SOURCE_LAYERS)
   const granularity = positiveIntegerField(input, 'source_granularity_seconds')
   if (sampleCount === null || maintenanceCount === null || backfilledCount === null ||
     sourceLayer === null || granularity === null || maintenanceCount > sampleCount ||
@@ -703,7 +703,7 @@ function decodeMonitoringBucket(
   const sourceLayer = enumField(
     input,
     'source_layer',
-    metricMetadata === 'required' ? MONITORING_BUCKET_SOURCE_LAYERS : MONITORING_SOURCE_LAYERS,
+    metricMetadata === 'required' ? HOST_V2_SOURCE_LAYERS : MONITORING_SOURCE_LAYERS,
   )
   const granularity = positiveIntegerField(input, 'source_granularity_seconds')
   const sampleCount = positiveIntegerField(input, 'sample_count')
@@ -808,6 +808,7 @@ function monitoringPeakSource(
 function decodeMonitoringPeak(
   value: unknown,
   expectedUnits: ReadonlyMap<string, string>,
+  layers: ReadonlySet<string>,
 ): MonitoringPeakReadModel | null {
   const input = record(value)
   if (!input) return null
@@ -815,7 +816,7 @@ function decodeMonitoringPeak(
   const metric = nonEmptyStringField(input, 'metric', MAX_FIELD_ATOM)
   const at = timestampField(input, 'at')
   const peakValue = numberField(input, 'value')
-  const sourceLayer = enumField(input, 'source_layer', MONITORING_SOURCE_LAYERS)
+  const sourceLayer = enumField(input, 'source_layer', layers)
   return seriesId === null || metric === null || !expectedUnits.has(metric) || at === null ||
     peakValue === null || sourceLayer === null
     ? null
@@ -939,7 +940,7 @@ export function decodeMonitoringEvidenceReadModel(
   }
   const peaks: MonitoringPeakReadModel[] = []
   for (const peakValue of peakValues) {
-    const peak = decodeMonitoringPeak(peakValue, expectedUnits)
+    const peak = decodeMonitoringPeak(peakValue, expectedUnits, metricMetadata === 'required' ? HOST_V2_SOURCE_LAYERS : MONITORING_SOURCE_LAYERS)
     if (!peak || !seriesMetrics.has(`${peak.series_id}\u0000${peak.metric}`) ||
       timestampMicros(peak.at) < requestedStartMicros || timestampMicros(peak.at) >= requestedEndMicros) return null
     if (metricMetadata === 'required') {

@@ -31,8 +31,8 @@ func TestAutomaticBackupRecoveryE2E(t *testing.T) {
 	image := os.Getenv("HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE")
 	id := coldRandom(t, 6)
 	parent := "/fixture-restores/dr-" + id
-	source := &ordinaryColdFixture{ctx: ctx, work: parent + "/source", project: "hfdrs" + id, operation: "drs" + id, password: coldRandom(t, 24), overlay: "compose.proxy-host.yaml", targetC88: true, targetC89: true, targetC90: true}
-	target := &ordinaryColdFixture{ctx: ctx, work: parent + "/target", project: "hfdrt" + id, operation: "drt" + id, overlay: source.overlay, targetC88: true, targetC89: true, targetC90: true}
+	source := &ordinaryColdFixture{ctx: ctx, work: parent + "/source", project: "hfdrs" + id, operation: "drs" + id, password: coldRandom(t, 24), overlay: "compose.proxy-host.yaml", targetC88: true, targetC89: true, targetC90: true, targetC91: true}
+	target := &ordinaryColdFixture{ctx: ctx, work: parent + "/target", project: "hfdrt" + id, operation: "drt" + id, overlay: source.overlay, targetC88: true, targetC89: true, targetC90: true, targetC91: true}
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}

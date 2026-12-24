@@ -18,6 +18,9 @@ export const TIME_WINDOW_ITEMS: Array<{ value: TimeWindow; label: string }> = [
   { value: '24h', label: '24h' },
   { value: '7d', label: '7d' },
   { value: '30d', label: '30d' },
+  { value: '90d', label: '90d' },
+  { value: '1y', label: '1y' },
+  { value: 'all', label: '全部' },
 ]
 
 export const HISTORY_TAB_ITEMS: Array<{ value: HistoryTab; label: string }> = [

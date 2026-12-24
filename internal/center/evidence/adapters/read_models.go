@@ -212,15 +212,16 @@ func compareMonitoringSnapshots(descriptor evidence.Descriptor, left, right evid
 }
 
 type monitoringMetricAggregate struct {
-	sampleCount   int64
-	averageSum    float64
-	averageWeight int64
-	min           float64
-	minSet        bool
-	max           float64
-	maxSet        bool
-	p95Count      int64
-	p95Sum        float64
+	sampleCount    int64
+	averageSum     float64
+	averageWeight  int64
+	min            float64
+	minSet         bool
+	max            float64
+	maxSet         bool
+	p95Count       int64
+	p95Sum         float64
+	p95Unavailable bool
 }
 
 type monitoringMetricKey struct {
@@ -279,7 +280,7 @@ func monitoringMetricDeltas(left, right map[string]any, metricCounts bool) []any
 			item["right_max"] = rightValue.max
 			item["max_delta"] = rightValue.max - leftValue.max
 		}
-		if leftOK && rightOK && leftValue.p95Count > 0 && rightValue.p95Count > 0 {
+		if leftOK && rightOK && !leftValue.p95Unavailable && !rightValue.p95Unavailable && leftValue.p95Count > 0 && rightValue.p95Count > 0 {
 			leftP95 := leftValue.p95Sum / float64(leftValue.p95Count)
 			rightP95 := rightValue.p95Sum / float64(rightValue.p95Count)
 			item["left_mean_bucket_p95"] = leftP95
@@ -339,6 +340,8 @@ func aggregateMonitoringMetrics(value any, metricCounts bool) map[monitoringMetr
 			if p95OK {
 				current.p95Sum += p95
 				current.p95Count++
+			} else if source := stringValue(metric["source_layer"]); source == string(MonitoringSourceTelemetryWindow) || source == string(MonitoringSourceMixed) {
+				current.p95Unavailable = true
 			}
 			result[key] = current
 		}

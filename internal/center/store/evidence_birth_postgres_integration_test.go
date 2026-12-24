@@ -213,6 +213,16 @@ func exerciseEvidenceBirth(t *testing.T, ctx context.Context, admin, runtime *pg
 		t.Fatal("runtime directly inserted an evidence payload")
 	}
 	route := evidenceCaptureFixtureRoute(capture, allocation.AllocationID)
+	// Each direct command needs the same authenticated transaction as the
+	// preparer. Otherwise even a valid route fails before SQL checks its binding.
+	beginPayload := func(t *testing.T) pgx.Tx {
+		t.Helper()
+		proof, err := coordinator.ReadContinuity(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return birthWriterTx(t, ctx, runtime, gate, allocation.RecordID, proof)
+	}
 	for name, mutate := range map[string]func(*evidencePayloadCommandRoute){
 		"wrong allocation":   func(r *evidencePayloadCommandRoute) { r.AllocationID = wrongPurpose.AllocationID },
 		"missing allocation": func(r *evidencePayloadCommandRoute) { r.AllocationID = "" },
@@ -227,10 +237,7 @@ func exerciseEvidenceBirth(t *testing.T, ctx context.Context, admin, runtime *pg
 		t.Run("restricted payload "+name, func(t *testing.T) {
 			attempt := route
 			mutate(&attempt)
-			tx, err := runtime.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tx := beginPayload(t)
 			defer func() { _ = tx.Rollback(ctx) }()
 			if _, err := persistEvidencePayloadOnTx(ctx, tx, attempt, capture.Snapshot()); err == nil {
 				t.Fatalf("restricted payload accepted %s", name)
@@ -265,10 +272,7 @@ func exerciseEvidenceBirth(t *testing.T, ctx context.Context, admin, runtime *pg
 		command = binary.BigEndian.AppendUint32(command, uint32(len(canonical)))
 		command = append(command, canonical...)
 		command = append(command, wrongGzip...)
-		tx, err := runtime.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		tx := beginPayload(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `select public.record_evidence_payload_insert($1)`, command); err != nil {
 			t.Fatalf("insert test gzip through restricted command: %v", err)
@@ -284,7 +288,9 @@ func exerciseEvidenceBirth(t *testing.T, ctx context.Context, admin, runtime *pg
 		}
 	})
 
-	platform := NewPostgresRecordPlatformRepository(runtime, gate)
+	// Only the fixture installs the competing lease. The runtime principal
+	// must still fail to write while the lease is live and succeed afterwards.
+	platform := NewPostgresRecordPlatformRepository(admin, allowRecordPlatformAdmissionGate)
 	object := recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: allocation.RecordID}
 	fence, err := platform.AcquireDeletionFenceLease(ctx, object, recordplatform.LeaseClaimInputV1{OwnerID: "evidence_birth_fence", LeaseDuration: time.Minute})
 	if err != nil {
@@ -292,8 +298,9 @@ func exerciseEvidenceBirth(t *testing.T, ctx context.Context, admin, runtime *pg
 	}
 	preparationRequest := evidence.RevisionPreparationRequest{AllocationID: allocation.AllocationID, RecordID: allocation.RecordID,
 		Items: []evidence.RevisionPreparationItem{{CaptureIntentID: capture.Intent().ID}}}
-	if _, err := preparer.Prepare(ctx, actor, preparationRequest); err == nil {
-		t.Fatal("capture payload crossed an active deletion fence")
+	var fenceErr *pgconn.PgError
+	if _, err := preparer.Prepare(ctx, actor, preparationRequest); !errors.As(err, &fenceErr) || fenceErr.Code != "55000" || fenceErr.Message != "birth record gate is closed" {
+		t.Fatalf("prepare behind active deletion fence = %v, want closed birth gate", err)
 	}
 	var exists bool
 	digest := capture.Snapshot().Hash()
@@ -307,10 +314,7 @@ func exerciseEvidenceBirth(t *testing.T, ctx context.Context, admin, runtime *pg
 	if err != nil {
 		t.Fatalf("prepare reserved capture: %v", err)
 	}
-	tx, err := runtime.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tx := beginPayload(t)
 	first, err := persistEvidencePayloadOnTx(ctx, tx, route, capture.Snapshot())
 	if err != nil {
 		_ = tx.Rollback(ctx)
@@ -444,7 +448,15 @@ func TestPostgresIntegrationEvidenceBirthWriterFirstAndRouteDrift(t *testing.T) 
 	seedRevisionMutationDiscoveryUsers(t, ctx, fixture)
 	evidenceBirthTestSource(t, ctx, fixture.platform.db)
 	writer := fixture.platform.openDirectRuntimePool(t, ctx, "evidence-birth-race-writer", 1)
-	fencer := fixture.platform.openDirectRuntimePool(t, ctx, "evidence-birth-race-fence", 1)
+	// Pin a separate fixture connection so the blocking assertion observes
+	// the backend that actually installs the lease, not the evidence writer.
+	config := fixture.platform.db.Config().Copy()
+	config.MaxConns = 1
+	fencer, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fencer.Close()
 	var writerPID, fencePID int
 	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
 		t.Fatal(err)
@@ -503,7 +515,7 @@ func TestPostgresIntegrationEvidenceBirthWriterFirstAndRouteDrift(t *testing.T) 
 		t.Fatal(ctx.Err())
 	}
 	object := recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: allocation.RecordID}
-	platform := NewPostgresRecordPlatformRepository(fencer, fixture.Gate)
+	platform := NewPostgresRecordPlatformRepository(fencer, allowRecordPlatformAdmissionGate)
 	type fenceOutcome struct {
 		lease recordplatform.DeletionFenceLeaseV1
 		err   error
@@ -552,9 +564,10 @@ func TestPostgresIntegrationEvidenceBirthWriterFirstAndRouteDrift(t *testing.T) 
 		t.Fatal(err)
 	}
 	err = waitForRecordPlatformResult(t, prepared, "drifted capture route")
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
-		t.Fatalf("changed capture route = %v, want serialization failure", err)
+	// A serialization retry rediscovers the changed intent. The caller must
+	// see a stale preview, not the internal retry signal or a successful write.
+	if !errors.Is(err, ErrEvidencePersistenceConflict) {
+		t.Fatalf("changed capture route = %v, want evidence persistence conflict", err)
 	}
 	digest := first.Snapshot().Hash()
 	var exists bool

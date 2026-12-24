@@ -13,6 +13,7 @@ type Policy struct {
 	RawLayerDays       int
 	AggregateLayerDays int
 	LiveHeartbeatDays  int
+	CompactOnly        bool
 }
 
 func (p Policy) EffectiveLiveHeartbeatDays() int {
@@ -45,6 +46,8 @@ type Result struct {
 	DeletedMonitoringInstanceAggregates int64
 	DeletedTargetAggregates             int64
 	Skipped                             bool
+	Telemetry                           bool
+	More                                bool
 }
 
 type Repository interface {
