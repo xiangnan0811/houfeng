@@ -41,15 +41,15 @@ export function IncidentDefaultsSection({
     <>
       <div className="ss-title">异常判定阈值</div>
       <div className="ss-desc">
-        <span>首次达到 N 次遗漏周期时判定失联；默认 N = 12，按 5 秒心跳约 60 秒。</span>
+        <span>连续 N 个计算周期未收到可信心跳时判定失联。默认 N = 12，5 秒 × 12 = 60 秒。计算周期只用于判定失联，不改变 Agent 同步频率。</span>
         {' '}
         <span>达到 2N 时升级为告警，达到 4N 时升级为严重；恢复需连续 3 次非回填实时心跳。</span>
       </div>
       <div className="settings-row-group settings-row-group--3">
         <div className="settings-row">
-          <span className="sr-label">心跳间隔</span>
+          <span className="sr-label">失联计算周期</span>
           <span className="sr-value">
-            <input className="input input--compact" aria-label="心跳间隔秒数" inputMode="numeric" value={value.heartbeatIntervalSeconds} onChange={(e) => update('heartbeatIntervalSeconds', e.target.value)} /> s
+            <input className="input input--compact" aria-label="失联计算周期秒数" inputMode="numeric" value={value.heartbeatIntervalSeconds} onChange={(e) => update('heartbeatIntervalSeconds', e.target.value)} /> s
           </span>
         </div>
         <div className="settings-row">

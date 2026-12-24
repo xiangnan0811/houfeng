@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"houfeng/internal/center/telemetry"
 	"houfeng/internal/contracts/agentapi"
 )
 
@@ -60,6 +61,7 @@ type RuntimeWindowSummary struct {
 type HostMetricPoint struct {
 	ObservedAt           time.Time `json:"observed_at"`
 	SampleCount          int       `json:"sample_count"`
+	PrecisionSeconds     int       `json:"precision_seconds,omitempty"`
 	CPUUsagePct          *float64  `json:"cpu_usage_pct"`
 	MemUsedPct           *float64  `json:"mem_used_pct"`
 	DiskUsedPct          *float64  `json:"disk_used_pct"`
@@ -97,6 +99,14 @@ type ProbeObservation struct {
 	SyncBatchID          string    `json:"sync_batch_id"`
 }
 
+type HistoryWindow struct {
+	Kind        string           `json:"kind"`
+	BucketAt    time.Time        `json:"bucket_at"`
+	SpanSeconds int              `json:"span_seconds"`
+	Approximate bool             `json:"approximate,omitempty"`
+	Payload     telemetry.Window `json:"payload"`
+}
+
 type MonitoringInstanceRuntimeFacts struct {
 	MonitoringInstanceID string               `json:"monitoring_instance_id"`
 	ReadAt               time.Time            `json:"read_at"`
@@ -104,6 +114,8 @@ type MonitoringInstanceRuntimeFacts struct {
 	LatestHostSample     *HostSample          `json:"latest_host_sample"`
 	HostMetricPoints     []HostMetricPoint    `json:"host_metric_points"`
 	RecentHostSamples    []HostSample         `json:"recent_host_samples"`
+	HistoryWindows       []HistoryWindow      `json:"history_windows"`
+	HeartbeatHistory     []HistoryWindow      `json:"heartbeat_history"`
 }
 
 type TargetRuntimeFacts struct {

@@ -186,7 +186,7 @@ describe('monitoring online evidence stream', () => {
     expect(classify()).toBe('fresh')
   })
 
-  it.each(['24h', '7d', '30d'])('updates %s evidence while preserving the historical chart and ignoring samples', async (window) => {
+  it.each(['24h', '7d', '30d', '90d', '1y', 'all'])('updates %s evidence while preserving the historical chart and ignoring samples', async (window) => {
     const { result } = setup(window)
     await flush()
     const snapshot = result.current.state.runtimeFacts

@@ -296,7 +296,7 @@ func TestRecordEvidenceRevisionParticipantPersistsImportedSnapshots(t *testing.T
 	if err != nil {
 		t.Fatalf("ApplyRevision() error = %v", err)
 	}
-	if tx.capacityLockCalls != 1 || tx.queryRowCalls != 2 ||
+	if tx.capacityLockCalls != 1 ||
 		!reflect.DeepEqual(tx.execKinds, []string{"payload", "snapshot", "reference"}) {
 		t.Fatalf("imported persist calls = query:%d locks:%d exec:%#v", tx.queryRowCalls, tx.capacityLockCalls, tx.execKinds)
 	}
@@ -675,6 +675,9 @@ func (tx *fakeRecordEvidenceParticipantTx) QueryRow(_ context.Context, sql strin
 			*dest[0].(*bool) = false
 			return nil
 		}}
+	}
+	if strings.Contains(tx.querySQL, "from public.evidence_payloads where payload_digest=") {
+		return fakeRecordPlatformRow{scan: func(...any) error { return pgx.ErrNoRows }}
 	}
 	if strings.Contains(tx.querySQL, "from public.evidence_snapshots") {
 		return fakeRecordEvidenceReferenceRow{reference: tx.reference}

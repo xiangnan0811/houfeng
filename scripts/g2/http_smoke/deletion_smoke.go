@@ -329,10 +329,10 @@ func openDependencies(ctx context.Context, req request) (*dependencies, error) {
 			return fail(errors.New("restricted database identity mismatch"))
 		}
 	}
-	if err = storemigrate.AdmitOrdinaryComposeC90Runtime(ctx, d.runtime); err != nil {
+	if err = storemigrate.AdmitOrdinaryComposeC91Runtime(ctx, d.runtime); err != nil {
 		return fail(err)
 	}
-	if err = storemigrate.AdmitOrdinaryComposeC90DeletionWorker(ctx, d.worker); err != nil {
+	if err = storemigrate.AdmitOrdinaryComposeC91DeletionWorker(ctx, d.worker); err != nil {
 		return fail(err)
 	}
 	if err = recordbirth.VerifyRuntimeLaunch(ctx, d.runtime, nil, binding); err != nil {

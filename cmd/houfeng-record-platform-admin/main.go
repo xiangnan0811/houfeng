@@ -20,6 +20,7 @@ import (
 
 	centerdeploy "houfeng/internal/center/deploy"
 	"houfeng/internal/center/platformmigrate"
+	"houfeng/internal/center/recordbackup"
 	"houfeng/internal/center/store"
 	"houfeng/internal/center/store/migrate"
 )
@@ -143,6 +144,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runAdminWithDeps(ctx, os.Args[1:], defaultAppAdminDependencies()); err != nil {
+		if len(os.Args) == 2 && os.Args[1] == "_ordinary-recover-restored-evidence" {
+			switch {
+			case errors.Is(err, store.ErrRestoredOrphanPayload):
+				os.Exit(recordbackup.RestoreInvalidOrphanExit)
+			case errors.Is(err, store.ErrRestoredNotificationAudit):
+				os.Exit(recordbackup.RestoreInvalidAuditExit)
+			}
+		}
 		var c80Handled *legacyC80HandledResultError
 		var c81Handled *legacyC81HandledResultError
 		if !errors.As(err, &c80Handled) && !errors.As(err, &c81Handled) {

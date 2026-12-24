@@ -17,8 +17,8 @@ func TestAgentSyncSharedIPFleetBudget(t *testing.T) {
 		t.Run(fmt.Sprintf("%d_requests_per_tick", sendsPerTick), func(t *testing.T) {
 			now := time.Date(2026, time.October, 18, 12, 0, 0, 0, time.UTC)
 			handler := handlers.AgentSyncWithOptions(&fakeAgentSyncService{}, handlers.AgentEndpointOptions{Now: func() time.Time { return now }})
-			for tick := range 12 {
-				now = now.Add(5 * time.Second)
+			for tick := range 20 {
+				now = now.Add(3 * time.Second)
 				for session := range 30 {
 					for send := range sendsPerTick {
 						sequence := tick*sendsPerTick + send + 1

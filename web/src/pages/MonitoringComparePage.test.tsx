@@ -388,6 +388,75 @@ describe('MonitoringComparePage', () => {
     })
   })
 
+  it('requests a new comparison window independently of both identities and preserves it on detail links', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const id = url.pathname.split('/')[3] ?? ''
+      if (url.pathname.endsWith('/runtime-facts')) {
+        const facts = runtimeFacts(id)
+        facts.window.key = url.searchParams.get('window') ?? ''
+        return mockJSONResponse(facts)
+      }
+      if (id) return mockJSONResponse(monitoringInstanceRecord(id, id === 'mi_a' ? 'Tokyo Edge' : 'Osaka Core'))
+      return mockJSONResponse({})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b&window=90d')
+    expect(await screen.findAllByRole('group', { name: '近 90d 资源趋势' })).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: '全部' }))
+    expect(await screen.findAllByRole('group', { name: '全部历史 资源趋势' })).toHaveLength(2)
+    expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute('href', '/monitoring/mi_a?window=all')
+    expect(fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/mi_a'))).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([path]) => String(path).endsWith('?window=all'))).toHaveLength(2)
+  })
+
+  it('uses each side’s bound latest sample for mixed history, even with a replay in the last display bucket', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      const id = url.pathname.split('/')[3] ?? ''
+      if (url.pathname.endsWith('/runtime-facts')) {
+        const facts = runtimeFacts(id)
+        const raw = { ...facts.host_metric_points[0]!, observed_at: '2026-05-15T00:00:00Z', sample_count: 9, cpu_usage_pct: 40 }
+        return mockJSONResponse({
+          ...facts,
+          window: { ...facts.window, key: '1y', started_at: '2025-05-15T12:00:00Z', ended_at: '2026-05-15T12:00:00Z', bucket_count: 730 },
+          latest_host_sample: id === 'mi_a' ? facts.latest_host_sample : null,
+          host_metric_points: [raw, { ...raw, observed_at: '2026-05-15T01:00:00Z', precision_seconds: 300, sample_count: 1, cpu_usage_pct: 98, mem_used_pct: 99 }],
+        })
+      }
+      if (id) return mockJSONResponse(monitoringInstanceRecord(id, id))
+      return mockJSONResponse({})
+    }))
+    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b&window=1y')
+    const paneA = within(await screen.findByRole('region', { name: 'A mi_a' }))
+    const paneB = within(await screen.findByRole('region', { name: 'B mi_b' }))
+    const cpuA = await paneA.findByRole('article', { name: 'CPU 使用率' })
+    const cpuB = await paneB.findByRole('article', { name: 'CPU 使用率' })
+    expect(cpuA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('22.0%')
+    expect(paneA.getByRole('article', { name: '内存使用率' }).querySelector('.monitoring-detail-chart__current')).toHaveTextContent('48.0%')
+    expect(cpuB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(/^—$/)
+    const svg = within(cpuA).getByRole('img')
+    svg.getBoundingClientRect = () => new DOMRect(0, 0, 360, 160)
+    fireEvent.mouseMove(svg, { clientX: 359, clientY: 40 })
+    expect(cpuA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('98.0%')
+    expect(cpuB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('98.0%')
+    fireEvent.mouseLeave(svg)
+    expect(cpuA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('22.0%')
+    expect(cpuB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(/^—$/)
+  })
+
+  it('chooses an actual archive sample from the shared bucket only', () => {
+    const facts = runtimeFacts('mi_a')
+    const window = { ...facts.window, started_at: '2026-05-15T08:00:00Z', ended_at: '2026-05-15T09:00:00Z', bucket_count: 2 }
+    const points = [
+      { ...facts.host_metric_points[0]!, precision_seconds: 300, observed_at: '2026-05-15T08:12:03Z', cpu_usage_pct: 34 },
+      { ...facts.host_metric_points[0]!, precision_seconds: 300, observed_at: '2026-05-15T08:27:04Z', cpu_usage_pct: 97 },
+    ]
+    const { rerender } = render(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:27:00Z" />)
+    expect(screen.getByRole('article', { name: 'CPU 使用率' })).toHaveTextContent('97.0%')
+    rerender(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:30:00Z" />)
+    expect(screen.getByRole('article', { name: 'CPU 使用率' })).toHaveTextContent('无对应数据')
+  })
   it('keeps local chart tooltips on compare hover', async () => {
     const factsA = runtimeFacts('mi_a')
     const first = factsA.host_metric_points[0]!

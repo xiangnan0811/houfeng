@@ -171,7 +171,7 @@ func prepareWorker(ctx context.Context, database workerDatabase) (*workerService
 			pool.Close()
 		}
 	}()
-	if err = storemigrate.AdmitOrdinaryComposeC90DeletionWorker(ctx, pool); err != nil {
+	if err = storemigrate.AdmitOrdinaryComposeC91DeletionWorker(ctx, pool); err != nil {
 		return nil, err
 	}
 	gate, err := store.NewDeploymentMembershipAdmissionGate(store.DeploymentMembershipIdentity{

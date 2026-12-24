@@ -39,6 +39,7 @@ import (
 	"houfeng/internal/center/recordauth"
 	"houfeng/internal/center/recordbackup"
 	"houfeng/internal/center/records"
+	"houfeng/internal/center/telemetry"
 	"houfeng/internal/contracts/agentapi"
 )
 
@@ -70,8 +71,8 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Chmod(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed, targetC89: !mixed, targetC90: !mixed}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed}
+	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed}
 	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
 	if !mixed {
 		recoveryAssertC87Source(t, ctx, source, sourceImage)
@@ -83,6 +84,18 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	recordID, attachmentID, content := recoveryCreateRecord(t, source, subjectID, body, "before", true)
 	discardDraft, discardAttachment, discardContent := recoveryCreateRecord(t, source, subjectID, "# Restored draft to discard", "discard", false)
 	sourceDB := recoveryDatabase(t, source)
+	var telemetryPayload []byte
+	if !mixed {
+		bucketAt := time.Now().UTC().Truncate(5 * time.Minute).Add(-96 * time.Hour)
+		var err error
+		telemetryPayload, err = json.Marshal(telemetry.Compress([]telemetry.Sample{{At: bucketAt, ReceivedAt: bucketAt, Values: map[string]float64{"cpu_usage_pct": 4.2}}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recoveryFixtureSQL(t, ctx, sourceDB, fmt.Sprintf(`insert into public.vps_assets(vps_id,display_name,lifecycle_status,usage_status,renewal_decision) values('vps_restore_telemetry','Restore source','active','in_use','keep');
+			insert into public.monitoring_instances (monitoring_instance_id, display_name, region, city, provider, lifecycle_status,vps_id) values ('mi_restore_telemetry', 'Restore telemetry', '', '', '', '已退役','vps_restore_telemetry');
+			insert into public.telemetry_windows (monitoring_instance_id, kind, bucket_at, span_seconds, payload) values ('mi_restore_telemetry', 'host', '%s'::timestamptz, 300, '%s'::jsonb)`, bucketAt.Format(time.RFC3339), telemetryPayload))
+	}
 	var continuity recoveryAgentContinuity
 	var sourceTrashPolicy map[string]any
 	var agentDir, agentSession, agentToken string
@@ -334,6 +347,9 @@ commit;`)))
 	target.compose(t, "up", "--wait", "db")
 	targetDB := recoveryDatabase(t, target)
 	if !mixed {
+		if strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select count(*) from public.telemetry_windows where monitoring_instance_id='mi_restore_telemetry' and kind='host' and span_seconds=300 and payload='%s'::jsonb`, telemetryPayload)))) != "1" {
+			t.Fatal("telemetry window did not survive archive restore")
+		}
 		recoveryAssertNamespaceRebound(t, ctx, target, targetDB, namespace)
 		recoveryAssertPurgedRecordAbsent(t, ctx, targetDB, retained.state.Record)
 		if strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, targetDB, fmt.Sprintf(`select count(*) from public.record_notification_audit_summaries
@@ -372,7 +388,7 @@ commit;`)))
 			pending.assertSettled(t, ctx, target)
 		}
 	} else {
-		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90)
+		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90, source.targetC91)
 		retained.assertRestored(t, ctx, target, targetDB)
 		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
 	}
@@ -558,8 +574,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
 	if !mixed {
 		var predecessor ordinaryTargetContract
-		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC90 {
-			t.Fatal("managed same-build fixture requires the C84 predecessor and C90 target contracts")
+		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC91 {
+			t.Fatal("managed same-build fixture requires the C84 predecessor and C91 target contracts")
 		}
 	}
 	if mixed {
@@ -616,7 +632,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed}
 	t.Cleanup(func() { target.cleanup(t) })
 	if mode == "network" {
 		target.proxyNetwork = target.project + "-proxy"
@@ -895,7 +911,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		recoveryAssertSchema(t, ctx, targetDB, true)
 		forwardProof.assertRestored(t, ctx, target)
 	} else {
-		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90)
+		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90, source.targetC91)
 	}
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("managed restore did not create an independent database")
@@ -1243,7 +1259,7 @@ func recoveryCorruptCollaborationArchive(t *testing.T, ctx context.Context, sour
 	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "corrupt-collaboration-"+id), project: "hfcorruptcollab" + id, operation: "corruptcollab" + id, overlay: source.overlay}
 	defer target.cleanup(t)
 	args := []string{"--project-directory", target.work, "--project-name", target.project, "--archive", archive, "--identity-file", keyPath}
-	recoveryCLIFailure(t, ctx, "corrupt-collaboration-apply", "restore evidence recovery failed", restore, append([]string{"apply"}, args...)...)
+	recoveryCLIFailure(t, ctx, "corrupt-collaboration-apply", "restore evidence recovery failed: inconsistent survivor notification audit", restore, append([]string{"apply"}, args...)...)
 	if _, err := os.Lstat(target.work); !os.IsNotExist(err) {
 		t.Fatal("archive with incompatible collaboration audit published a target")
 	}
@@ -1312,7 +1328,7 @@ func recoveryEvidenceBoundaryCases(t *testing.T, ctx context.Context, source *or
 		id := coldRandom(t, 8)
 		target := filepath.Join(parent, "corrupt-"+id)
 		args := []string{"--project-directory", target, "--project-name", "hfcorrupt" + id, "--archive", archive, "--identity-file", keyPath}
-		recoveryCLIFailure(t, ctx, "corrupt-evidence-apply", "restore evidence recovery failed", restore, append([]string{"apply"}, args...)...)
+		recoveryCLIFailure(t, ctx, "corrupt-evidence-apply", "restore evidence recovery failed: invalid orphan payload", restore, append([]string{"apply"}, args...)...)
 		if _, err := os.Lstat(target); !os.IsNotExist(err) {
 			t.Fatal("corrupt authenticated archive published a target")
 		}
@@ -1354,26 +1370,30 @@ func recoveryAssertC87Source(t *testing.T, ctx context.Context, source *ordinary
 	if len(ids) != 1 || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", ids[0]))) != image {
 		t.Fatal("recovery source is not running the candidate image")
 	}
-	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source), source.targetC88, source.targetC89, source.targetC90)
+	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source), source.targetC88, source.targetC89, source.targetC90, source.targetC91)
 }
 
-func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targetC88, targetC89, targetC90 bool) {
+func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targetC88, targetC89, targetC90, targetC91 bool) {
 	t.Helper()
 	query := `select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' ||
 		count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' ||
 		count(*) filter (where name='0088_record_trash_policy.sql')::text || '|' ||
 		count(*) filter (where name='0089_record_trash_policy_opt_in.sql')::text || '|' ||
 		count(*) filter (where name='0090_record_pdf_cleanup.sql')::text || '|' ||
+		count(*) filter (where name='0091_telemetry_windows.sql')::text || '|' ||
 		count(*) filter (where name like '0086\_%' escape '\')::text from public.schema_migrations`
-	want := "1|1|0|0|0|0"
+	want := "1|1|0|0|0|0|0"
 	if targetC88 {
-		want = "1|1|1|0|0|0"
+		want = "1|1|1|0|0|0|0"
 	}
 	if targetC89 {
-		want = "1|1|1|1|0|0"
+		want = "1|1|1|1|0|0|0"
 	}
 	if targetC90 {
-		want = "1|1|1|1|1|0"
+		want = "1|1|1|1|1|0|0"
+	}
+	if targetC91 {
+		want = "1|1|1|1|1|1|0"
 	}
 	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != want {
 		t.Fatalf("recovery database does not contain the expected ordinary ledger: %s", got)

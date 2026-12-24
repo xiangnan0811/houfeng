@@ -41,7 +41,7 @@
 
 - CPU / 内存 / 磁盘 / Inode 三段阈值必须满足 `关注 < 告警 < 严重`，对应后端 `warning < alert < critical`。
 - IOWait / Load5 只有关注与严重输入，必须满足 `关注 < 严重`；告警阈值由中点派生，不在 Settings 页暴露独立输入。
-- `stale_threshold_intervals = N` 表示首次失联事件的精确边界；默认 `N=12`，按默认 5 秒心跳约 60 秒。后端在 `2N` 升级为告警、`4N` 升级为严重，并要求连续 3 次不同 batch 的非回填实时心跳稳定恢复。
+- `heartbeat_interval_seconds` 是失联计算周期，不控制 Agent 同步。`stale_threshold_intervals = N` 为首次判定失联所需的周期数。默认 5 秒 × 12 = 60 秒，`2N` 时升级为告警、`4N` 时升级为严重，恢复需要连续 3 次不同 batch 的非回填实时心跳。
 - `IncidentDefaultsSection` 必须直接解释首次 `N`、默认 `12≈60s`、`2N/4N` 升级和 3 次实时心跳恢复；继续复用现有输入和 Settings façade，不新增字段、Context、依赖或组件内 direct fetch。
 - 自定义阈值必须按原值 round-trip；例如 GET 返回 `N=20`，即使用户只改扫描间隔，PUT 仍提交 `20`。只把代表全局默认配置的 fixture 从 3 更新为 12，包括 `scripts/visual_evidence.py` 当前 `/api/settings` browser-sanity mock；显式 override/迁移反例中的 3 不得机械替换。
 - Settings 页本地校验失败时必须显示中文错误并阻止 `PUT /api/settings`。
@@ -499,9 +499,23 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 | 无选择且未打开批量操作 | 批量 bar 不渲染 |
 | 打开批量操作但未全选 | 显示范围/选择入口，不显示实际批量动作按钮 |
 
-- 监控详情默认使用 URL 中的历史窗口（缺省24h）；所有窗口都连接同源 runtime-stream WebSocket，每个实例最多一条连接。实时窗口订阅采样和在线证据；24h、7d、30d 使用 `include_samples=false` 仅更新页头在线证据，图表保持所选历史快照。切换窗口或实例关闭旧连接，并丢弃旧连接的迟到消息。连接状态、可信心跳与主机采样是独立事实：样本、回填和握手成功不能证明可信在线，uptime 不由浏览器递增。命令抽屉在命令待完成时使用有界生命周期的轮询；不要据此给其他页面增加常驻轮询。
+- 监控详情默认使用 URL 中的历史窗口（缺省 24h）。所有窗口都连接同源 runtime-stream WebSocket，每个实例最多一条连接。实时窗口订阅采样和在线证据。24h、7d、30d、90d、1y、all 使用 `include_samples=false` 仅更新页头在线证据，图表保持所选历史快照。切换窗口或实例关闭旧连接，并丢弃旧连接的迟到消息。连接状态、可信心跳与主机采样是独立事实。样本、回填和握手成功不能证明可信在线，uptime 不由浏览器递增。命令抽屉在命令待完成时使用有界生命周期的轮询，其他页面不增加常驻轮询。
 - 详情 record、runtime-facts、settings、异常、事件与关联各自维护请求代次和局部错误/重试；新窗口未成功读取前不能把旧窗口数据标成新窗口。runtime-facts.read_at 是快照读取时间；最新样本来自服务端当前绑定投影，历史桶可保留旧观测。空桶及 network_rates_valid 非 true 的网络证据保持缺测，有效零值保留。较新的权威空快照可以清除旧绑定样本；迟到的较旧快照不能覆盖其 read_at 之后已收到的新实时证据。
 - 网络图未悬停时的当前读数来自所显示快照的最新原始主机样本，各时间窗口一致；该样本的网络速率缺测或快照没有原始样本时显示缺口，不使用同桶或更早的有效平均值。曲线和悬停读数仍来自历史桶。历史桶有同一口径的有效网络样本时返回 `network_rate_scope`，值为 `uplink`（选定上联）或 `legacy`（旧版接口合计）。一个桶内的有效网络样本同时含两种口径时，上下行均缺测，其他指标与样本数照常返回。网络趋势查询（sparklines）同样只统计有效速率并保留有效零；混合口径桶为空，相邻两个单一口径桶的口径不同时，新口径的首个桶留空以断开曲线，之后正常返回。
+
+### 采样、保留与历史观测
+
+- 监控策略、覆盖规则和预览在主机最快档展示 3 秒，提交的档位仍为 `5s`。新版 Agent 正常每 3 秒同步，旧版主机最快档仍为 5 秒。探测 `5s` 的目标平均间隔仍为 5 秒，实际间隔受同步轮次影响。其他档位、用户配置和失联时长按原值往返。
+- 新版标准 Compose 部署保留主机和心跳明细 72 小时。主机历史此后按 5 分钟汇总至 30 天，按小时汇总至 365 天，再按 UTC 日长期保留。心跳历史按小时长期保留。原始层天数用于探测及旧部署，实时心跳天数仅用于旧部署。所有部署的主机和探测 UTC 日基线共用聚合层天数。保留现有校验及留空继承行为。设置页不根据本地版本推断具体实例的历史覆盖。
+- 详情和对比页面从 URL 解析 `window`，历史窗口共用 `24h / 7d / 30d / 90d / 1y / all`。对比页不订阅实时流，切换窗口只重读两侧运行事实，保留身份和返回来源。各自加载、重试和旧响应隔离，详情链接保留所选非默认窗口。列表若收到顶层 `history_bucket_alignment=may_be_approximate`，提示归档时间桶可能近似对齐。
+- `host_metric_points` 无 `precision_seconds` 的非空点沿用 SQL 桶均值，展示桶宽。归档点的 `precision_seconds` 表示来源精度。它们按 `observed_at` 实际时距绘制，同一显示桶内可有多个实采点。跨图悬停使用同一实采时间的各项读数，禁止用其他时刻的极值、最新容量或缺测占位零拼成快照。对比页仅在各自命中的显示桶内选最近的真实点，同时显示各自的采样时间。缺桶、空点、混合网络口径保持断线。
+- 详情和对比图包含归档点时，未悬停的当前读数取所显示快照中当前绑定的 `latest_host_sample`。缺少该样本时显示缺测，禁止从桶起点和实采点的绘图顺序推断最新值。悬停和选中峰值仍读取所指的历史数据。详情切换时间窗口时清除悬停和峰值选择，保留图表区域和窗口控件。
+- 可选的 `history_windows` 和 `heartbeat_history` 项含 `kind`、`bucket_at`、`span_seconds`、`payload` 及可选 `approximate`。来源精度按返回的 `span_seconds` 标注，分桶近似与 `payload.Partial` 覆盖不完整分别说明。边界仅剩真实点时，即使完整统计样本数为零，也要展示实采点。旧响应没有心跳历史字段时省略该区，明确返回空数组时显示该窗口没有心跳记录。
+- 归档统计只覆盖 `history_windows`，各指标分别按 `ΣSum / ΣN` 计算加权均值，最小、最大与峰值时间读取 `Stats`。按原始时间合并 `Points` 与 `Events` 实采快照，同一时刻只显示一次，不增加统计样本数。峰值时间有快照时可用键盘或指针选择，在所有主机图定位同一时刻。缺少快照只展示峰值和时间。多种网络口径不合并成一个总均值。
+- 速率指标仅在 `CoveredSeconds` 为正时汇总各窗口的估算字节数 `EstimatedBytes` 和覆盖秒数。有覆盖时间但字节估算为零时，服务端省略该零值，前端显示 0 B。展示必须标注估算与实际覆盖时长，不外推到完整窗口。
+- 心跳历史分别显示实时数、回填数、缺口数和最长间隔。实时数为 `N - Backfilled`，未返回的时间段留空。桶内使用 `Gaps` 和 `MaxGapMS`，跨桶按相邻实时 `LiveLast` 与 `LiveFirst` 补算，超过 10.01 秒计为间隔缺口。回填不能填补实时缺口，历史间隔不触发浏览器失联判定。
+- Records 主机证据 `monitoring-evidence/v2` 的桶、指标与峰值来源支持 `telemetry_window` 和 `mixed`。保留指标、桶与峰值的一致性校验。显示实际精度及来源最粗粒度，压缩或混合数据没有 P95 时显示不可用。旧版证据及探测证据沿用原来源校验。
+- 回归覆盖设置往返、长窗口静态快照、跨图峰值、有效计数加权、回填跨桶缺口、局部覆盖、近似分桶、对比悬停、证据来源。`web/e2e/monitoring-online-evidence.spec.ts` 检查桌面与窄屏几何、切换窗口和键盘选中峰值。
 
 ### Center 恢复后的心跳重连
 
@@ -575,6 +589,6 @@ VPS monitoring freshness uses the center’s existing persisted heartbeat interv
 ## CPU 缺测呈现
 
 - `HostSample.cpu_rates_valid?: boolean | null` 与 usage/iowait/steal 整组有限 `[0,100]` 共同判定。nil legacy 允许范围内值，false 始终不可用；HTTP latest/recent 与 WebSocket seed/append 都经 `hostCPURate` 收敛，真实零不变 null。
-- 详情 CPU/iowait 和对比 CPU 卡无 hover 时定位最后一个 `sample_count > 0` 的 host point，跳过尾部空桶，但不能越过有样本的 CPU null 回看旧值。该点 CPU null 显示 `—`、`CPU 采样不可用`及中性样式；完全没有 host 点才显示“暂无观测数据”。hover 保留所指桶值/缺口/时间，其他指标行为不变。
+- 详情 CPU/iowait 和对比 CPU 卡无 hover 时，纯原始序列定位最后一个 `sample_count > 0` 的 host point，跳过尾部空桶，但不能越过有样本的 CPU null 回看旧值。含归档点时改用当前绑定的最新原始样本。当前样本或桶的 CPU 不可用时显示 `—`、`CPU 采样不可用`及中性样式；完全没有 host 点才显示“暂无观测数据”。hover 保留所指桶值/缺口/时间，其他指标行为不变。
 - 列表 CPU 使用同窗同桶内存/磁盘最后有限下标的较大者定位当前 host 点，再读取对应 CPU；不能对 CPU 使用 lastNonNull。当前 null 不隐藏历史曲线，任何有限历史值（含零）仍绘制，全部 null 才用空态。没有非 CPU host 点才是“暂无观测数据”。
 - CPU 缺测不推导整机无数据、在线变化或健康色，不增加列表 CPU summary，也不改变 runtime source 的身份/权限/时序策略。

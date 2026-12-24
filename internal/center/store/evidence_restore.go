@@ -17,6 +17,8 @@ import (
 	"houfeng/internal/center/recordidentity"
 )
 
+var ErrRestoredOrphanPayload = errors.New("invalid restored orphan payload")
+
 // RecoverRestoredEvidence validates the physical restore and repairs provable
 // comparison indexes within the caller's private, authorized transaction. The
 // caller must roll back on error; the locks remain held until transaction end.
@@ -366,7 +368,7 @@ func inventoryRestoredEvidenceOrphans(ctx context.Context, tx pgx.Tx) ([]restore
 		canonical, err := decodeEvidencePayloadBytes(compressed, size, compressedSize, item.digest)
 		if err != nil {
 			rows.Close()
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrRestoredOrphanPayload, err)
 		}
 		var header struct {
 			Kind          evidence.KindName      `json:"kind"`

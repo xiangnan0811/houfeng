@@ -104,7 +104,14 @@ func (p *Provider) CollectDue(ctx context.Context, plan *agentapi.SyncPlan, obse
 			return nil, err
 		}
 		observations = append(observations, observation)
-		p.lastRun[assignment.ProbeItemID] = observedAt
+		// Keep the configured cadence anchored when sync ticks do not divide it
+		// evenly. Missed intervals are skipped, never replayed in a burst.
+		lastRun, ranBefore := p.lastRun[assignment.ProbeItemID]
+		if !ranBefore {
+			p.lastRun[assignment.ProbeItemID] = observedAt
+		} else {
+			p.lastRun[assignment.ProbeItemID] = lastRun.Add((observedAt.Sub(lastRun) / duration) * duration)
+		}
 	}
 
 	return observations, nil

@@ -22,6 +22,8 @@ type ChartSeries = {
   sampleCount: number
   referenceCount: number
   sourceLabel: string
+  coarsestSourceSeconds: number
+  missingP95: boolean
   bucketMixed: boolean
   metricGapCount: number
 }
@@ -45,6 +47,7 @@ function metricValue(metric: MonitoringMetricReadModel): number | null {
 function monitoringSourceLabel(layer: string | undefined): string {
   if (layer === 'raw') return '原始'
   if (layer === 'daily_aggregate') return '日聚合'
+  if (layer === 'telemetry_window') return '压缩窗口'
   if (layer === 'mixed') return '混合来源'
   return layer ?? ''
 }
@@ -101,11 +104,16 @@ function monitoringSeries(model: MonitoringEvidenceReadModel): ChartSeries[] {
         sampleCount: 0,
         referenceCount: 0,
         sourceLabel: source,
+        coarsestSourceSeconds: 0,
+        missingP95: false,
         bucketMixed: false,
         metricGapCount: metricGapCount(model, bucket.series_id, metric.name),
       }
       current.sampleCount += metric.sample_count ?? bucket.sample_count
       current.referenceCount += bucket.sample_count
+      current.coarsestSourceSeconds = Math.max(current.coarsestSourceSeconds, metric.source_granularity_seconds ?? bucket.source_granularity_seconds)
+      const layer = metric.source_layer ?? bucket.source_layer
+      if ((layer === 'telemetry_window' || layer === 'mixed') && metric.p95 === undefined) current.missingP95 = true
       if (source && current.sourceLabel !== source) current.sourceLabel = '混合来源'
       if (bucket.source_layer === 'mixed') current.bucketMixed = true
       current.samples.push({
@@ -158,6 +166,8 @@ function seriesCaption(item: ChartSeries, model: MonitoringEvidenceReadModel, mu
       {multipleSeries ? <span className="mono">{item.seriesId}</span> : null}
       <span className="mono">有效样本 {item.sampleCount}{item.sourceLabel ? ` · ${item.sourceLabel}` : ''}</span>
       {item.bucketMixed && item.sourceLabel !== '混合来源' ? <span>混合来源</span> : null}
+      {reference ? <span>来源最粗粒度 {formatDuration(item.coarsestSourceSeconds)}</span> : null}
+      {item.missingP95 ? <span>压缩数据 P95 不可用</span> : null}
       {reference ? <span className="mono">覆盖参考样本 {item.referenceCount}</span> : null}
       {item.metricGapCount > 0 ? <span>指标缺口 {item.metricGapCount}</span> : null}
       {peak ? (

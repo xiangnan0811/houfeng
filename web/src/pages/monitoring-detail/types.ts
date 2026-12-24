@@ -61,7 +61,7 @@ export type LinkedVPSState = {
   error: string | null
 }
 
-export type TimeWindow = 'realtime' | '24h' | '7d' | '30d'
+export type TimeWindow = 'realtime' | '24h' | '7d' | '30d' | '90d' | '1y' | 'all'
 export type RuntimeStreamStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
 export type OnlineEvidenceStatus = 'connecting' | 'current' | 'interrupted' | 'unavailable'

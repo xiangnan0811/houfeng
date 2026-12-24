@@ -139,6 +139,13 @@ function listFetch(records: unknown[] | ((path: string) => unknown[])) {
 }
 
 describe('MonitoringPage', () => {
+  it('warns that archive alignment may be approximate when flagged by the history source', async () => {
+    vi.mocked(listMonitoringInstanceSparklines).mockResolvedValueOnce({ monitoring_instances: {}, history_bucket_alignment: 'may_be_approximate' })
+    vi.stubGlobal('fetch', listFetch([monitoringInstanceRecord()]))
+    renderMonitoring()
+    expect(await screen.findByText(/归档时间桶可能与图表刻度近似对齐/)).toBeVisible()
+  })
+
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()

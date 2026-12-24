@@ -65,6 +65,91 @@ function reconnectRecord() {
   }
 }
 
+test('monitoring settings distinguish host cadence from probe and alarm timing', async ({ page, api }) => {
+  api.useProfile(coreRouteProfile('/settings'))
+  await page.goto('/settings')
+  await page.getByRole('tab', { name: '监控策略' }).click()
+  await expect(page.getByLabel('失联计算周期秒数')).toHaveValue('5')
+  await expect(page.getByLabel('失联判定阈值')).toHaveValue('12')
+  const host = page.getByLabel('当前监控实例主机样本频率')
+  await expect(host).toHaveValue('5s')
+  await expect(host.locator('option:checked')).toHaveText('3 秒')
+  await expect(page.getByLabel('TCP 默认频率').locator('option:checked')).toHaveText('5 秒')
+  await expectNoDocumentOverflow(page)
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.getByLabel('探测原始层保留天数').scrollIntoViewIfNeeded()
+  await expect(page.getByText(/72 小时主机和心跳明细/)).toBeVisible()
+  await expect(page.getByLabel('旧部署实时心跳保留天数')).toBeEditable()
+  await expectNoDocumentOverflow(page)
+})
+
+test('archive comparison carries the selected history range to both panels and detail links', async ({ page, api }) => {
+  const secondID = 'mi_002'
+  const both = { ...monitoringInstanceDetailProfile(INSTANCE), ...monitoringInstanceDetailProfile(secondID) }
+  for (const id of [INSTANCE, secondID]) {
+    const path = `/api/monitoring-instances/${id}/runtime-facts`
+    const at = START - 90 * 86400000
+    both[apiRouteKey('GET', `${path}?window=1y`)] = { status: 200, body: {
+      monitoring_instance_id: id, read_at: iso(START), latest_host_sample: null,
+      window: { key: '1y', started_at: iso(START - 365 * 86400000), ended_at: iso(START), bucket_count: 730,
+        available_started_at: iso(at), available_ended_at: iso(at), sample_count: 1 },
+      host_metric_points: [{ ...bucket(at, 1, 500, 'uplink'), precision_seconds: 3600 }],
+      heartbeat_history: [],
+    } }
+  }
+  api.useProfile(both)
+  await page.goto(`/monitoring/compare?id=${INSTANCE}&id=${secondID}`)
+  await expect(page.getByText('该窗口没有样本')).toHaveCount(2)
+  await page.getByRole('button', { name: '1y' }).click()
+  await expect(page.getByRole('group', { name: '近 1y 资源趋势' })).toHaveCount(2)
+  await expect(page.getByText('归档精度 1 小时 · 实采点')).toHaveCount(2)
+  await expect(page.getByRole('link', { name: 'Tokyo Monitor' }).first()).toHaveAttribute('href', `/monitoring/${INSTANCE}?window=1y`)
+  await page.getByRole('img', { name: 'CPU 使用率近 1y趋势' }).first().hover()
+  await expect(page.locator('.metric-chart__tooltip-time')).toHaveCount(8)
+  await expectNoDocumentOverflow(page)
+  await page.setViewportSize({ width: 390, height: 900 })
+  await expectNoDocumentOverflow(page)
+})
+test('archive history keeps real samples aligned and exposes heartbeat gaps on desktop and mobile', async ({ page, api }) => {
+  const base = profile('24h')
+  const first = iso(START - 80 * 86400000)
+  const second = iso(START - 60 * 86400000)
+  const payload = {
+    First: first, Last: second, N: 8, Backfilled: 2, Maintenance: 1, MaxGapMS: 0, Gaps: 0, Partial: true,
+    Events: [{ At: first, Values: { cpu_usage_pct: 96, mem_used_pct: 22 } }],
+    Points: [{ At: second, Values: { cpu_usage_pct: 15, mem_used_pct: 87 } }],
+    Stats: { cpu_usage_pct: { N: 8, Sum: 216, Min: 15, Max: 96, MinAt: second, MaxAt: first } },
+  }
+  api.useProfile({ ...base, [apiRouteKey('GET', `${recordPath}/runtime-facts?window=90d`)]: {
+    status: 200, body: {
+      monitoring_instance_id: INSTANCE, read_at: iso(START), latest_host_sample: sample(START),
+      window: { key: '90d', started_at: iso(START - 90 * 86400000), ended_at: iso(START), bucket_count: 90,
+        available_started_at: first, available_ended_at: second, sample_count: 8 },
+      host_metric_points: payload.Points.map(({ At, Values }) => ({ ...bucket(Date.parse(At), 1, 1000, 'uplink'), ...Values, precision_seconds: 3600 })),
+      history_windows: [{ kind: 'host', bucket_at: first, span_seconds: 3600, payload }],
+      heartbeat_history: [{ kind: 'heartbeat', bucket_at: first, span_seconds: 3600,
+        payload: { ...payload, Points: null, Events: null, Stats: null, MaxGapMS: 31000, Gaps: 1 } }],
+    },
+  } })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  await page.getByRole('button', { name: '90d' }).click()
+  await expect(page.getByText('归档覆盖不完整')).toBeVisible()
+  await api.assertRuntimeStreamConnected(INSTANCE, false)
+  await page.getByText(/归档统计 · 8/).click()
+  await page.getByRole('button', { name: /CPU 使用率峰值/ }).press('Enter')
+  const memory = page.getByRole('region', { name: '内存使用率' })
+  await expect(memory.locator('.metric-chart__tooltip-value')).toContainText('22.0%')
+  const heartbeat = page.getByRole('region', { name: '心跳历史' })
+  await expect(heartbeat.getByText('最长间隔 31 秒', { exact: true })).toBeVisible()
+  await expectNoDocumentOverflow(page)
+  await page.setViewportSize({ width: 390, height: 900 })
+  await expect(page.getByRole('group', { name: '观测时间窗口' }).getByRole('button', { name: '全部' })).toBeVisible()
+  await expectNoDocumentOverflow(page)
+  await page.getByRole('button', { name: '24h' }).click()
+  await expect(page.getByText('该窗口没有样本')).toBeVisible()
+  await expect(heartbeat).toHaveCount(0)
+})
 test('narrow monitoring list preserves active issues and rechecks only the list until Center clears grace', async ({ page, api }) => {
   await page.setViewportSize({ width: 390, height: 900 })
   await page.clock.install({ time: new Date(START) })

@@ -8,8 +8,40 @@ import (
 	"time"
 
 	"houfeng/internal/center/runtimefacts"
+	centersettings "houfeng/internal/center/settings"
 	"houfeng/internal/contracts/agentapi"
 )
+
+func TestHeartbeatSettingsPreserveDefaultAndCustomWallTimes(t *testing.T) {
+	now := time.Date(2026, time.August, 31, 10, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name                string
+		interval, threshold int
+		boundaries          [3]time.Duration
+	}{
+		{"default", 5, 12, [3]time.Duration{60 * time.Second, 120 * time.Second, 240 * time.Second}},
+		{"custom", 7, 9, [3]time.Duration{63 * time.Second, 126 * time.Second, 252 * time.Second}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			settings := centersettings.Default()
+			settings.IncidentDefaults.HeartbeatIntervalSeconds = tt.interval
+			settings.IncidentDefaults.StaleThresholdIntervals = tt.threshold
+			policy, err := HeartbeatIncidentPolicyFromSettings(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, severity := range []Severity{SeverityNotice, SeverityAlert, SeverityCritical} {
+				before := now.Add(-tt.boundaries[i] + time.Nanosecond)
+				at := now.Add(-tt.boundaries[i])
+				prior := EvaluateMonitoringInstanceHeartbeatMissing(nil, "mi", now, &before, policy, nil)
+				got := EvaluateMonitoringInstanceHeartbeatMissing(nil, "mi", now, &at, policy, nil)
+				if got.Current == nil || got.Current.Severity != severity || (prior.Current != nil && prior.Current.Severity == severity) {
+					t.Fatalf("boundary %s: before=%#v at=%#v, want %s", tt.boundaries[i], prior.Current, got.Current, severity)
+				}
+			}
+		})
+	}
+}
 
 func TestEvaluateMonitoringInstanceHeartbeatMissingBoundary(t *testing.T) {
 	t.Parallel()

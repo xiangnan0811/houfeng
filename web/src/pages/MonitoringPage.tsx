@@ -695,6 +695,9 @@ export function MonitoringPage() {
           <button type="button" className="btn sm ghost" onClick={refreshAll}>重试</button>
         </p>
       ) : null}
+      {sparklines?.history_bucket_alignment === 'may_be_approximate' ? (
+        <div className="text-muted" role="status">历史趋势中的归档时间桶可能与图表刻度近似对齐。</div>
+      ) : null}
       {sparklinesError ? (
         <p className="monitoring-page__source-error" role="status">
           24小时历史趋势不可用。{sparklinesError}

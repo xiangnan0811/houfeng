@@ -138,6 +138,29 @@ func TestWorkerContinuesAfterRepositoryFailureAndReloadsSettings(t *testing.T) {
 	}
 }
 
+func TestWorkerCompactsBacklogWithoutRepeatingHourlyMaintenance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &fakeRepository{results: make([]Result, 62)}
+		for i := range repo.results {
+			repo.results[i] = Result{Telemetry: true, More: true}
+		}
+		worker := NewWorker(repo, &fakeSettingsRepository{}, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		worker.afterPass = func() {
+			if len(repo.calls) == 62 {
+				cancel()
+			}
+		}
+		if err := worker.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(repo.calls) != 62 || repo.calls[0].CompactOnly || !repo.calls[1].CompactOnly || !repo.calls[59].CompactOnly || repo.calls[60].CompactOnly || !repo.calls[61].CompactOnly {
+			t.Fatalf("unexpected backlog maintenance schedule: %+v", repo.calls)
+		}
+	})
+}
+
 func TestWorkerStopsOnContextCancellationBeforeFirstPass(t *testing.T) {
 	repo := &fakeRepository{}
 	worker := NewWorker(repo, &fakeSettingsRepository{}, slog.Default(), time.Hour)

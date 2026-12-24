@@ -1,8 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
+	"errors"
 	"testing"
 
 	"houfeng/internal/center/attachments"
@@ -75,52 +76,68 @@ func TestPostgresIntegrationEvidenceTask5DeletionPreservesCopyAndPayload(t *test
 		t.Fatalf("PersistCaptureIntent() error = %v", err)
 	}
 
-	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV1, OperationID: "rpo_evdeletetask5", ReservationID: "drs_evdeletetask5",
+	operation := recorddeletion.DeletionOperation{ContractVersion: recorddeletion.DeletionContractV2, OperationID: "rpo_evdeletetask5", ReservationID: "drs_evdeletetask5",
 		Object:     recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: target.RecordID},
 		ReasonCode: recorddeletion.DeletionReasonUserConfirmed, State: recorddeletion.DeletionStateOnlinePurging,
-		FenceEpoch: 1, LedgerSequence: 1, LedgerEntryHash: sha256.Sum256([]byte("task5 deletion ledger"))}
-	seedAttachmentDeletionOperation(t, ctx, fixture, operation, target.RevisionID)
-	if _, err := fixture.db.Exec(ctx, `update public.content_delivery_epochs set delivery_epoch=$2
-		where project_id='default' and object_kind='record' and object_id=$1`, target.RecordID, int64(operation.FenceEpoch)); err != nil {
-		t.Fatalf("set fixture cleanup epoch: %v", err)
-	}
-	adapter, err := evidence.NewDeletionAdapter(repository)
+		FenceEpoch: 1}
+	claim := seedLocalAttachmentDeletionOperation(t, ctx, fixture, operation, target.RevisionID)
+	purgeTarget := recorddeletion.PurgeTarget{Operation: operation, OwnerClaim: claim}
+	workerPool := fixture.openDirectRolePool(t, ctx, fixture.deletionWorker, "evidence-deletion-worker", 2)
+	workerRepository := NewPostgresEvidenceRepository(workerPool, allowRecordPlatformAdmissionGate, nil)
+	adapter, err := evidence.NewDeletionAdapter(workerRepository)
 	if err != nil {
 		t.Fatalf("NewDeletionAdapter() error = %v", err)
 	}
 	digest := targetCapture.Snapshot().Hash()
-	connection, err := fixture.db.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var originalCompressed []byte
-	if err := connection.QueryRow(ctx, `select compressed_payload from public.evidence_payloads where payload_digest=$1`, digest[:]).Scan(&originalCompressed); err != nil {
+	if err := fixture.db.QueryRow(ctx, `select compressed_payload from public.evidence_payloads where payload_digest=$1`, digest[:]).Scan(&originalCompressed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Exec(ctx, `set session_replication_role=replica`); err != nil {
+	// Confine fault injection to the fixture transaction, even on failure.
+	setPayload := func(data []byte) {
+		t.Helper()
+		tx, err := fixture.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `set local session_replication_role=replica`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `update public.evidence_payloads set compressed_payload=$2 where payload_digest=$1`, digest[:], data); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	corrupt := bytes.Clone(originalCompressed)
+	corrupt[0] ^= 1
+	setPayload(corrupt)
+	if _, err := adapter.PurgeDeletion(ctx, purgeTarget); !errors.Is(err, recorddeletion.ErrDeletionSafetyUnavailable) {
+		t.Fatalf("PurgeDeletion(corrupt payload) error = %v, want deletion safety unavailable", err)
+	}
+	var remainingRefs, remainingSnapshots, remainingIntents, earlyReceipts int
+	if err := fixture.db.QueryRow(ctx, `select
+		(select count(*) from public.record_revision_evidence where record_id=$1),
+		(select count(*) from public.evidence_snapshots where record_id=$1),
+		(select count(*) from public.evidence_capture_intents where record_id=$1),
+		(select count(*) from public.evidence_purge_receipts where operation_id=$2)`, target.RecordID, operation.OperationID).
+		Scan(&remainingRefs, &remainingSnapshots, &remainingIntents, &earlyReceipts); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Exec(ctx, `update public.evidence_payloads set compressed_payload=set_byte(compressed_payload,0,0) where payload_digest=$1`, digest[:]); err != nil {
-		t.Fatal(err)
+	if remainingRefs != 1 || remainingSnapshots != 1 || remainingIntents != 1 || earlyReceipts != 0 {
+		t.Fatalf("corrupt payload changed target refs/snapshots/intents/receipts = %d/%d/%d/%d", remainingRefs, remainingSnapshots, remainingIntents, earlyReceipts)
 	}
-	if _, err := adapter.PurgeDeletion(ctx, recorddeletion.PurgeTarget{Operation: operation}); err == nil {
-		t.Fatal("corrupt evidence produced a purge receipt")
-	}
-	if _, err := connection.Exec(ctx, `update public.evidence_payloads set compressed_payload=$2 where payload_digest=$1`, digest[:], originalCompressed); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := connection.Exec(ctx, `set session_replication_role=origin`); err != nil {
-		t.Fatal(err)
-	}
-	connection.Release()
-	receipt, err := adapter.PurgeDeletion(ctx, recorddeletion.PurgeTarget{Operation: operation})
+	setPayload(originalCompressed)
+	receipt, err := adapter.PurgeDeletion(ctx, purgeTarget)
 	if err != nil {
 		t.Fatalf("PurgeDeletion() error = %v", err)
 	}
-	if err := adapter.VerifyDeletion(ctx, recorddeletion.PurgeTarget{Operation: operation}, receipt); err != nil {
+	if err := adapter.VerifyDeletion(ctx, purgeTarget, receipt); err != nil {
 		t.Fatalf("VerifyDeletion() error = %v", err)
 	}
-	replayedReceipt, err := adapter.PurgeDeletion(ctx, recorddeletion.PurgeTarget{Operation: operation})
+	replayedReceipt, err := adapter.PurgeDeletion(ctx, purgeTarget)
 	if err != nil {
 		t.Fatalf("PurgeDeletion(idempotent replay) error = %v", err)
 	}
@@ -147,5 +164,12 @@ func TestPostgresIntegrationEvidenceTask5DeletionPreservesCopyAndPayload(t *test
 		survivorRefs != 1 || survivorSnapshots != 1 || survivorLineage != 1 || payloads != 1 {
 		t.Fatalf("target ref/snapshot/intent survivor ref/snapshot/lineage payload = %d/%d/%d %d/%d/%d %d",
 			targetRefs, targetSnapshots, targetIntents, survivorRefs, survivorSnapshots, survivorLineage, payloads)
+	}
+	var survivingCompressed []byte
+	if err := fixture.db.QueryRow(ctx, `select compressed_payload from public.evidence_payloads where payload_digest=$1`, digest[:]).Scan(&survivingCompressed); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(survivingCompressed, originalCompressed) {
+		t.Fatal("shared evidence payload changed during deletion")
 	}
 }

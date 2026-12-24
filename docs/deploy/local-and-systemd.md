@@ -1436,6 +1436,10 @@ env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/r
 
 On success the controller writes `Ordinary cold upgrade complete: operation_id=<id>; target runtime checks passed` to stderr. A successful retry of the same request also prints this line. The persisted `COMMITTED_READY_FOR_RESTART` state can appear before the runtime checks finish. Use the command's exit status and the recovery instructions below if the outcome is uncertain.
 
+The controller does not create or delete operator backups. If your existing host automation stages `cold.sh` and `upgrade.sh` alongside `request.json` in a fresh private (0700) `houfeng-upgrade-input-<operation_id>` directory, run `scripts/run-ordinary-cold-copy.sh "$operation_directory"` from the checkout in place of executing those two scripts separately. Use a canonical absolute path. The wrapper creates the empty temporary `cold/` exclusively. The first script must populate that directory, finish verification (`cold.complete`, empty `cold.verify`) and record `resumed`. The second must capture the controller's stderr in `controller.stderr` and write `upgrade.complete` only after success. Only the temporary copy created by this invocation is removed after the exact runtime success message. Failed or interrupted attempts retain their copy for recovery. A cleanup warning after success does not call for another upgrade. This wrapper is unnecessary for the direct controller command above. Keep managed `.backups/export` and its recovery images separate.
+
+The ordinary Compose successor C91 adds compressed monitoring history. For isolated upgrade acceptance, the cold runner also exercises C90 to C91 when `HOUFENG_ORDINARY_C90_IMAGE` identifies an immutable local C90 image. Only a completed successful run with that input verifies this path.
+
 The database container ID must be its full 64 lowercase hexadecimal characters;
 the image ID must be `sha256:` followed by 64 lowercase hexadecimal characters.
 The command validates the canonical paths, ownership and request shape. If it

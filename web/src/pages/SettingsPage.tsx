@@ -235,7 +235,7 @@ function sweepModeChanged(form: SettingsFormState, current: SettingsRecord) {
 
 function buildIncidentDefaults(f: SettingsFormState, inheritedSweepSeconds: number) {
   const incidentDefaults = {
-    heartbeat_interval_seconds: parsePositiveInteger(f.incidentDefaults.heartbeatIntervalSeconds, '心跳间隔'),
+    heartbeat_interval_seconds: parsePositiveInteger(f.incidentDefaults.heartbeatIntervalSeconds, '失联计算周期'),
     stale_threshold_intervals: parsePositiveInteger(f.incidentDefaults.staleThresholdIntervals, '失联阈值'),
     sweep_interval_seconds: parsePositiveInteger(
       f.incidentSweepMode === 'inherit' ? String(inheritedSweepSeconds) : f.incidentDefaults.sweepIntervalSeconds,

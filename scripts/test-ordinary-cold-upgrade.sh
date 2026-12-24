@@ -6,7 +6,9 @@ set -euo pipefail
 if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = --successor-only ]; }; then
   command -v timeout >/dev/null || { printf 'ordinary cold: timeout is required\n' >&2; exit 1; }
   if [ "$#" -eq 1 ]; then export HOUFENG_ORDINARY_COLD_SUCCESSOR_ONLY=1; fi
-  exec timeout --signal=TERM --kill-after=120s 120m bash "$0" --deadline-child
+  deadline=120m
+  if [ -n "${HOUFENG_ORDINARY_C90_IMAGE:-}" ]; then deadline=165m; fi
+  exec timeout --signal=TERM --kill-after=120s "$deadline" bash "$0" --deadline-child
 fi
 if [ "$#" -ne 1 ] || [ "$1" != --deadline-child ]; then
   printf 'usage: %s [--successor-only]\n' "$0" >&2
@@ -53,6 +55,15 @@ c82_tag=linnea7171/houfeng:v1.31.0
 # The published amd64 manifest's config digest is also the Docker image ID.
 # Accept the pinned image by ID so an existing untagged cache or docker load works.
 c83_image=sha256:339bdede3bef993460bbd8a0f93b09decad1d0f3adfc035a59d36fa49db3c649
+c90_image=${HOUFENG_ORDINARY_C90_IMAGE:-}
+c90_save=()
+if [ -n "$c90_image" ]; then
+  if [[ ! "$c90_image" =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$(docker image inspect --format '{{.Id}}' "$c90_image" 2>/dev/null)" != "$c90_image" ]; then
+    printf 'ordinary cold: HOUFENG_ORDINARY_C90_IMAGE must be an immutable local image ID\n' >&2
+    exit 1
+  fi
+  c90_save=("$c90_image")
+fi
 for image in docker:29-dind postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7 "$committed_tag" "$c82_tag"; do
   docker image inspect "$image" >/dev/null 2>&1 || { printf 'ordinary cold: required local image missing: %s\n' "$image" >&2; exit 1; }
 done
@@ -126,6 +137,7 @@ persist_success_evidence() {
   done
   evidence_dir=$(mktemp -d "$scratch/ordinary-cold-evidence.XXXXXXXX") || return 1
   files=("$workspace"/*-pre-kill.json "$workspace"/*-pre-retry.json "$workspace"/*-cli.log "$workspace"/*-timeout.json "$workspace"/test.log "$workspace"/fence-test.log "$workspace"/inner-docker-info.json "$workspace"/released-image-id "$workspace"/v131-image.json "$workspace"/v1333-image.json)
+  if [ -n "$c90_image" ]; then files+=("$workspace"/telemetry-c91-test.log "$workspace"/c90-image-id); fi
   if [ "$successor_only" = 0 ]; then
     files+=("$workspace"/postgres-statements.log)
   fi
@@ -280,7 +292,7 @@ for recipe in compose.yaml compose.proxy-host.yaml compose.proxy-network.yaml; d
   git show "472089f7cae28c4b1f92d4638817fd187355258f:$recipe" >"$workspace/v1333-$recipe"
 done
 CGO_ENABLED=0 GOOS=linux go test -c -o "$workspace/deploy.test" ./internal/center/deploy >"$workspace/build-test.log" 2>&1
-docker save -o "$workspace/images.tar" "$old_tag" "$new_tag" "$old_base_tag" "$new_base_tag" "${released_save[@]}" "$committed_tag" "$c82_tag" "$c83_image" postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7
+docker save -o "$workspace/images.tar" "$old_tag" "$new_tag" "$old_base_tag" "$new_base_tag" "${released_save[@]}" "${c90_save[@]}" "$committed_tag" "$c82_tag" "$c83_image" postgres:16.12 clamav/clamav:1.4.3 clamav/clamav:1.4.7
 volume_created=$(docker volume create --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" "$volume")
 [ "$volume_created" = "$volume" ] || exit 1
 container_id=$(docker create --name "$name" --privileged --network none --label "com.houfeng.records.runner=$runner" --label "com.houfeng.records.run=$run" --label "com.houfeng.records.owner=$owner" --mount "type=volume,source=$volume,destination=/var/lib/docker" docker:29-dind --feature=containerd-snapshotter=false)
@@ -352,6 +364,9 @@ fi
 if [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$c83_image")" != "$c83_image" ]; then
   printf 'ordinary cold: v1.33.3 image identity changed during transfer\n' >&2; exit 1
 fi
+if [ -n "$c90_image" ] && [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$c90_image")" != "$c90_image" ]; then
+  printf 'ordinary cold: C90 image identity changed during transfer\n' >&2; exit 1
+fi
 fence_image=$(docker exec "$container_id" docker image inspect --format '{{.Id}}' postgres:16.12)
 if [[ ! "$fence_image" =~ ^sha256:[0-9a-f]{64}$ ]]; then printf 'ordinary cold: nested fence image ID is invalid\n' >&2; exit 1; fi
 docker exec "$container_id" sh -ec 'mkdir -p /root/fixture-tmp; chmod 0700 /root/fixture-tmp'
@@ -392,3 +407,12 @@ if [ "$missing" != 0 ] || grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log"
 fi
 grep -E '^[[:space:]]*(=== RUN|--- PASS:)|image IDs old=' "$workspace/test.log"
 printf 'PASS ordinary-cold e2e\n'
+if [ -n "$c90_image" ]; then
+  printf '%s\n' "$c90_image" >"$workspace/c90-image-id"
+  printf 'RUN ordinary C90 to C91 telemetry upgrade\n'
+  docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_TELEMETRY_C91_E2E=1 -e "HOUFENG_ORDINARY_C90_IMAGE=$c90_image" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$new_image" "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestOrdinaryTelemetryC90UpgradeE2E$' >"$workspace/telemetry-c91-test.log" 2>&1 || { printf 'ordinary cold: C90 to C91 telemetry fixture failed; see private evidence\n' >&2; exit 1; }
+  if ! grep -q '^--- PASS: TestOrdinaryTelemetryC90UpgradeE2E ' "$workspace/telemetry-c91-test.log" || grep -q '^[[:space:]]*--- SKIP:' "$workspace/telemetry-c91-test.log"; then
+    printf 'ordinary cold: C90 to C91 telemetry fixture did not run and pass\n' >&2; exit 1
+  fi
+  printf 'PASS ordinary C90 to C91 telemetry upgrade\n'
+fi

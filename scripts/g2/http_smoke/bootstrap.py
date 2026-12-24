@@ -219,7 +219,7 @@ def run():
             except (OSError, ValueError, subprocess.SubprocessError, runtime.RuntimeFailure):
                 result["stages"]["container_cleanup_" + name] = "failed"
         if proxy: proxy.close()
-        required = ("isolated_database_created", "production_storage_prepared", "production_secrets_staged", "production_deploy_init", "ordinary_c90_ledger", "production_local_namespace", "actual_blobroot_btrfs", "private_input_cleanup")
+        required = ("isolated_database_created", "production_storage_prepared", "production_secrets_staged", "production_deploy_init", "ordinary_c91_ledger", "production_local_namespace", "actual_blobroot_btrfs", "private_input_cleanup")
         if (not runtime.cancelled and not result.get("failure_class") and all(result["stages"].get(stage) is True for stage in required)
                 and not any(key.startswith("container_cleanup_") for key in result["stages"])
                 and result.get("runtime", {}).get("status") == "PASS"
@@ -267,9 +267,9 @@ def run():
         result["stages"]["production_deploy_init"] = True
         def sql(query, label):
             return command(["docker", "run", "--rm", "--network=host", "--env-file", str(run_dir / "pg.env"), PG_IMAGE, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(parsed.port), "-U", "postgres", "-d", "houfeng", "-c", query], logs / (label + ".log")).decode().strip()
-        ledger = sql("select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' || count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' || count(*) filter (where name='0088_record_trash_policy.sql')::text || '|' || count(*) filter (where name='0089_record_trash_policy_opt_in.sql')::text || '|' || count(*) filter (where name='0090_record_pdf_cleanup.sql')::text || '|' || count(*) filter (where name like '0086\\_%' escape '\\')::text from public.schema_migrations", "ledger")
-        if ledger != "1|1|1|1|1|0": raise Failure("ordinary C90 migration ledger mismatch")
-        result["stages"]["ordinary_c90_ledger"] = True
+        ledger = sql("select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' || count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' || count(*) filter (where name='0088_record_trash_policy.sql')::text || '|' || count(*) filter (where name='0089_record_trash_policy_opt_in.sql')::text || '|' || count(*) filter (where name='0090_record_pdf_cleanup.sql')::text || '|' || count(*) filter (where name='0091_telemetry_windows.sql')::text || '|' || count(*) filter (where name like '0086\\_%' escape '\\')::text from public.schema_migrations", "ledger")
+        if ledger != "1|1|1|1|1|1|0": raise Failure("ordinary C91 migration ledger mismatch")
+        result["stages"]["ordinary_c91_ledger"] = True
         container("local-namespace", "10001:10001", ["/usr/local/bin/houfeng-record-platform-admin", "deploy-local-namespace", "--scope", "compose"], [(state / "attachments", "/var/lib/houfeng/attachments", "rw"), (state / "local-namespace-init", "/var/lib/houfeng/local-namespace-init", "rw"), (state / "secrets/local-namespace-init", "/run/secrets", "ro"), (state / "maintenance", "/var/lib/houfeng-maintenance", "ro")] + binary_mounts)
         identity_raw = command(["docker", "run", "--rm", "--user", "10001:10001", "--network=none", "--mount", f"type=bind,src={state / 'local-namespace-init'},dst=/identity,readonly", "--mount", f"type=bind,src={state / 'attachments'},dst=/blob,readonly", "--entrypoint", "/bin/sh", BASE_IMAGE, "-ec", "test \"$(stat -f -c %t /blob)\" = 9123683e; stat -c '%d|%i' /blob; cat /identity/identity.json"], logs / "namespace-readback.log")
         root_identity, identity_json = identity_raw.split(b"\n", 1)

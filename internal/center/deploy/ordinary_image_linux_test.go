@@ -140,7 +140,10 @@ func TestOrdinaryImageContainerProvenance(t *testing.T) {
 func assertOrdinaryCurrentMigrations(t *testing.T, contract ordinaryTargetContract) {
 	t.Helper()
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
-	identity, err := migrate.CompileOrdinaryComposeC90SourceIdentity(composeDatabaseName, roles)
+	identity, err := migrate.CompileOrdinaryComposeC91SourceIdentity(composeDatabaseName, roles)
+	if contract.SchemaVersion == 90 {
+		identity, err = migrate.CompileOrdinaryComposeC90SourceIdentity(composeDatabaseName, roles)
+	}
 	if contract.SchemaVersion == 89 {
 		identity, err = migrate.CompileOrdinaryComposeC89SourceIdentity(composeDatabaseName, roles)
 	}
@@ -161,8 +164,8 @@ func TestOrdinaryTargetContractWriterUsesCurrentCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SchemaVersion != 90 {
-		t.Fatal("current writer did not select C90")
+	if got.SchemaVersion != 91 {
+		t.Fatal("current writer did not select C91")
 	}
 	assertOrdinaryCurrentMigrations(t, got)
 	privileges, err := migrate.ParseCanonicalPrivilegeSetBodyV2(got.CanonicalPrivilegeSet)

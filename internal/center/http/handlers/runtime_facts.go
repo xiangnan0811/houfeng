@@ -307,14 +307,26 @@ func parseMonitoringRuntimeWindow(raw string, now time.Time) (runtimefacts.Windo
 	case "30d":
 		duration = 30 * 24 * time.Hour
 		bucketCount = 720
+	case "90d":
+		duration = 90 * 24 * time.Hour
+		bucketCount = 720
+	case "1y":
+		duration = 365 * 24 * time.Hour
+		bucketCount = 730
+	case "all":
+		bucketCount = 720
 	default:
-		return runtimefacts.WindowRequest{}, errMetric("must be realtime, 24h, 7d, or 30d")
+		return runtimefacts.WindowRequest{}, errMetric("must be realtime, 24h, 7d, 30d, 90d, 1y, or all")
 	}
 
 	now = now.UTC()
+	startedAt := now.Add(-duration)
+	if key == "all" {
+		startedAt = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
 	return runtimefacts.WindowRequest{
 		Key:         key,
-		StartedAt:   now.Add(-duration),
+		StartedAt:   startedAt,
 		EndedAt:     now,
 		BucketCount: bucketCount,
 	}, nil

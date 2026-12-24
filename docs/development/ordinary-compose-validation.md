@@ -19,6 +19,8 @@ The source fixture verifies that both mount views load the same protected config
 
 ### Ordinary HTTP and deletion smoke
 
+`scripts/test-ordinary-compose-recovery.sh` uses the `go.mod` toolchain for both the fixture and candidate image. Its private evidence includes `host-go-version.txt` and `go-version.txt`. Recovery must distinguish a corrupt orphan payload from an inconsistent survivor notification audit. Both must stop before publication. The store tests also read fixed gzip streams from Go 1.26.2 and 1.27.5, independently of the toolchain used for the Compose run.
+
 Run from the checkout root on Linux amd64 with the Go version in `go.mod`,
 Python 3.9 or later, OpenSSL, rootful Docker, Btrfs under `.tmp/agent`, and free loopback
 ports 5432 and 16002. Use the same pinned ClamAV database as the ordinary

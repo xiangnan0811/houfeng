@@ -14,6 +14,7 @@
 - 真实PostgreSQL测试必须从participant写入logical snapshot，再经public read/service/export/existing-reference路径读回；missing payload、unknown schema、permission intersection与corrupt metadata/payload都必须失败关闭，不允许仅插fixture绕过writer。
 - C81 的 `record_evidence_payload_insert` 只接受经受信 Go 校验的 canonical bytes 与确定性 gzip；SQL 独立计算 canonical digest，重核当前 actor、record fence 和 native intent/allocation/source，或 exact import job/plan/record/evidence owner mapping 与当前 birth。runtime 不得直接 INSERT payload。SQL 不解压 gzip，也不校验 comparison token 的 HMAC；受信 Go 必须在同一效果事务内完成相应授权。
 - 完整 canonical read、comparison dependency 证明、evidence 删除 preview/receipt 与 orphan GC receipt 在产生正向结果前必须解压实际保存的 gzip，按完整 canonical bytes 重算 digest；缺失、损坏或内容不匹配一律失败关闭。metadata-only existing-reference 只证明其 metadata 绑定，不构成 canonical 内容证明。
+- `canonical_json_gzip_v1` 限定单个 gzip 成员，沿用零时间戳、无扩展字段、最高压缩级别及未知 OS 的固定头。读取验证长度、CRC、解压上限及规范内容摘要，拒绝尾随字节和拼接成员。不同 Go 版本生成的合法 DEFLATE 编码可以不同。相同内容再次写入时验证并复用存量压缩字节，仍须通过原有授权及不可变写入命令。无需重写旧数据或备份。
 
 ## Scenario: Evidence project logical capacity 与 lifecycle maintenance
 
@@ -128,8 +129,9 @@ GET /api/evidence/{snapshot_id}
 
 - 仅 `monitoring.host/v1` 的新捕获采用 `monitoring-evidence/v2`；KindKey/read-model version 不变，host read model 增加 envelope 的 `calculation_version`。probe 继续 `monitoring-evidence/v1`、原 series gaps、payload、quality 和整日来源选择，不扩展 probe 合同。
 - raw CPU 三指标只从整组可用行取值和计数/时间/版本；daily CPU 使用 nullable CPU 有效计数（legacy 各自回退 host 计数），计数零、average/max 缺失或不在 `[0,100]` 不出该指标行。禁止零填充，所选指标全无可接受值时不创建假空快照。
-- host 来源选择按 `(series, UTC day, metric)`，仅 daily 的该指标计数大于剩余 raw 时替换该指标；小于 24h precision 不选 daily。内存触发 daily 不得删除仍合法的 raw CPU。每个 series/time 仍只有一个 bucket。
-- 每个 metric 保存 `sample_count`、`maintenance_count`、`backfilled_count`、`source_layer`、`source_granularity_seconds`；计数必须正，子计数不超过总数，来源只能 raw/daily_aggregate，granularity 是 `(0,ActualPrecision]` 的整数秒。peak 使用所属 metric 来源。
+- host 来源选择按 `(series, UTC day, metric)`，仅旧 daily 的该指标计数大于剩余 raw 与压缩窗口的合计时替换该指标；小于 24h precision 不选 daily。内存触发 daily 不得删除仍合法的 raw CPU。每个 series/time 仍只有一个 bucket。
+- 每个 metric 保存 `sample_count`、`maintenance_count`、`backfilled_count`、`source_layer`、`source_granularity_seconds`；计数必须正，子计数不超过总数。host 来源为 `raw`、`daily_aggregate`、`telemetry_window` 或 `mixed`，granularity 是 `(0,ActualPrecision]` 的整数秒。peak 使用所属 metric 来源。
+- 压缩窗口和 raw 是互不重复的样本，host evidence 在同一只读 repeatable-read 快照中读取 raw、旧日聚合和压缩窗口，避免并发保留任务造成重复或遗漏；按每指标有效样本数加权合并平均值并保留准确极值与子计数。仅完整落在选择窗口内的压缩桶参与统计；边界不可裁切时标记 partial。压缩和混合指标的 p95 不可重建，省略该值，含此类不可用桶的比较不得显示 mean-bucket-p95。原始网络速率只接受有效值，raw 与压缩数据的网络来源范围不一致时该指标不可用。
 - bucket 的共享三计数是 SampleCount 最大 metric 的整组三计数，平手取 name 字典序最小者；这是“覆盖参考样本”，不宣称异源样本的精确并集或 CPU 有效数。quality 累计参考数。bucket 来源相同则原来源，不同为 mixed，granularity 取指标最大值；新 capture 严格重算校验该关系。
 - host gap 包含 `metric`，按实际 series 与 selection.Metrics 检查整窗，包含从未出现的指标；按 series/metric/start 稳定排序。任何 metric gap 令 quality.partial=true，gap_count 计指标缺口，不能用正常内存掩盖 CPU 缺测。
 - v2 比较按 metric.sample_count 累计 count 和加权 average，不允许缺字段回退 bucket count；min/max 与 mean-bucket-p95 算法不变。v1-v2 比较经 `calculation_version_incompatible` 明确拒绝；旧 v1-v1 仍可比较、读取及导出，已存快照不重写，新增字段由 descriptor allowlist 支持导出。

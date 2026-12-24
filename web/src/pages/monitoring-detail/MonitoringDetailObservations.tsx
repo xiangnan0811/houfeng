@@ -10,9 +10,11 @@ import {
   formatNumber,
   formatPercent,
 } from '../../lib/format'
-import type { HostSample, MonitoringRuntimeWindow, NetworkRateScope } from '../../lib/types'
+import type { HostSample, MonitoringRuntimeWindow, NetworkRateScope, TelemetryWindow } from '../../lib/types'
+import { HeartbeatHistory } from './HeartbeatHistory'
+import { HostHistorySummary } from './HostHistorySummary'
+import { archiveStats, historyAxis, hostChartReadout } from './metricHistory'
 import {
-  currentHostMetricValue,
   formatCapacityBytes,
   formatCompactRateAxis,
   hostPointAt,
@@ -23,6 +25,7 @@ import {
   seriesMax,
   seriesValueAt,
   thresholdLevelsText,
+  timeWindowLabel,
   toAscending,
   toSeries,
   type HostMetricSeriesPoint,
@@ -50,9 +53,11 @@ type ObservationsProps = {
   /** Page-level window control, rendered in this section's head so it never owns an empty row. */
   timeRangeControl?: ReactNode
   sample: HostSample | null
-  /** Raw latest sample behind the current network readout: live in realtime, the displayed snapshot's otherwise. */
+  /** Window-scoped latest sample for network and mixed-history readouts. */
   networkSample: HostSample | null
   metricPoints: HostMetricSeriesPoint[]
+  historyWindows?: TelemetryWindow[] | undefined
+  heartbeatHistory?: TelemetryWindow[] | undefined
   timeWindow: TimeWindow
   window?: MonitoringRuntimeWindow
   isMaintenance?: boolean
@@ -134,9 +139,9 @@ function scaledThresholdLines(thresholds: MetricThreshold, yMax: number): Metric
 
 function availabilityLine(timeWindow: TimeWindow, window?: MonitoringRuntimeWindow): string {
   if (timeWindow === 'realtime') return '实时'
-  const prefix = timeWindow === '24h' ? '近 24h' : timeWindow === '7d' ? '近 7d' : '近 30d'
+  const prefix = timeWindowLabel(timeWindow)
   if (!window) return `${prefix} · 窗口样本数未知`
-  return `${prefix} · ${window.sample_count} 个原始样本`
+  return `${prefix} · ${window.sample_count} 个统计样本`
 }
 
 function pointHasFiniteMetric(point: HostMetricSeriesPoint): boolean {
@@ -172,12 +177,6 @@ function windowRange(runtimeWindow: MonitoringRuntimeWindow | undefined, points:
   }
 }
 
-function windowKindLabel(timeWindow: TimeWindow): string {
-  if (timeWindow === 'realtime') return '实时'
-  if (timeWindow === '24h') return '近 24h'
-  if (timeWindow === '7d') return '近 7d'
-  return '近 30d'
-}
 
 const NETWORK_SCOPE_LABEL: Record<NetworkRateScope, string> = {
   uplink: '出口网卡',
@@ -202,6 +201,8 @@ export function MonitoringDetailObservations({
   sample,
   networkSample,
   metricPoints,
+  historyWindows,
+  heartbeatHistory,
   timeWindow,
   window: runtimeWindow,
   isMaintenance = false,
@@ -213,6 +214,11 @@ export function MonitoringDetailObservations({
   const gridRef = useRef<HTMLDivElement>(null)
   const [layout, setLayout] = useState<Layout>('wide')
   const [hoveredAt, setHoveredAt] = useState<string | null>(null)
+  const [previousWindow, setPreviousWindow] = useState(timeWindow)
+  if (timeWindow !== previousWindow) {
+    setPreviousWindow(timeWindow)
+    setHoveredAt(null)
+  }
 
   useEffect(() => {
     const element = gridRef.current
@@ -248,6 +254,8 @@ export function MonitoringDetailObservations({
   }, [])
 
   const ascending = useMemo(() => toAscending(metricPoints), [metricPoints])
+  const summary = useMemo(() => archiveStats(historyWindows), [historyWindows])
+  const axis = useMemo(() => historyAxis(timeWindow, runtimeWindow, ascending), [timeWindow, runtimeWindow, ascending])
   const cpuSeries = useMemo(() => toSeries(ascending, (s) => s.cpu_usage_pct), [ascending])
   const memSeries = useMemo(() => toSeries(ascending, (s) => s.mem_used_pct), [ascending])
   const swapSeries = useMemo(() => toSeries(ascending, (s) => s.swap_used_pct ?? null), [ascending])
@@ -265,8 +273,8 @@ export function MonitoringDetailObservations({
 
   const pointCount = ascending.length
   const lastPoint = ascending.at(-1) ?? null
-  const lastFinitePoint = [...ascending].reverse().find(pointHasFiniteMetric) ?? null
-  const range = windowRange(runtimeWindow, ascending)
+  const lastFinitePoint = ascending.findLast(pointHasFiniteMetric) ?? null
+  const range = useMemo(() => windowRange(runtimeWindow, ascending), [runtimeWindow, ascending])
   const hoverAt = hoveredAt
   const liveAt = timeWindow === 'realtime' ? lastPoint?.observed_at ?? lastFinitePoint?.observed_at ?? null : null
 
@@ -284,6 +292,7 @@ export function MonitoringDetailObservations({
   const outboundTone = isMaintenance ? 'maintenance' : 'accent-2'
 
   const shared = {
+    ...axis,
     hoveredAt,
     onHoverAtChange: setHoveredAt,
     allowSinglePoint: true,
@@ -318,34 +327,36 @@ export function MonitoringDetailObservations({
   const netHint = '下行与上行共用纵轴，单位为 B/s。新版按选定上联接口计数，旧版汇总所有非回环接口。口径变化或速率缺测时曲线断开，同一时间桶有两种口径时留空。'
   const diskIOHint = '磁盘读与写速率（B/s），两条都为正、共用纵轴。'
 
-  const currentHostPoint = lastHostSamplePoint(ascending)
-  const cpuReadout = hoveredAt ? seriesValueAt(cpuSeries, hoveredAt) : currentHostMetricValue(ascending, 'cpu_usage_pct')
-  const memReadout = seriesValueAt(memSeries, hoveredAt)
-  const swapReadout = seriesValueAt(swapSeries, hoveredAt)
-  const diskReadout = seriesValueAt(diskSeries, hoveredAt)
-  const inodeReadout = seriesValueAt(inodeSeries, hoveredAt)
-  const loadReadout = seriesValueAt(loadSeries, hoveredAt)
-  const iowaitReadout = hoveredAt ? seriesValueAt(iowaitSeries, hoveredAt) : currentHostMetricValue(ascending, 'cpu_iowait_pct')
-  const cpuUnavailable = hoveredAt == null && currentHostPoint != null && cpuReadout == null
-  const iowaitUnavailable = hoveredAt == null && currentHostPoint != null && iowaitReadout == null
-  const diskBusyReadout = seriesValueAt(diskBusySeries, hoveredAt)
+  const readout = hostChartReadout(ascending, networkSample, hoveredAt)
+  const noteSample = readout.hasArchive ? networkSample : sample
+  const cpuReadout = readout.value('cpu_usage_pct', cpuSeries)
+  const memReadout = readout.value('mem_used_pct', memSeries)
+  const swapReadout = readout.value('swap_used_pct', swapSeries)
+  const diskReadout = readout.value('disk_used_pct', diskSeries)
+  const inodeReadout = readout.value('inode_used_pct', inodeSeries)
+  const loadReadout = readout.value('load_5', loadSeries)
+  const iowaitReadout = readout.value('cpu_iowait_pct', iowaitSeries)
+  const cpuUnavailable = hoveredAt == null && readout.hasCurrent && cpuReadout == null
+  const iowaitUnavailable = hoveredAt == null && readout.hasCurrent && iowaitReadout == null
+  const diskBusyReadout = readout.value('disk_busy_pct', diskBusySeries)
   // Unhovered network reads the displayed snapshot's raw latest sample (validity flag, agent_version scope), never a
   // bucket average: an older valid row sharing the latest bucket is history. Hover keeps reading the bucket lines.
   const netInReadout = hoveredAt ? seriesValueAt(netInSeries, hoveredAt) : networkSample ? hostNetworkRate(networkSample, 'in') : null
   const netOutReadout = hoveredAt ? seriesValueAt(netOutSeries, hoveredAt) : networkSample ? hostNetworkRate(networkSample, 'out') : null
   const hoveredNetPoint = hoveredAt ? hostPointAt(ascending, hoveredAt) : null
+  const selectedValues = hoveredNetPoint?.precision_seconds ? summary.snapshots.get(hoveredNetPoint.observed_at)?.Values : undefined
   const netScope = hoveredAt
     ? hoveredNetPoint ? networkRateScope(hoveredNetPoint) : null
     : networkSample ? hostSampleNetworkRateScope(networkSample) ?? null : null
   const netScopeNote = networkScopeNote(netScope, isPresentValue(netInReadout) || isPresentValue(netOutReadout))
-  const diskReadReadout = seriesValueAt(diskReadSeries, hoveredAt)
-  const diskWriteReadout = seriesValueAt(diskWriteSeries, hoveredAt)
+  const diskReadReadout = readout.value('disk_read_bytes_per_sec', diskReadSeries)
+  const diskWriteReadout = readout.value('disk_write_bytes_per_sec', diskWriteSeries)
 
   const realtimeWaiting = timeWindow === 'realtime' && pointCount === 0
   // A window can hold buckets that are all gaps: no samples is still "no samples".
   const historyHasNoSamples =
     timeWindow !== 'realtime' &&
-    (runtimeWindow !== undefined ? runtimeWindow.sample_count === 0 : pointCount === 0)
+    (runtimeWindow !== undefined ? runtimeWindow.sample_count === 0 && !lastHostSamplePoint(ascending) : pointCount === 0)
   const showEmptyLine = !realtimeWaiting && (pointCount === 0 || (!loading && historyHasNoSamples))
 
   const placeholder = realtimeWaiting ? (
@@ -405,6 +416,10 @@ export function MonitoringDetailObservations({
           {timeRangeControl}
         </div>
       </header>
+      {timeWindow !== 'realtime' ? (
+        <HostHistorySummary points={ascending} summary={summary} window={runtimeWindow}
+          hoveredAt={hoveredAt} onSelect={setHoveredAt} />
+      ) : null}
       {showEmptyLine ? (
         <p className="monitoring-detail-observations__empty" role="status">
           {loading ? '正在加载运行指标…' : error ? '运行指标不可用。' : '该窗口没有样本'}
@@ -428,7 +443,7 @@ export function MonitoringDetailObservations({
               {cpuUnavailable ? <span className="monitoring-detail-chart__cpu-unavailable">CPU 采样不可用</span> : null}
             </span>
           }
-          notes={<Note label="被窃取">{formatPercent(hostCPURate(sample, 'cpu_steal_pct'))}</Note>}
+          notes={<Note label="被窃取">{formatPercent(hoveredAt ? selectedValues?.cpu_steal_pct : hostCPURate(noteSample, 'cpu_steal_pct'))}</Note>}
         >
           {percentChart(cpuSeries, thresholds?.cpu.warning, `CPU 使用率${availabilityLine(timeWindow, runtimeWindow)}趋势`)}
         </Plot>
@@ -446,8 +461,8 @@ export function MonitoringDetailObservations({
           }
           notes={
             <>
-              <Note label="可用">{formatBytes(sample?.mem_available_bytes)}</Note>
-              <Note label="容量">{formatCapacityBytes(sample?.mem_total_bytes)}</Note>
+              <Note label="可用">{formatBytes(hoveredAt ? selectedValues?.mem_available_bytes : noteSample?.mem_available_bytes)}</Note>
+              <Note label="容量">{formatCapacityBytes(hoveredAt ? selectedValues?.mem_total_bytes : noteSample?.mem_total_bytes)}</Note>
             </>
           }
         >
@@ -480,7 +495,7 @@ export function MonitoringDetailObservations({
               <MonoDigits>{formatPercent(diskReadout)}</MonoDigits>
             </span>
           }
-          notes={<Note label="容量">{formatCapacityBytes(sample?.disk_total_bytes)}</Note>}
+          notes={<Note label="容量">{formatCapacityBytes(hoveredAt ? selectedValues?.disk_total_bytes : noteSample?.disk_total_bytes)}</Note>}
         >
           {percentChart(diskSeries, thresholds?.disk.warning, `磁盘使用率${availabilityLine(timeWindow, runtimeWindow)}趋势`)}
         </Plot>
@@ -633,7 +648,7 @@ export function MonitoringDetailObservations({
         </Plot>
       </div>
       <p className="monitoring-detail-observations__footer">
-        {windowKindLabel(timeWindow)}
+        {timeWindowLabel(timeWindow)}
         {timeWindow !== 'realtime' && range.start && range.end ? (
           <>
             {' · '}
@@ -656,6 +671,9 @@ export function MonitoringDetailObservations({
           </>
         ) : null}
       </p>
+      {timeWindow !== 'realtime' && heartbeatHistory ? (
+        <HeartbeatHistory windows={heartbeatHistory} window={runtimeWindow} timeWindow={timeWindow} />
+      ) : null}
     </section>
   )
 }

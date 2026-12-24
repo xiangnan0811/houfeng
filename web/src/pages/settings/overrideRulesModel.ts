@@ -74,7 +74,7 @@ export type IncidentNumberField = {
 }
 
 export const INCIDENT_NUMBER_FIELDS: readonly IncidentNumberField[] = [
-  { key: 'heartbeat_interval_seconds', label: '心跳间隔', unit: '秒', kind: 'timing', group: 'timing', bound: 'heartbeat' },
+  { key: 'heartbeat_interval_seconds', label: '失联计算周期', unit: '秒', kind: 'timing', group: 'timing', bound: 'heartbeat' },
   { key: 'stale_threshold_intervals', label: '失联阈值', unit: '次', kind: 'timing', group: 'timing', bound: 'stale' },
   { key: 'sweep_interval_seconds', label: '扫描间隔', unit: '秒', kind: 'timing', group: 'timing', bound: 'sweep' },
   { key: 'cpu_warning_pct', label: 'CPU 关注', unit: '%', kind: 'percent', group: 'cpu', metric: 'CPU', level: 'warning' },
@@ -160,7 +160,8 @@ export type FrequencyPreview = {
   fallbackRuleNumber: number | null
 }
 
-export function frequencyTierLabel(value: string): string {
+export function frequencyTierLabel(value: string, kind: 'host' | 'probe'): string {
+  if (kind === 'host' && value === '5s') return '3 秒'
   if (isFrequencyTier(value)) return FREQUENCY_LABELS[value]
   return value
 }

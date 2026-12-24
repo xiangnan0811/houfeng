@@ -162,7 +162,7 @@ func ordinaryInspectScannerImage(ctx context.Context, ref, platform string) erro
 }
 
 func ordinaryStageIntentComposeOverride(operationDir int, request ordinaryUpgradeRequest, intent ordinaryUpgradeIntent, continuity bool) error {
-	return ordinaryStageComposeOverride(operationDir, request, intent.Recipe.OverrideSHA256, continuity, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent))
+	return ordinaryStageComposeOverride(operationDir, request, intent.Recipe.OverrideSHA256, continuity, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent))
 }
 
 func ordinaryStageComposeOverride(operationDir int, request ordinaryUpgradeRequest, digest string, continuity ...bool) error {
@@ -279,7 +279,7 @@ func ordinaryComposeExec(ctx context.Context, intent ordinaryUpgradeIntent, base
 	request := intent.Request
 	file := filepath.Join(request.WorkingDirectory, "compose.yaml")
 	var input []byte
-	if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) {
+	if ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent) {
 		input = ordinaryWorkerComposeBase(base)
 		if input != nil {
 			file = "-"
@@ -331,6 +331,6 @@ func ordinaryComposeOverrideMatches(intent ordinaryUpgradeIntent, continuity ...
 	if len(continuity) >= 1 {
 		selected = continuity[0]
 	}
-	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent))
+	expected, encodeErr := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), selected, intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent))
 	return err == nil && exists && encodeErr == nil && bytes.Equal(body, expected) && ordinaryDigestHex(body) == intent.Recipe.OverrideSHA256 && composeLaunchDirectoriesUnchanged(dirs.dirs)
 }

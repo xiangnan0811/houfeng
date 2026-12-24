@@ -384,7 +384,7 @@ func persistEvidencePayloadOnTx(ctx context.Context, tx pgx.Tx, route evidencePa
 		validateEvidencePayloadBinding(canonical, digest, snapshot.Size()) != nil {
 		return EvidencePayloadMetadata{}, ErrInvalidEvidencePersistence
 	}
-	compressed, err := deterministicEvidenceGzip(canonical)
+	compressed, err := evidenceGzipForInsert(ctx, tx, digest, canonical)
 	if err != nil {
 		return EvidencePayloadMetadata{}, err
 	}
@@ -1302,6 +1302,30 @@ func (repository *PostgresEvidenceRepository) startEvidenceMutationTransaction(c
 		return nil, err
 	}
 	return tx, nil
+}
+
+// The authorized insert command requires byte-identical replays. Reuse the
+// verified representation without skipping its route, birth or lock checks.
+func evidenceGzipForInsert(ctx context.Context, tx pgx.Tx, digest [sha256.Size]byte, canonical []byte) ([]byte, error) {
+	var encoding string
+	var size, compressedSize int64
+	var compressed []byte
+	err := tx.QueryRow(ctx, `select payload_encoding, canonical_size_bytes, compressed_size_bytes, compressed_payload
+		from public.evidence_payloads where payload_digest=$1`, digest[:]).Scan(&encoding, &size, &compressedSize, &compressed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deterministicEvidenceGzip(canonical)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load existing evidence payload: %w", err)
+	}
+	if encoding != EvidencePayloadEncodingCanonicalJSONGzipV1 || size != int64(len(canonical)) {
+		return nil, ErrEvidencePersistenceConflict
+	}
+	stored, err := decodeEvidencePayloadBytes(compressed, size, compressedSize, digest)
+	if err != nil || !bytes.Equal(stored, canonical) {
+		return nil, ErrEvidencePersistenceConflict
+	}
+	return compressed, nil
 }
 
 func deterministicEvidenceGzip(canonical []byte) ([]byte, error) {

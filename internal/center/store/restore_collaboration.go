@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var ErrRestoredNotificationAudit = errors.New("restore collaboration: inconsistent survivor notification audit")
+
 // validateRestoredCollaboration checks durable collaboration facts at the
 // archived cut. Retained delivery evidence deliberately outlives its online
 // notification and may receive additional provider reports after handoff.
@@ -202,6 +204,9 @@ func validateRestoredCollaboration(ctx context.Context, tx pgx.Tx) error {
 			return fmt.Errorf("restore collaboration: %s check failed (%T)", check.name, err)
 		}
 		if invalid {
+			if check.name == "survivor notification audit" {
+				return ErrRestoredNotificationAudit
+			}
 			return errors.New("restore collaboration: inconsistent " + check.name)
 		}
 	}

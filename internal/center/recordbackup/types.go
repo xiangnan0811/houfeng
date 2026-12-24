@@ -25,6 +25,13 @@ const (
 	CapabilityContractVersionV1        = recordreadiness.CapabilityContractVersionV1
 )
 
+// Reserved nonzero exits from _ordinary-recover-restored-evidence. The
+// controller never forwards participant logs or database details.
+const (
+	RestoreInvalidOrphanExit = 41
+	RestoreInvalidAuditExit  = 42
+)
+
 type Profile string
 
 const (

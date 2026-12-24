@@ -81,7 +81,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 			return intent, ordinaryUpgradePhase("ready-predecessor", err)
 		}
 		allowed = map[string]string{"houfeng-record-deletion-worker": workerID}
-	} else if previous == nil && (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90) {
+	} else if previous == nil && (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) {
 		workerID, err := ordinaryDirectWorkerID(ctx, fenceRequest)
 		if err != nil {
 			return intent, ordinaryUpgradePhase("fence-inventory", err)
@@ -108,25 +108,27 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		return intent, ordinaryUpgradePhase("predecessor-catalog", err)
 	}
 	class := catalog.class
-	if image.Contract.SchemaVersion == 85 || image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 {
+	if image.Contract.SchemaVersion == 85 || image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91 {
 		if catalog.legacyC84 {
 			class = ordinaryPredecessorC84Exact
-		} else if (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90) && catalog.legacyC85 {
+		} else if (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) && catalog.legacyC85 {
 			class = ordinaryPredecessorC85Exact
-		} else if (image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90) && catalog.legacyC87 {
+		} else if (image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) && catalog.legacyC87 {
 			class = ordinaryPredecessorC87Exact
-		} else if (image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90) && catalog.legacyC88 {
+		} else if (image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) && catalog.legacyC88 {
 			class = ordinaryPredecessorC88Exact
-		} else if image.Contract.SchemaVersion == 90 && catalog.legacyC89 {
+		} else if (image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) && catalog.legacyC89 {
 			class = ordinaryPredecessorC89Exact
-		} else if (image.Contract.SchemaVersion == 85 && !catalog.currentC85) || (image.Contract.SchemaVersion == 87 && !catalog.currentC87) || (image.Contract.SchemaVersion == 88 && !catalog.currentC88) || (image.Contract.SchemaVersion == 89 && !catalog.currentC89) || (image.Contract.SchemaVersion == 90 && !catalog.currentC90) {
+		} else if image.Contract.SchemaVersion == 91 && catalog.legacyC90 {
+			class = ordinaryPredecessorC90Exact
+		} else if (image.Contract.SchemaVersion == 85 && !catalog.currentC85) || (image.Contract.SchemaVersion == 87 && !catalog.currentC87) || (image.Contract.SchemaVersion == 88 && !catalog.currentC88) || (image.Contract.SchemaVersion == 89 && !catalog.currentC89) || (image.Contract.SchemaVersion == 90 && !catalog.currentC90) || (image.Contract.SchemaVersion == 91 && !catalog.currentC91) {
 			return intent, ordinaryUpgradePhase("predecessor-catalog", errOrdinaryUpgrade)
 		}
 	}
-	if (class == ordinaryPredecessorC81Exact && image.Contract.SchemaVersion != 82) || (class == ordinaryPredecessorC82Exact && image.Contract.SchemaVersion != 83) || (class == ordinaryPredecessorC83Exact && image.Contract.SchemaVersion != 84) || (class == ordinaryPredecessorC84Exact && image.Contract.SchemaVersion != 85 && image.Contract.SchemaVersion != 87 && image.Contract.SchemaVersion != 88 && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90) || (class == ordinaryPredecessorC85Exact && image.Contract.SchemaVersion != 87 && image.Contract.SchemaVersion != 88 && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90) || (class == ordinaryPredecessorC87Exact && image.Contract.SchemaVersion != 88 && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90) || (class == ordinaryPredecessorC88Exact && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90) || (class == ordinaryPredecessorC89Exact && image.Contract.SchemaVersion != 90) {
+	if (class == ordinaryPredecessorC81Exact && image.Contract.SchemaVersion != 82) || (class == ordinaryPredecessorC82Exact && image.Contract.SchemaVersion != 83) || (class == ordinaryPredecessorC83Exact && image.Contract.SchemaVersion != 84) || (class == ordinaryPredecessorC84Exact && image.Contract.SchemaVersion != 85 && image.Contract.SchemaVersion != 87 && image.Contract.SchemaVersion != 88 && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90 && image.Contract.SchemaVersion != 91) || (class == ordinaryPredecessorC85Exact && image.Contract.SchemaVersion != 87 && image.Contract.SchemaVersion != 88 && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90 && image.Contract.SchemaVersion != 91) || (class == ordinaryPredecessorC87Exact && image.Contract.SchemaVersion != 88 && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90 && image.Contract.SchemaVersion != 91) || (class == ordinaryPredecessorC88Exact && image.Contract.SchemaVersion != 89 && image.Contract.SchemaVersion != 90 && image.Contract.SchemaVersion != 91) || (class == ordinaryPredecessorC89Exact && image.Contract.SchemaVersion != 90 && image.Contract.SchemaVersion != 91) || (class == ordinaryPredecessorC90Exact && image.Contract.SchemaVersion != 91) {
 		return intent, ordinaryUpgradePhase("predecessor-catalog", errOrdinaryUpgrade)
 	}
-	if previous == nil && (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90) {
+	if previous == nil && (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) {
 		var worker, center fenceContainer
 		for _, container := range journal.Containers {
 			switch container.Service {
@@ -142,7 +144,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 				worker = container
 			}
 		}
-		if center.ID == "" || (worker.ID != "" && (allowed[worker.Service] != worker.ID || worker.Image != center.Image)) || ((class == ordinaryPredecessorC85Exact || class == ordinaryPredecessorC87Exact || class == ordinaryPredecessorC88Exact || class == ordinaryPredecessorC89Exact || catalog.currentC87 || catalog.currentC88 || catalog.currentC89 || catalog.currentC90) && worker.ID == "") {
+		if center.ID == "" || (worker.ID != "" && (allowed[worker.Service] != worker.ID || worker.Image != center.Image)) || ((class == ordinaryPredecessorC85Exact || class == ordinaryPredecessorC87Exact || class == ordinaryPredecessorC88Exact || class == ordinaryPredecessorC89Exact || class == ordinaryPredecessorC90Exact || catalog.currentC87 || catalog.currentC88 || catalog.currentC89 || catalog.currentC90 || catalog.currentC91) && worker.ID == "") {
 			return intent, ordinaryUpgradePhase("fence-inventory", errOrdinaryUpgrade)
 		}
 	}
@@ -166,17 +168,17 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 		return intent, ordinaryUpgradePhase("predecessor-authority", errOrdinaryUpgrade)
 	}
 	if ordinaryPinnedPredecessor(class) {
-		if err := ordinaryVerifyC81Predecessor(ctx, observer, request.WorkingDirectory, predecessor, activation, rotation, false, image.Contract.SchemaVersion == 87, image.Contract.SchemaVersion == 88, image.Contract.SchemaVersion == 89, image.Contract.SchemaVersion == 90); err != nil {
+		if err := ordinaryVerifyC81Predecessor(ctx, observer, request.WorkingDirectory, predecessor, activation, rotation, false, image.Contract.SchemaVersion == 87, image.Contract.SchemaVersion == 88, image.Contract.SchemaVersion == 89, image.Contract.SchemaVersion == 90, image.Contract.SchemaVersion == 91); err != nil {
 			return intent, ordinaryUpgradePhase("c81-predecessor", err)
 		}
 	}
-	if (catalog.currentC87 && image.Contract.SchemaVersion == 87 || catalog.currentC88 && image.Contract.SchemaVersion == 88 || catalog.currentC89 && image.Contract.SchemaVersion == 89 || catalog.currentC90 && image.Contract.SchemaVersion == 90) && ordinaryVerifyCurrentC87Predecessor(ctx, observer, request.WorkingDirectory, predecessor, image.Contract, activation, rotation) != nil {
+	if (catalog.currentC87 && image.Contract.SchemaVersion == 87 || catalog.currentC88 && image.Contract.SchemaVersion == 88 || catalog.currentC89 && image.Contract.SchemaVersion == 89 || catalog.currentC90 && image.Contract.SchemaVersion == 90 || catalog.currentC91 && image.Contract.SchemaVersion == 91) && ordinaryVerifyCurrentC87Predecessor(ctx, observer, request.WorkingDirectory, predecessor, image.Contract, activation, rotation) != nil {
 		return intent, ordinaryUpgradePhase("c87-predecessor", errOrdinaryUpgrade)
 	}
 	if previous != nil {
 		priorContract, err := ordinaryDecodeTargetContract(previous.intent.Target.ContractWire)
 		if err != nil || !predecessor.RegistryOpened ||
-			!((class == ordinaryPredecessorC81 && image.Contract.SourceIdentitySHA256 == previous.intent.Target.C81Identity) || (class == ordinaryPredecessorC81Exact && priorContract.SchemaVersion == 81 && image.Contract.SchemaVersion == 82) || (class == ordinaryPredecessorC82Exact && priorContract.SchemaVersion == 82 && image.Contract.SchemaVersion == 83) || (class == ordinaryPredecessorC83Exact && priorContract.SchemaVersion == 83 && image.Contract.SchemaVersion == 84) || (class == ordinaryPredecessorC84Exact && priorContract.SchemaVersion == 84 && (image.Contract.SchemaVersion == 85 || image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90)) || (class == ordinaryPredecessorC85Exact && priorContract.SchemaVersion == 85 && (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90)) || (class == ordinaryPredecessorC87Exact && priorContract.SchemaVersion == 87 && (image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90)) || (class == ordinaryPredecessorC88Exact && priorContract.SchemaVersion == 88 && (image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90)) || (class == ordinaryPredecessorC89Exact && priorContract.SchemaVersion == 89 && image.Contract.SchemaVersion == 90)) ||
+			!((class == ordinaryPredecessorC81 && image.Contract.SourceIdentitySHA256 == previous.intent.Target.C81Identity) || (class == ordinaryPredecessorC81Exact && priorContract.SchemaVersion == 81 && image.Contract.SchemaVersion == 82) || (class == ordinaryPredecessorC82Exact && priorContract.SchemaVersion == 82 && image.Contract.SchemaVersion == 83) || (class == ordinaryPredecessorC83Exact && priorContract.SchemaVersion == 83 && image.Contract.SchemaVersion == 84) || (class == ordinaryPredecessorC84Exact && priorContract.SchemaVersion == 84 && (image.Contract.SchemaVersion == 85 || image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91)) || (class == ordinaryPredecessorC85Exact && priorContract.SchemaVersion == 85 && (image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91)) || (class == ordinaryPredecessorC87Exact && priorContract.SchemaVersion == 87 && (image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91)) || (class == ordinaryPredecessorC88Exact && priorContract.SchemaVersion == 88 && (image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91)) || (class == ordinaryPredecessorC89Exact && priorContract.SchemaVersion == 89 && (image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91)) || (class == ordinaryPredecessorC90Exact && priorContract.SchemaVersion == 90 && image.Contract.SchemaVersion == 91)) ||
 			!bytes.Equal(predecessor.CenterLaunch, previous.intent.Target.CenterLaunch) || !bytes.Equal(predecessor.ProcessorLaunch, previous.intent.Target.ProcessorLaunch) {
 			return intent, ordinaryUpgradePhase("ready-predecessor-launch", errOrdinaryUpgrade)
 		}
@@ -198,7 +200,7 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	contract, err3 := json.Marshal(image.Contract)
 	recipe, err4 := ordinaryCaptureComposeRecipe(request.WorkingDirectory)
 	workerSelected := image.WorkerSHA256 != nil
-	override, err5 := ordinaryComposeOverride(renderRequest, continuitySelected, workerSelected, image.Contract.SchemaVersion == 85, image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90)
+	override, err5 := ordinaryComposeOverride(renderRequest, continuitySelected, workerSelected, image.Contract.SchemaVersion == 85, image.Contract.SchemaVersion == 87 || image.Contract.SchemaVersion == 88 || image.Contract.SchemaVersion == 89 || image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91)
 	if err3 != nil {
 		return intent, ordinaryUpgradePhase("target-manifest", errOrdinaryUpgrade)
 	}
@@ -225,14 +227,14 @@ func ordinaryCaptureUpgradeIntent(ctx context.Context, request ordinaryUpgradeRe
 	}
 	policyCtx, cancelPolicy := context.WithTimeout(ctx, 30*time.Second)
 	policy, services, err := ordinaryCaptureDatabaseRestart(policyCtx, renderRequest, recipe, commitment, continuitySelected, intent.Target.WorkerSHA256, intent.Target.ContractWire)
-	currentWorker := ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent)
+	currentWorker := ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent)
 	if err == nil && (previous != nil || renderRequest.ManagedLocalBoot || currentWorker) {
 		if err := ordinaryVerifySuccessorStorage(policyCtx, journal, services, currentWorker, class == ordinaryPredecessorC84Exact); err != nil {
 			cancelPolicy()
 			return ordinaryUpgradeIntent{}, ordinaryUpgradePhase("predecessor-storage", err)
 		}
 	}
-	if err == nil && image.Contract.SchemaVersion == 90 && (class == ordinaryPredecessorC84Exact || class == ordinaryPredecessorC85Exact || class == ordinaryPredecessorC87Exact || class == ordinaryPredecessorC88Exact || class == ordinaryPredecessorC89Exact) {
+	if err == nil && (image.Contract.SchemaVersion == 90 || image.Contract.SchemaVersion == 91) && (class == ordinaryPredecessorC84Exact || class == ordinaryPredecessorC85Exact || class == ordinaryPredecessorC87Exact || class == ordinaryPredecessorC88Exact || class == ordinaryPredecessorC89Exact) {
 		storage, storageErr := ordinaryAttachmentStorageFromRecipe(services.Center)
 		if storageErr != nil || (storage.backend == "local" && ordinaryLegacyCenterPrivateTemp(policyCtx, journal, services.Center) != nil) {
 			cancelPolicy()

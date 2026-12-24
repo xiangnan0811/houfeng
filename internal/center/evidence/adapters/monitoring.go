@@ -61,14 +61,16 @@ type MonitoringSeriesCapture struct {
 	Buckets         []MonitoringBucket
 	ZeroFilled      bool
 	Truncated       bool
+	Partial         bool
 }
 
 type MonitoringSourceLayer string
 
 const (
-	MonitoringSourceRaw            MonitoringSourceLayer = "raw"
-	MonitoringSourceDailyAggregate MonitoringSourceLayer = "daily_aggregate"
-	MonitoringSourceMixed          MonitoringSourceLayer = "mixed"
+	MonitoringSourceRaw             MonitoringSourceLayer = "raw"
+	MonitoringSourceDailyAggregate  MonitoringSourceLayer = "daily_aggregate"
+	MonitoringSourceTelemetryWindow MonitoringSourceLayer = "telemetry_window"
+	MonitoringSourceMixed           MonitoringSourceLayer = "mixed"
 )
 
 type MonitoringBucket struct {
@@ -440,7 +442,8 @@ func (adapter *MonitoringAdapter) validateCapture(
 			bucket.SourceGranularity%time.Second != 0 || bucket.SampleCount > math.MaxInt64 ||
 			bucket.MaintenanceCount > bucket.SampleCount || bucket.BackfilledCount > bucket.SampleCount ||
 			(bucket.SourceLayer != MonitoringSourceRaw && bucket.SourceLayer != MonitoringSourceDailyAggregate &&
-				!(adapter.key == evidence.MonitoringHostV1Key() && bucket.SourceLayer == MonitoringSourceMixed)) ||
+				!(adapter.key == evidence.MonitoringHostV1Key() &&
+					(bucket.SourceLayer == MonitoringSourceTelemetryWindow || bucket.SourceLayer == MonitoringSourceMixed))) ||
 			len(bucket.Metrics) == 0 {
 			return ErrUnacceptableMonitoringEvidenceSource
 		}
@@ -478,7 +481,8 @@ func validHostBucketMetadata(bucket MonitoringBucket, precision time.Duration) b
 	for index, metric := range bucket.Metrics {
 		if metric.SampleCount == 0 || metric.SampleCount > math.MaxInt64 ||
 			metric.MaintenanceCount > metric.SampleCount || metric.BackfilledCount > metric.SampleCount ||
-			(metric.SourceLayer != MonitoringSourceRaw && metric.SourceLayer != MonitoringSourceDailyAggregate) ||
+			(metric.SourceLayer != MonitoringSourceRaw && metric.SourceLayer != MonitoringSourceDailyAggregate &&
+				metric.SourceLayer != MonitoringSourceTelemetryWindow && metric.SourceLayer != MonitoringSourceMixed) ||
 			metric.SourceGranularity <= 0 || metric.SourceGranularity > precision ||
 			metric.SourceGranularity%time.Second != 0 {
 			return false
@@ -661,7 +665,7 @@ func monitoringQuality(
 	if quality.BucketCount > evidence.MaxMetricBucketCount || quality.DataPointCount > evidence.MaxSnapshotDataPoints {
 		return evidence.Quality{}, ErrMonitoringEvidenceLimitExceeded
 	}
-	if quality.GapCount > 0 || capture.CoverageStart.After(requested.Start) || capture.CoverageEnd.Before(requested.End) {
+	if capture.Partial || quality.GapCount > 0 || capture.CoverageStart.After(requested.Start) || capture.CoverageEnd.Before(requested.End) {
 		quality.Status = evidence.QualityPartial
 		quality.Partial = true
 	}
