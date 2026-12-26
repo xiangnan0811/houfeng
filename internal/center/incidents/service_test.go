@@ -174,6 +174,16 @@ func (f *fakeSnapshotReader) GetHostTrendSummary(ctx context.Context, monitoring
 	return summarizeHostTrend(monitoringInstanceResourceSamplesFromHostSamples(samples)), err
 }
 
+func (f *fakeSnapshotReader) CountHostSamples(_ context.Context, id string, from, through time.Time) (int64, error) {
+	var count int64
+	for _, sample := range f.hostSamples[id] {
+		if !sample.ObservedAt.Before(from) && !sample.ObservedAt.After(through) {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (f *fakeSnapshotReader) ListResourceWindowHostSamples(_ context.Context, monitoringInstanceID string, now time.Time) ([]runtimefacts.HostSample, error) {
 	appendIncidentTestTrace(f.trace, "host-window:"+monitoringInstanceID)
 	var samples []runtimefacts.HostSample
@@ -710,8 +720,8 @@ func TestServiceMonitoringInstanceProjectionConflictRereadsAndRetriesOnce(t *tes
 		"active:monitoring_instance:" + monitoringInstanceID,
 		"settings",
 		"settings",
-		"host-window:" + monitoringInstanceID,
 		"host:" + monitoringInstanceID,
+		"host-window:" + monitoringInstanceID,
 		"host:" + monitoringInstanceID,
 		"host-aggregate:" + monitoringInstanceID,
 		"apply:monitoring_instance:" + monitoringInstanceID,

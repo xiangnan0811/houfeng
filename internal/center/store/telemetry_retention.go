@@ -52,8 +52,21 @@ func applyTelemetryRetention(ctx context.Context, tx retentionTx, q retentionQue
 	result.More = len(hosts) == telemetryRetentionBatch
 	if len(hosts) != 0 {
 		ids := make([]int64, len(hosts))
+		type subjectDay struct {
+			instance string
+			day      time.Time
+		}
+		days := make(map[subjectDay]struct{})
+		var instances []string
+		var dayStarts []time.Time
 		for i := range hosts {
 			ids[i] = hosts[i].id
+			key := subjectDay{hosts[i].instance, startOfUTCDay(hosts[i].sample.At)}
+			if _, exists := days[key]; !exists {
+				days[key] = struct{}{}
+				instances = append(instances, key.instance)
+				dayStarts = append(dayStarts, key.day)
+			}
 		}
 		// The repeatable-read snapshot preserves the latest bound sample.
 		// A new binding starts a new epoch, so it cannot make an already
@@ -64,7 +77,7 @@ func applyTelemetryRetention(ctx context.Context, tx retentionTx, q retentionQue
 		// A legacy daily baseline must be computed from the complete day before
 		// the first contributing raw row is removed. Finalized days are immutable.
 		start := time.Now()
-		result.MonitoringInstanceAggregateRows, err = execRows(ctx, tx, telemetrySelectedHostDailySQL, "finalize host daily baselines", startOfUTCDay(now), rawCutoff, ids)
+		result.MonitoringInstanceAggregateRows, err = execRows(ctx, tx, telemetrySelectedHostDailySQL, "finalize host daily baselines", startOfUTCDay(now), rawCutoff, instances, dayStarts)
 		result.Stages.AggregateHosts = time.Since(start)
 		if err != nil {
 			return result, err
@@ -145,22 +158,36 @@ func applyTelemetryRetention(ctx context.Context, tx retentionTx, q retentionQue
 	return result, err
 }
 
+// Resolve the selected subject-days before fetching their complete raw inputs.
+// OFFSET 0 keeps each lateral lookup as an indexed subject/day range rather
+// than allowing a join plan that scans unrelated history.
 const telemetrySelectedHostDailySQL = hostDailyAggregateSelectSQL + `
- from (select distinct selected.monitoring_instance_id as instance_key,
-    date_trunc('day', selected.observed_at at time zone 'UTC') at time zone 'UTC' as day_start
-   from host_samples selected where selected.id = any($3::bigint[]) and selected.observed_at < $1
-   and not exists (select 1 from monitoring_instance_host_sample_daily_aggregates done
-     where done.monitoring_instance_id=selected.monitoring_instance_id
-       and done.bucket_date=(selected.observed_at at time zone 'UTC')::date and done.finalized)) day
+ from (with unfinalized_days as materialized (
+   select day.instance_key, day.day_start from unnest($3::text[], $4::timestamptz[]) day(instance_key, day_start)
+   where not exists (select 1 from monitoring_instance_host_sample_daily_aggregates done
+     where done.monitoring_instance_id=day.instance_key
+       and done.bucket_date=(day.day_start at time zone 'UTC')::date and done.finalized)
+ ) select * from unfinalized_days) day
  cross join lateral (select h.* from host_samples h where h.monitoring_instance_id=day.instance_key
-   and h.observed_at >= day.day_start and h.observed_at < day.day_start + interval '24 hours') raw
- where observed_at < $1` + hostDailyUnfinalizedSQL + hostDailyAggregateUpsertSQL
+   and h.observed_at >= day.day_start and h.observed_at < day.day_start + interval '24 hours' offset 0) raw
+ where observed_at < $1` + hostDailyAggregateUpsertSQL
 
+// The fixed 72-hour window spans three complete UTC days before today. Exclude
+// sealed subject-days before the indexed per-day reads, including the partial
+// cutoff day whose survivors may remain raw.
 const telemetryRecentHostDailySQL = hostDailyAggregateSelectSQL + `
- from (select monitoring_instance_id as instance_key from monitoring_instances) instance
- cross join lateral (select h.* from host_samples h where h.monitoring_instance_id=instance.instance_key
-   and h.observed_at >= $3 and h.observed_at < $1) raw
- where observed_at < $1` + hostDailyUnfinalizedSQL + hostDailyAggregateUpsertSQL
+ from (with unfinalized_days as materialized (
+   select instance.monitoring_instance_id as instance_key, days.day_start
+   from monitoring_instances instance
+   cross join (values ($3::timestamptz), ($3::timestamptz + interval '24 hours'),
+     ($3::timestamptz + interval '48 hours')) days(day_start)
+   where days.day_start < $1 and not exists (select 1 from monitoring_instance_host_sample_daily_aggregates done
+     where done.monitoring_instance_id=instance.monitoring_instance_id
+       and done.bucket_date=(days.day_start at time zone 'UTC')::date and done.finalized)
+ ) select * from unfinalized_days) day
+ cross join lateral (select h.* from host_samples h where h.monitoring_instance_id=day.instance_key
+   and h.observed_at >= day.day_start and h.observed_at < day.day_start + interval '24 hours' offset 0) raw
+ where observed_at < $1` + hostDailyAggregateUpsertSQL
 
 // Rows that establish the backfill status of older events remain raw until the
 // event itself carries that fact; otherwise the existing dashboard loses it.

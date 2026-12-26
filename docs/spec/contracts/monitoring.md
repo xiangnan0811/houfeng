@@ -376,6 +376,10 @@ type commandAuditActorResponse struct {
 
 ### 告警评估读取范围
 
+- 线上按实例排队的同步评估仍逐次检查心跳、磁盘、inode 和当前策略。主机 24 小时趋势与最近七个完整 UTC 日基线在首次评估、此后间隔满 60 秒的下一次同步时一起读取。期间保留已有趋势事件，不改评估时间、不补发通知。趋势变化可能延后到下次到期评估，间隔内已回落的短时变化可能不触发长期趋势事件。实时告警和 Target 周期不变。
+- 实例重新绑定、UTC 日期切换、时钟回退、有效采样档位或阈值变化时重新计算。投影提交失败不推进评估时间，投影冲突重试完整重读。投影提交后的通知回执单独写入，回执写入失败不撤销已提交的趋势判断，也不会因此重新发送通知。进程重启后首次同步重新评估。
+- 上次与当前均无资源压力事件、最新观测时间相同且上次窗口含完整左边界或必要前驱时，只在最近一小时的追加写入范围内核对实际记录数。范围从已读取的最早时间戳到当前评估时间，包含两端重复采样。证据未变化时可跳过重复的健康窗口计算。排队期间的新样本、同刻写入及窗口内迟到回填仍触发资源重评。前驱查找只定位最近的时间，再读取该时刻所有采样。
+
 - 磁盘和 inode 共用近 30 分钟的首条主机观测。先按观测时间、实时优先、接收时间与稳定行标识选出最新行，再使用其维护或回填语义。资源压力仍读取其独立的 30 分钟窗口和必要前驱，只读取窗口判定使用的字段。
 - 主机 24 小时趋势读取最新行的抑制状态、有效时间跨度、样本数和指标摘要。最新行在应用抑制过滤前选择；维护及回填样本不计入当前趋势统计。同时间戳的原始样本继续分别计数，全部 CPU 可用性的要求与最近七个完整 UTC 日的基线权重不变。
 - Target 在原 6 小时范围内按 ProbeItem 和执行监控实例读取序列头、完整的领先失败次数及连续成功证据。TLS 使用各序列最新观测。24 小时延迟趋势读取最新行的抑制状态和各 ProbeItem、执行实例的成功延迟摘要。保留跨点严重度、全序列恢复条件以及回填和维护的通知抑制规则。
@@ -419,7 +423,7 @@ type commandAuditActorResponse struct {
 
 - `agent_replay_states` 的持久退休 floor 与 `agent_batch_receipts` 有界 digest 收据共同阻止重复 raw append；只有 `recorded` 运行常规 post-sync incident 处理。`exact_duplicate`、`suppressed`、`deferred` 不重复评估；暂停/维护/退役/归档对象的行政恢复仍由生命周期操作和 incident sweep 收敛。超窗口 `deferred` 可以提交独立 live/control，但不写事实、执行命令或返回 plan。
 - 所有 current/latest consumer 必须优先事件时间，再 live-over-backfill、接收时间与稳定主键；Go normalizer 使用相同前三项的 stable sort，完全同值保留 SQL 稳定键顺序。历史 analytics 不得被误改为只保留 latest。
-- 每次 incident attempt 先读取 opaque object row version，再完整读取对象、active incidents、raw facts 与 settings；token 不解析、不排序、不持久化，也不进入日志、API 或 event payload。
+- 每次 incident attempt 先读取 opaque object row version，再读取对象、active incidents、settings 与本轮所需的 raw facts（见上文告警评估读取范围）；token 不解析、不排序、不持久化，也不进入日志、API 或 event payload。
 - writer guard token 不匹配时，在 active delete/upsert、event insert、summary update、notification append/dispatch 和 commit 之前返回 typed conflict；成功 mutation 才替换 active set、写 events、更新 object summary 并自然推进 `xmin`。
 - service 对首次 typed conflict 只做一次完整重读/重评；retry 时间使用 `max(originalTriggerTime, serviceNow)`。第二次 conflict 脱敏、60 秒按对象类型限频记录并安全 yield，已提交 sync response/plan 仍返回成功，由后续 sweep 收敛。
 - inactive object 且没有 previous active incident 时不写空 mutation，避免每轮无意义推进 `xmin`。对象在枚举后、fresh Get/row-version 读取前，或完整评估后、writer guard 前被删除，都必须通过稳定 missing-object classification 安全 yield；普通 repository error 与未分类 `pgx.ErrNoRows` 保持 `errors.Is` 并 fail closed。

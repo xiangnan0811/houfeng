@@ -119,6 +119,10 @@ func (*fixedIncidentSnapshotReader) GetHostTrendSummary(context.Context, string,
 	return incidentservice.HostTrendSummary{}, nil
 }
 
+func (*fixedIncidentSnapshotReader) CountHostSamples(context.Context, string, time.Time, time.Time) (int64, error) {
+	return 0, nil
+}
+
 func (*fixedIncidentSnapshotReader) ListResourceWindowHostSamples(context.Context, string, time.Time) ([]runtimefacts.HostSample, error) {
 	return nil, nil
 }
