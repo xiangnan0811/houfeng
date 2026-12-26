@@ -43,7 +43,7 @@ Center 新建的 worker 首次立即运行，以后从每轮结束起间隔一�
 
 raw/aggregate 提交成功后，worker 先记录 `retention pass completed`，再调用独立 Read Committed 事务 `ClearExpiredCommandOutputs(ctx,now)` 清理到期命令 stdout/stderr。RC 在等待并发写入后重新检查当前行的 status/expiry，不能用旧快照清除新命令或新输出。成功单独记录 `command output cleanup completed` 及 count；失败单独记录 `clear expired command outputs failed`，不会将已提交 raw 清理描述为回滚。读路径继续隐藏到期输出。
 
-原始截止时间触及的 UTC 日桶及更早桶在同一聚合语句中标记 `finalized=true`（日桶起点严格早于 raw cutoff；cutoff 恰为午夜时，截止日桶尚不封存）。普通 Compose 主机以 72 小时截止为准，仅处理本批涉及的主体日，先读取该主体的完整日再封存；probe 与其他 profile 仍按原始层设置处理。输入按完整主体/UTC 日排除已有 finalized 桶：host 用实例+日，probe 用 target+probe item+日，不能误排除同日其他主体或探测项。后续 upsert 也仅更新未 finalized 的桶；这样部分原始数据被删除后，剩余数据或晚到回填不会覆盖原有完整聚合。当前 UTC 日不提前聚合；仍保留完整原始数据的历史桶可以接纳回填并按完整 raw 重新计算 avg/count/p95，不增量叠加。超过原始保留窗口的晚到数据不能重新改写已封存桶。
+原始截止时间触及的 UTC 日桶及更早桶在同一聚合语句中标记 `finalized=true`（日桶起点严格早于 raw cutoff；cutoff 恰为午夜时，截止日桶尚不封存）。普通 Compose 主机以 72 小时截止为准，仅处理本批涉及的主体日，先读取该主体的完整日再封存；probe 与其他 profile 仍按原始层设置处理。批次先去重主体日并跳过已封存桶，再读取完整原始日；每小时刷新也先按主体日排除封存桶，避免反复扫描截止日仍保留的明细。输入按完整主体/UTC 日排除已有 finalized 桶：host 用实例+日，probe 用 target+probe item+日，不能误排除同日其他主体或探测项。后续 upsert 也仅更新未 finalized 的桶；这样部分原始数据被删除后，剩余数据或晚到回填不会覆盖原有完整聚合。当前 UTC 日不提前聚合；仍保留完整原始数据的历史桶可以接纳回填并按完整 raw 重新计算 avg/count/p95，不增量叠加。超过原始保留窗口的晚到数据不能重新改写已封存桶。
 
 设置缩短保留时间时也必须先聚合并封存涉及桶，再执行删除。不能先清理后补算，不能把较小样本集覆盖到已封存桶。扩大保留期限不会恢复已删除的原始数据或聚合。
 
@@ -84,6 +84,7 @@ SELECT pg_database_size(current_database()) AS database_bytes, pg_current_wal_in
 - `internal/center/retention`：启动执行、每轮加载最新设置、取消与失败后的继续处理；Skipped 或失败不记录 completed 也不清理输出；已提交 pass 先记录 completed，再独立记录输出清理成功/失败。
 - `store/retention_test.go`：事务隔离、整笔有限重试、失败计数丢弃、回滚先于取消、重叠跳过与独立 RC 清理；不以 SQL 字符串断言实现。
 - `TestPostgresIntegrationRetentionPreservesHistoryAndFinalizedBuckets`：真实数据库与独立 runtime 角色验证 UTC 午夜、缩短保留、缺失旧桶、完整未封存桶重算、CPU 有效性、probe p95、按主体/探测项隔离 finalized、晚到残留不覆盖封存、永久业务事实与清理失败原子回滚。
+- `TestPostgresIntegrationTelemetryRetentionBoundedBatches`：5,000 条批次跨主体日、完整基线、封存后的迟到回填、同日不同主体、近期未封存日重算以及删除失败回滚。
 - `TestPostgresIntegrationRetentionConcurrentSync`：RR 快照后 committed/pending 非键父更新、旧 FOR UPDATE 的 40001 对照、同步与退役/降权互斥、重叠保留跳过、真实 PostgreSQL 40001/40P01 三次尝试/取消、RC 命令替换竞态、聚合之后到达的旧 raw 不会被同轮删除。测试以事务事件及 `pg_blocking_pids` 建立 barrier，不靠 sleep 猜测交错。
 - `TestPostgresIntegrationRetentionConcurrentIncidentProjection`：RR 快照建立后，分别经完整 agent 同步后处理、周期巡检提交实例与目标非键投影。保留与对应日桶外键兼容，首轮提交且只清理快照可见的到期明细。
 - `TestPostgresIntegrationRetentionLiveHeartbeatWindow`：继承、严格边界、批量收束、回填见证、最近版本、稀疏回执、观测顺序交错与长期窗口后续前移。

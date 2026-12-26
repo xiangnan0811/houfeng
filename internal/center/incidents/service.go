@@ -55,6 +55,7 @@ type SnapshotReader interface {
 	GetLatestDiskSample(context.Context, string, time.Time) (*runtimefacts.HostSample, error)
 	GetHostTrendSummary(context.Context, string, time.Time) (HostTrendSummary, error)
 	ListResourceWindowHostSamples(context.Context, string, time.Time) ([]runtimefacts.HostSample, error)
+	CountHostSamples(context.Context, string, time.Time, time.Time) (int64, error)
 	ListProbeSeriesSummaries(context.Context, string, time.Time) ([]ProbeSeriesSummary, error)
 	GetTargetTrendSummary(context.Context, string, time.Time) (TargetTrendSummary, error)
 	ListMonitoringInstanceHostDailyAggregates(context.Context, string, time.Time, time.Time) ([]MonitoringInstanceHostDailyAggregate, error)
@@ -286,6 +287,7 @@ type Service struct {
 	fallbackSweepInterval     time.Duration
 	projectionConflictWarnMu  sync.Mutex
 	projectionConflictWarnAt  map[ObjectType]time.Time
+	hostChecks                hostCheckSchedule
 }
 
 func NewService(monitoringInstancesRepo MonitoringInstanceRepository, targetsRepo TargetRepository, snapshots SnapshotReader, writer MutationWriter, notifier Notifier, logger *slog.Logger, heartbeatInterval, sweepInterval time.Duration) *Service {
@@ -457,8 +459,16 @@ func heartbeatEvaluationTriggerForSync(heartbeats []syncing.HeartbeatPayload) he
 }
 
 func (s *Service) evaluateMonitoringInstanceWithTrigger(ctx context.Context, monitoringInstanceID string, now time.Time, heartbeatTrigger heartbeatEvaluationTrigger) error {
+	// A conflict invalidates the decision as well as the facts. Only the
+	// initial queued attempt can omit work from an earlier committed check.
+	var prior hostCheck
+	if syncing.IsIncidentTask(ctx) {
+		prior = s.hostChecks.take(monitoringInstanceID)
+	}
 	return s.evaluateObjectWithRetry(ctx, ObjectTypeMonitoringInstance, monitoringInstanceID, now, func(attemptNow time.Time) evaluationAttemptResult {
-		return s.evaluateMonitoringInstanceAttempt(ctx, monitoringInstanceID, attemptNow, heartbeatTrigger)
+		result := s.evaluateMonitoringInstanceAttempt(ctx, monitoringInstanceID, attemptNow, heartbeatTrigger, prior)
+		prior = hostCheck{}
+		return result
 	})
 }
 
@@ -506,7 +516,7 @@ func (s *Service) evaluateMonitoringInstanceHeartbeatOnlyAttempt(ctx context.Con
 	return result
 }
 
-func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitoringInstanceID string, now time.Time, heartbeatTrigger heartbeatEvaluationTrigger) evaluationAttemptResult {
+func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitoringInstanceID string, now time.Time, heartbeatTrigger heartbeatEvaluationTrigger, prior hostCheck) evaluationAttemptResult {
 	rowVersion, err := s.objectRowVersion(ctx, ObjectTypeMonitoringInstance, monitoringInstanceID)
 	if err != nil {
 		return evaluationAttemptResult{err: err}
@@ -546,25 +556,11 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 	if err != nil {
 		return evaluationAttemptResult{err: err}
 	}
-	resourceWindowHostSamples, err := s.snapshots.ListResourceWindowHostSamples(ctx, monitoringInstanceID, now)
-	if err != nil {
-		return evaluationAttemptResult{err: fmt.Errorf("list resource window host samples for %q: %w", monitoringInstanceID, err)}
-	}
 	latest, err := s.snapshots.GetLatestDiskSample(ctx, monitoringInstanceID, now.Add(-30*time.Minute))
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list recent host samples for %q: %w", monitoringInstanceID, err)}
 	}
 	thresholds := policySnapshot.metrics
-	hostTrend, err := s.snapshots.GetHostTrendSummary(ctx, monitoringInstanceID, now.Add(-24*time.Hour))
-	if err != nil {
-		return evaluationAttemptResult{err: fmt.Errorf("list trend host samples for %q: %w", monitoringInstanceID, err)}
-	}
-	baselineStart, baselineEnd := trendBaselineWindow(now)
-	monitoringInstanceBaselines, err := s.snapshots.ListMonitoringInstanceHostDailyAggregates(ctx, monitoringInstanceID, baselineStart, baselineEnd)
-	if err != nil {
-		return evaluationAttemptResult{err: fmt.Errorf("list monitoring instance trend baselines for %q: %w", monitoringInstanceID, err)}
-	}
-
 	evaluations := []classEvaluation{{
 		class:  IncidentMonitoringInstanceHeartbeatMissing,
 		result: heartbeatEvaluation,
@@ -575,19 +571,51 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 			classEvaluation{class: IncidentMonitoringInstanceInodePressure, result: EvaluateMonitoringInstanceInodePressure(previousByClass[IncidentMonitoringInstanceInodePressure], monitoringInstanceID, latest, thresholds)},
 		)
 	}
-	evaluations = append(evaluations,
-		classEvaluation{
-			class:  IncidentMonitoringInstanceResourcePressure,
-			result: EvaluateMonitoringInstanceResourcePressure(previousByClass[IncidentMonitoringInstanceResourcePressure], monitoringInstanceID, monitoringInstanceResourceSamplesFromHostSamples(resourceWindowHostSamples), thresholds, resourcePolicy),
-		},
-		classEvaluation{
-			class:  IncidentMonitoringInstanceTrendDegradation,
-			result: evaluateMonitoringInstanceTrendSummary(previousByClass[IncidentMonitoringInstanceTrendDegradation], monitoringInstanceID, hostTrend, monitoringInstanceBaselines),
-		},
-	)
+	check := nextHostCheck(record, now, thresholds, resourcePolicy.SampleInterval)
+	pressure := previousByClass[IncidentMonitoringInstanceResourcePressure]
+	if prior.canReuse(check) {
+		check.trendAt = prior.trendAt
+		if pressure == nil && prior.window.matches(latest, now) {
+			count, err := s.snapshots.CountHostSamples(ctx, monitoringInstanceID, prior.window.oldest, now)
+			if err != nil {
+				return evaluationAttemptResult{err: fmt.Errorf("check resource window for %q: %w", monitoringInstanceID, err)}
+			}
+			if count == prior.window.count {
+				check.window = prior.window
+			}
+		}
+	}
+	if check.window.count == 0 {
+		samples, err := s.snapshots.ListResourceWindowHostSamples(ctx, monitoringInstanceID, now)
+		if err != nil {
+			return evaluationAttemptResult{err: fmt.Errorf("list resource window host samples for %q: %w", monitoringInstanceID, err)}
+		}
+		resource := EvaluateMonitoringInstanceResourcePressure(pressure, monitoringInstanceID, monitoringInstanceResourceSamplesFromHostSamples(samples), thresholds, resourcePolicy)
+		evaluations = append(evaluations, classEvaluation{class: IncidentMonitoringInstanceResourcePressure, result: resource})
+		if pressure == nil && resource.Current == nil && resource.Event == nil {
+			check.window = unchangedWindowCandidate(samples, now)
+		}
+	}
+	if check.trendAt.IsZero() {
+		hostTrend, err := s.snapshots.GetHostTrendSummary(ctx, monitoringInstanceID, now.Add(-24*time.Hour))
+		if err != nil {
+			return evaluationAttemptResult{err: fmt.Errorf("list trend host samples for %q: %w", monitoringInstanceID, err)}
+		}
+		baselineStart, baselineEnd := trendBaselineWindow(now)
+		baselines, err := s.snapshots.ListMonitoringInstanceHostDailyAggregates(ctx, monitoringInstanceID, baselineStart, baselineEnd)
+		if err != nil {
+			return evaluationAttemptResult{err: fmt.Errorf("list monitoring instance trend baselines for %q: %w", monitoringInstanceID, err)}
+		}
+		trend := evaluateMonitoringInstanceTrendSummary(previousByClass[IncidentMonitoringInstanceTrendDegradation], monitoringInstanceID, hostTrend, baselines)
+		evaluations = append(evaluations, classEvaluation{class: IncidentMonitoringInstanceTrendDegradation, result: trend})
+		check.trendAt = now
+	}
 
 	mutation := buildMutation(ObjectTypeMonitoringInstance, monitoringInstanceID, rowVersion, previous, evaluations)
 	result := s.applyEvaluationAttempt(ctx, mutation, evaluations, true)
+	if syncing.IsIncidentTask(ctx) && result.err == nil && ctx.Err() == nil {
+		s.hostChecks.record(monitoringInstanceID, check)
+	}
 	result.notificationPolicy = &policySnapshot.notification
 	result.monitoringInstance = &record
 	return result
@@ -1551,15 +1579,19 @@ const incidentResourceWindowHostSamplesSQL = `
 			and hs.observed_at >= b.boundary_at
 			and hs.observed_at <= b.anchor_at
 	), predecessor_at as (
-		select max(hs.observed_at) as observed_at
-		from host_samples hs
-		join bounds b on hs.monitoring_instance_id = $1
-			and hs.observed_at < b.boundary_at
+		-- Limit the index seek, not the evidence rows sharing that time.
+		select (
+			select hs.observed_at
+			from host_samples hs
+			where hs.monitoring_instance_id = $1 and hs.observed_at < b.boundary_at
+			order by hs.observed_at desc
+			limit 1
+		) as observed_at
+		from bounds b
 		where not exists (
-			select 1
-			from host_samples boundary_sample
-			join bounds boundary_bounds on boundary_sample.monitoring_instance_id = $1
-				and boundary_sample.observed_at = boundary_bounds.boundary_at
+			select 1 from host_samples boundary_sample
+			where boundary_sample.monitoring_instance_id = $1
+				and boundary_sample.observed_at = b.boundary_at
 		)
 	), predecessor_rows as (
 		select hs.observed_at, hs.received_at, hs.cpu_usage_pct, hs.cpu_rates_valid,
@@ -1660,6 +1692,13 @@ func (r *PostgresSnapshotReader) ListRecentLiveHeartbeatReceipts(ctx context.Con
 		return nil, fmt.Errorf("iterate recent live heartbeat receipts for %q: %w", monitoringInstanceID, err)
 	}
 	return receipts, nil
+}
+
+func (r *PostgresSnapshotReader) CountHostSamples(ctx context.Context, id string, from, through time.Time) (int64, error) {
+	var count int64
+	err := r.db.QueryRow(ctx, `select count(*) from host_samples
+		where monitoring_instance_id = $1 and observed_at between $2 and $3`, id, from, through).Scan(&count)
+	return count, err
 }
 
 func (r *PostgresSnapshotReader) ListResourceWindowHostSamples(ctx context.Context, monitoringInstanceID string, now time.Time) ([]runtimefacts.HostSample, error) {
