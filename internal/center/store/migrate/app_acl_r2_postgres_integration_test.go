@@ -2349,6 +2349,27 @@ func assertAppACLR2StrictRunnerBehavior(t *testing.T) {
 			assertAppACLR2FakeRunnerLifecycle(t, fake, image)
 		})
 	}
+	t.Run("avoids occupied TCP endpoints before starting fixtures", func(t *testing.T) {
+		fake := newAppACLR2FakeRunnerToolchain(t)
+		image := "postgres:16.12"
+		if err := os.WriteFile(filepath.Join(fake.bin, "ss"), []byte(`#!/usr/bin/bash
+printf '%s\n' 'TIME-WAIT 0 0 127.0.0.1:26000 127.0.0.1:5432' 'LISTEN 0 128 [::]:26002 [::]:*' 'ESTAB 0 0 127.0.0.1:26004 127.0.0.1:5432'
+`), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		code, _ := runAppACLR2StrictRunner(t, runner, fake, &image, []string{"/bin/bash", "-c", `
+declare -A busy=([26000]=1 [26002]=1 [26004]=1)
+for url in "$HOUFENG_DATABASE_URL" "$HOUFENG_DELETION_LEDGER_DATABASE_URL" "$HOUFENG_DELETION_WITNESS_DATABASE_URL" "$HOUFENG_RECOVERY_CONTROL_DATABASE_URL"; do
+  port=${url##*:}
+  port=${port%%/*}
+  [[ $port =~ ^26[0-9]{3}$ && -z ${busy[$port]} ]] || exit 1
+  busy[$port]=1
+done`})
+		if code != 0 {
+			t.Fatal("fixture selected an occupied or ephemeral port")
+		}
+		assertAppACLR2FakeRunnerLifecycle(t, fake, image)
+	})
 	t.Run("rejects duplicate system identifiers and cleans every fixture before starting the child", func(t *testing.T) {
 		fake := newAppACLR2FakeRunnerToolchain(t)
 		fake.duplicateSystemIDs = true
@@ -2536,7 +2557,7 @@ set -euo pipefail
 printf 'mktemp\n' >> "${HOUFENG_APP_ACLR2_FAKE_SIDE_EFFECT_LOG:?}"
 exec /usr/bin/mktemp "$@"
 `)
-	writeExecutable("ss", "#!/usr/bin/bash\nexit 1\n")
+	writeExecutable("ss", "#!/usr/bin/bash\nexit 0\n")
 	writeExecutable("sleep", "#!/usr/bin/bash\nif [ \"$1\" = 1 ]; then exit 0; fi\nexec /usr/bin/sleep \"$@\"\n")
 	writeExecutable("docker", `#!/usr/bin/bash
 set -euo pipefail

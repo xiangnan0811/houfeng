@@ -1328,7 +1328,7 @@ func newRecordsRunnerFakeToolchain(t *testing.T) *recordsRunnerFakeToolchain {
 set -euo pipefail
 exec /usr/bin/mktemp "$@"
 `)
-	writeExecutable("ss", "#!/usr/bin/bash\nexit 1\n")
+	writeExecutable("ss", "#!/usr/bin/bash\nexit 0\n")
 	writeExecutable("sleep", `#!/usr/bin/bash
 set -euo pipefail
 case "${1-}" in
