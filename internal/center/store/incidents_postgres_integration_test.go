@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -24,14 +26,51 @@ const (
 
 type interleavedIncidentWriter struct {
 	*PostgresIncidentRepository
-	beforeGuard func(int)
-	attempts    int
+	beforeGuard func(int, incidents.IncidentMutation)
+	afterGuard  func(int, error)
+	errors      []error
 }
 
 func (w *interleavedIncidentWriter) ApplyIncidentMutation(ctx context.Context, m incidents.IncidentMutation) error {
-	w.attempts++
-	w.beforeGuard(w.attempts)
-	return w.PostgresIncidentRepository.ApplyIncidentMutation(ctx, m)
+	attempt := len(w.errors) + 1
+	w.beforeGuard(attempt, m)
+	err := w.PostgresIncidentRepository.ApplyIncidentMutation(ctx, m)
+	w.errors = append(w.errors, err)
+	if w.afterGuard != nil {
+		w.afterGuard(attempt, err)
+	}
+	return err
+}
+
+// The start must belong to the active disk incident. Its recovery must refer to
+// that same incident, even though the active row has since been removed.
+func assertDiskDelivery(t *testing.T, ctx context.Context, fixture recordPlatformPostgresFixture, instanceID, incidentID, message string) string {
+	t.Helper()
+	event, summary := incidents.EventIncidentStarted, "磁盘使用率 99.0%"
+	if incidentID == "" {
+		if err := fixture.db.QueryRow(ctx, `
+			select incident_id from active_incidents
+			where object_type='monitoring_instance' and object_id=$1 and incident_class=$2`,
+			instanceID, incidents.IncidentMonitoringInstanceDiskPressure).Scan(&incidentID); err != nil || incidentID == "" {
+			t.Fatal("missing active disk incident")
+		}
+	} else {
+		event, summary = incidents.EventIncidentRecovered, "磁盘使用率恢复到安全区间"
+	}
+	if message != summary {
+		t.Fatalf("%s sent %q, want %q", event, message, summary)
+	}
+	var matches int
+	if err := fixture.db.QueryRow(ctx, `
+		select count(*) from state_change_events e
+		join notification_records n on n.object_type=e.object_type and n.object_id=e.object_id
+			and n.incident_id=e.payload->>'incident_id' and n.summary=e.summary
+		where e.object_type='monitoring_instance' and e.object_id=$1 and n.incident_id=$2
+			and e.payload->>'incident_class'=$3 and e.event_type=$4 and e.summary=$5 and n.delivery_status='sent'`,
+		instanceID, incidentID, incidents.IncidentMonitoringInstanceDiskPressure, event, message).Scan(&matches); err != nil || matches != 1 {
+		t.Fatalf("%s: expected one matching disk event and sent notification, matches=%d err=%v", event, matches, err)
+	}
+	return incidentID
 }
 
 func TestPostgresIntegrationIncidentProjectionHeartbeatSweep(t *testing.T) {
@@ -70,12 +109,16 @@ func TestPostgresIntegrationIncidentProjectionHeartbeatSweep(t *testing.T) {
 	}
 	// Interleave two committed transactions after the full evaluation reads
 	// its facts, immediately before each CAS. Only the live update invalidates it.
-	overlap := &interleavedIncidentWriter{PostgresIncidentRepository: writer, beforeGuard: func(attempt int) {
+	overlap := &interleavedIncidentWriter{PostgresIncidentRepository: writer, beforeGuard: func(attempt int, _ incidents.IncidentMutation) {
 		if attempt == 1 {
 			live.LiveSignal.Sequence++
 			requireSyncInterleavingSuccess(t, ctx, ingest, live, syncing.ResultDispositionExactDuplicate)
 		} else {
+			before := version()
 			sweep()
+			if before != version() {
+				t.Fatal("unchanged heartbeat sweep invalidated the retry")
+			}
 		}
 	}}
 	full := incidents.NewService(repo, nil, reader, overlap, notifier, nil, time.Minute, time.Minute)
@@ -93,10 +136,14 @@ func TestPostgresIntegrationIncidentProjectionHeartbeatSweep(t *testing.T) {
 			t.Fatalf("active=%d events=%d records=%d sends=%d, want one disk alert", state.monitoringActiveCount, raw.eventCount, raw.notificationCount, len(notifier.messages))
 		}
 	}
-	if overlap.attempts != 2 {
-		t.Fatalf("got %d attempts, want a full retry after live update", overlap.attempts)
+	if len(overlap.errors) != 2 {
+		t.Fatalf("got %d attempts, want a full retry after live update", len(overlap.errors))
+	}
+	if !errors.Is(overlap.errors[0], incidents.ErrIncidentProjectionConflict) || overlap.errors[1] != nil {
+		t.Fatalf("projection attempts = %v, want typed conflict then success", overlap.errors)
 	}
 	assertAlert()
+	assertDiskDelivery(t, ctx, fixture, live.MonitoringInstanceID, "", notifier.messages[0])
 	before := version()
 	sweep()
 	if before != version() {
@@ -121,6 +168,168 @@ func TestPostgresIntegrationIncidentProjectionHeartbeatSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAlert()
+}
+
+type incidentConflictSyncRepository struct {
+	syncing.Repository
+	committed []byte
+}
+
+func (r *incidentConflictSyncRepository) ApplyBatch(ctx context.Context, batch syncing.Batch) (syncing.Result, error) {
+	result, err := r.Repository.ApplyBatch(ctx, batch)
+	if err == nil {
+		// Freeze the plan before post-sync processing, including its pointers and slices.
+		r.committed, err = json.Marshal(result)
+	}
+	return result, err
+}
+
+type incidentCommitCheckingNotifier struct {
+	check    func()
+	messages []string
+}
+
+func (n *incidentCommitCheckingNotifier) Send(_ context.Context, message string) error {
+	n.check()
+	n.messages = append(n.messages, message)
+	return nil
+}
+
+func TestPostgresIntegrationIncidentProjectionDoubleConflict(t *testing.T) {
+	for _, scenario := range []string{"persistent", "transient"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			fixture := newRecordsPostgresFixture(t, ctx)
+			pool := fixture.openDirectRuntimePool(t, ctx, "incident-double-conflict-"+scenario, 3)
+			prefix := "double_conflict_" + scenario
+			seedSyncInterleavingFixture(t, ctx, fixture, prefix, monitoringinstances.LifecycleInUse)
+			now := time.Now().UTC().Truncate(time.Microsecond).Add(-10 * time.Second)
+			// Each recorded batch has an independent identity and freshly calculated digest.
+			batch := func(sequence int64, disk float64) syncing.Batch {
+				b, _ := syncInterleavingBatches(prefix)
+				b.IPQualityReports, b.Observations.ProbeObservations = nil, nil
+				b.BatchSequence, b.AllocatedThrough = sequence, sequence
+				b.LiveSignal.Sequence = sequence
+				b.Heartbeats[0].ObservedAt = now.Add(time.Duration(sequence) * time.Second)
+				b.Observations.HostSamples[0].ObservedAt = b.Heartbeats[0].ObservedAt
+				b.Observations.HostSamples[0].DiskUsedPct = disk
+				return prepareSyncFixture(b)
+			}
+			first, newer := batch(1, 95), batch(2, 99)
+			syncRepo := NewPostgresSyncRepository(pool)
+			ingest := syncing.NewService(syncRepo)
+			repo := NewPostgresMonitoringInstanceRepository(pool)
+			reader := incidents.NewPostgresSnapshotReader(pool)
+			writer := NewPostgresIncidentRepository(pool)
+			notifier := &incidentCommitCheckingNotifier{}
+			notifier.check = func() {
+				state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+				raw := readSyncInterleavingRawState(t, ctx, fixture, prefix)
+				if len(notifier.messages) == 0 {
+					if state.monitoringActiveCount != 1 || state.monitoringHealth != string(incidents.SeverityCritical) || raw.eventCount != 1 || raw.notificationCount != 0 {
+						t.Fatalf("alert was not committed before send: projection=%+v raw=%+v", state, raw)
+					}
+				} else if state.monitoringActiveCount != 0 || raw.eventCount != 2 || raw.notificationCount != 1 {
+					t.Fatalf("recovery was not committed before send: projection=%+v raw=%+v", state, raw)
+				}
+			}
+			var before syncInterleavingProjectionState
+			var committedVersion string
+			overlap := &interleavedIncidentWriter{PostgresIncidentRepository: writer}
+			overlap.beforeGuard = func(attempt int, mutation incidents.IncidentMutation) {
+				if attempt > 2 {
+					t.Fatalf("unexpected projection attempt %d", attempt)
+				}
+				want := []incidents.Severity{incidents.SeverityAlert, incidents.SeverityCritical}[attempt-1]
+				if len(mutation.Active) != 1 || mutation.Active[0].IncidentClass != incidents.IncidentMonitoringInstanceDiskPressure || mutation.Active[0].Severity != want {
+					t.Fatalf("attempt %d did not use its current disk evidence, want %s", attempt, want)
+				}
+				if attempt == 1 {
+					requireSyncInterleavingSuccess(t, ctx, ingest, newer, syncing.ResultDispositionRecorded)
+				} else {
+					if mutation.ExpectedObjectRowVersion != committedVersion {
+						t.Fatal("retry did not use the first competing transaction's committed version")
+					}
+					advance := newer
+					signal := *newer.LiveSignal
+					signal.Sequence++
+					advance.LiveSignal = &signal
+					requireSyncInterleavingSuccess(t, ctx, ingest, advance, syncing.ResultDispositionExactDuplicate)
+				}
+				committedVersion = readSyncInterleavingProjectionVersions(t, ctx, fixture, prefix).monitoring
+				if mutation.ExpectedObjectRowVersion == committedVersion {
+					t.Fatal("competing transaction did not advance the row version")
+				}
+				before = readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+			}
+			overlap.afterGuard = func(attempt int, err error) {
+				if !errors.Is(err, incidents.ErrIncidentProjectionConflict) {
+					t.Fatalf("attempt %d error = %v, want typed conflict", attempt, err)
+				}
+				if got := readSyncInterleavingProjectionState(t, ctx, fixture, prefix); got != before {
+					t.Fatalf("attempt %d changed committed projection: before=%+v after=%+v", attempt, before, got)
+				}
+				if got := readSyncInterleavingProjectionVersions(t, ctx, fixture, prefix).monitoring; got != committedVersion {
+					t.Fatal("conflicted mutation overwrote competing version")
+				}
+			}
+			processor := incidents.NewService(repo, nil, reader, overlap, notifier, nil, time.Minute, time.Minute)
+			captured := &incidentConflictSyncRepository{Repository: syncRepo}
+			result, err := syncing.NewService(captured, processor).SyncBatch(ctx, first)
+			if err != nil || result.Disposition != syncing.ResultDispositionRecorded || result.Plan.HostSampleFrequencyTier == "" {
+				t.Fatal("expected a recorded sync with a collection plan")
+			}
+			returned, err := json.Marshal(result)
+			if err != nil || !bytes.Equal(returned, captured.committed) {
+				t.Fatal("sync response or plan changed after conflicts")
+			}
+			if len(overlap.errors) != 2 {
+				t.Fatalf("attempts=%d, want two real conflicts", len(overlap.errors))
+			}
+			raw := readSyncInterleavingRawState(t, ctx, fixture, prefix)
+			if raw.eventCount != 0 || raw.notificationCount != 0 || len(notifier.messages) != 0 {
+				t.Fatalf("conflicts caused side effects: raw=%+v sends=%d", raw, len(notifier.messages))
+			}
+			regular := incidents.NewService(repo, nil, reader, writer, notifier, nil, time.Minute, time.Minute)
+			service := syncing.NewService(syncRepo, regular)
+			nextDisk := 99.0
+			if scenario == "transient" {
+				nextDisk = 40
+			}
+			for sequence := int64(3); sequence <= 4; sequence++ {
+				requireSyncInterleavingSuccess(t, ctx, service, batch(sequence, nextDisk), syncing.ResultDispositionRecorded)
+				if scenario == "persistent" && len(notifier.messages) != 1 {
+					t.Fatalf("evaluation %d: want exactly one alert so far", sequence)
+				}
+			}
+			state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+			raw = readSyncInterleavingRawState(t, ctx, fixture, prefix)
+			if scenario == "transient" {
+				if state.monitoringActiveCount != 0 || raw.eventCount != 0 || raw.notificationCount != 0 || len(notifier.messages) != 0 {
+					t.Fatalf("transient anomaly was unexpectedly replayed: state=%+v raw=%+v sends=%d", state, raw, len(notifier.messages))
+				}
+				return
+			}
+			if state.monitoringActiveCount != 1 || state.monitoringHealth != string(incidents.SeverityCritical) || raw.eventCount != 1 || raw.notificationCount != 1 || len(notifier.messages) != 1 ||
+				state.monitoringSummary == "" {
+				t.Fatalf("persistent anomaly did not alert once: state=%+v raw=%+v sends=%d", state, raw, len(notifier.messages))
+			}
+			incidentID := assertDiskDelivery(t, ctx, fixture, first.MonitoringInstanceID, "", notifier.messages[0])
+			for sequence := int64(5); sequence <= 6; sequence++ {
+				requireSyncInterleavingSuccess(t, ctx, service, batch(sequence, 40), syncing.ResultDispositionRecorded)
+				if len(notifier.messages) != 2 {
+					t.Fatalf("evaluation %d: want one alert and one recovery", sequence)
+				}
+			}
+			state = readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+			raw = readSyncInterleavingRawState(t, ctx, fixture, prefix)
+			if state.monitoringActiveCount != 0 || state.activeSignature != "" || raw.eventCount != 2 || raw.notificationCount != 2 || len(notifier.messages) != 2 {
+				t.Fatalf("natural recovery was not recorded once: state=%+v raw=%+v sends=%d", state, raw, len(notifier.messages))
+			}
+			assertDiskDelivery(t, ctx, fixture, first.MonitoringInstanceID, incidentID, notifier.messages[1])
+		})
+	}
 }
 
 func TestPostgresIntegrationIncidentProjectionCAS(t *testing.T) {
