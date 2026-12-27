@@ -327,8 +327,10 @@ describe('Asset Decisions automatic group workflows', () => {
 
     await waitFor(() => expect(screen.getByText('已保存组合决策记录：德国主备取舍')).toBeInTheDocument())
     expect(await screen.findByRole('dialog', { name: '德国主备取舍' })).toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
-    expect(screen.queryAllByRole('dialog')).toHaveLength(1)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    })
     expect(findFetchCall(fetchMock, '/api/asset-decisions/records', 'POST')).toEqual([
       '/api/asset-decisions/records',
       {
@@ -404,8 +406,10 @@ describe('Asset Decisions automatic group workflows', () => {
       'POST /api/asset-decisions/manual-groups',
     ])
     expectTabPanelRelationship(manualDialog, '自定义组合详情分区')
-    expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
-    expect(screen.queryAllByRole('dialog')).toHaveLength(1)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    })
     expect(within(manualDialog).queryByRole('heading', { name: '组合推进状态' })).not.toBeInTheDocument()
     expect(within(manualDialog).queryByRole('heading', { name: '自定义组合证据矩阵' })).not.toBeInTheDocument()
     expect(within(manualDialog).queryByText('SCENARIO DECISION')).not.toBeInTheDocument()
@@ -553,11 +557,17 @@ describe('Asset Decisions automatic group workflows', () => {
 
       await waitFor(() => expect(screen.getByText(`已创建自定义组合：德国主力组合 ${taskPanel.name}`)).toBeInTheDocument())
       expect(findFetchCall(fetchMock, '/api/asset-decisions/manual-groups', 'POST')).toBeDefined()
-      expect(await screen.findByRole('dialog', { name: '自定义资产组合详情' })).toBeInTheDocument()
-      expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
-      expect(screen.queryAllByRole('dialog')).toHaveLength(1)
-      fireEvent.click(within(await screen.findByRole('dialog', { name: '自定义资产组合详情' })).getByRole('button', { name: '关闭' }))
-      expect(await screen.findByRole('dialog', { name: '自定义组合与场景模板' })).toBeInTheDocument()
+      const detail = await waitFor(() => {
+        const current = screen.getByRole('dialog', { name: '自定义资产组合详情' })
+        expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
+        expect(screen.getAllByRole('dialog')).toHaveLength(1)
+        expect(screen.getByLabelText('自定义组合与场景模板', { selector: '[role="dialog"]' })).toHaveAttribute('inert')
+        return current
+      })
+      fireEvent.click(within(detail).getByRole('button', { name: '关闭' }))
+      const workspace = await screen.findByRole('dialog', { name: '自定义组合与场景模板' })
+      expect(workspace).not.toHaveAttribute('inert')
+      await waitFor(() => expect(workspace.contains(document.activeElement)).toBe(true))
 
       unmount()
       vi.unstubAllGlobals()
