@@ -23,6 +23,17 @@ import {
   expectNoDetailCoverWhileInTaskPanel,
 } from './testFixtures'
 
+async function waitForManualGroupDetail() {
+  return waitFor(() => {
+    const detail = screen.getByRole('dialog', { name: '自定义资产组合详情' })
+    expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByLabelText('自定义组合与场景模板', { selector: '[role="dialog"]' })).toHaveAttribute('inert')
+    expect(detail.contains(document.activeElement)).toBe(true)
+    return detail
+  })
+}
+
 describe('Asset Decisions automatic group workflows', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -478,11 +489,14 @@ describe('Asset Decisions automatic group workflows', () => {
     fireEvent.click(within(groupDialog).getByRole('button', { name: '转为自定义组合' }))
 
     await waitFor(() => expect(screen.getByText('已创建自定义组合：德国主力组合')).toBeInTheDocument())
-    const manualDialog = await screen.findByRole('dialog', { name: '自定义资产组合详情' })
+    const manualDialog = await waitForManualGroupDetail()
     expect(screen.queryByRole('heading', { name: '自定义分组' })).not.toBeInTheDocument()
     fireEvent.click(within(manualDialog).getByRole('button', { name: '关闭' }))
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '自定义资产组合详情' })).not.toBeInTheDocument())
+    const workspace = await screen.findByRole('dialog', { name: '自定义组合与场景模板' })
+    expect(workspace).not.toHaveAttribute('inert')
+    await waitFor(() => expect(workspace.contains(document.activeElement)).toBe(true))
     expect(screen.getByRole('heading', { name: '自定义分组' })).toBeInTheDocument()
     const manualSection = screen.getByRole('heading', { name: '自定义组合' }).closest('section')
     expect(within(manualSection!).getByText('德国主力组合')).toBeInTheDocument()
@@ -557,13 +571,7 @@ describe('Asset Decisions automatic group workflows', () => {
 
       await waitFor(() => expect(screen.getByText(`已创建自定义组合：德国主力组合 ${taskPanel.name}`)).toBeInTheDocument())
       expect(findFetchCall(fetchMock, '/api/asset-decisions/manual-groups', 'POST')).toBeDefined()
-      const detail = await waitFor(() => {
-        const current = screen.getByRole('dialog', { name: '自定义资产组合详情' })
-        expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
-        expect(screen.getAllByRole('dialog')).toHaveLength(1)
-        expect(screen.getByLabelText('自定义组合与场景模板', { selector: '[role="dialog"]' })).toHaveAttribute('inert')
-        return current
-      })
+      const detail = await waitForManualGroupDetail()
       fireEvent.click(within(detail).getByRole('button', { name: '关闭' }))
       const workspace = await screen.findByRole('dialog', { name: '自定义组合与场景模板' })
       expect(workspace).not.toHaveAttribute('inert')
