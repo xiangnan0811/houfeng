@@ -7,7 +7,7 @@ import { MonitoringDetailPage, MonitoringDetailPageContent } from './MonitoringD
 import { SubjectActivityPage } from './SubjectActivityPage'
 import { SubjectRecordsPage } from './SubjectRecordsPage'
 import { RecordNewPage } from './records/RecordNewPage'
-import { VPSServicesSection } from './vps-detail/VPSServicesSection'
+import { ServiceDossier } from './vps-detail/VPSServicesSection'
 import { formatDateTime } from '../lib/format'
 import type * as DraftBuffers from './records/draftBuffer'
 
@@ -511,7 +511,7 @@ describe('MonitoringDetailPage', () => {
       </StrictMode>,
     )
 
-    await waitFor(() => expect(screen.getByText('加载中')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('关联 VPS 加载中…')).toBeInTheDocument())
 
     linkedVPSResponse.resolve(mockJSONResponse([
       {
@@ -536,7 +536,7 @@ describe('MonitoringDetailPage', () => {
     await waitFor(() => expect(screen.getByText('Slow Response VPS')).toBeInTheDocument())
     expect(screen.getByRole('link', { name: 'Slow Response VPS' })).toHaveAttribute('href', '/vps/vps_slow')
     expect(screen.queryByText('delayed response')).not.toBeInTheDocument()
-    expect(screen.queryByText('加载中')).not.toBeInTheDocument()
+    expect(screen.queryByText('关联 VPS 加载中…')).not.toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances/mi_slow/vps', {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
@@ -805,7 +805,7 @@ describe('MonitoringDetailPage', () => {
       }),
     )
     // The menu shows only the permitted lifecycle actions...
-    expect(screen.getByText('当前：已接入')).toBeInTheDocument()
+    expect(screen.getByText('生命周期 · 已接入')).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '退役' })).toBeEnabled()
     expect(screen.queryByRole('menuitem', { name: '归档' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '永久清理' })).not.toBeInTheDocument()
@@ -899,7 +899,7 @@ describe('MonitoringDetailPage', () => {
       expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ reason: '已不再需要观测' })
     })
     openRuntimeMenu()
-    expect(screen.getByText('当前：已退役')).toBeInTheDocument()
+    expect(screen.getByText('生命周期 · 已退役')).toBeInTheDocument()
     expect(screen.getAllByText('暂停').length).toBeGreaterThan(0)
   })
 
@@ -986,7 +986,7 @@ describe('MonitoringDetailPage', () => {
     expect(screen.getByText('实例已更新，请关闭后重新确认。')).toBeInTheDocument()
     // Re-open 管理 to observe the forced reload; the pending request must be reused.
     openRuntimeMenu()
-    await waitFor(() => expect(screen.getByText('正在加载…')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('正在加载审查…')).toBeInTheDocument())
     expect(screen.queryByRole('menuitem', { name: '退役' })).not.toBeInTheDocument()
     expect(reviewGets).toBe(3)
 
@@ -1002,7 +1002,7 @@ describe('MonitoringDetailPage', () => {
       })))
     })
 
-    await waitFor(() => expect(screen.queryByText('正在加载…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('正在加载审查…')).not.toBeInTheDocument())
     expect(screen.queryByRole('menuitem', { name: '退役' })).not.toBeInTheDocument()
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET')).toEqual([])
     expect(reviewGets).toBe(3)
@@ -1064,6 +1064,26 @@ describe('MonitoringDetailPage', () => {
             is_backfilled: false,
             sync_batch_id: 'sync-001',
           },
+          host_metric_points: [
+            {
+              observed_at: '2026-04-24T09:05:00Z',
+              sample_count: 1,
+              cpu_usage_pct: 12.5,
+              mem_used_pct: 65,
+              disk_used_pct: 52,
+              inode_used_pct: 11,
+              load_1: 0.3,
+              load_5: 0.4,
+              load_15: 0.5,
+              cpu_iowait_pct: 0.4,
+              swap_used_pct: 0,
+              disk_busy_pct: 3,
+              net_in_bytes_per_sec: 1024,
+              net_out_bytes_per_sec: 2048,
+              disk_read_bytes_per_sec: 3072,
+              disk_write_bytes_per_sec: 4096,
+            },
+          ],
         }),
       )
       .mockResolvedValueOnce(
@@ -1111,15 +1131,13 @@ describe('MonitoringDetailPage', () => {
     )
 
     // Identity reads name first; the sample itself only annotates the chart section.
-    expect(screen.getByText(/2小时 0分钟/)).toBeInTheDocument()
+    expect(screen.getAllByText(/2小时 0分钟/).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('Tokyo')).toBeInTheDocument()
     expect(screen.getByText('Vultr')).toBeInTheDocument()
     expect(screen.queryByText(/ap-northeast-1/)).not.toBeInTheDocument()
-    expect(screen.getByText('0.1%')).toBeInTheDocument()
-    expect(screen.getByText(/2.0 GB/i)).toBeInTheDocument()
-    expect(screen.getAllByText('容量').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText(/8.0 GB/i)).toBeInTheDocument()
-    expect(screen.getByText(/100.0 GB/i)).toBeInTheDocument()
+    expect(screen.getByText('窃取 0.1%')).toBeInTheDocument()
+    expect(screen.getByText(/可用 2\.0 GB/i)).toBeInTheDocument()
+    expect(screen.getByText(/100\.0 GB/i)).toBeInTheDocument()
     expect(screen.queryByText('将在 incidents / events 切片接入后替换为真实内容。')).not.toBeInTheDocument()
 
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/monitoring-instances/mi_001', {
@@ -1220,9 +1238,9 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument(),
     )
 
-    expect(screen.getAllByText('容量').length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByText('0 B')).not.toBeInTheDocument()
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText(/1小时 0分钟/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('该窗口没有样本')).toBeInTheDocument()
   })
 
   it('renders sparklines and a sample-count meta line when host metric points are present', async () => {
@@ -1407,17 +1425,16 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Trend Monitoring Instance' })).toBeInTheDocument(),
     )
 
-    expect(container.querySelectorAll('.monitoring-detail-chart').length).toBe(8)
-    expect(container.querySelectorAll('.monitoring-detail-charts polyline').length).toBeGreaterThanOrEqual(8)
-    expect(container.querySelector('.monitoring-detail-chart--network')).not.toBeNull()
-    expect(container.querySelectorAll('.monitoring-detail-chart--network .metric-chart__line--secondary').length).toBe(1)
-    expect(container.querySelectorAll('.monitoring-detail-chart--mem .metric-chart__line--secondary').length).toBe(1)
-    expect(container.querySelectorAll('.monitoring-detail-chart--load .metric-chart__line--tertiary').length).toBe(1)
-    expect(container.querySelectorAll('.monitoring-detail-chart--iowait .metric-chart__line--secondary').length).toBe(1)
-    expect(container.querySelectorAll('.monitoring-detail-chart--disk-io .metric-chart__line--secondary').length).toBe(1)
-    expect(container.querySelector('.monitoring-detail-chart--inode')).not.toBeNull()
-    expect(container.querySelector('.monitoring-detail-chart--net-in')).toBeNull()
-    expect(container.querySelectorAll('.monitoring-detail-charts details').length).toBe(0)
+    expect(container.querySelectorAll('.tb-lane').length).toBe(8)
+    expect(container.querySelectorAll('.tb-board path.tb-main').length).toBeGreaterThanOrEqual(8)
+    expect(container.querySelector('.tb-lane[data-lane="net"]')).not.toBeNull()
+    expect(container.querySelectorAll('.tb-lane[data-lane="net"] path.tb-side').length).toBe(1)
+    expect(container.querySelectorAll('.tb-lane[data-lane="mem"] path.tb-side').length).toBe(1)
+    expect(container.querySelectorAll('.tb-lane[data-lane="load"] path.tb-side').length).toBe(2)
+    expect(container.querySelectorAll('.tb-lane[data-lane="iowait"] path.tb-side').length).toBe(1)
+    expect(container.querySelectorAll('.tb-lane[data-lane="io"] path.tb-side').length).toBe(1)
+    expect(container.querySelector('.tb-lane[data-lane="inode"]')).not.toBeNull()
+    expect(container.querySelectorAll('.tb-board details').length).toBe(0)
   })
 
   it('renders realtime trends from recent host samples before websocket messages arrive', async () => {
@@ -1482,8 +1499,9 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Seeded Realtime Monitoring Instance' })).toBeInTheDocument(),
     )
 
-    expect(screen.getByText(/实时点/)).toBeInTheDocument()
-    expect(container.querySelectorAll('.monitoring-detail-charts polyline').length).toBeGreaterThanOrEqual(4)
+    expect(container.querySelector('.tb-foot')).toHaveTextContent('实时')
+    expect(container.querySelector('.tb-stamp')).toHaveTextContent(/最新/)
+    expect(container.querySelectorAll('.tb-board path.tb-main').length).toBeGreaterThanOrEqual(4)
   })
 
   it('shows inline metric values on each chart at the shared hover time', async () => {
@@ -1607,38 +1625,26 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Hover Monitoring Instance' })).toBeInTheDocument(),
     )
 
-    const svg = container.querySelector('.monitoring-detail-charts svg')!
-    svg.getBoundingClientRect = () => ({
-      x: 0,
-      y: 0,
-      top: 0,
-      left: 0,
-      right: 360,
-      bottom: 160,
-      width: 360,
-      height: 160,
-      toJSON: () => ({}),
-    })
-    fireEvent.mouseMove(svg, { clientX: 360 })
+    const cpuSlider = screen.getByRole('slider', { name: 'CPU 使用率' })
+    fireEvent.keyDown(cpuSlider, { key: 'End' })
 
     await waitFor(() =>
-      expect(container.querySelectorAll('.monitoring-detail-charts .metric-chart__cursor').length).toBe(8),
+      expect(container.querySelectorAll('.tb-board .tb-cursor').length).toBe(8),
     )
-    expect(container.querySelectorAll('.monitoring-detail-charts .metric-chart__tooltip').length).toBe(8)
-    expect(container.querySelector('.monitoring-detail-observations__footer')).toHaveTextContent('选中')
+    expect(container.querySelector('.tb-stamp')).toHaveTextContent('已锁定')
 
-    const readoutFor = (name: string) => within(screen.getByRole('region', { name }))
-    expect(readoutFor('CPU 使用率').getAllByText('42.0%').length).toBeGreaterThan(0)
-    expect(readoutFor('内存使用率').getAllByText(/63\.0%/).length).toBeGreaterThan(0)
-    expect(readoutFor('内存使用率').getAllByText(/3\.0%/).length).toBeGreaterThan(0)
-    expect(readoutFor('磁盘使用率').getAllByText('61.0%').length).toBeGreaterThan(0)
-    expect(readoutFor('Inode 使用率').getAllByText('13.0%').length).toBeGreaterThan(0)
-    expect(readoutFor('网络').getAllByText(/4\.0 KB\/s/).length).toBeGreaterThan(0)
-    expect(readoutFor('网络').getAllByText(/8\.0 KB\/s/).length).toBeGreaterThan(0)
-    expect(screen.getByRole('region', { name: '负载' })).toHaveTextContent('0.9')
-    expect(screen.getByRole('region', { name: 'I/O 等待' })).toHaveTextContent('7.0%')
-    expect(screen.getByRole('region', { name: 'I/O 等待' })).toHaveTextContent('9.0%')
-    expect(readoutFor('磁盘读写').getAllByText(/2\.0 KB\/s/).length).toBeGreaterThan(0)
+    const lane = (key: string) => container.querySelector(`.tb-lane[data-lane="${key}"]`) as HTMLElement
+    expect(lane('cpu').querySelector('.hf-readout')).toHaveTextContent('42.0%')
+    expect(lane('mem').querySelector('.hf-readout')).toHaveTextContent('63.0%')
+    expect(lane('mem')).toHaveTextContent('交换 3.0%')
+    expect(lane('disk').querySelector('.hf-readout')).toHaveTextContent('61.0%')
+    expect(lane('inode').querySelector('.hf-readout')).toHaveTextContent('13.0%')
+    expect(lane('net').querySelector('.hf-readout')).toHaveTextContent(/4\.0\s*KB\/s/)
+    expect(lane('net')).toHaveTextContent('上行 8.0 KB/s')
+    expect(lane('load')).toHaveTextContent('0.9')
+    expect(lane('iowait').querySelector('.hf-readout')).toHaveTextContent('7.0%')
+    expect(lane('iowait')).toHaveTextContent('繁忙 9.0%')
+    expect(lane('io').querySelector('.hf-readout')).toHaveTextContent(/2\.0\s*KB\/s/)
   })
 
   it('renders an empty state when no host metric points are available', async () => {
@@ -1670,14 +1676,13 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Empty Trend Monitoring Instance' })).toBeInTheDocument(),
     )
 
-    // No samples in the window: the section says so, and every plot keeps its slot.
+    // No samples in the window: the section says so honestly without fabricating points.
     expect(screen.getByText('该窗口没有样本')).toBeInTheDocument()
-    expect(container.querySelectorAll('.monitoring-detail-chart').length).toBe(8)
-    expect(container.querySelectorAll('.monitoring-detail-chart .metric-chart--empty').length).toBe(8)
-    expect(screen.getByText('当前样本 尚无')).toBeInTheDocument()
-    const emptyFooter = container.querySelector('.monitoring-detail-observations__footer')?.textContent ?? ''
+    expect(container.querySelector('.tb-empty')).not.toBeNull()
+    expect(screen.getByText('尚无样本')).toBeInTheDocument()
+    const emptyFooter = container.querySelector('.tb-foot')?.textContent ?? ''
     expect(emptyFooter).toMatch(/近 24h/)
-    expect(emptyFooter).not.toMatch(/\d{4}\//)
+    expect(emptyFooter).not.toContain('近 24h ·')
     expect(emptyFooter).not.toContain('窗口区间未知')
   })
 
@@ -1742,12 +1747,10 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument(),
     )
 
-    // Buckets exist but hold no samples, so the window is still reported as empty
-    // while every plot keeps its slot with its own placeholder.
+    // Buckets exist but hold no samples, so the window is still reported as empty.
     expect(await screen.findByText('该窗口没有样本')).toBeInTheDocument()
-    expect(container.querySelectorAll('.monitoring-detail-chart').length).toBe(8)
-    expect(container.querySelectorAll('.monitoring-detail-chart .metric-chart--empty').length).toBe(8)
-    expect(container.querySelectorAll('.monitoring-detail-charts polyline').length).toBe(0)
+    expect(container.querySelector('.tb-empty')).not.toBeNull()
+    expect(container.querySelectorAll('.tb-board path.tb-main').length).toBe(0)
     expect(screen.queryByText('0.0')).not.toBeInTheDocument()
   })
 
@@ -1892,8 +1895,8 @@ describe('MonitoringDetailPage', () => {
       ).toBeInTheDocument(),
     )
     // The page keeps rendering its own evidence while incidents/events fail.
-    expect(screen.getByRole('heading', { name: /CPU 使用率/ })).toBeInTheDocument()
-    expect(screen.getByText('incidents unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '资源趋势' })).toBeInTheDocument()
+    expect(screen.getByText(/incidents unavailable/)).toBeInTheDocument()
     expect(screen.getByText('events unavailable')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试加载活跃异常' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '重试加载相关事件' })).toBeEnabled()
@@ -1973,7 +1976,7 @@ describe('MonitoringDetailPage', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: '重试加载活跃异常' }))
     await waitFor(() => {
-      expect(document.querySelector('.observability-notice')?.textContent).toContain('活跃 1')
+      expect(document.querySelector('.hf-notice')?.textContent).toContain('活跃 1')
     })
     // The explicit primary issue summary wins over the incident summary.
     expect(screen.getByText('磁盘使用率偏高')).toBeInTheDocument()
@@ -2009,8 +2012,8 @@ describe('MonitoringDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByText('绑定冲突待确认')).toBeInTheDocument())
-    const conflictNotice = document.querySelector('.observability-notice')
-    expect(conflictNotice?.querySelector('.observability-notice__actions')).toContainElement(
+    const conflictNotice = document.querySelector('.hf-notice[data-tone="alert"]')
+    expect(conflictNotice).toContainElement(
       screen.getByRole('button', { name: '处置绑定冲突' }),
     )
     expect(screen.queryByRole('heading', { name: '绑定冲突处置' })).not.toBeInTheDocument()
@@ -2585,8 +2588,10 @@ describe('MonitoringDetailPage', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '退出维护' }))
 
     await waitFor(() =>
-      expect(screen.getByRole('menuitem', { name: '进入维护' })).toBeInTheDocument(),
+      expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/monitoring-instances/mi_maintenance/runtime/exit-maintenance', expect.anything()),
     )
+    openRuntimeMenu()
+    expect(screen.getByRole('menuitem', { name: '进入维护' })).toBeInTheDocument()
     expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/monitoring-instances/mi_maintenance/runtime/exit-maintenance', {
       method: 'POST',
       headers: { Accept: 'application/json' },
@@ -2762,7 +2767,7 @@ describe('MonitoringDetailPage', () => {
 
     expect(screen.getByRole('alertdialog', { name: '确认暂停监控实例监控' })).toBeInTheDocument()
     expect(screen.getByText('当前：监控运行状态为启用。')).toBeInTheDocument()
-    expect(screen.getByText('操作后：监控运行状态变为暂停。')).toBeInTheDocument()
+    expect(screen.getByText('监控运行状态变为暂停。')).toBeInTheDocument()
     expect(
       screen.getByText(
         '会停止主机指标采集，并停止该监控实例承担的探针执行。趋势图会从此开始出现数据空档。',
@@ -2778,16 +2783,19 @@ describe('MonitoringDetailPage', () => {
     expect(fetchSpy.mock.calls.filter(([url, request]) => (
       String(url) === '/api/monitoring-instances/mi_001/runtime/pause' && request?.method === 'POST'
     ))).toEqual([])
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: '暂停监控' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: '管理' })).toHaveFocus())
 
+    openRuntimeMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: '暂停监控' }))
     const confirmPause = await screen.findByRole('button', { name: '确认暂停监控' })
     await waitFor(() => expect(confirmPause).toBeEnabled())
     fireEvent.click(confirmPause)
 
     expect(confirmMock).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: '恢复监控' })).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByRole('menuitem', { name: '恢复监控' })).toHaveFocus())
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: '管理' })).toHaveFocus())
+    openRuntimeMenu()
+    expect(screen.getByRole('menuitem', { name: '恢复监控' })).toBeInTheDocument()
     await waitFor(() => {
       const post = fetchSpy.mock.calls.find(([url, request]) => (
         String(url) === '/api/monitoring-instances/mi_001/runtime/pause' && request?.method === 'POST'
@@ -2923,8 +2931,10 @@ describe('MonitoringDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认暂停监控' }))
 
     await waitFor(() =>
-      expect(screen.getByRole('menuitem', { name: '恢复监控' })).toBeInTheDocument(),
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(),
     )
+    openRuntimeMenu()
+    expect(screen.getByRole('menuitem', { name: '恢复监控' })).toBeInTheDocument()
     expect(fetchMock).toHaveBeenNthCalledWith(7, '/api/monitoring-instances/mi_pause_error/runtime/pause', {
       method: 'POST',
       headers: {
@@ -3727,11 +3737,11 @@ describe('MonitoringDetailPage', () => {
     // One notice line replaces the danger card plus the duplicated incident list.
     expect(container.querySelector('.watchtower-danger')).toBeNull()
     expect(screen.queryByText('当前主问题')).not.toBeInTheDocument()
-    const notice = container.querySelector('.observability-notice')!
+    const notice = container.querySelector('.hf-notice[data-tone="critical"]')!
+    expect(notice).not.toBeNull()
     expect(notice.textContent).toContain('磁盘使用率持续超过阈值')
     expect(notice.textContent).toContain('活跃 3')
-    expect(notice.className).toContain('observability-notice--critical')
-    expect(notice.querySelector('.observability-notice__actions')).toContainElement(
+    expect(notice).toContainElement(
       within(notice as HTMLElement).getByRole('button', { name: '查看事件' }),
     )
     fireEvent.click(within(notice as HTMLElement).getByRole('button', { name: '查看事件' }))
@@ -3786,6 +3796,26 @@ describe('MonitoringDetailPage', () => {
               is_backfilled: false,
               sync_batch_id: 'sync-m',
             },
+            host_metric_points: [
+              {
+                observed_at: '2026-04-24T10:00:00Z',
+                sample_count: 1,
+                cpu_usage_pct: 33,
+                mem_used_pct: 55,
+                swap_used_pct: 1,
+                disk_used_pct: 60,
+                inode_used_pct: 12,
+                load_1: 0.4,
+                load_5: 0.5,
+                load_15: 0.6,
+                cpu_iowait_pct: 5,
+                disk_busy_pct: 4,
+                net_in_bytes_per_sec: 1024,
+                net_out_bytes_per_sec: 2048,
+                disk_read_bytes_per_sec: 512,
+                disk_write_bytes_per_sec: 768,
+              },
+            ],
             recent_host_samples: [],
           }),
         )
@@ -3807,33 +3837,25 @@ describe('MonitoringDetailPage', () => {
 
     expect(container.querySelectorAll('.watchtower-metric-group').length).toBe(0)
     expect(container.querySelectorAll('.watchtower-metric-card').length).toBe(0)
-    const grid = container.querySelector('.monitoring-detail-charts')!
-    expect(grid).toHaveAttribute('data-layout', 'wide')
-    expect(container.querySelectorAll('.monitoring-detail-chart').length).toBe(8)
-    for (const name of ['CPU 使用率', '内存使用率', '磁盘使用率', 'Inode 使用率', '负载', 'I/O 等待', '网络', '磁盘读写']) {
-      expect(screen.getByRole('heading', { name: new RegExp(`^${name}。`) })).toBeInTheDocument()
+    const board = container.querySelector('.tb-board')!
+    expect(board).not.toBeNull()
+    expect(container.querySelectorAll('.tb-lane').length).toBe(8)
+    for (const key of ['cpu', 'mem', 'disk', 'inode', 'load', 'iowait', 'net', 'io']) {
+      expect(container.querySelector(`.tb-lane[data-lane="${key}"]`)).not.toBeNull()
     }
-    const heights = Array.from(grid.querySelectorAll('svg')).map((svg) => svg.getAttribute('height'))
-    expect(heights.filter((height) => height === '200')).toHaveLength(8)
-    for (const variant of ['cpu', 'mem', 'disk', 'inode', 'load', 'iowait', 'network', 'disk-io']) {
-      expect(container.querySelector(`.monitoring-detail-chart--${variant}`)).not.toBeNull()
-    }
-    expect(container.querySelector('.monitoring-detail-chart--net-in')).toBeNull()
     expect(container.querySelectorAll('details').length).toBe(0)
-    expect(screen.getByRole('region', { name: 'Inode 使用率' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: '磁盘读写' })).toBeInTheDocument()
-    const mem = container.querySelector('.monitoring-detail-chart--mem')!
+    expect(screen.getByRole('slider', { name: 'Inode 使用率' })).toBeInTheDocument()
+    expect(screen.getByRole('slider', { name: '磁盘读取' })).toBeInTheDocument()
+    const mem = container.querySelector('.tb-lane[data-lane="mem"]')!
     expect(mem.textContent).toContain('交换')
-    expect(mem.querySelector('.monitoring-detail-chart__notes')?.textContent).not.toContain('交换')
-    expect(mem.querySelector('.monitoring-detail-chart__notes')?.textContent).toContain('可用')
+    expect(mem.textContent).toContain('可用')
 
     // The window control shares the chart section head; nothing owns a bare row.
     expect(container.querySelector('.monitoring-detail-time-window')).toBeNull()
-    const head = container.querySelector('.monitoring-detail-observations__head')!
-    expect(head.querySelector('.monitoring-detail-observations__toolbar')).not.toBeNull()
+    const head = container.querySelector('.tb-head')!
     expect(within(head as HTMLElement).getByRole('group', { name: '观测时间窗口' })).toBeInTheDocument()
     expect(within(head as HTMLElement).queryByText(/窗口末值/)).toBeNull()
-    expect(container.querySelector('.monitoring-detail-observations__footer')?.textContent).toMatch(/近 24h/)
+    expect(container.querySelector('.tb-foot')?.textContent).toMatch(/近 24h/)
   })
 
   it('removes the old folded property sections while keeping standalone data sections', async () => {
@@ -3878,7 +3900,7 @@ describe('MonitoringDetailPage', () => {
     // Metadata and lifecycle moved into the header 管理 menu; the sample survives only
     // as the chart-section footer.
     expect(screen.getByRole('button', { name: '管理' })).toBeInTheDocument()
-    expect(screen.getByText('当前样本 尚无')).toBeInTheDocument()
+    expect(screen.getByText('尚无样本')).toBeInTheDocument()
     expect(container.querySelector('.watchtower-snapshot-meta')).toBeNull()
   })
 
@@ -4220,8 +4242,8 @@ describe('MonitoringDetailPage', () => {
     await waitFor(() =>
       expect(screen.getByText('历史已恢复异常摘要')).toBeInTheDocument(),
     )
-    expect(screen.getByText('监控实例磁盘压力')).toBeInTheDocument()
-    expect(screen.queryByText('monitoring_instance_disk_pressure')).not.toBeInTheDocument()
+    expect(within(historyDrawer).getByText(/监控实例磁盘压力/)).toBeInTheDocument()
+    expect(within(historyDrawer).queryByText('monitoring_instance_disk_pressure')).not.toBeInTheDocument()
 
     // Closing the drawer removes the dialog from the DOM.
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
@@ -4352,24 +4374,21 @@ describe('MonitoringDetailPage', () => {
     }))
 
     renderMonitoringDetail('mi_net')
-    const network = await screen.findByRole('region', { name: '网络' })
-    const value = () => network.querySelector('.monitoring-detail-chart__current') as HTMLElement
-    const scope = () => within(network).getByText('口径').parentElement as HTMLElement
-    await waitFor(() => expect(value()).toHaveTextContent('↓ 20.0 MB/s ↑ 20.0 MB/s'))
-    expect(scope()).toHaveTextContent('出口网卡')
+    const emptyBox = () => document.querySelector('.tb-empty') as HTMLElement
+    await waitFor(() => expect(emptyBox()).toHaveTextContent('下行 20.0 MB/s · 上行 20.0 MB/s'))
+    expect(emptyBox()).toHaveTextContent('口径 出口网卡')
 
     fireEvent.click(screen.getByRole('button', { name: '7d' }))
     await waitFor(() => expect(requested7d).toBe(true))
-    expect(value()).toHaveTextContent('↓ — ↑ —')
-    expect(scope()).toHaveTextContent('—')
-    expect(scope()).not.toHaveTextContent('出口网卡')
+    expect(emptyBox()).not.toHaveTextContent('20.0 MB/s')
+    expect(emptyBox()).not.toHaveTextContent('出口网卡')
 
     await act(async () => {
       held7d.resolve(mockJSONResponse({ error: 'controlled metrics failure' }, 503))
     })
     await waitFor(() => expect(screen.getByRole('button', { name: '重试运行指标' })).toBeInTheDocument())
-    expect(value()).toHaveTextContent('↓ — ↑ —')
-    expect(scope()).not.toHaveTextContent('出口网卡')
+    expect(emptyBox()).not.toHaveTextContent('20.0 MB/s')
+    expect(emptyBox()).not.toHaveTextContent('出口网卡')
   })
 
   it.each(['pending', 'failed'] as const)(
@@ -4399,11 +4418,9 @@ describe('MonitoringDetailPage', () => {
       }))
 
       renderMonitoringDetail('mi_net')
-      const network = await screen.findByRole('region', { name: '网络' })
-      const value = () => network.querySelector('.monitoring-detail-chart__current') as HTMLElement
-      const scope = () => within(network).getByText('口径').parentElement as HTMLElement
-      await waitFor(() => expect(value()).toHaveTextContent('↓ 20.0 MB/s ↑ 20.0 MB/s'))
-      expect(scope()).toHaveTextContent('出口网卡')
+      const emptyBox = () => document.querySelector('.tb-empty') as HTMLElement
+      await waitFor(() => expect(emptyBox()).toHaveTextContent('下行 20.0 MB/s · 上行 20.0 MB/s'))
+      expect(emptyBox()).toHaveTextContent('口径 出口网卡')
 
       fireEvent.click(screen.getByRole('button', { name: '实时' }))
       await waitFor(() => expect(requestedRealtime).toBe(true))
@@ -4415,9 +4432,9 @@ describe('MonitoringDetailPage', () => {
       act(() => {
         socket.emitOpen()
       })
-      expect(within(network).getByText('等待实时样本')).toBeInTheDocument()
-      expect(value()).toHaveTextContent('↓ — ↑ —')
-      expect(scope()).not.toHaveTextContent('出口网卡')
+      expect(emptyBox()).toHaveTextContent('等待实时样本')
+      expect(emptyBox()).not.toHaveTextContent('20.0 MB/s')
+      expect(emptyBox()).not.toHaveTextContent('出口网卡')
 
       act(() => {
         socket.emitMessage({
@@ -4433,8 +4450,10 @@ describe('MonitoringDetailPage', () => {
           received_at: '2026-04-24T10:00:31Z',
         })
       })
-      await waitFor(() => expect(value()).toHaveTextContent('↓ 1.0 KB/s ↑ 2.0 KB/s'))
-      expect(scope()).toHaveTextContent('旧版汇总')
+      await waitFor(() => expect(document.querySelector('.tb-lane[data-lane="net"] .hf-readout')).toHaveTextContent(/1\.0\s*KB\/s/))
+      const netLane = document.querySelector('.tb-lane[data-lane="net"]') as HTMLElement
+      expect(netLane).toHaveTextContent('上行 2.0 KB/s')
+      expect(netLane).toHaveTextContent('口径 旧版汇总')
     },
   )
 
@@ -4511,7 +4530,7 @@ describe('MonitoringDetailPage', () => {
     act(() => {
       socket.emitOpen()
     })
-    await waitFor(() => expect(screen.getByText('已连接')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('实时流')).toBeInTheDocument())
 
     const firstSample = hostSampleRecord('mi_realtime', {
       observed_at: '2026-04-24T10:00:00Z',
@@ -4552,13 +4571,12 @@ describe('MonitoringDetailPage', () => {
       })
     })
 
-    await waitFor(() => expect(screen.getByText(/实时点/)).toBeInTheDocument())
-    expect(screen.getAllByText('42.0%').length).toBeGreaterThan(0)
-    expect(container.querySelectorAll('.monitoring-detail-charts polyline').length).toBeGreaterThanOrEqual(4)
+    await waitFor(() => expect(container.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).toHaveTextContent('42.0%'))
+    expect(container.querySelectorAll('.tb-board path.tb-main').length).toBeGreaterThanOrEqual(4)
 
     fireEvent.click(screen.getByRole('button', { name: '24h' }))
     await waitFor(() => expect(socket.close).toHaveBeenCalledTimes(1))
-    expect(screen.queryByText('已连接')).not.toBeInTheDocument()
+    expect(screen.queryByText('实时流')).not.toBeInTheDocument()
   })
 
   // ── Command execution ──
@@ -5017,8 +5035,8 @@ describe('MonitoringDetailPage', () => {
             element={(
               <>
                 <LocationStateProbe />
-                <VPSServicesSection
-                  services={[{
+                <ServiceDossier
+                  service={{
                     service_id: 'svc_001',
                     vps_id: 'vps_001',
                     name: 'Gateway',
@@ -5030,10 +5048,7 @@ describe('MonitoringDetailPage', () => {
                     note: '',
                     created_at: '2026-08-01T00:00:00Z',
                     updated_at: '2026-08-01T00:00:00Z',
-                  }]}
-                  error={null}
-                  notice={null}
-                  onCreate={vi.fn()}
+                  }}
                 />
               </>
             )}
@@ -5121,9 +5136,9 @@ describe('MonitoringDetailPage', () => {
         </MemoryRouter>,
       )
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '未关联' })).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('link', { name: '未关联 VPS' })).toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: '监控实例接入抽屉' })).not.toBeInTheDocument()
-      expect(screen.getByRole('link', { name: '未关联' })).toHaveAttribute('href', '/vps?view=unlinked')
+      expect(screen.getByRole('link', { name: '未关联 VPS' })).toHaveAttribute('href', '/vps?view=unlinked')
       const returnLink = screen.getByRole('link', { name: '返回来源 VPS' })
       expect(returnLink).toHaveAttribute('href', '/vps/vps_tokyo_origin')
       expect(screen.getByTestId('location-probe')).toHaveAttribute('data-state', JSON.stringify(navState))
@@ -5164,7 +5179,7 @@ describe('MonitoringDetailPage', () => {
         </MemoryRouter>,
       )
 
-      await waitFor(() => expect(screen.getByText('未同步')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText('关联 VPS 未同步')).toBeInTheDocument())
       const returnLink = screen.getByRole('link', { name: '返回来源 VPS' })
       expect(returnLink).toHaveAttribute('href', '/vps/vps_tokyo_origin')
     })
@@ -5316,9 +5331,9 @@ describe('MonitoringDetailPage', () => {
         </MemoryRouter>,
       )
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '未关联' })).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('link', { name: '未关联 VPS' })).toBeInTheDocument())
       expect(screen.queryByRole('link', { name: '返回来源 VPS' })).not.toBeInTheDocument()
-      expect(screen.getByRole('link', { name: '未关联' })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: '未关联 VPS' })).toBeInTheDocument()
     })
 
     it('preserves normal no-origin behavior without "返回来源 VPS"', async () => {
@@ -5341,9 +5356,9 @@ describe('MonitoringDetailPage', () => {
         </MemoryRouter>,
       )
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '未关联' })).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('link', { name: '未关联 VPS' })).toBeInTheDocument())
       expect(screen.queryByRole('link', { name: '返回来源 VPS' })).not.toBeInTheDocument()
-      expect(screen.getByRole('link', { name: '未关联' })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: '未关联 VPS' })).toBeInTheDocument()
     })
 
     it('carries validated return_vps through activity and restores header source VPS on return', async () => {
@@ -5406,18 +5421,18 @@ describe('MonitoringDetailPage', () => {
         </MemoryRouter>,
       )
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '未关联' })).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('link', { name: '未关联 VPS' })).toBeInTheDocument())
       const activityLink = screen.getByRole('link', { name: '活动' })
       expect(activityLink).toHaveAttribute('href', '/monitoring/mi_001/activity?return_vps=vps_tokyo_origin')
       expect(activityLink.getAttribute('href')).not.toContain('window=')
       fireEvent.click(activityLink)
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '返回详情' })).toBeInTheDocument())
-      expect(screen.getByRole('link', { name: '返回详情' })).toHaveAttribute(
+      await waitFor(() => expect(screen.getByRole('link', { name: '概览' })).toBeInTheDocument())
+      expect(screen.getByRole('link', { name: '概览' })).toHaveAttribute(
         'href',
         '/monitoring/mi_001?return_vps=vps_tokyo_origin',
       )
-      fireEvent.click(screen.getByRole('link', { name: '返回详情' }))
+      fireEvent.click(screen.getByRole('link', { name: '概览' }))
 
       await waitFor(() => expect(screen.getByRole('link', { name: '返回来源 VPS' })).toBeInTheDocument())
       expect(screen.getByRole('link', { name: '返回来源 VPS' })).toHaveAttribute('href', '/vps/vps_tokyo_origin')
@@ -5493,21 +5508,21 @@ describe('MonitoringDetailPage', () => {
       await waitFor(() => expect(screen.getByRole('link', { name: '记录' })).toBeInTheDocument())
       fireEvent.click(screen.getByRole('link', { name: '记录' }))
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '新建记录' })).toBeInTheDocument())
-      const newRecord = screen.getByRole('link', { name: '新建记录' })
+      await waitFor(() => expect(screen.getAllByRole('link', { name: '新建记录' }).length).toBeGreaterThan(0))
+      const newRecord = screen.getAllByRole('link', { name: '新建记录' })[0]!
       expect(newRecord.getAttribute('href')).toContain('return_to=%2Fmonitoring%2Fmi_001%2Frecords')
       expect(newRecord.getAttribute('href')).not.toContain('return_vps=')
       fireEvent.click(newRecord)
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '返回主体' })).toBeInTheDocument())
-      expect(screen.getByRole('link', { name: '返回主体' })).toHaveAttribute(
+      await waitFor(() => expect(screen.getByRole('link', { name: /返回主体/ })).toBeInTheDocument())
+      expect(screen.getByRole('link', { name: /返回主体/ })).toHaveAttribute(
         'href',
         '/monitoring/mi_001/records?return_vps=vps_tokyo_origin',
       )
-      fireEvent.click(screen.getByRole('link', { name: '返回主体' }))
+      fireEvent.click(screen.getByRole('link', { name: /返回主体/ }))
 
-      await waitFor(() => expect(screen.getByRole('link', { name: '返回详情' })).toBeInTheDocument())
-      fireEvent.click(screen.getByRole('link', { name: '返回详情' }))
+      await waitFor(() => expect(screen.getByRole('link', { name: '概览' })).toBeInTheDocument())
+      fireEvent.click(screen.getByRole('link', { name: '概览' }))
 
       await waitFor(() => expect(screen.getByRole('link', { name: '返回来源 VPS' })).toBeInTheDocument())
       expect(screen.getByRole('link', { name: '返回来源 VPS' })).toHaveAttribute('href', '/vps/vps_tokyo_origin')
@@ -5567,15 +5582,15 @@ describe('MonitoringDetailPage', () => {
       await waitFor(() => expect(screen.getByRole('link', { name: '记录' })).toBeInTheDocument())
       expect(screen.queryByRole('link', { name: '返回来源 VPS' })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('link', { name: '记录' }))
-      await waitFor(() => expect(screen.getByRole('link', { name: '新建记录' })).toBeInTheDocument())
-      fireEvent.click(screen.getByRole('link', { name: '新建记录' }))
-      await waitFor(() => expect(screen.getByRole('link', { name: '返回主体' })).toBeInTheDocument())
-      expect(screen.getByRole('link', { name: '返回主体' })).toHaveAttribute('href', '/monitoring/mi_001/records')
-      expect(screen.getByRole('link', { name: '返回主体' }).getAttribute('href')).not.toContain('javascript')
-      fireEvent.click(screen.getByRole('link', { name: '返回主体' }))
-      await waitFor(() => expect(screen.getByRole('link', { name: '返回详情' })).toBeInTheDocument())
-      expect(screen.getByRole('link', { name: '返回详情' })).toHaveAttribute('href', '/monitoring/mi_001')
-      fireEvent.click(screen.getByRole('link', { name: '返回详情' }))
+      await waitFor(() => expect(screen.getAllByRole('link', { name: '新建记录' }).length).toBeGreaterThan(0))
+      fireEvent.click(screen.getAllByRole('link', { name: '新建记录' })[0]!)
+      await waitFor(() => expect(screen.getByRole('link', { name: /返回主体/ })).toBeInTheDocument())
+      expect(screen.getByRole('link', { name: /返回主体/ })).toHaveAttribute('href', '/monitoring/mi_001/records')
+      expect(screen.getByRole('link', { name: /返回主体/ }).getAttribute('href')).not.toContain('javascript')
+      fireEvent.click(screen.getByRole('link', { name: /返回主体/ }))
+      await waitFor(() => expect(screen.getByRole('link', { name: '概览' })).toBeInTheDocument())
+      expect(screen.getByRole('link', { name: '概览' })).toHaveAttribute('href', '/monitoring/mi_001')
+      fireEvent.click(screen.getByRole('link', { name: '概览' }))
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument())
       expect(screen.queryByRole('link', { name: '返回来源 VPS' })).not.toBeInTheDocument()
       expect(screen.queryByRole('link', { name: /javascript/ })).not.toBeInTheDocument()
@@ -5737,7 +5752,7 @@ describe('MonitoringDetailPage', () => {
     expect(within(dialog).getByText(/命令审计作为历史证据保留/)).toBeInTheDocument()
     const summary = within(dialog).getByText(/相关记录统计（共 7 条）/)
     const details = summary.closest('details')
-    expect(details).toHaveClass('monitoring-retire-counts')
+    expect(details).toHaveClass('md-retire-counts')
     expect(details).not.toHaveAttribute('open')
     fireEvent.click(summary)
     expect(details).toHaveAttribute('open')

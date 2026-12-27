@@ -178,6 +178,7 @@ export function useComparisonWorkbench(options: UseComparisonWorkbenchOptions): 
     const previousQuery = trackedQuery.query
     const userChanged = trackedQuery.userId !== options.userId
     setTrackedQuery({ requestKey, query, userId: options.userId })
+    if (settled !== null) setSettled(null)
     if (userChanged) {
       setTitle('')
       setConclusion('')

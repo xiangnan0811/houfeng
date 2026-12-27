@@ -39,12 +39,12 @@ const AUDIT_DIRECTORY = join(process.cwd(), 'test-results', 'staging-audit')
 const CORE_ROUTES = [
   { name: 'dashboard', path: '/', heading: /^工作台$/ },
   { name: 'vps', path: '/vps', heading: /^VPS 资产$/ },
-  { name: 'asset-decisions', path: '/asset-decisions', heading: /^资产组合决策$/ },
+  { name: 'asset-decisions', path: '/asset-decisions', heading: /^资产决策$/ },
   { name: 'monitoring', path: '/monitoring', heading: /^监控$/ },
   { name: 'targets', path: '/targets', heading: /^入口探测$/ },
   { name: 'events', path: '/events', heading: /^事件流$/ },
   { name: 'command-audit', path: '/command-audit', heading: /^命令审计$/ },
-  { name: 'providers', path: '/providers', heading: /服务商目录$/ },
+  { name: 'providers', path: '/providers', heading: /^服务商$/ },
   { name: 'subscriptions', path: '/subscriptions', primaryAction: '新建订阅' },
   { name: 'settings', path: '/settings', heading: /^系统设置$/ },
 ] as const
@@ -258,11 +258,12 @@ async function gotoAuditedRoute(
   await expect(main).toBeVisible()
   await expect(main).not.toBeEmpty()
   await expect(page).toHaveURL((url) => `${url.pathname}${url.search}` === route.path)
+  const header = page.getByRole('banner')
   if ('primaryAction' in route) {
-    await expect(main.getByRole('heading', { level: 1 })).toBeVisible()
-    await expect(main.getByRole('button', { name: route.primaryAction, exact: true })).toBeVisible()
+    await expect(header.getByRole('heading', { level: 1 })).toBeVisible()
+    await expect(header.getByRole('button', { name: route.primaryAction, exact: true })).toBeVisible()
   } else {
-    await expect(main.getByRole('heading', { name: route.heading }).first()).toBeVisible()
+    await expect(header.getByRole('heading', { name: route.heading }).first()).toBeVisible()
   }
   await audit.waitForRequestsToSettle()
   await page.evaluate(() => document.fonts.ready)
@@ -352,7 +353,10 @@ async function restoreRawLayerDays(
 }
 
 async function exerciseCustomTemplateCancel(page: Page): Promise<void> {
-  await page.getByRole('button', { name: '自定义分组' }).click()
+  await page.getByRole('button', { name: '更多资产决策工具' }).click()
+  await page.getByRole('menuitem', { name: /场景模板/ }).click()
+  const workspace = page.getByRole('dialog', { name: '自定义组合与场景模板' })
+  await expect(workspace).toBeVisible()
   const cards = page.getByRole('list', { name: '场景模板' }).getByRole('listitem')
   await expect(cards.first()).toBeVisible()
 
@@ -396,6 +400,9 @@ async function exerciseCustomTemplateCancel(page: Page): Promise<void> {
     await expect(parent).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(parent).toHaveCount(0)
+    await expect(workspace).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(workspace).toHaveCount(0)
   } finally {
     page.off('request', mutationListener)
   }
@@ -469,7 +476,7 @@ test('audits the authenticated staging release without retaining credentials or 
             { exact: true },
           )).toBeVisible()
           await expect(page.locator(
-            '.command-audit-page .command-output, .command-audit-page .command-output-section',
+            '.ca-page .command-output, .ca-page .command-output-section',
           )).toHaveCount(0)
         }
         await captureAuditScreenshot(page, audit, `real-${route.name}.png`)
@@ -479,7 +486,7 @@ test('audits the authenticated staging release without retaining credentials or 
     await runAuditStep('real-environment', 'custom template cancel-only confirmation', async () => {
       await gotoAuditedRoute(page, audit, {
         path: '/asset-decisions',
-        heading: /^资产组合决策$/,
+        heading: /^资产决策$/,
       })
       await exerciseCustomTemplateCancel(page)
       await captureAuditScreenshot(page, audit, 'real-asset-template-cancelled.png')
@@ -590,7 +597,8 @@ test('audits the authenticated staging release without retaining credentials or 
       }))
       try {
         await gotoAuditedRoute(page, audit, { path: '/', heading: /^工作台$/ })
-        await expect(page.getByRole('heading', { name: '部分事实待确认' })).toBeVisible()
+        await expect(page.getByText(/VPS 清单读取失败/).first()).toBeVisible()
+        await expect(page.getByRole('button', { name: '重试局部数据' })).toBeVisible()
         await expect(page.getByRole('link', { name: '创建第一台 VPS' })).toHaveCount(0)
         await captureAuditScreenshot(page, audit, 'injected-dashboard-503.png')
       } finally {
@@ -635,7 +643,7 @@ test('audits the authenticated staging release without retaining credentials or 
           await page.setViewportSize({ width: viewport.width, height: viewport.height })
           await gotoAuditedRoute(page, audit, {
             path: '/providers',
-            heading: /服务商目录$/,
+            heading: /^服务商$/,
           })
           await expect(page.getByText(LONG_PROVIDER_NAME, { exact: true }).first()).toBeVisible()
           await expectNoDocumentOverflow(page)

@@ -1,0 +1,30 @@
+@layer ui {
+html { color-scheme: var(--color-scheme, dark); background: var(--bg) }
+html:is(.theme-houfeng-light, .theme-precision-light) { color-scheme: light }
+html:is(.theme-houfeng-dark, .theme-precision-dark, .theme-observatory-dark) { color-scheme: dark }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 var(--font-sans); letter-spacing: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility }
+:where(button, input, select, textarea) { font: inherit; color: inherit; letter-spacing: inherit }
+:where(button) { cursor: pointer }
+:where(button:disabled, [aria-disabled=true]) { cursor: default }
+:where(a) { color: inherit; text-decoration: none }
+:where(h1, h2, h3, h4) { margin: 0; font-weight: 600; letter-spacing: 0; line-height: 1.4; text-wrap: balance }
+:where(p) { text-wrap: pretty }
+:where(ul, ol) { list-style: none }
+:where(code, kbd, samp, pre) { font-family: var(--font-mono); font-size: .93em }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--text) }
+.mono { font-family: var(--font-mono) }
+.tnum { font-variant-numeric: tabular-nums }
+.visually-hidden, .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0 }
+
+@keyframes hf-rise { from { opacity: 0; transform: translateY(6px) } }
+@keyframes hf-pop { from { opacity: 0; transform: translateY(-4px) scale(.985) } }
+@keyframes hf-fade { from { opacity: 0 } }
+@keyframes hf-slide { from { opacity: 0; transform: translateX(28px) } }
+/* The veil dims without fading its children, and a sheet stays opaque while it moves: no page text shows through it. */
+@keyframes hf-veil { from { background-color: transparent; backdrop-filter: blur(0) } }
+@keyframes hf-sheet { from { transform: translateX(100%) } }
+@keyframes hf-draw { from { clip-path: inset(-12px 100% -12px 0) } to { clip-path: inset(-12px -12px -12px 0) } }
+@keyframes hf-breathe { 50% { opacity: .35 } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 1ms !important; animation-delay: 0s !important; transition-duration: 1ms !important; scroll-behavior: auto !important } }
+}

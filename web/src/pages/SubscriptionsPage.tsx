@@ -1,7 +1,8 @@
-import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 
-import { Button, Modal, Input, MonoDigits, Select, StatusGlyph, TabPanel, Tabs, tabPanelId } from '../components/atoms'
+import { Icon, Notice, PageHead, Views } from '../ui'
+import { Modal, TabPanel, Tabs, tabPanelId } from '../components/atoms'
 import { PageState as PageStateView } from '../components/PageState'
 import { FilterBar, FilterChip, FilterSearchSelect, FilterSelect } from '../components/filters'
 import {
@@ -14,42 +15,27 @@ import {
   listVPSAssets,
   updateSubscription,
 } from '../lib/api'
-import {
-  BILLING_PERIOD_UNIT_OPTIONS,
-  COMMON_CURRENCY_OPTIONS,
-  COMMON_PAYMENT_METHOD_OPTIONS,
-  CUSTOM_OPTION_VALUE,
-  RENEWAL_MODE_OPTIONS,
-  billingCycleFromPeriod,
-  billingMonthsFromPeriod,
-  displayOption,
-  legacyFlagsFromRenewalMode,
-  normalizeBillingPeriodUnit,
-  normalizeCurrency,
-  normalizePaymentMethod,
-  normalizeRenewalMode,
-  optionSelectValue,
-  periodLabel,
-  renewalModeFromLegacy,
-  renewalModeLabel,
-} from '../lib/assetOptions'
-import { formatDate, formatMoney } from '../lib/format'
-import {
-  type BillingPeriodUnit,
-  type CreateSubscriptionInput,
-  type ProviderRecord,
-  type RenewalMode,
-  type SubscriptionListFilter,
-  type SubscriptionOverview,
-  type SubscriptionRecord,
-  type SubscriptionStatistics,
-  type VPSAssetRecord,
+import type {
+  CreateSubscriptionInput,
+  ProviderRecord,
+  SubscriptionListFilter,
+  SubscriptionOverview,
+  SubscriptionRecord,
+  SubscriptionStatistics,
+  VPSAssetRecord,
 } from '../lib/types'
-import { daysUntilDate, renewalReferenceTime, renewalTimingLabel } from './assetPageUtils'
+import { renewalReferenceTime } from './assetPageUtils'
+import { Amount } from './subscriptions/Amount'
+import { CostSummary } from './subscriptions/CostSummary'
 import { ExchangeRateNoticeBody } from './subscriptions/ExchangeRateNoticeBody'
-import { exchangeRateStatusLabel, knownAmountNote, knownMonthlyAmount } from './subscriptions/exchangeRatePresentation'
-import { SubscriptionInsights, type SubscriptionBreakdownKind } from './subscriptions/SubscriptionInsights'
+import { knownMonthlyAmount } from './subscriptions/exchangeRatePresentation'
+import type { DetailsFilter, SubscriptionBreakdownKind } from './subscriptions/SpendBreakdown'
+import { SubscriptionForm, SubscriptionFormFooter } from './subscriptions/SubscriptionForm'
+import { buildCreateInput, type FormState, INITIAL_FORM, subToForm } from './subscriptions/subscriptionFormModel'
+import { SubscriptionInsights } from './subscriptions/SubscriptionInsights'
+import { SubscriptionTable } from './subscriptions/SubscriptionTable'
 import { useExchangeRateRefresh } from './subscriptions/useExchangeRateRefresh'
+import './subscriptions/subscriptions.css'
 
 type PageState = {
   subscriptionsLoading: boolean
@@ -75,14 +61,6 @@ type FilterState = {
   currency: string | null
   label: string | null
 }
-type FormState = {
-  vpsID: string; price: string; currency: string; customCurrency: string
-  billingPeriodUnit: BillingPeriodUnit; billingPeriodLength: string
-  startedAt: string; renewAt: string; renewalMode: RenewalMode
-  displayName: string; costCategory: string; labels: string
-  trialEndsAt: string; endsAt: string
-  paymentMethod: string; customPaymentMethod: string; note: string
-}
 const INITIAL_PAGE: PageState = {
   subscriptionsLoading: true,
   subscriptionsError: null,
@@ -99,15 +77,6 @@ const INITIAL_PAGE: PageState = {
   statisticsError: null,
   statistics: null,
 }
-const INITIAL_FORM: FormState = {
-  vpsID: '', price: '', currency: 'USD', customCurrency: '',
-  billingPeriodUnit: 'month', billingPeriodLength: '1',
-  startedAt: '', renewAt: '', renewalMode: 'manual',
-  displayName: '', costCategory: '', labels: '',
-  trialEndsAt: '', endsAt: '',
-  paymentMethod: '', customPaymentMethod: '', note: '',
-}
-
 function describeError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
     if (err.status === 409 && err.code === 'idempotency_key_reused') {
@@ -138,12 +107,14 @@ const VIEW_TABS = [
 ]
 
 const RENEW_WINDOW_OPTIONS = [
-  { value: '30', label: '未来 30 天' },
-  { value: '60', label: '未来 60 天' },
-  { value: '90', label: '未来 90 天' },
+  { value: 'all', label: '全部' },
+  { value: '30', label: '30 天' },
+  { value: '60', label: '60 天' },
+  { value: '90', label: '90 天' },
 ]
 
 const FILTER_QUERY_KEYS = ['vps_id', 'provider_id', 'renew_within_days', 'currency', 'label'] as const
+const NO_FILTERS = Object.fromEntries(FILTER_QUERY_KEYS.map((key) => [key, null]))
 
 function parseView(sp: URLSearchParams): PageView {
   return sp.get('view') === 'details' ? 'details' : 'insights'
@@ -169,299 +140,6 @@ function filtersToAPI(f: FilterState): SubscriptionListFilter {
     label: f.label,
     sort: f.renew_window ? 'renew_at' : '', order: f.renew_window ? 'asc' : '',
   }
-}
-
-function parseCSV(value: string): string[] {
-  return value.split(',').map((item) => item.trim()).filter(Boolean)
-}
-
-function moneyBase(value?: number | null, currency = 'CNY'): string {
-  if (value == null || Number.isNaN(value)) return '—'
-  return formatMoney(value, currency)
-}
-
-function buildCreateInput(form: FormState): CreateSubscriptionInput {
-  if (!form.vpsID.trim()) throw new Error('VPS 不能为空。')
-  const price = Number.parseFloat(form.price.trim())
-  if (!Number.isFinite(price) || price < 0) throw new Error('价格必须为非负数字。')
-  const billingPeriodLength = Number.parseInt(form.billingPeriodLength.trim(), 10)
-  if (!Number.isInteger(billingPeriodLength) || billingPeriodLength <= 0) throw new Error('计费周期长度必须大于 0。')
-  const billingPeriodUnit = normalizeBillingPeriodUnit(form.billingPeriodUnit)
-  const billingMonths = billingMonthsFromPeriod(billingPeriodUnit, billingPeriodLength)
-  const currency = normalizeCurrency(form.currency === CUSTOM_OPTION_VALUE ? form.customCurrency : form.currency)
-  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('币种必须为 3 位大写代码。')
-  const renewalMode = normalizeRenewalMode(form.renewalMode)
-  const legacyRenewalFlags = legacyFlagsFromRenewalMode(renewalMode)
-  const paymentMethod = normalizePaymentMethod(form.paymentMethod === CUSTOM_OPTION_VALUE ? form.customPaymentMethod : form.paymentMethod)
-  return {
-    vps_id: form.vpsID.trim(), price, currency,
-    billing_cycle: billingCycleFromPeriod(billingPeriodUnit, billingPeriodLength),
-    billing_months: billingMonths,
-    billing_period_unit: billingPeriodUnit,
-    billing_period_length: billingPeriodLength,
-    started_at: form.startedAt || null, renew_at: form.renewAt || null,
-    auto_renew: legacyRenewalFlags.auto_renew,
-    auto_renew_cancelled: legacyRenewalFlags.auto_renew_cancelled,
-    renewal_mode: renewalMode,
-    display_name: form.displayName.trim(),
-    cost_category: form.costCategory.trim(),
-    labels: parseCSV(form.labels),
-    trial_ends_at: form.trialEndsAt || null,
-    ends_at: form.endsAt || null,
-    payment_method: paymentMethod, note: form.note.trim(),
-  }
-}
-
-function subToForm(s: SubscriptionRecord): FormState {
-  const currency = optionSelectValue(s.currency, COMMON_CURRENCY_OPTIONS)
-  const paymentMethod = optionSelectValue(s.payment_method, COMMON_PAYMENT_METHOD_OPTIONS)
-  return {
-    vpsID: s.vps_id, price: String(s.price),
-    currency, customCurrency: currency === CUSTOM_OPTION_VALUE ? s.currency : '',
-    billingPeriodUnit: normalizeBillingPeriodUnit(s.billing_period_unit),
-    billingPeriodLength: String(s.billing_period_length && s.billing_period_length > 0 ? s.billing_period_length : s.billing_months || 1),
-    startedAt: s.started_at ?? '', renewAt: s.renew_at ?? '',
-    renewalMode: renewalModeFromLegacy(s),
-    displayName: s.display_name ?? '',
-    costCategory: s.cost_category ?? '',
-    labels: (s.labels ?? []).join(', '),
-    trialEndsAt: s.trial_ends_at ?? '',
-    endsAt: s.ends_at ?? '',
-    paymentMethod, customPaymentMethod: paymentMethod === CUSTOM_OPTION_VALUE ? s.payment_method : '',
-    note: s.note,
-  }
-}
-
-
-type SubscriptionFormProps = {
-  id: string
-  form: FormState
-  vpsOptions: Array<{ value: string; label: string }>
-  vpsDisabled?: boolean
-  vpsLink?: string | null
-  error: string | null
-  submitting: boolean
-  onChange: (form: FormState) => void
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void
-}
-
-function SubscriptionForm({
-  id,
-  form,
-  vpsOptions,
-  vpsDisabled,
-  vpsLink,
-  error,
-  submitting,
-  onChange,
-  onSubmit,
-}: SubscriptionFormProps) {
-  function update<K extends keyof FormState>(key: K, value: FormState[K]) {
-    onChange({ ...form, [key]: value })
-  }
-  const vpsFieldDisabled = Boolean(vpsDisabled) || submitting
-  const showCustomCurrency = form.currency === CUSTOM_OPTION_VALUE
-  const showCustomPayment = form.paymentMethod === CUSTOM_OPTION_VALUE
-
-  return (
-    <form id={id} className="subscription-form" onSubmit={onSubmit} aria-busy={submitting}>
-      {vpsLink ? (
-        <p className="subscription-form__owner">
-          <Link className="text-link" to={vpsLink}>打开关联 VPS</Link>
-        </p>
-      ) : null}
-
-      <div className="subscription-form__grid">
-        <div className="subscription-form__span-2">
-          <Select
-            label="VPS"
-            value={form.vpsID}
-            disabled={vpsFieldDisabled}
-            onChange={(event) => update('vpsID', event.target.value)}
-            required
-          >
-            <option value="">选择 VPS</option>
-            {vpsOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </Select>
-        </div>
-        <div className="subscription-form__span-2">
-          <Input
-            label="展示名"
-            value={form.displayName}
-            disabled={submitting}
-            onChange={(event) => update('displayName', event.target.value)}
-            placeholder="例如：Tokyo Edge 年付"
-          />
-        </div>
-        <Input
-          label="价格"
-          type="number"
-          min="0"
-          step="0.01"
-          value={form.price}
-          disabled={submitting}
-          onChange={(event) => update('price', event.target.value)}
-          required
-        />
-        <Select
-          label="币种"
-          value={form.currency}
-          disabled={submitting}
-          onChange={(event) => update('currency', event.target.value)}
-          required
-        >
-          {COMMON_CURRENCY_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{displayOption(option)}</option>
-          ))}
-          <option value={CUSTOM_OPTION_VALUE}>自定义币种</option>
-        </Select>
-        <Select
-          label="计费周期单位"
-          value={form.billingPeriodUnit}
-          disabled={submitting}
-          onChange={(event) => update('billingPeriodUnit', event.target.value as BillingPeriodUnit)}
-        >
-          {BILLING_PERIOD_UNIT_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{displayOption(option)}</option>
-          ))}
-        </Select>
-        <Input
-          label="计费周期长度"
-          type="number"
-          min="1"
-          value={form.billingPeriodLength}
-          disabled={submitting}
-          onChange={(event) => update('billingPeriodLength', event.target.value)}
-          required
-        />
-        {showCustomCurrency ? (
-          <div className="subscription-form__span-2">
-            <Input
-              label="自定义币种"
-              value={form.customCurrency}
-              disabled={submitting}
-              onChange={(event) => update('customCurrency', event.target.value)}
-              placeholder="例如：JPY"
-              required
-            />
-          </div>
-        ) : null}
-        <Input
-          label="开始日期"
-          type="date"
-          value={form.startedAt}
-          disabled={submitting}
-          onChange={(event) => update('startedAt', event.target.value)}
-        />
-        <Input
-          label="续费日期"
-          type="date"
-          value={form.renewAt}
-          disabled={submitting}
-          onChange={(event) => update('renewAt', event.target.value)}
-        />
-        <Input
-          label="试用结束"
-          type="date"
-          value={form.trialEndsAt}
-          disabled={submitting}
-          onChange={(event) => update('trialEndsAt', event.target.value)}
-        />
-        <Input
-          label="固定期结束"
-          type="date"
-          value={form.endsAt}
-          disabled={submitting}
-          onChange={(event) => update('endsAt', event.target.value)}
-        />
-        <div className="subscription-form__span-2">
-          <Select
-            label="支付方式"
-            value={form.paymentMethod}
-            disabled={submitting}
-            onChange={(event) => update('paymentMethod', event.target.value)}
-          >
-            <option value="">未记录</option>
-            {COMMON_PAYMENT_METHOD_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{displayOption(option)}</option>
-            ))}
-            <option value={CUSTOM_OPTION_VALUE}>自定义支付方式</option>
-          </Select>
-        </div>
-        {showCustomPayment ? (
-          <div className="subscription-form__span-2">
-            <Input
-              label="自定义支付方式"
-              value={form.customPaymentMethod}
-              disabled={submitting}
-              onChange={(event) => update('customPaymentMethod', event.target.value)}
-            />
-          </div>
-        ) : null}
-        <Input
-          label="分类"
-          value={form.costCategory}
-          disabled={submitting}
-          onChange={(event) => update('costCategory', event.target.value)}
-          placeholder="compute / backup"
-        />
-        <div className={showCustomPayment ? 'subscription-form__labels-wide' : undefined}>
-          <Input
-            label="标签"
-            value={form.labels}
-            disabled={submitting}
-            onChange={(event) => update('labels', event.target.value)}
-            placeholder="逗号分隔"
-          />
-        </div>
-        <fieldset className="subscription-form__renewal">
-          <legend>续费方式</legend>
-          <div className="subscription-form__renewal-options" role="radiogroup" aria-label="续费方式">
-            {RENEWAL_MODE_OPTIONS.map((option) => (
-              <label key={option.value}>
-                <input
-                  type="radio"
-                  name={`${id}-renewal-mode`}
-                  value={option.value}
-                  aria-label={option.label}
-                  checked={form.renewalMode === option.value}
-                  disabled={submitting}
-                  onChange={() => update('renewalMode', option.value)}
-                />
-                {option.label}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        <div className="subscription-form__note">
-          <Input label="备注" value={form.note} disabled={submitting} onChange={(event) => update('note', event.target.value)} />
-        </div>
-      </div>
-      {error && <p className="create-form__error" role="alert">{error}</p>}
-    </form>
-  )
-}
-
-function modalFormFooter({
-  formId,
-  submitting,
-  submitLabel,
-  onCancel,
-}: {
-  formId: string
-  submitting: boolean
-  submitLabel: string
-  onCancel: () => void
-}) {
-  const submittingLabel = submitLabel.includes('创建') ? '创建中…' : '保存中…'
-  return (
-    <>
-      <Button type="button" variant="secondary" disabled={submitting} onClick={onCancel}>取消</Button>
-      <Button type="submit" form={formId} disabled={submitting}>
-        {submitting ? submittingLabel : submitLabel}
-      </Button>
-    </>
-  )
 }
 
 export function SubscriptionsPage() {
@@ -506,7 +184,7 @@ export function SubscriptionsPage() {
   const [editForm, setEditForm] = useState<FormState>(INITIAL_FORM)
   const [editSubmitting, setEditSubmitting] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
-  const [breakdownKind, setBreakdownKind] = useState<SubscriptionBreakdownKind>('provider')
+  const [breakdownKind, setBreakdownKind] = useState<SubscriptionBreakdownKind>('subscription')
   const [labelDraft, setLabelDraft] = useState<string | null>(null)
   const [lastLocationKey, setLastLocationKey] = useState(location.key)
   if (lastLocationKey !== location.key) {
@@ -651,7 +329,7 @@ export function SubscriptionsPage() {
         else if (!insightsHidden) scrollMemory.current.insights.main = target.scrollTop
         return
       }
-      if (target.classList.contains('subscription-list-scroll')) {
+      if (target.classList.contains('sub-table-scroll')) {
         if (target.closest('[hidden]')) return
         scrollMemory.current.details.list = target.scrollLeft
       }
@@ -664,7 +342,7 @@ export function SubscriptionsPage() {
     if (previous === view) return
     viewRef.current = view
     const main = document.getElementById('main-content')
-    const list = document.querySelector('.subscription-list-scroll')
+    const list = document.querySelector('.sub-table-scroll')
     if (skipDetailsScrollRestore.current && view === 'details') {
       skipDetailsScrollRestore.current = false
       scrollMemory.current.details = { main: 0, list: 0 }
@@ -725,20 +403,17 @@ export function SubscriptionsPage() {
     for (const key of FILTER_QUERY_KEYS) next.delete(key)
     navigateQuery(next, true)
   }
-  function clearCreateReq() {
-    if (!createRequested) return
-    navigateQuery(patchSearchParams(searchParams, { create: null }), true)
-  }
   function setView(nextView: PageView) {
     if (nextView === view) return
     if (nextView === 'insights') setStatsLatched(true)
     navigateQuery(patchSearchParams(searchParams, { view: nextView === 'details' ? 'details' : null }), false)
   }
-  function handleInsightsSelectVPS(vpsID: string) {
+  /** 从图表或队列下钻：换成对应筛选进入明细，并把焦点交给明细面板。 */
+  function openDetails(filter: DetailsFilter) {
     skipDetailsScrollRestore.current = true
     pendingDetailsFocus.current = true
     scrollMemory.current.details = { main: 0, list: 0 }
-    navigateQuery(patchSearchParams(searchParams, { vps_id: vpsID, view: 'details' }), false)
+    navigateQuery(patchSearchParams(searchParams, { ...NO_FILTERS, ...filter, view: 'details' }), false)
   }
 
   function retrySubscriptions() {
@@ -767,13 +442,17 @@ export function SubscriptionsPage() {
     setCreateOpen(true); setCreateForm({ ...INITIAL_FORM, vpsID: filters.vps_id ?? '' })
     setCreateError(null); setEditingId(null); setEditError(null)
   }
-  function resetCreate() {
-    setCreateOpen(false); setCreateForm(INITIAL_FORM); setCreateError(null); clearCreateReq()
-  }
-  function closeCreate() {
-    if (createSubmitting) return
-    resetCreate()
-  }
+  const resetCreate = useCallback(() => {
+    setCreateOpen(false)
+    setCreateForm(INITIAL_FORM)
+    setCreateError(null)
+    if (createRequested) {
+      setSearchParams(patchSearchParams(searchParams, { create: null }), { replace: true, state: location.state })
+    }
+  }, [createRequested, location.state, searchParams, setSearchParams])
+  const closeCreate = useCallback(() => {
+    if (!createSubmitting) resetCreate()
+  }, [createSubmitting, resetCreate])
 
   function handleCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setCreateError(null)
@@ -791,7 +470,12 @@ export function SubscriptionsPage() {
       .finally(() => setCreateSubmitting(false))
   }
 
-  function startEdit(s: SubscriptionRecord) { closeCreate(); setEditingId(s.subscription_id); setEditForm(subToForm(s)); setEditError(null) }
+  const startEdit = useCallback((s: SubscriptionRecord) => {
+    closeCreate()
+    setEditingId(s.subscription_id)
+    setEditForm(subToForm(s))
+    setEditError(null)
+  }, [closeCreate])
   function resetEdit() {
     setEditingId(null); setEditForm(INITIAL_FORM); setEditError(null)
   }
@@ -875,165 +559,145 @@ export function SubscriptionsPage() {
   ].filter((chip): chip is { key: string; label: string; clear: () => void } => chip != null)
 
   const overview = state.overview
-  // 明细的剩余天数与顶部 30 天计数、洞察队列取同一个“今天”：优先用订阅摘要生成时刻，摘要不可用时退回页面打开时刻。
-  // 重新加载期间沿用上一份摘要，避免天数在请求往返中跳动；尚无摘要或最近一次读取失败（直到重试成功）才退回页面时刻。
+  // 剩余天数与 30 天计数、续费队列取同一个“今天”：优先用订阅摘要生成时刻；重新加载期间沿用上一份摘要，
+  // 尚无摘要或最近一次读取失败（直到重试成功）才退回页面打开时刻。
   const referenceNow = renewalReferenceTime(overview?.snapshot_generated_at, overview != null && !state.overviewLastReadFailed, now)
+  const readyOverview = overviewReady ? overview : null
   const knownAmount = knownMonthlyAmount({
-    activeSubscriptionCount: overview?.active_subscription_count ?? 0,
-    totalMonthlyCost: overview?.total_monthly_cost ?? 0,
-    unknownCount: overview?.current_unknown_amount_count ?? 0,
-    rows: overview?.vps_costs,
+    activeSubscriptionCount: readyOverview?.active_subscription_count ?? 0,
+    totalMonthlyCost: readyOverview?.total_monthly_cost ?? 0,
+    unknownCount: readyOverview?.current_unknown_amount_count ?? 0,
+    rows: readyOverview?.vps_costs,
   })
-  const amountNote = overviewReady ? knownAmountNote(knownAmount) : null
-  const rateCountNote = overviewReady
-    ? [
-      (overview?.current_missing_rate_count ?? 0) > 0 ? `缺汇率 ${overview?.current_missing_rate_count}` : null,
-      (overview?.current_stale_rate_count ?? 0) > 0 ? `汇率过期 ${overview?.current_stale_rate_count}` : null,
-    ].filter((part) => part != null).join(' · ')
-    : ''
-  const renewal30 = overviewReady ? overview?.renewal_due_30d_count ?? 0 : null
-  const budgetRisk = overviewReady ? overview?.budget_risk_count ?? 0 : null
-  const missingSubs = overviewReady ? overview?.missing_subscription_vps_count ?? 0 : null
+  const currentMonthBucket = readyOverview?.snapshot_generated_at?.slice(0, 7) ?? null
+  const currentMonth = state.statistics && state.statistics.base_currency === baseCurrency
+    ? ((currentMonthBucket && state.statistics.cost_month_buckets.find((bucket) => bucket.bucket === currentMonthBucket))
+      ?? state.statistics.cost_month_buckets.at(-1))
+    : undefined
+  const costRows = overview?.vps_costs ?? []
+  // Typing a pending filter should not rebuild every row before the query changes.
+  const table = useMemo(() => {
+    if (view !== 'details' || !listCurrent || !state.subscriptions.length) return null
+    const vps = new Map(state.vps.map(asset => [asset.vps_id, asset]))
+    const decisions = new Map(overview?.vps_costs?.map(row => [row.vps_id, row.renewal_decision]))
+    return <SubscriptionTable subscriptions={state.subscriptions} vps={vps} decisions={decisions} referenceNow={referenceNow} baseCurrency={baseCurrency} onEdit={startEdit} />
+  }, [view, listCurrent, state.subscriptions, state.vps, overview?.vps_costs, referenceNow, baseCurrency, startEdit])
+  const categories = Array.from(new Set(costRows.map((row) => row.cost_category).filter(Boolean))).sort()
+  const rateFor = (currency: string) => costRows.find((row) => row.currency === currency && row.exchange_rate != null)?.exchange_rate ?? null
+  const activeRows = visibleSubscriptions.filter((record) => record.status === 'active')
+  const pricedRows = activeRows.filter((record) => record.monthly_price_base != null)
+  const summary = (layout: 'stack' | 'strip') => (
+    <CostSummary
+      layout={layout}
+      overview={readyOverview}
+      knownAmount={knownAmount}
+      baseCurrency={baseCurrency}
+      month={state.statisticsError == null && currentMonth ? currentMonth : null}
+      onSelectCost={() => {
+        if (hasFilters) clearFilters()
+        else setView('insights')
+      }}
+      onSelectRenewals={() => {
+        if (view === 'details') setFilter('renew_window', '30')
+        else openDetails({ renew_within_days: '30' })
+      }}
+    />
+  )
+  // 进行中、已更新、缺少或过期只在顶栏给一句状态，不推动页面；失败才占一行。
+  const rateFailure = rateRefresh.notice?.tone === 'error' ? rateRefresh.notice : null
+  const overviewUnavailable = state.overviewError != null && !state.overviewLoading
+  const vpsUnavailable = state.vpsError && !state.vpsLoading ? (
+    <Notice action={<button type="button" className="btn sm secondary" onClick={retryVPS}>重试 VPS</button>}>VPS 列表不可用：{state.vpsError}</Notice>
+  ) : null
 
   return (
-    <div className="page subscription-page" data-view={view}>
-      <header className="page__head subscription-page__head">
-        <div className="subscription-page__identity">
-          <h1 className="page__title">订阅</h1>
-          <div className="subscription-summary" aria-label="订阅摘要">
-            <button
-              type="button"
-              onClick={() => {
-                if (hasFilters) clearFilters()
-                else if (view !== 'insights') setView('insights')
-              }}
-            >
-              <span className="subscription-summary__label">当前预计月成本</span>
-              <span className="subscription-summary__value"><MonoDigits>{overviewReady ? (knownAmount.allUnknown ? '金额待核对' : moneyBase(overview?.total_monthly_cost, baseCurrency)) : '—'}</MonoDigits></span>
-              {amountNote ? <small>{amountNote}</small> : null}
-              {rateCountNote ? <small>{rateCountNote}</small> : null}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (view !== 'details') {
-                  navigateQuery(patchSearchParams(searchParams, { renew_within_days: '30', view: 'details' }), false)
-                } else {
-                  setFilter('renew_window', '30')
-                }
-              }}
-            >
-              <span className="subscription-summary__label">30 天续费</span>
-              <span className="subscription-summary__value"><MonoDigits>{renewal30 == null ? '—' : renewal30}</MonoDigits></span>
-            </button>
-            <Link to="/settings?tab=subscriptions">
-              <span className="subscription-summary__label">预算风险</span>
-              <span className="subscription-summary__value"><MonoDigits>{budgetRisk == null ? '—' : budgetRisk}</MonoDigits></span>
-            </Link>
-            <Link to="/vps?view=missing_subscription">
-              <span className="subscription-summary__label">缺订阅</span>
-              <span className="subscription-summary__value"><MonoDigits>{missingSubs == null ? '—' : missingSubs}</MonoDigits></span>
-            </Link>
-          </div>
-        </div>
-        <div className="page__actions">
-          <button type="button" className="btn md secondary" onClick={rateRefresh.refresh} disabled={rateRefresh.refreshing}>
-            {rateRefresh.buttonLabel}
-          </button>
-          <Link className="btn md secondary" to="/settings?tab=subscriptions">订阅配置</Link>
-          <button type="button" className="btn md primary" onClick={openCreate}>新建订阅</button>
-        </div>
-      </header>
+    <div className="hf-page sub-page" data-view={view}>
+      <PageHead
+        title="订阅"
+        actions={(
+          <>
+            {rateRefresh.notice && !rateFailure ? <span className="sub-rate-note" role="status" title={rateRefresh.notice.text}>{rateRefresh.notice.text}</span> : null}
+            <button type="button" className="btn ghost" onClick={rateRefresh.refresh} disabled={rateRefresh.refreshing}><Icon name="refresh" size={14} />{rateRefresh.buttonLabel}</button>
+            <Link className="btn ghost" to="/settings?tab=subscriptions"><Icon name="settings" size={14} />订阅配置</Link>
+            <button type="button" className="btn primary" onClick={openCreate}><Icon name="plus" size={14} />新建订阅</button>
+          </>
+        )}
+      >
+        <Tabs label="订阅视图" idBase="subscription-view" variant="pill" activation="manual" value={view} onChange={setView} items={VIEW_TABS} />
+      </PageHead>
 
-      {rateRefresh.notice ? (
-        <ExchangeRateNoticeBody
-          notice={rateRefresh.notice}
-          className={`asset-operation-feedback${rateRefresh.notice.tone === 'error' ? ' asset-operation-feedback--error' : ''}`}
-        >
-          {rateRefresh.statusUnavailable ? (
-            <button type="button" className="btn sm secondary" onClick={rateRefresh.readStatus}>重试读取</button>
+      {/* 三类来源各自可重试；同时出现时并成一条，不堆叠。 */}
+      {rateFailure || vpsUnavailable || overviewUnavailable ? (
+        <div className="sub-issues">
+          {overviewUnavailable ? (
+            <Notice tone="critical" action={<button type="button" className="btn sm secondary" onClick={retryOverview}>重试概览</button>}>成本概览不可用：{state.overviewError}</Notice>
           ) : null}
-        </ExchangeRateNoticeBody>
+          {vpsUnavailable}
+          {rateFailure ? (
+            <ExchangeRateNoticeBody notice={rateFailure} className="hf-notice sub-rates">
+              {rateRefresh.statusUnavailable ? <button type="button" className="btn sm secondary" onClick={rateRefresh.readStatus}>重试读取</button> : null}
+            </ExchangeRateNoticeBody>
+          ) : null}
+        </div>
       ) : null}
 
-      {state.vpsError && !state.vpsLoading ? (
-        <p className="asset-operation-feedback asset-operation-feedback--notice" role="status">
-          VPS 列表不可用：{state.vpsError}
-          {' '}
-          <button type="button" className="btn sm secondary" onClick={retryVPS}>重试 VPS</button>
-        </p>
-      ) : null}
-
-      {state.overviewError && !state.overviewLoading ? (
-        <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">
-          成本概览不可用：{state.overviewError}
-          {' '}
-          <button type="button" className="btn sm secondary" onClick={retryOverview}>重试概览</button>
-        </p>
-      ) : null}
-
-      <div className="subscription-page__views">
-        <Tabs
-          label="订阅视图"
-          idBase="subscription-view"
-          activation="manual"
-          value={view}
-          onChange={setView}
-          items={VIEW_TABS}
-        />
+      <div hidden={view !== 'insights'}>
+        <TabPanel idBase="subscription-view" value="insights" className="sub-view">
+          {statsLatched ? (
+            <SubscriptionInsights
+              summary={summary('stack')}
+              overview={readyOverview}
+              overviewLoading={state.overviewLoading}
+              overviewError={state.overviewError}
+              statistics={state.statistics}
+              statisticsLoading={state.statisticsLoading}
+              statisticsError={state.statisticsError}
+              onRetryStatistics={retryStatistics}
+              knownAmount={knownAmount}
+              baseCurrency={baseCurrency}
+              breakdownKind={breakdownKind}
+              onBreakdownKindChange={setBreakdownKind}
+              onOpenDetails={openDetails}
+            />
+          ) : null}
+        </TabPanel>
       </div>
 
-      <div className="subscription-page__view" hidden={view !== 'details'}>
-        <TabPanel idBase="subscription-view" value="details" className="subscription-view-panel">
-          <FilterBar
-            hasActiveFilters={hasFilters}
-            onClearAll={clearFilters}
-            activeChips={filterChips.map((chip) => (
-              <FilterChip key={chip.key} label={chip.label} onRemove={chip.clear} />
-            ))}
-          >
-            <FilterSelect
-              label="服务商"
-              value={filters.provider_id}
-              options={providerFilterOptions}
-              onChange={(value) => setFilter('provider_id', value)}
-            />
-            <FilterSearchSelect
-              label="VPS"
-              value={filters.vps_id}
-              options={vpsFilterOptions}
-              onChange={(value) => setFilter('vps_id', value)}
-              emptyLabel="暂无 VPS"
-              noMatchLabel="没有匹配的 VPS"
-            />
-            <FilterSelect
-              label="续费窗口"
-              value={filters.renew_window}
-              options={RENEW_WINDOW_OPTIONS}
-              onChange={(value) => setFilter('renew_window', value)}
-            />
-            <FilterSelect
-              label="币种"
-              value={filters.currency}
-              options={availableCurrencies.map((currency) => ({ value: currency, label: currency }))}
-              onChange={(value) => setFilter('currency', value)}
-            />
-            <label className={`filter-select${filters.label ? ' is-filtered' : ''}`}>
-              <span className="filter-select__label">标签</span>
-              <input
-                className="filter-select__control filter-select__control--text"
-                aria-label="标签"
-                value={labelInput}
-                onChange={(event) => handleLabelInputChange(event.target.value)}
+      <div hidden={view !== 'details'}>
+        <TabPanel idBase="subscription-view" value="details" className="sub-view">
+          {summary('strip')}
+          <section className="hf-panel is-flush sub-list" aria-labelledby="subscription-table-title">
+            <FilterBar className="sub-filters" hasActiveFilters={hasFilters} onClearAll={clearFilters}>
+              <Views
+                label="续费窗口"
+                items={RENEW_WINDOW_OPTIONS}
+                value={filters.renew_window ?? 'all'}
+                onChange={(value) => setFilter('renew_window', value === 'all' ? null : value)}
               />
-            </label>
-          </FilterBar>
-          <section className="subscription-list">
-            <div className="subscription-list-toolbar">
-              <h2 id="subscription-table-title" className="subscription-list-toolbar__title">订阅明细</h2>
-              <span className="subscription-list-toolbar__count">
-                {listCurrent ? `${visibleSubscriptions.length} 条` : '加载中'}
-              </span>
+              <FilterSelect label="服务商" value={filters.provider_id} options={providerFilterOptions} onChange={(value) => setFilter('provider_id', value)} />
+              <FilterSearchSelect label="VPS" value={filters.vps_id} options={vpsFilterOptions} onChange={(value) => setFilter('vps_id', value)} emptyLabel="暂无 VPS" noMatchLabel="没有匹配的 VPS" />
+              <FilterSelect label="币种" value={filters.currency} options={availableCurrencies.map((currency) => ({ value: currency, label: currency }))} onChange={(value) => setFilter('currency', value)} />
+              <label className={`filter-select${filters.label ? ' is-filtered' : ''}`}>
+                <span className="filter-select__label">标签</span>
+                <input className="sub-filters__label" aria-label="标签" placeholder="输入标签" value={labelInput} onChange={(event) => handleLabelInputChange(event.target.value)} />
+              </label>
+            </FilterBar>
+            <div className="sub-list__bar">
+              <h2 id="subscription-table-title">订阅明细</h2>
+              <span className="sub-list__count">{!listCurrent ? '加载中' : listError && visibleSubscriptions.length === 0 ? '不可用' : `${visibleSubscriptions.length} 条`}</span>
+              {filterChips.map((chip) => <FilterChip key={chip.key} label={chip.label} onRemove={chip.clear} />)}
+              {activeRows.length > 0 ? (
+                <span className="sub-list__total">
+                  {pricedRows.length === 0 ? (
+                    <>月成本小计 <Amount value={null} currency={baseCurrency} /></>
+                  ) : (
+                    <>
+                      {pricedRows.length < activeRows.length ? `另有 ${activeRows.length - pricedRows.length} 项待核对 · 已知小计 ` : '月成本小计 '}
+                      <Amount value={pricedRows.reduce((sum, record) => sum + (record.monthly_price_base ?? 0), 0)} currency={baseCurrency} />
+                    </>
+                  )}
+                </span>
+              ) : null}
             </div>
             {!listCurrent || (state.subscriptionsLoading && visibleSubscriptions.length === 0) ? (
               <PageStateView kind="loading" title="正在加载订阅列表…" surface="empty" compact />
@@ -1049,182 +713,65 @@ export function SubscriptionsPage() {
             ) : visibleSubscriptions.length === 0 ? (
               <PageStateView
                 kind="empty"
-                title={filters.vps_id ? '当前 VPS 尚无订阅' : '尚未记录订阅'}
-                description={filters.vps_id ? '可为当前 VPS 创建订阅记录' : '创建订阅记录以跟踪续费周期'}
-                action={vpsCatalogEmpty
-                  ? <Link className="btn sm primary" to="/vps">先创建 VPS</Link>
-                  : state.vpsError
-                    ? <button type="button" className="btn sm secondary" onClick={retryVPS}>重试 VPS</button>
-                    : state.vpsLoading
-                      ? undefined
-                      : <button type="button" className="btn sm primary" onClick={openCreate}>创建订阅</button>}
+                title={filters.vps_id ? '当前 VPS 尚无订阅' : hasFilters ? '没有符合筛选的订阅' : '尚未记录订阅'}
+                description={filters.vps_id ? '可为当前 VPS 创建订阅记录' : hasFilters ? '调整或清空筛选后再看' : '创建订阅记录以跟踪续费周期'}
+                action={hasFilters && !filters.vps_id
+                  ? <button type="button" className="btn sm secondary" onClick={clearFilters}>清空筛选</button>
+                  : vpsCatalogEmpty
+                    ? <Link className="btn sm secondary" to="/vps">先创建 VPS</Link>
+                    : state.vpsError
+                      ? <button type="button" className="btn sm secondary" onClick={retryVPS}>重试 VPS</button>
+                      : state.vpsLoading
+                        ? undefined
+                        : <button type="button" className="btn sm secondary" onClick={openCreate}>创建订阅</button>}
                 surface="empty"
                 compact
               />
             ) : (
               <>
                 {listError ? (
-                  <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">
-                    {listError}
-                    {' '}
-                    <button type="button" className="btn sm secondary" onClick={retrySubscriptions}>重试</button>
-                  </p>
+                  <Notice tone="critical" action={<button type="button" className="btn sm secondary" onClick={retrySubscriptions}>重试</button>}>{listError}</Notice>
                 ) : null}
-                <div
-                  className="subscription-list-scroll"
-                  role="region"
-                  aria-labelledby="subscription-table-title"
-                  tabIndex={0}
-                >
-                  <table className="data-table data-table--compact asset-table">
-                    <thead className="data-table__head">
-                      <tr>
-                        <th>VPS</th>
-                        <th>分类</th>
-                        <th>标签</th>
-                        <th>周期</th>
-                        <th>原价</th>
-                        <th>{baseCurrency ? `${baseCurrency} 成本` : '基准货币成本'}</th>
-                        <th>续费</th>
-                        <th>续费方式</th>
-                        <th>资产判断</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleSubscriptions.map((s) => {
-                        const daysLeft = daysUntilDate(s.renew_at, referenceNow)
-                        // 与 VPS 列表、续费窗口和后端「30 天续费」口径一致：含第 30 天，按 UTC 日历日。
-                        const isUrgent = s.status === 'active' && daysLeft != null && daysLeft <= 30
-                        const isOverdue = s.status === 'active' && daysLeft != null && daysLeft < 0
-                        const rateLabel = exchangeRateStatusLabel(s.exchange_rate_status)
-                        const rowTitle = s.display_name || vpsName(s.vps_id)
-                        const vpsRecord = state.vps.find((v) => v.vps_id === s.vps_id)
-                        const overviewCostRow = state.overview?.vps_costs?.find((row) => row.vps_id === s.vps_id)
-                        const renewalDecision = vpsRecord?.renewal_decision ?? overviewCostRow?.renewal_decision ?? null
-                        const needsAssetDecision =
-                          isUrgent || renewalDecision === 'unreviewed' || (renewalDecision as string) === 'undecided'
-                        return (
-                          <tr className="data-table__row" key={s.subscription_id}>
-                            <td className="data-table__cell">
-                              <div className="asset-table__identity">
-                                <span className="asset-context-inline">
-                                  <button type="button" className="subscription-name-button" onClick={() => startEdit(s)}>
-                                    {rowTitle}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn-text sm secondary"
-                                    aria-label={`编辑 ${rowTitle}`}
-                                    onClick={() => startEdit(s)}
-                                  >
-                                    编辑
-                                  </button>
-                                </span>
-                                {/* 订阅未命名时按钮已显示 VPS 名，不再重复一行。 */}
-                                {s.display_name ? <small>{vpsName(s.vps_id)}</small> : null}
-                              </div>
-                            </td>
-                            <td className="data-table__cell">{s.cost_category || <span className="text-muted">未分类</span>}</td>
-                            <td className="data-table__cell">
-                              <div className="subscription-tag-list">
-                                {(s.labels ?? []).length > 0 ? s.labels?.map((label) => <span key={label} className="asset-context-pill">{label}</span>) : <span className="text-muted">无标签</span>}
-                              </div>
-                            </td>
-                            <td className="data-table__cell">{periodLabel(s.billing_period_unit, s.billing_period_length, s.billing_months)}</td>
-                            <td className="data-table__cell mono">{formatMoney(s.price, s.currency)}</td>
-                            <td className="data-table__cell mono">
-                              <div className="asset-table__stack">
-                                <strong>{s.monthly_price_base == null ? '金额待核对' : moneyBase(s.monthly_price_base, s.base_currency ?? baseCurrency)}</strong>
-                                {rateLabel ? <small>{rateLabel}</small> : null}
-                                {s.yearly_price_base != null ? <small>{moneyBase(s.yearly_price_base, s.base_currency ?? baseCurrency)}/年</small> : null}
-                              </div>
-                            </td>
-                            <td className={`data-table__cell mono${isUrgent ? ' text-warn' : ''}`}>
-                              <span className="subscription-table-signal">
-                                <span aria-hidden="true"><StatusGlyph state={isOverdue ? 'alert' : isUrgent ? 'notice' : 'normal'} size="sm" /></span>
-                                {formatDate(s.renew_at)}
-                                {isOverdue ? <small className="subscription-table-signal__overdue">{renewalTimingLabel(daysLeft)}</small> : null}
-                              </span>
-                            </td>
-                            <td className="data-table__cell">
-                              <span className="asset-context-inline">
-                                <span>{renewalModeLabel(s.renewal_mode ?? renewalModeFromLegacy(s))}</span>
-                              </span>
-                            </td>
-                            <td className="data-table__cell">
-                              <Link className="btn-text sm secondary" to={vpsRecord?.lifecycle_status === 'archived' ? `/archive/${encodeURIComponent(s.vps_id)}` : `/vps/${encodeURIComponent(s.vps_id)}#vps-section-ops`}>
-                                {needsAssetDecision ? '需要资产判断' : '进入决策'}
-                              </Link>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                {table}
               </>
             )}
           </section>
         </TabPanel>
       </div>
 
-      <div className="subscription-page__view" hidden={view !== 'insights'}>
-        <TabPanel idBase="subscription-view" value="insights" className="subscription-view-panel">
-          {statsLatched ? (
-            <SubscriptionInsights
-              overview={overviewReady ? overview : null}
-              overviewLoading={state.overviewLoading}
-              overviewError={state.overviewError}
-              statistics={state.statistics}
-              statisticsLoading={state.statisticsLoading}
-              statisticsError={state.statisticsError}
-              onRetryStatistics={retryStatistics}
-              baseCurrency={baseCurrency}
-              breakdownKind={breakdownKind}
-              onBreakdownKindChange={setBreakdownKind}
-              onSelectVPS={handleInsightsSelectVPS}
-            />
-          ) : null}
-        </TabPanel>
-      </div>
-
-
       <Modal
         open={panelOpen}
         onClose={closeCreate}
         title="新建订阅"
         ariaLabel="新建订阅表单"
-        contentClassName="subscription-dialog"
-        size="lg"
+        contentClassName="hf-sheet"
         persistent={createSubmitting}
-        footer={vpsCatalogEmpty ? undefined : modalFormFooter({
-          formId: 'subscription-create-form',
-          submitting: createSubmitting,
-          submitLabel: '创建订阅',
-          onCancel: closeCreate,
-        })}
+        footer={vpsCatalogEmpty ? undefined : (
+          <SubscriptionFormFooter formId="subscription-create-form" submitting={createSubmitting} submitLabel="创建订阅" submittingLabel="创建中…" error={createError} onCancel={closeCreate} />
+        )}
       >
         {vpsCatalogEmpty ? (
-          <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">
-            无可选 VPS，<Link className="text-link" to="/vps">先去创建 VPS</Link>
-          </p>
+          <PageStateView
+            kind="empty"
+            title="还没有可关联的 VPS"
+            description="订阅账单必须归属一台 VPS。"
+            action={<Link className="btn primary" to="/vps">先去创建 VPS</Link>}
+            surface="empty"
+            compact
+          />
         ) : (
           <>
-            {state.vpsLoading ? <p role="status">正在加载 VPS…</p> : null}
-            {state.vpsError ? (
-              <p className="asset-operation-feedback asset-operation-feedback--notice" role="status">
-                VPS 列表不可用：{state.vpsError}
-                {' '}
-                <button type="button" className="btn sm secondary" onClick={retryVPS}>重试 VPS</button>
-              </p>
-            ) : null}
+            {state.vpsLoading ? <p className="sub-form__loading" role="status">正在加载 VPS…</p> : null}
+            {vpsUnavailable}
             <SubscriptionForm
               id="subscription-create-form"
               form={effectiveForm}
               vpsOptions={vpsOpts}
               vpsDisabled={state.vpsLoading || vpsOpts.length === 0}
-              error={createError}
               submitting={createSubmitting}
+              baseCurrency={baseCurrency}
+              rateFor={rateFor}
+              categories={categories}
               onChange={setCreateForm}
               onSubmit={handleCreate}
             />
@@ -1237,23 +784,19 @@ export function SubscriptionsPage() {
         onClose={cancelEdit}
         title="编辑订阅"
         ariaLabel="编辑订阅表单"
-        contentClassName="subscription-dialog"
-        size="lg"
+        contentClassName="hf-sheet"
         persistent={editSubmitting}
-        footer={modalFormFooter({
-          formId: 'subscription-edit-form',
-          submitting: editSubmitting,
-          submitLabel: '保存订阅',
-          onCancel: cancelEdit,
-        })}
+        footer={<SubscriptionFormFooter formId="subscription-edit-form" submitting={editSubmitting} submitLabel="保存订阅" submittingLabel="保存中…" error={editError} onCancel={cancelEdit} />}
       >
         <SubscriptionForm
           id="subscription-edit-form"
           form={editForm}
           vpsOptions={vpsOpts}
-          vpsLink={editForm.vpsID ? `/vps/${editForm.vpsID}` : null}
-          error={editError}
+          vpsLink={editForm.vpsID ? `/vps/${encodeURIComponent(editForm.vpsID)}` : null}
           submitting={editSubmitting}
+          baseCurrency={baseCurrency}
+          rateFor={rateFor}
+          categories={categories}
           onChange={setEditForm}
           onSubmit={handleEdit}
         />

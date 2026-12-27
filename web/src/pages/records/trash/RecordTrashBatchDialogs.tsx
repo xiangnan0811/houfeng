@@ -1,8 +1,10 @@
 import { useId, useState } from 'react'
+import { Icon, Meter } from '../../../ui'
 
 import { Button, Modal } from '../../../components/atoms'
 import type { RecordTrashItem } from '../../../lib/types'
 import { RecordDeletionDisclosure, RecordDeletionOnlineOnlyNotice } from './RecordDeletionDisclosure'
+import { shortDay } from '../recordSearchPresentation'
 import type { RecordTrashBatchRow, RecordTrashDeleteReview } from './useRecordTrashBatch'
 
 function reviewRowStatus(row: RecordTrashBatchRow): string {
@@ -29,6 +31,7 @@ export function RecordTrashDeleteReviewDialog({
   const [acknowledged, setAcknowledged] = useState(false)
   const ready = review.rows.filter((row) => row.status === 'previewed')
   const blocked = review.rows.filter((row) => row.status === 'preview_failed')
+  const checked = ready.length + blocked.length
   const canConfirm = review.phase === 'ready' && ready.length > 0 && acknowledged
 
   return (
@@ -40,50 +43,50 @@ export function RecordTrashDeleteReviewDialog({
       size="lg"
       persistent
       footer={(
-        <div className="record-deletion-dialog__actions">
+        <>
+          <label className="rt-ack" htmlFor={ackId}>
+            <input
+              id={ackId}
+              type="checkbox"
+              checked={acknowledged}
+              disabled={review.phase !== 'ready' || ready.length === 0}
+              onChange={(event) => setAcknowledged(event.target.checked)}
+            />
+            我已了解这些记录将从在线系统永久删除
+          </label>
           <Button variant="secondary" onClick={onCancel}>取消</Button>
           <Button variant="danger" disabled={!canConfirm} onClick={onConfirm}>
             {review.phase === 'previewing' ? '正在获取预览…' : `确认永久删除 ${ready.length} 条`}
           </Button>
-        </div>
+        </>
       )}
     >
-      <div className="record-deletion-dialog page-stack">
+      <div className="rt-dialog">
         <RecordDeletionOnlineOnlyNotice />
-        <p className="record-trash-review__summary" role="status">
-          {review.phase === 'previewing'
-            ? `正在逐条获取删除预览（${review.rows.filter((row) => row.status === 'previewed' || row.status === 'preview_failed').length} / ${review.rows.length}）…`
-            : `${ready.length} 条可永久删除${blocked.length > 0 ? `，${blocked.length} 条无法删除，不会提交；确认后原因会列入处理进度` : ''}。`}
-        </p>
-        <ol className="record-trash-review__list" aria-label="待确认的记录">
-          {review.rows.map((row) => (
-            <li
-              key={row.record_id}
-              className={['record-trash-review__item', `record-trash-review__item--${row.status}`].join(' ')}
-            >
-              <div className="record-trash-review__item-head">
-                <span className="record-trash-review__title">{row.title || row.record_id}</span>
-                <span className="record-trash-review__state">{reviewRowStatus(row)}</span>
-              </div>
-              {row.preview ? (
-                <details className="record-trash-review__details">
-                  <summary>查看删除范围</summary>
-                  <RecordDeletionDisclosure preview={row.preview} title={row.title || row.record_id} />
-                </details>
-              ) : null}
-            </li>
-          ))}
+        <div className="rt-dialog__summary">
+          <p role="status">
+            {review.phase === 'previewing'
+              ? `正在逐条获取删除预览（${checked} / ${review.rows.length}）…`
+              : `${ready.length} 条可永久删除${blocked.length > 0 ? `，${blocked.length} 条无法删除，不会提交` : ''}`}
+          </p>
+          {review.phase === 'previewing' ? <Meter value={checked} max={review.rows.length} /> : null}
+        </div>
+        <ol className="rt-dialog__list" aria-label="待确认的记录">
+          {review.rows.map((row) => {
+            const title = row.title || row.record_id
+            const head = <><Icon name={row.status === 'preview_failed' ? 'critical' : row.status === 'previewed' ? 'trash' : 'clock'} size={15} /><strong>{title}</strong><em>{reviewRowStatus(row)}</em></>
+            return (
+              <li key={row.record_id} className={`is-${row.status}`}>
+                {row.preview ? (
+                  <details open={review.rows.length === 1 || undefined}>
+                    <summary aria-label={`查看删除范围 ${title}`}>{head}<Icon name="down" size={13} /></summary>
+                    <RecordDeletionDisclosure preview={row.preview} title={title} />
+                  </details>
+                ) : <div>{head}</div>}
+              </li>
+            )
+          })}
         </ol>
-        <label className="record-deletion-dialog__ack" htmlFor={ackId}>
-          <input
-            id={ackId}
-            type="checkbox"
-            checked={acknowledged}
-            disabled={review.phase !== 'ready' || ready.length === 0}
-            onChange={(event) => setAcknowledged(event.target.checked)}
-          />
-          我已了解这些记录将从在线系统永久删除
-        </label>
       </div>
     </Modal>
   )
@@ -107,21 +110,19 @@ export function RecordTrashRestoreDialog({
       dialogRole="alertdialog"
       size="md"
       footer={(
-        <div className="record-deletion-dialog__actions">
+        <>
           <Button variant="secondary" onClick={onCancel}>取消</Button>
           <Button variant="primary" onClick={onConfirm}>确认恢复 {items.length} 条</Button>
-        </div>
+        </>
       )}
     >
-      <div className="page-stack">
-        <p className="record-muted">记录将回到在用状态，正文、修订历史、证据与附件保持不变。若记录已被他人修改，该条会提示状态已变化而不会覆盖。</p>
-        <ol className="record-trash-review__list" aria-label="待恢复的记录">
+      <div className="rt-dialog">
+        <ol className="rt-dialog__list" aria-label="待恢复的记录">
           {items.map((item) => (
-            <li key={item.record_id} className="record-trash-review__item">
-              <span className="record-trash-review__title">{item.title || item.record_id}</span>
-            </li>
+            <li key={item.record_id}><div><Icon name="history" size={15} /><strong>{item.title || item.record_id}</strong><em>{shortDay(item.trashed_at)} 移入</em></div></li>
           ))}
         </ol>
+        <p className="hf-note">恢复到在用状态，正文、修订、证据与附件不变。期间被改动过的记录会提示，不会覆盖。</p>
       </div>
     </Modal>
   )
@@ -137,13 +138,13 @@ export function RecordTrashLeaveDialog({ onStay, onLeave }: { onStay: () => void
       dialogRole="alertdialog"
       size="sm"
       footer={(
-        <div className="record-deletion-dialog__actions">
+        <>
           <Button variant="secondary" onClick={onLeave}>仍要离开</Button>
           <Button variant="primary" onClick={onStay}>继续处理</Button>
-        </div>
+        </>
       )}
     >
-      <p className="record-muted">
+      <p>
         回收站中仍有已到期或超出容量的记录。离开不会删除任何记录：宽限期内它们不会被自动清理，宽限期结束后自动清理会按规则处理。
       </p>
     </Modal>

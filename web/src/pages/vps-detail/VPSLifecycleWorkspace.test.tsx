@@ -39,7 +39,8 @@ describe('VPS lifecycle workspace', () => {
   it('links an existing shared object without replacing its identity', async () => {
     vi.mocked(api.listAssetServices).mockResolvedValue([{ service_id: 'shared', name: '公共 API' } as never])
     render(<VPSLifecycleWorkspace vpsId="v2" kind="service" />)
-    const select = await screen.findByRole('combobox', { name: '关联已有服务' })
+    fireEvent.click(await screen.findByRole('button', { name: '关联已有服务' }))
+    const select = screen.getByRole('combobox', { name: '已有服务' })
     fireEvent.change(select, { target: { value: 'shared' } })
     fireEvent.change(screen.getByLabelText('此 VPS 上的承载地址'), { target: { value: '10.0.0.2' } })
     fireEvent.click(screen.getByRole('button', { name: '关联到此 VPS' }))
@@ -65,7 +66,7 @@ describe('VPS lifecycle workspace', () => {
     vi.mocked(api.listVPSFollowups).mockImplementation((id) => id === 'old' ? new Promise((resolve) => { resolveOld = resolve }) : Promise.resolve([]))
     const view = render(<VPSLifecycleWorkspace vpsId="old" kind="followups" />)
     view.rerender(<VPSLifecycleWorkspace vpsId="new" kind="followups" />)
-    expect(await screen.findByText('暂无跟进事项。')).toBeInTheDocument()
+    expect(await screen.findByText('没有待核对事项')).toBeInTheDocument()
     resolveOld([{ followup_id: 'f', summary: '旧 VPS 回应', status: 'pending' } as never])
     await waitFor(() => expect(screen.queryByText('旧 VPS 回应')).not.toBeInTheDocument())
   })

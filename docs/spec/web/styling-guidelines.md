@@ -10,10 +10,10 @@
 
 **当前的样式组织**：
 
-- `web/src/main.tsx` 固定按 reset → tokens → `index.css` owner manifest → `modernize.css` 顺序导入；tokens 必须在所有 `var(--...)` 消费方之前。
-- `web/src/index.css` 只承载七个显式 owner section 与本地 `@import`，不承载规则。owner 顺序为 shared-atoms-page → app-shell → dashboard → assets → vps → observability → settings-subscriptions。
-- 规则落点位于 `web/src/styles/partials/`；`web/css-owners.json` 对 `web/src/**/*.css`（包括 reset、tokens、modernize、Login route CSS）做唯一且穷尽的 owner 映射。
-- 路由 CSS 按 `web/css-owners.json` 登记：Login、VPS、Monitoring 与 Records（`pages/records/RecordWorkspace.css`，由记录工作区、横向比较与证据快照阅读三个懒加载路由导入，登记在 shared-atoms-page）的路由/共享工作区样式已有实际消费者。引入或调整 CSS 必须验证实际 import graph、owner 和加载边界；不能假定其他路由已加载该样式。
+- `web/src/main.tsx` 先载入 reset、基础 tokens、`index.css` 与 modernize，再载入 `ui/` 下的 tokens、base、controls、kit、shell、geometry。`reset.css` 声明层级 `foundations, ui, pages, geometry`，遵循同一声明顺序，页面与路由切换顺序不得改变组件外观。
+- `web/src/index.css` 只承载六个显式 owner section 与本地 `@import`，不承载规则。owner 顺序为 shared-atoms-page → app-shell → assets → vps → observability → settings-subscriptions。
+- `web/css-owners.json` 对全部生产 CSS 做唯一且穷尽的归属映射。基础层保留未替换的共用样式，`ui/` 负责控件与布局，业务工作区按路由加载，动态几何和主题映射由 `ui/geometry.css` 统一解释。
+- 路由工作区样式跟随实际消费入口导入，使用领域前缀。页面标题、动作和跨路由导航只在统一顶栏出现一次。
 
 > **未来留余地**：如果团队后续决定引入 Tailwind / CSS Modules / Vanilla-Extract 之类的方案，需要做独立技术决策并整体迁移，**不要**让两套体系并存。
 
@@ -39,7 +39,7 @@
 
 ## 设计令牌
 
-所有令牌**集中在** `web/src/styles/tokens.css`：
+基础令牌和同源资源由 `web/src/styles/tokens.css` 定义。`web/src/ui/tokens.css` 集中提供五个主题的语义颜色、字阶、间距和表面层级，承接现有变量。
 
 - **类型 / 字体**：`--type-display-size` / `--type-h1-size` / `--type-body-size` / `--type-eyebrow-tracking` / `--font-serif` / `--font-sans` / `--font-mono` / `--font-numeric`（见 `tokens.css:10-27`）。
 - **间距**（8pt 阶梯）：`--space-1`(4) / `--space-2`(8) / `--space-3`(12) / `--space-4`(16) / `--space-5`(20) / `--space-6`(24) / `--space-8`(32) / `--space-12`(48)（`tokens.css:29-31`）。
@@ -52,7 +52,7 @@
 
 **使用规则**：
 
-- 颜色 / 间距 / 字号 / 圆角 / 边框 / 阴影 / 动效**一律走 `var(--xxx)`**，**严禁组件 / 全局样式里写硬编码 hex 或像素**。运行时 SVG 几何使用 `width` / `height` / `x` / `y` / `points` 等 presentation attributes，不通过 JSX `style` 绕过令牌与 CSP。
+- 跨页调色、排版和间距使用 `web/src/ui/tokens.css` 里的语义令牌。局部尺寸、图表刻度和触摸目标可使用与控件契约一致的明确尺寸。SVG 使用坐标与尺寸属性。动态颜色通过有限令牌映射；测量值由 `visualAttrs` 写入数据属性，再由 `ui/geometry.css` 的类型化 `attr()` 解析。禁止 JSX 内联样式、运行时样式注入或放宽 CSP。图表在浏览器中检查实际绘制高度，并区分零值与空桶。
 - 状态色派生写法用 `color-mix(in srgb, var(--color-state-xxx) NN%, transparent)`，参见 `atoms.css:155-196` 的 `tone--*` 系列。**不要**自己另算 RGBA / 引入额外色板。
 - 新增令牌：先在 `tokens.css` `:root` 段加默认值，再到每个 `html.theme-*` 块补对应主题值——**漏一个主题会让该主题视觉破洞**。
 - 兼容别名令牌必须跨主题一致：如果引入 `--surface-0..3`、`--border-muted`、`--border-default`、`--text-tertiary` 这类 alias，必须在 `:root` 与每个 `html.theme-*` 块都定义，并让 alias 指向当前主题的基础令牌（如 `--surface-2: var(--surface-elevated)`），不要只在默认主题补别名。
@@ -60,8 +60,8 @@
 ### 状态前景与主按钮对比度合同
 
 - 带文字的 `.tone--*` badge、状态文本和 `.btn.primary` 必须在全部五个运行时主题上达到 WCAG AA 普通文本对比度（`web/e2e/accessibility.spec.ts` 对每个主题跑 settled axe）；不能因为 dark-first 就把 500 色阶原样用于 light surface。
-- light 主题使用对比度安全的状态 owner tokens：候风浅色为 ok `#2F5A46`、warn `#8A5A12`、err `#9B3B30`、muted `#5B605C`；精密浅色为 normal `#047857`、notice/alert/warn `#92400E`、critical/error `#B91C1C`、maintenance/offline `#475569`。`--badge-*-c` 与 `--color-state-*` 引用这些 owner，不在组件规则重新硬编码第二套颜色。
-- `.btn.primary` 使用 `background: var(--accent); color: var(--bg)`：暗色主题得到深色前景配亮强调色（鼠尾草绿 / 靛蓝 / 青绿），亮色主题得到浅色前景配深强调色。不要恢复 `#fff`，暗色主题的亮强调色配白色小字达不到 AA。`.btn.danger` 同理使用 `color: var(--bg)`。主/危险按钮悬停只换底色（主按钮 `--accent-strong`，危险按钮 `--err` 向 `--text-primary` 混合），不要用整体 `opacity` 降低，否则文字会一起被冲淡到 AA 以下；`accessibility.spec.ts` 在每个主题下对真实 hover 态做 color-contrast 检查。
+- 浅色主题沿用各自的 `--t-ok`、`--t-notice`、`--t-alert`、`--t-critical`、`--t-maintenance` 和 `--t-stale`，文字和底色配对检查。
+- `.btn.primary` 使用 `--accent` 背景和 `--on-accent` 前景，悬停态也需满足对比度要求。
 - `.badge--info.tone--critical` 的 11px 文字不能直接使用 critical token；`#ef4444` 在自身 10% tint 背景上只有约 4.0:1。共享 atom 使用 `color-mix(in srgb, var(--color-state-critical) 78%, var(--text-primary))` 提升暗色前景，同时让亮色 critical 继续向深色文本收束；border/background 仍由原 critical token 驱动。
 - 11.5px 的 `--text-secondary` 不能直接放在 alert/critical tint 上并假设基础 surface 对比度仍成立；例如亮色 Asset group card 的 alert 4% 背景上只有 4.46:1。该 card 的 context owner 使用 `color-mix(in srgb, var(--text-secondary) 90%, var(--text-primary))`，修改后必须在五个运行时主题的 settled axe 中复验真实复合背景。
 - 修改任一状态/背景 token 后，先跑相关组件/页面测试，再运行 `web/e2e/accessibility.spec.ts` 的 settled axe 与三视口 browser contracts；serious/critical 必须为 0。额外主题人工/CDP 检查可以补充，但不能替代 repository gate。
@@ -118,12 +118,14 @@
 
 | 文件 | 范围 | 示例规则 |
 |------|------|----------|
+| `web/src/ui/` | 控件、仪表、布局、顶栏与几何映射 | `controls.css`、`kit.css`、`shell.css`、`geometry.css` |
+| `web/src/pages/dashboard/workbench.css` | 工作台样式由工作台路由加载 | `.wb-grid` |
 | `web/src/styles/reset.css` | box-sizing / body 默认排版 / aurora 背景 / `.tnum` `.mono` 工具类 | `body { background: var(--bg); ... }` |
 | `web/src/styles/tokens.css` | 设计令牌 + 主题覆盖 + reduce-motion | `:root { --space-1: 4px; ... }` |
 | `web/src/styles/partials/atoms.css` | 设计系统原子样式（`.btn` / `.card` / `.input` / `.badge` / `.sparkline` / `.tabs` / `.data-table` / `.tone--*`） | `.btn--primary { ... }` |
 | `web/src/styles/partials/page.css` | 页面级共享版式与跨域 workflow primitives（`.page-stack` / `.page-panel` / `.hero-panel` / `.section-heading`） | `.page-panel__title { ... }` |
-| `web/src/styles/partials/layout.css` | AppShell 子树（Sidebar / TopBar / GlobalSearch / SyncStatus / UserChip） | `.sidebar { ... }` |
-| `web/src/styles/partials/{dashboard,legacy-assets,legacy-vps,legacy-observability,legacy-subscriptions,...}.css` | `web/css-owners.json` 指定的业务 owner；新规则按真实 BEM/domain 归属进入现有 owner 文件 | `.asset-decision-*` / `.vps-*` / `.monitoring-*` |
+| `web/src/ui/` | 五主题、基础控件、页头、面板、共享仪表、导航和弹层 | `.hf-panel`、`.hf-head`、`.hf-rail` |
+| `web/src/styles/partials/{legacy-assets,legacy-vps,legacy-observability,legacy-subscriptions,...}.css` | `web/css-owners.json` 指定的业务 owner；新规则按真实 BEM/domain 归属进入现有 owner 文件 | `.asset-decision-*` / `.vps-*` / `.monitoring-*` |
 | `web/src/styles/modernize.css` | 已有全站兼容覆盖；不是新规则的默认 catch-all | `.settings-save-footer { ... }` |
 | `web/src/pages/LoginPage.css` | 首屏前缺壳的 Login 页面样式 | `.login-page__card { ... }` |
 | 已在 `css-owners.json` 登记的路由工作区 CSS（`pages/vps-detail/*.css`、`pages/monitoring-detail/MonitoringDetailWorkspace.css`、`pages/records/RecordWorkspace.css`） | 懒加载工作区版式，由使用它的路由模块或其共享工作区组件导入：VPS 工作区 CSS 由 VPS 列表 / 详情 / IP 质量页与生命周期工作区导入，监控工作区 CSS 另由 `ObservabilityNotice*` 与监控批量面板导入，记录工作区 CSS 只由记录工作区、横向比较页、证据快照阅读页及 test-only harness 导入 | `.vps-detail-workspace__section` / `.record-section` |
@@ -131,8 +133,8 @@
 **原则**：
 
 - 跨页复用样式 → `styles/partials/page.css`（业务级版式）或 `styles/partials/atoms.css`（原子）。
-- 仅 AppShell 子树用 → `styles/partials/layout.css`；业务规则按 `css-owners.json` 进入其现有 owner 文件。
-- **不要**为单个组件或普通 page 单独建 `.css` 文件，也不要新建 `misc.css` / `legacy-misc.css` / “final overrides” bucket。例外只有 Login 与上表已登记的路由工作区 CSS：它们服务整个懒加载工作区、在 owner map 登记，并按下文 route CSS 合同验证加载边界。无法归属的规则先作为删除候选。
+- 壳层使用 `ui/shell.css`。业务模块使用 `css-owners.json` 指定的领域样式，公共样式不导入业务页。
+- 新增工作区样式先登记归属和实际入口，只服务单个懒加载域的样式随该域导入。禁止无明确职责的兜底覆盖文件。
 - 路由工作区 CSS 可以像 VPS 详情一样在工作区根上定义局部尺寸变量（如 `--record-pad`）；被 portal 到 `body` 的弹窗或 harness 中复用这些规则时，消费处必须带回退值（`var(--record-pad,18px)`），不能依赖页面祖先。
 - loading / error / empty 的共享页面状态样式统一用 `.page-state` 系列，落在 `styles/partials/page.css`。页面不要复制 `.page-panel` + 裸文本；空态如果需要当前装饰和 CTA，使用 `PageState surface="empty"` 复用 `.empty-state.page-state`。
 
@@ -214,8 +216,11 @@ spawnSync(process.execPath, [analyzerPath, '--dist', emptyDist, '--format', 'jso
 
 `style-src 'self'` 不允许 React 把 JSX `style` 序列化成元素内联样式；`web/src/security/cspContract.test.ts` 因此扫描所有生产 `.tsx` 并禁止任何 `style=`，包括过去认为可接受的运行时尺寸。
 
-**替代方式**：
+**替代方式**
 
+- `ui/geometry.css` 只从声明的 data 属性读取单位明确的图表测量值，使用类型化 `attr()`。`ui/visualAttrs.ts` 负责把测量值和配色键映射到数据属性，颜色仅由样式表内列出的主题令牌选择。不得把任意文本拼成样式或从外部输入引入资源。几何只辅助阅读，数值与状态需独立可读，键盘路径必须独立可达。
+
+- 不支持类型化 `attr()` 的引擎按需加载构建时生成的同源 CSS。所有动态位置、大小、占比与顺序通过 `visualAttrs` 传入，保留原始值，并在这些引擎上编码为四个独立通道的数位标记。每个元素的同一通道只表示一个量，父元素的数位不传给子元素。复合公式只能来自 `geometryStyles.ts` 的固定集合。验证时比较浏览器实际绘制的长度、光标和菜单位置。
 - 静态视觉与 spacing 使用 BEM class + `tokens.css`。
 - SVG 的动态几何使用 `width` / `height` / `x` / `y` / `points` / `strokeDasharray` 等 SVG attributes；HTML tooltip 需要动态定位时可放进带动态 SVG 几何属性的 `<foreignObject>`，内部样式仍走 class。
 - 动态比例优先使用原生 `<progress value={value} max={max}>`；表格列宽使用 `<col width={column.width}>`，不要在 cell/header 上生成 inline style。
@@ -230,7 +235,7 @@ spawnSync(process.execPath, [analyzerPath, '--dist', emptyDist, '--format', 'jso
 - UI 文案默认中文（参见 `web/index.html:2` `lang="zh-CN"`、`web/index.html:7` `<title>候风 · 服务器舰队控制面</title>`、`Sidebar.tsx`、`TopBar.tsx` 等所有可见字符串）。必要英文术语原样保留（如 `OBSERVABILITY` / `houfeng-center` / `houfeng-agent`）。
 - 排版按 `tokens.css:10-21` 的 type scale 走（`display` / `h1` / `h2` / `body` / `small` / `eyebrow` / `metric` / `state` / `code` / `link`），**不要**自己造 `font-size: 13.5px` 这种破阶梯。
 - 字体角色固定（`tokens.css:22-27`）：标题 / 强调字段用 `--font-serif`（思源宋体回退栈）；正文 / UI 用 `--font-sans`；ID / 数字 / 代码用 `--font-mono`。`Mono` / `Hostname` / `Timestamp` 原子（`web/src/components/atoms/Mono.tsx`）已封装好，不要在 page 里自己写 `font-family: monospace`。
-- 工程工具感的关键在密度：留白用 `--space-2` / `--space-3` 而非 `--space-6`；表格 / 列表行高用 `--type-body-leading` 默认 1.6（紧凑场景压到 1.4 时显式声明）。
+- 以 1440×900 校准主工作区，主导航 220px，顶栏 64px，基准内容边距 28px，区块间距 16px。表格密度服从主值的纵向比较，避免重复常态说明。1024 和 390 下保留动作与文字，宽表和时序图可局部滚动。
 
 ### 窄视口命令与局部 overflow 合同
 

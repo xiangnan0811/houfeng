@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
+import { SourceLinks } from '../../components/SourceLinks'
 import type { User } from '../../lib/auth-client'
 
 const ROLE_LABEL: Record<string, string> = { admin: '管理员' }
@@ -116,7 +117,18 @@ export function UserChip({ user, onLogout, onChangePassword }: UserChipProps) {
         <span className="user-chip__caret" aria-hidden="true">{open ? '▴' : '▾'}</span>
       </button>
       {open && (
-        <div id={menuId} className="user-chip__menu" role="menu" aria-labelledby={triggerId}>
+        <div
+          id={menuId}
+          className="user-chip__menu"
+          role="menu"
+          aria-labelledby={triggerId}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              closeAndRestoreFocus()
+            }
+          }}
+        >
           <div className="user-chip__account-summary" role="none">
             <div className="user-chip__account-name">{user.display_name || user.username}</div>
             <div className="user-chip__account-meta">
@@ -152,6 +164,8 @@ export function UserChip({ user, onLogout, onChangePassword }: UserChipProps) {
           >
             退出登录
           </button>
+          <div className="user-chip__divider" role="separator" />
+          <SourceLinks />
         </div>
       )}
     </div>

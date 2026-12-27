@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
+import { visualAttrs } from '../../ui/visualAttrs'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
+import { Button, DataTable, MonoDigits } from '../../components/atoms'
 import { paymentMethodLabel } from '../../lib/assetOptions'
-import { Badge, DataTable, MonoDigits, Timestamp, type BadgeTone } from '../../components/atoms'
-import { formatMoney } from '../../lib/format'
+import { formatDateTime, formatMoney } from '../../lib/format'
 import {
   ASSET_DOMAIN_STATUS_LABELS,
   ASSET_SERVICE_STATUS_LABELS,
@@ -18,64 +19,90 @@ import {
 } from '../../lib/types'
 import { SubscriptionStatusBadge } from '../assetPageBadges'
 import { archiveDayLabel, type ArchiveTimelineEntry } from './archivePageHelpers'
+import { cx, Icon, Spine, SpineItem, State, type Tone } from '../../ui'
 
 export function ArchiveEmpty({ title, hint }: { title: string; hint?: string }) {
   return (
-    <div className="archive-empty">
-      <p className="archive-empty__title">{title}</p>
-      {hint ? <p className="archive-empty__hint">{hint}</p> : null}
+    <div className="ar-tab-empty" role="status">
+      <strong>{title}</strong>
+      {hint ? <span className="hf-dim">{hint}</span> : null}
     </div>
   )
 }
 
-export function ArchiveSubsection({
-  title,
-  count,
-  children,
-}: {
-  title: string
-  count?: number
-  children: ReactNode
-}) {
+export function ArchiveSubsection({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
   return (
-    <section className="archive-subsection">
-      <header className="archive-subsection__head">
+    <section className="ar-subsec">
+      <header className="ar-subsec__head">
         <h3>{title}</h3>
-        {count === undefined ? null : <span className="archive-subsection__count"><MonoDigits>{count}</MonoDigits></span>}
+        {count !== undefined ? <span className="hf-count">{count}</span> : null}
       </header>
       {children}
     </section>
   )
 }
 
-const SEVERITY_TONE: Record<string, BadgeTone> = { info: 'neutral', warning: 'notice', critical: 'critical' }
+function expTone(severity: string): Tone {
+  if (severity === 'critical') return 'critical'
+  if (severity === 'warning') return 'alert'
+  return 'idle'
+}
 
+/** 使用记录：Spine 单面板行（日期 | 标题 | 一句正文，点开全文），不用四张彩边卡。 */
 export function ArchiveUserRecords({ records }: { records: VPSExperienceLogRecord[] }) {
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+
   if (records.length === 0) {
     return (
       <ArchiveEmpty
-        title="暂无用户记录"
-        hint="归档前在 VPS 详情「记录经验」写下的网络、稳定性与服务支持感受会出现在这里，供再次选购时回看。"
+        title="暂无使用记录"
+        hint="服役期间记录的网络、稳定性或工单经验会保留在这里。"
       />
     )
   }
+
   return (
-    <ol className="archive-records">
-      {records.map((record) => (
-        <li key={record.experience_log_id} className={`archive-record archive-record--${record.severity}`}>
-          <header className="archive-record__head">
-            <h3>{record.summary}</h3>
-            <Timestamp value={record.occurred_at} mode="absolute" />
-          </header>
-          {record.details ? <p className="archive-record__body">{record.details}</p> : null}
-          <div className="archive-record__tags">
-            <Badge variant="info" tone="neutral">{VPS_EXPERIENCE_CATEGORY_LABELS[record.category] ?? record.category}</Badge>
-            <Badge variant="state" tone={SEVERITY_TONE[record.severity] ?? 'neutral'}>
-              {VPS_EXPERIENCE_SEVERITY_LABELS[record.severity] ?? record.severity}
-            </Badge>
-          </div>
-        </li>
-      ))}
+    <ol className="ar-exp-spine" aria-label="使用记录">
+      {records.map((rec) => {
+        const open = expandedId === rec.experience_log_id
+        const tone = expTone(rec.severity)
+        const cat = VPS_EXPERIENCE_CATEGORY_LABELS[rec.category] ?? rec.category
+        const sev = VPS_EXPERIENCE_SEVERITY_LABELS[rec.severity] ?? rec.severity
+        const day = archiveDayLabel(rec.occurred_at)
+        const shortDay = day.length >= 10 ? day.slice(5) : day
+
+        return (
+          <li key={rec.experience_log_id} className={cx('ar-exp-row', open && 'is-open')}>
+            <button
+              type="button"
+              className="ar-exp-row__btn"
+              aria-expanded={open}
+              onClick={() => setExpandedId(open ? null : rec.experience_log_id)}
+            >
+              <time className="ar-exp-row__time mono" title={formatDateTime(rec.occurred_at)}>
+                {shortDay}
+              </time>
+              <i
+                className={cx('ar-exp-row__dot', tone !== 'idle' && 'is-colored')}
+                {...visualAttrs(tone !== 'idle' ? { borderColor: `var(--t-${tone})`, background: `var(--t-${tone})` } : undefined)}
+              />
+              <span className="ar-exp-row__copy">
+                <span className="ar-exp-row__title">
+                  <strong>{rec.summary}</strong>
+                  <span className="ar-exp-row__cat">{cat}</span>
+                  {rec.severity !== 'info' ? <State tone={tone} mark="dot">{sev}</State> : null}
+                </span>
+                {rec.details ? (
+                  <span className={cx('ar-exp-row__detail', !open && 'hf-clip')}>
+                    {rec.details}
+                  </span>
+                ) : null}
+              </span>
+              <Icon name={open ? 'up' : 'down'} size={13} className="ar-exp-row__chev" />
+            </button>
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -83,46 +110,38 @@ export function ArchiveUserRecords({ records }: { records: VPSExperienceLogRecor
 export function SubscriptionTable({ subscriptions }: { subscriptions: SubscriptionRecord[] }) {
   return (
     <DataTable
-      className="archive-detail-subscription-table"
       rows={subscriptions}
-      rowKey={(subscription) => subscription.subscription_id}
-      emptyContent={<span className="empty-inline">暂无历史订阅</span>}
+      rowKey={(s) => s.subscription_id}
+      emptyContent={<span className="empty-inline">暂无历史账单</span>}
       columns={[
         {
           key: 'identity',
-          label: '订阅',
-          width: '180px',
-          render: (subscription) => (
-            <div className="asset-table__identity">
-              <strong>{subscription.display_name || '未命名订阅'}</strong>
-              <small className="mono-text">{subscription.subscription_id}</small>
-            </div>
-          ),
+          label: '账单名称',
+          render: (s) => <strong title={s.subscription_id}>{s.display_name || '未命名订阅'}</strong>,
         },
         {
           key: 'period',
-          label: '周期与费用',
-          width: '200px',
-          render: (subscription) => (
-            <div className="asset-subscription-cell">
-              <strong>{formatMoney(subscription.monthly_price, subscription.currency)}/月</strong>
-              <span>{archiveDayLabel(subscription.started_at)} {'→'} {archiveDayLabel(subscription.renew_at)}</span>
+          label: '周期与月费',
+          render: (s) => (
+            <div className="ar-cell-stack">
+              <strong className="mono">{formatMoney(s.monthly_price, s.currency)}/月</strong>
+              <span className="hf-dim mono">{archiveDayLabel(s.started_at)} → {archiveDayLabel(s.renew_at)}</span>
             </div>
           ),
         },
         {
           key: 'status',
-          label: '账单状态',
-          width: '112px',
-          render: (subscription) => <SubscriptionStatusBadge value={subscription.status} />,
+          label: '状态',
+          width: '108px',
+          render: (s) => <SubscriptionStatusBadge value={s.status} />,
         },
         {
           key: 'note',
-          label: '支付方式与说明',
-          render: (subscription) => (
-            <div className="asset-table__stack">
-              <span>{paymentMethodLabel(subscription.payment_method) || '—'}</span>
-              {subscription.note ? <small>{subscription.note}</small> : null}
+          label: '支付与说明',
+          render: (s) => (
+            <div className="ar-cell-stack">
+              <span>{paymentMethodLabel(s.payment_method) || '—'}</span>
+              {s.note ? <span className="hf-dim">{s.note}</span> : null}
             </div>
           ),
         },
@@ -131,95 +150,83 @@ export function SubscriptionTable({ subscriptions }: { subscriptions: Subscripti
   )
 }
 
-export function ServicesTable({ services, onCorrect }: { services: AssetServiceRecord[]; onCorrect: (service: AssetServiceRecord) => void }) {
+export function ServicesTable({ services, onCorrect }: { services: AssetServiceRecord[]; onCorrect: (s: AssetServiceRecord) => void }) {
   return (
     <DataTable
-      className="archive-detail-service-table"
       rows={services}
-      rowKey={(service) => service.service_id}
+      rowKey={(s) => s.service_id}
       emptyContent={<span className="empty-inline">暂无服务记录</span>}
       columns={[
         {
           key: 'service',
           label: '服务',
-          width: '220px',
-          render: (service) => (
-            <div className="asset-table__identity">
-              <strong>{service.name}</strong>
-              <small>{service.service_id}</small>
-            </div>
-          ),
-        },
-        {
-          key: 'type',
-          label: '类型 / 状态',
-          width: '160px',
-          render: (service) => (
-            <div className="badge-row badge-row--wrap">
-              <Badge variant="info" tone="neutral">{ASSET_SERVICE_TYPE_LABELS[service.service_type] ?? service.service_type}</Badge>
-              <Badge variant="state" tone={service.status === 'active' ? 'normal' : 'offline'}>{ASSET_SERVICE_STATUS_LABELS[service.status] ?? service.status}</Badge>
+          render: (s) => (
+            <div className="ar-cell-stack" title={s.service_id}>
+              <strong>{s.name}</strong>
+              <span className="hf-dim">{ASSET_SERVICE_TYPE_LABELS[s.service_type] ?? s.service_type}</span>
             </div>
           ),
         },
         {
           key: 'entry',
           label: '入口',
-          render: (service) => service.url || (service.port ? `端口 ${service.port}` : '—'),
+          render: (s) => <span className="mono">{s.url || (s.port ? `端口 ${s.port}` : '—')}</span>,
+        },
+        {
+          key: 'status',
+          label: '状态',
+          width: '100px',
+          render: (s) => (
+            <State tone={s.status === 'active' ? 'ok' : 'idle'} mark="dot">
+              {ASSET_SERVICE_STATUS_LABELS[s.status] ?? s.status}
+            </State>
+          ),
         },
         {
           key: 'correct',
-          label: '状态',
-          width: '112px',
-          render: (service) => (
-            <button className="btn sm ghost" type="button" onClick={() => onCorrect(service)}>更正状态</button>
-          ),
+          label: '',
+          width: '96px',
+          align: 'right',
+          render: (s) => <Button variant="ghost" size="sm" onClick={() => onCorrect(s)}>更正状态</Button>,
         },
       ]}
     />
   )
 }
 
-export function DomainsTable({ domains, onCorrect }: { domains: AssetDomainRecord[]; onCorrect: (domain: AssetDomainRecord) => void }) {
+export function DomainsTable({ domains, onCorrect }: { domains: AssetDomainRecord[]; onCorrect: (d: AssetDomainRecord) => void }) {
   return (
     <DataTable
-      className="archive-detail-domain-table"
       rows={domains}
-      rowKey={(domain) => domain.domain_id}
+      rowKey={(d) => d.domain_id}
       emptyContent={<span className="empty-inline">暂无域名记录</span>}
       columns={[
         {
           key: 'domain',
           label: '域名',
-          width: '220px',
-          render: (domain) => (
-            <div className="asset-table__identity">
-              <strong>{domain.domain_name}</strong>
-              <small>{domain.domain_id}</small>
-            </div>
-          ),
-        },
-        {
-          key: 'status',
-          label: '状态',
-          width: '112px',
-          render: (domain) => (
-            <Badge variant="state" tone={domain.status === 'active' ? 'normal' : 'offline'}>
-              {ASSET_DOMAIN_STATUS_LABELS[domain.status] ?? domain.status}
-            </Badge>
-          ),
+          render: (d) => <strong className="mono" title={d.domain_id}>{d.domain_name}</strong>,
         },
         {
           key: 'purpose',
           label: '用途',
-          render: (domain) => domain.purpose || domain.registrar || '—',
+          render: (d) => d.purpose || d.registrar || '—',
+        },
+        {
+          key: 'status',
+          label: '状态',
+          width: '100px',
+          render: (d) => (
+            <State tone={d.status === 'active' ? 'ok' : 'idle'} mark="dot">
+              {ASSET_DOMAIN_STATUS_LABELS[d.status] ?? d.status}
+            </State>
+          ),
         },
         {
           key: 'correct',
-          label: '更正',
-          width: '112px',
-          render: (domain) => (
-            <button className="btn sm ghost" type="button" onClick={() => onCorrect(domain)}>更正状态</button>
-          ),
+          label: '',
+          width: '96px',
+          align: 'right',
+          render: (d) => <Button variant="ghost" size="sm" onClick={() => onCorrect(d)}>更正状态</Button>,
         },
       ]}
     />
@@ -229,7 +236,6 @@ export function DomainsTable({ domains, onCorrect }: { domains: AssetDomainRecor
 export function MonitoringHistoryTable({ vpsId, links }: { vpsId: string; links: ArchiveReview['monitoring_instance_links'] }) {
   return (
     <DataTable
-      className="archive-detail-monitoring-table"
       rows={links}
       rowKey={(item) => item.monitoring_instance_id}
       emptyContent={<span className="empty-inline">暂无监控关联历史</span>}
@@ -237,19 +243,21 @@ export function MonitoringHistoryTable({ vpsId, links }: { vpsId: string; links:
         {
           key: 'identity',
           label: '监控实例',
-          width: '220px',
           render: (item) => (
-            <div className="asset-table__identity">
-              <strong><Link to={`/monitoring/${encodeURIComponent(item.monitoring_instance_id)}?return_vps=${encodeURIComponent(vpsId)}`}>{item.display_name}</Link></strong>
-              <small>{item.monitoring_instance_id}</small>
-            </div>
+            <Link
+              className="text-link"
+              title={item.monitoring_instance_id}
+              to={`/monitoring/${encodeURIComponent(item.monitoring_instance_id)}?return_vps=${encodeURIComponent(vpsId)}`}
+            >
+              {item.display_name}
+            </Link>
           ),
         },
         {
           key: 'status',
           label: '状态',
-          width: '168px',
-          render: (item) => `${item.lifecycle_status || '未知'} / ${item.monitoring_status || '未知'}`,
+          width: '150px',
+          render: (item) => `${item.lifecycle_status || '状态未知'} / ${item.monitoring_status || '—'}`,
         },
         {
           key: 'health',
@@ -264,32 +272,29 @@ export function MonitoringHistoryTable({ vpsId, links }: { vpsId: string; links:
 export function TargetHistoryTable({ targets }: { targets: ArchiveReview['target_links'] }) {
   return (
     <DataTable
-      className="archive-detail-target-table"
       rows={targets}
-      rowKey={(target) => target.target_id}
+      rowKey={(t) => t.target_id}
       emptyContent={<span className="empty-inline">暂无入口探测关联历史</span>}
       columns={[
         {
           key: 'identity',
           label: '入口探测',
-          width: '220px',
-          render: (target) => (
-            <div className="asset-table__identity">
-              <strong>{target.name || target.target_id}</strong>
-              <small>{target.target_id}</small>
-            </div>
-          ),
+          render: (t) => <strong title={t.target_id}>{t.name || t.target_id}</strong>,
         },
         {
           key: 'status',
           label: '状态',
-          width: '120px',
-          render: (target) => target.run_status || '未知',
+          width: '108px',
+          render: (t) => t.run_status || '状态未知',
         },
         {
           key: 'links',
           label: '关联',
-          render: (target) => `服务 ${target.service_ids.length} · 域名 ${target.domain_ids.length}`,
+          render: (t) => (
+            <span className="hf-dim">
+              服务 <MonoDigits>{t.service_ids.length}</MonoDigits> · 域名 <MonoDigits>{t.domain_ids.length}</MonoDigits>
+            </span>
+          ),
         },
       ]}
     />
@@ -298,23 +303,27 @@ export function TargetHistoryTable({ targets }: { targets: ArchiveReview['target
 
 export function ArchiveTimeline({ entries }: { entries: ArchiveTimelineEntry[] }) {
   if (entries.length === 0) {
-    return <ArchiveEmpty title="暂无变更记录" hint="续费决策、价格、规格和 IP 的变化会按时间汇总在这里。" />
+    return <ArchiveEmpty title="暂无变更时间线" hint="续费决策、价格调整、规格快照与 IP 变更会按时间汇总在此。" />
   }
   return (
-    <ol className="archive-timeline">
-      {entries.map((entry) => (
-        <li key={`${entry.kind}:${entry.key}`} className={`archive-timeline__item archive-timeline__item--${entry.kind}`}>
-          <span className="archive-timeline__dot" aria-hidden="true" />
-          <div className="archive-timeline__body">
-            <header>
-              <span className="archive-timeline__kind">{entry.kindLabel}</span>
-              <Timestamp value={entry.time} mode="absolute" />
-            </header>
-            <p className="archive-timeline__title">{entry.title}</p>
-            <p className="archive-timeline__detail">{entry.detail}</p>
-          </div>
-        </li>
-      ))}
-    </ol>
+    <Spine className="ar-timeline-spine">
+      {entries.map((entry) => {
+        const day = archiveDayLabel(entry.time)
+        const shortDay = day.length >= 10 ? day.slice(5) : day
+        return (
+          <SpineItem
+            key={entry.key}
+            time={<span title={formatDateTime(entry.time)}>{shortDay}</span>}
+            tone="idle"
+            trail={<span className="hf-dim">{entry.kindLabel}</span>}
+          >
+            <div className="ar-tl-body">
+              <strong>{entry.title}</strong>
+              {entry.detail ? <span className="hf-dim">{entry.detail}</span> : null}
+            </div>
+          </SpineItem>
+        )
+      })}
+    </Spine>
   )
 }

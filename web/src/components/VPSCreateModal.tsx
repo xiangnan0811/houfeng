@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, useState } from 'react'
 
 import { Button, Modal } from './atoms'
 import { createProvider, createVPSAsset } from '../lib/api'
@@ -11,6 +11,7 @@ import type { FactEditFormState } from '../pages/vps-detail/types'
 import { VPSFactsEditForm } from '../pages/vps-detail/VPSFactsEditForm'
 import { focusFactFieldForError } from '../pages/vps-detail/factFieldFocus'
 import { buildFactEditInput } from '../pages/vps-detail/vpsDetailHelpers'
+import './VPSCreateModal.css'
 
 function describeError(error: unknown, fallback: string): string {
   if (error instanceof Error) return error.message
@@ -149,20 +150,28 @@ export function VPSCreateModal({
       .finally(() => setProviderCreating(false))
   }
 
+  // The provider fields sit inside the VPS form: Enter must create the provider, not submit the VPS.
+  function handleProviderKey(event: KeyboardEvent) {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
+      event.preventDefault()
+      if (!providerCreating && !submitting) handleProviderCreate()
+    }
+  }
+
   const actions = (
     <>
       <span className="modal-footer__hint">创建后进入详情页。</span>
       <Button type="button" variant="secondary" onClick={handleClose}>取消</Button>
-      <Button type="submit" form="vps-create-form" disabled={submitting}>
+      <Button type="submit" form="vps-create-form" formNoValidate disabled={submitting}>
         {submitting ? '创建中…' : '创建 VPS'}
       </Button>
     </>
   )
   // 有无错误都保持同一结构，出现错误时按钮不会被重新挂载而丢失焦点。
   const footer = (
-    <div className="vps-dialog-feedback">
-      {error ? <p className="vps-form-error" role="alert">{error}</p> : null}
-      <div className="modal__actions">{actions}</div>
+    <div className="vps-create__foot">
+      {error ? <p className="vps-create__error" role="alert">{error}</p> : null}
+      <div className="vps-create__actions">{actions}</div>
     </div>
   )
 
@@ -172,7 +181,8 @@ export function VPSCreateModal({
       onClose={handleClose}
       title="添加 VPS"
       persistent
-      contentClassName="vps-dialog vps-dialog--facts"
+      size="lg"
+      contentClassName="hf-sheet vps-create"
       footer={footer}
     >
       <VPSFactsEditForm
@@ -189,45 +199,28 @@ export function VPSCreateModal({
         }}
         onSubmit={handleSubmit}
         providerExtras={showProviderCreate ? (
-          <div className="vps-facts-form__provider-create">
-            <div className="row-2">
-              <label className="field">
-                <span className="field__label">服务商名称</span>
-                <input
-                  className="input"
-                  value={newProviderName}
-                  disabled={providerCreating || submitting}
-                  onChange={(event) => setNewProviderName(event.target.value)}
-                />
+          <div className="vps-create__provider" role="group" aria-label="新建服务商" onKeyDown={handleProviderKey}>
+            <p>新建服务商<span>创建后自动选中</span></p>
+            <div>
+              <label className="input-field">
+                <span className="input-field__label">服务商名称</span>
+                <input className="input" autoFocus value={newProviderName} disabled={providerCreating || submitting} onChange={(event) => setNewProviderName(event.target.value)} />
               </label>
-              <label className="field">
-                <span className="field__label">网站</span>
-                <input
-                  className="input"
-                  value={newProviderWebsite}
-                  disabled={providerCreating || submitting}
-                  onChange={(event) => setNewProviderWebsite(event.target.value)}
-                />
+              <label className="input-field">
+                <span className="input-field__label">网站</span>
+                <input className="input" value={newProviderWebsite} disabled={providerCreating || submitting} onChange={(event) => setNewProviderWebsite(event.target.value)} />
               </label>
             </div>
-            {providerError ? <p className="create-form__error" role="alert">{providerError}</p> : null}
-            <div className="vps-facts-form__provider-create-actions">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => { setShowProviderCreate(false); setProviderError(null) }}
-              >
-                取消
-              </Button>
-              <Button type="button" disabled={providerCreating || submitting} onClick={handleProviderCreate}>
-                {providerCreating ? '创建中…' : '创建'}
-              </Button>
+            {providerError ? <p className="vps-create__error" role="alert">{providerError}</p> : null}
+            <div className="vps-create__provider-actions">
+              <Button type="button" size="sm" variant="ghost" onClick={() => { setShowProviderCreate(false); setProviderError(null) }}>取消</Button>
+              <Button type="button" size="sm" variant="secondary" disabled={providerCreating || submitting} onClick={handleProviderCreate}>{providerCreating ? '创建中…' : '创建'}</Button>
             </div>
           </div>
         ) : (
           <button
             type="button"
-            className="text-link vps-facts-form__provider-create-link"
+            className="text-link vps-create__provider-link"
             disabled={submitting}
             onClick={() => setShowProviderCreate(true)}
           >

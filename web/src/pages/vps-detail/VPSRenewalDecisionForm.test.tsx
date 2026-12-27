@@ -62,23 +62,23 @@ function renderDecision(overrides: {
 describe('VPSRenewalDecisionForm', () => {
   it('prompts for provider verification without a lifecycle precondition', () => {
     renderDecision()
-    expect(screen.getByRole('status')).toHaveTextContent('请核对服务商自动续费是否已关闭')
-    expect(screen.getAllByRole('option')).toHaveLength(3)
-    expect(screen.getByRole('option', { name: '决定不续费' })).toBeEnabled()
+    expect(screen.getByRole('status')).toHaveTextContent('保存后不会替你关闭服务商的自动续费，核对完成前会保留提醒。')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    expect(screen.getByRole('radio', { name: '决定不续费' })).toBeEnabled()
     expect(screen.queryByText(/已替换要求/)).not.toBeInTheDocument()
   })
   it('disables decision controls while submitting / loading latest', () => {
     renderDecision({ submitting: true })
 
-    expect(screen.getByRole('combobox', { name: '续费决策' })).toBeDisabled()
+    for (const radio of screen.getAllByRole('radio')) expect(radio).toBeDisabled()
     expect(screen.getByRole('textbox', { name: '决策理由' })).toBeDisabled()
   })
 
   it('names the saved decision against a different pending selection only', () => {
     const { rerender } = renderDecision()
 
-    expect(screen.getByText('东京边缘')).toBeInTheDocument()
-    expect(screen.getByText(/将改为/)).toBeInTheDocument()
+    expect(screen.getByText('东京边缘 的续费决策')).toBeInTheDocument()
+    expect(screen.getByText('由「继续续费」改为此项')).toBeInTheDocument()
 
     rerender(
       <VPSRenewalDecisionForm
@@ -92,7 +92,7 @@ describe('VPSRenewalDecisionForm', () => {
       />
     )
 
-    expect(screen.getByText('东京边缘')).toBeInTheDocument()
-    expect(screen.queryByText(/将改为/)).not.toBeInTheDocument()
+    expect(screen.getByText('东京边缘 的续费决策')).toBeInTheDocument()
+    expect(screen.queryByText(/改为此项/)).not.toBeInTheDocument()
   })
 })

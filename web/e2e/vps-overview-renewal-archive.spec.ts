@@ -98,8 +98,8 @@ test('saving no-renewal intent preserves a stable archive entry and requires pro
   await page.getByRole('menuitem', { name: '续费决策' }).click()
 
   const decisionDialog = page.getByRole('dialog', { name: '续费决策' })
-  await decisionDialog.locator('select').selectOption('cancel')
-  await expect(decisionDialog.getByText(/请核对服务商自动续费是否已关闭/)).toBeVisible()
+  await decisionDialog.getByRole('radio', { name: '决定不续费' }).check()
+  await expect(decisionDialog.getByText('保存后不会替你关闭服务商的自动续费，核对完成前会保留提醒。')).toBeVisible()
   await decisionDialog.getByLabel('决策理由').fill('准备取消')
   await decisionDialog.getByRole('button', { name: '保存续费决策' }).click()
 

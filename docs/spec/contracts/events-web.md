@@ -11,6 +11,7 @@
 #### 2. Signatures
 
 - URL-state: `/events?include_backfilled=1`。
+- 异常视图保留 `/events?view=anomaly`，重开链接或返回时恢复。切回全部、仅恢复或仅维护时移除该参数。此参数只控制页面视图，不传入事件 API。
 - Frontend filter type: `EventListFilter.include_backfilled?: boolean`。
 - API client: `listEvents({ include_backfilled: true })` -> `/api/events?...&include_backfilled=true`，读取 `{"items":[]}` 并向 page 返回 `StateChangeEventRecord[]`。
 - Backend contract: `/api/events?include_backfilled=true` 解除默认 backfilled event exclusion，成功响应为 `{"items":[...]}`。

@@ -51,7 +51,7 @@ describe('useAssetDecisionRouteState', () => {
     expect(result.current.state.searchSignature).not.toContain('group_id=')
   })
 
-  it('falls back to the URL-derived workbench when a manual selection is cleared', () => {
+  it('closes the URL-derived workbench when manually dismissed', () => {
     const { result } = renderHook(() => useAssetDecisionRouteState(), {
       wrapper: routerWrapper('/asset-decisions?view=renewal&renew_within_days=60'),
     })
@@ -60,6 +60,17 @@ describe('useAssetDecisionRouteState', () => {
     act(() => result.current.commands.setSecondary('records'))
     expect(result.current.state.secondary).toBe('records')
     act(() => result.current.commands.setSecondary(null))
-    expect(result.current.state.secondary).toBe('renewals')
+    expect(result.current.state.secondary).toBeNull()
+  })
+
+  it('returns to the source workbench after closing a deep-linked detail', () => {
+    const { result } = renderHook(() => useAssetDecisionRouteState(), {
+      wrapper: routerWrapper('/asset-decisions?record_id=adr_1'),
+    })
+
+    expect(result.current.state.secondary).toBe('records')
+    act(() => result.current.commands.closeEntity('record_id'))
+    expect(result.current.state.open).toBeNull()
+    expect(result.current.state.secondary).toBe('records')
   })
 })

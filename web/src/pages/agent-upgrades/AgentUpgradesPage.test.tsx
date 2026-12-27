@@ -90,7 +90,7 @@ describe('AgentUpgradesPage', () => {
     vi.mocked(listAgentUpgradeBatches).mockResolvedValue([ROLLBACK])
     renderPage('/monitoring/upgrades?instance_id=mi_001')
 
-    expect(await screen.findByRole('link', { name: 'v1.29.1' })).toHaveAttribute('href', '/monitoring/upgrades/batch_rb')
+    expect(await within(screen.getByRole('region', { name: '升级批次列表' })).findByRole('link', { name: /v1\.29\.1/ })).toHaveAttribute('href', '/monitoring/upgrades/batch_rb')
     expect(screen.getByText('回滚')).toBeInTheDocument()
     expect(screen.getByText('Tokyo')).toBeInTheDocument()
     expect(listAgentUpgradeBatches).toHaveBeenLastCalledWith('mi_001')
@@ -106,12 +106,12 @@ describe('AgentUpgradesPage', () => {
     vi.mocked(getAgentReleaseSource).mockResolvedValue(NO_POLICY)
     vi.mocked(saveAgentReleaseSource).mockResolvedValue({ ...NO_POLICY, revision: 1, policy: { mode: 'center' }, effective: { mode: 'center' } })
     renderPage('/monitoring/upgrades?instance_id=mi_001')
-    await screen.findByRole('link', { name: 'v1.29.1' })
+    await within(screen.getByRole('region', { name: '升级批次列表' })).findByRole('link', { name: /v1\.29\.1/ })
     expect(getAgentReleaseSource).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: /^下载来源与 Center 缓存/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下载来源' }))
     const group = await screen.findByRole('group', { name: '全局下载来源' })
-    expect(screen.getByText('缓存占用').nextElementSibling).toHaveTextContent('512 B / 1.0 KB')
+    expect(screen.getByText(/512 B \/ 1\.0 KB/)).toBeInTheDocument()
     fireEvent.click(within(group).getByRole('radio', { name: /经 Center 缓存/ }))
 
     fireEvent.click(screen.getByRole('button', { name: '显示全部' }))

@@ -43,7 +43,7 @@ describe('TemplateDetailModal', () => {
       />,
     )
 
-    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '自定义组合标题' } })
+    fireEvent.change(screen.getByLabelText('新组合标题'), { target: { value: '自定义组合标题' } })
     expect(updateDraft).toHaveBeenCalledWith({ title: '自定义组合标题' })
 
     fireEvent.change(screen.getByLabelText('续费窗口'), { target: { value: '90' } })

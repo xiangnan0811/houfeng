@@ -1,4 +1,6 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { visualAttrs } from '../../ui/visualAttrs'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 
 export type FilterSearchSelectOption = {
   value: string
@@ -40,9 +42,11 @@ export function FilterSearchSelect({
   const searchId = useId()
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
+  const [place, setPlace] = useState<CSSProperties>({})
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
 
@@ -80,17 +84,45 @@ export function FilterSearchSelect({
     setOpen(true)
   }
 
+  useLayoutEffect(() => {
+    if (!open || !wrapperRef.current || !popoverRef.current) return
+    const box = wrapperRef.current.getBoundingClientRect()
+    const pop = popoverRef.current.getBoundingClientRect()
+    const width = Math.min(Math.max(pop.width || 300, box.width), window.innerWidth - 16)
+    const maxH = Math.min(340, Math.max(150, window.innerHeight - 16))
+    const height = Math.min(pop.height || 240, maxH)
+    const spaceBelow = window.innerHeight - box.bottom - 14
+    const spaceAbove = box.top - 14
+    const below = spaceBelow >= height || spaceBelow >= spaceAbove
+    const top = below ? Math.min(box.bottom + 6, window.innerHeight - height - 8) : Math.max(8, box.top - 6 - height)
+    const availH = below ? Math.max(150, window.innerHeight - top - 8) : Math.max(150, box.top - 14)
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, box.left))
+    setPlace({ top: Math.max(8, top), left, maxHeight: Math.min(maxH, availH) })
+  }, [open, rows.length])
+
   useEffect(() => {
     if (!open) return
-    searchRef.current?.focus()
+    searchRef.current?.focus({ preventScroll: true })
     function handlePointerDown(event: MouseEvent) {
       const target = event.target as Node | null
-      if (wrapperRef.current && target && !wrapperRef.current.contains(target)) {
+      if (target && !wrapperRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
         closeList()
       }
     }
+    function handleScroll(event: Event) {
+      const target = event.target as Node | null
+      if (target && popoverRef.current?.contains(target)) return
+      closeList()
+    }
+    const handleResize = () => closeList()
     document.addEventListener('mousedown', handlePointerDown)
-    return () => document.removeEventListener('mousedown', handlePointerDown)
+    document.addEventListener('scroll', handleScroll, true)
+    window.addEventListener('resize', handleResize)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('resize', handleResize)
+    }
   }, [open])
 
   useEffect(() => {
@@ -147,26 +179,22 @@ export function FilterSearchSelect({
     }
     if (event.key !== 'Tab') return
     event.preventDefault()
-    const wrapper = wrapperRef.current
-    const tabbable = [...document.querySelectorAll<HTMLElement>(TABBABLE)]
     if (event.shiftKey) {
       closeList()
       triggerRef.current?.focus()
       return
     }
-    const search = searchRef.current
-    const currentIndex = search ? tabbable.indexOf(search) : -1
-    const next = currentIndex >= 0 ? tabbable[currentIndex + 1] : null
-    const fallback = wrapper
-      ? tabbable.find((node) => {
-        const position = wrapper.compareDocumentPosition(node)
-        return (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && !wrapper.contains(node)
-      })
+    const wrapper = wrapperRef.current
+    const popover = popoverRef.current
+    const tabbable = [...document.querySelectorAll<HTMLElement>(TABBABLE)]
+    const trigger = triggerRef.current
+    const currentIndex = trigger ? tabbable.indexOf(trigger) : -1
+    const next = currentIndex >= 0
+      ? tabbable.slice(currentIndex + 1).find((node) => !wrapper?.contains(node) && !popover?.contains(node))
       : null
     closeList()
-    ;(next && next !== search ? next : fallback)?.focus()
+    next?.focus()
   }
-
 
   const classes = ['filter-searchselect', open && 'is-open', value != null && 'is-filtered', className].filter(Boolean).join(' ')
   const activeOption = rows[safeHighlight]
@@ -197,8 +225,8 @@ export function FilterSearchSelect({
       >
         <span className="filter-searchselect__value" id={valueId}>{summary}</span>
       </button>
-      {open ? (
-        <div className="filter-searchselect__popover">
+      {open ? createPortal(
+        <div ref={popoverRef} className="filter-searchselect__popover is-portal" {...visualAttrs(place)}>
           <input
             ref={searchRef}
             id={searchId}
@@ -264,7 +292,8 @@ export function FilterSearchSelect({
               <p className="filter-searchselect__empty">{noMatchLabel}</p>
             ) : null}
           </div>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   )

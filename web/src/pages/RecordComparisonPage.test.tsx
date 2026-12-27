@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -129,6 +129,16 @@ function renderCompare(state?: ComparisonURLState) {
   return renderSearch(search)
 }
 
+function expectBasketRemovable() {
+  const menus = screen.getAllByRole('button', { name: /^操作 / })
+  expect(menus).toHaveLength(2)
+  for (const menu of menus) {
+    fireEvent.click(menu)
+    expect(screen.getByRole('menuitem', { name: '移出' })).toBeInTheDocument()
+    fireEvent.click(menu)
+  }
+}
+
 function renderSearch(search: string) {
   return render(
     <MemoryRouter initialEntries={[`/records/compare${search}`]}>
@@ -145,9 +155,9 @@ describe('RecordComparisonPage', () => {
   it('treats a missing link as an empty basket with an add action', () => {
     renderCompare()
     expect(screen.getByRole('heading', { name: '横向比较', level: 1 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '比较篮是空的' })).toBeInTheDocument()
-    expect(screen.getByText(/添加 2–6 个证据后再比较/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '添加对象' })).toBeInTheDocument()
+    expect(screen.getByText('选择 2–6 份证据进行对比')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /选第一份作为对照基准/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /选第二份与基准对比差异/ })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '比较对象' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '结论与另存' })).not.toBeInTheDocument()
     expect(screen.queryByText(/缺少有效的比较意图/)).not.toBeInTheDocument()
@@ -162,7 +172,7 @@ describe('RecordComparisonPage', () => {
 
   it('distinguishes a damaged link from an unsupported version', () => {
     const { unmount } = renderSearch('?state=%25%25%25')
-    expect(screen.getByRole('heading', { name: '比较链接已损坏' })).toBeInTheDocument()
+    expect(screen.getByText('比较链接已损坏')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '不支持的比较链接版本' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '比较篮是空的' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '添加对象' })).toBeInTheDocument()
@@ -178,7 +188,7 @@ describe('RecordComparisonPage', () => {
       requested_from: WINDOW.requested_from,
       requested_to: WINDOW.requested_to,
     })}`)
-    expect(screen.getByRole('heading', { name: '不支持的比较链接版本' })).toBeInTheDocument()
+    expect(screen.getByText('不支持的比较链接版本')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '比较链接已损坏' })).not.toBeInTheDocument()
     expect(api.compare).not.toHaveBeenCalled()
   })
@@ -192,7 +202,7 @@ describe('RecordComparisonPage', () => {
       alignment: 'actual_coverage',
       ...WINDOW,
     })
-    expect(screen.getByText(/当前 1 项/)).toBeInTheDocument()
+    expect(screen.getByText('再选择一份证据即可生成对比矩阵')).toBeInTheDocument()
     expect(api.compare).not.toHaveBeenCalled()
   })
 
@@ -209,11 +219,12 @@ describe('RecordComparisonPage', () => {
       tolerance_seconds: 60,
       ...WINDOW,
     })
-    expect(await screen.findByRole('heading', { name: '可比性审查' })).toBeInTheDocument()
-    const review = screen.getByRole('heading', { name: '可比性审查' })
-    const trend = screen.getByRole('heading', { name: '趋势' })
+    const review = await screen.findByRole('button', { name: /可比性检查摘要/ })
+    const metric = screen.getByRole('button', { name: /延迟/ })
+    if (metric.getAttribute('aria-expanded') === 'false') fireEvent.click(metric)
+    const trend = screen.getByRole('img', { name: /重叠趋势图/ })
     expect(review.compareDocumentPosition(trend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(document.querySelectorAll('polyline[data-segment]')).toHaveLength(2)
+    expect(trend.querySelectorAll('polyline')).toHaveLength(2)
     expect(screen.getByRole('button', { name: '另存为记录' })).toBeInTheDocument()
   })
 
@@ -232,10 +243,10 @@ describe('RecordComparisonPage', () => {
       metric: 'latency_ms',
       ...WINDOW,
     })
-    expect(await screen.findByRole('heading', { name: '正在加载比较' })).toBeInTheDocument()
+    expect(await screen.findByText('正在对齐并计算差异…')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '取消比较' })).toBeInTheDocument()
     resolveCompare?.(response)
-    expect(await screen.findByRole('heading', { name: '可比性审查' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /可比性检查摘要/ })).toBeInTheDocument()
   })
 
   it('summarizes host deltas in system differences instead of only compatibility', async () => {
@@ -266,9 +277,8 @@ describe('RecordComparisonPage', () => {
       metric: 'latency_ms',
       ...WINDOW,
     })
-    expect(await screen.findByRole('heading', { name: '系统差异' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '入口探测' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'monitoring.probe/v2' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('list', { name: '系统差异' })).toBeInTheDocument()
+    expect(screen.queryByText('monitoring.probe/v2')).not.toBeInTheDocument()
     expect(screen.getByText(/入口探测：有差值，匹配 2 桶，基准未匹配 0，候选项未匹配 1，差值 1 桶/)).toBeInTheDocument()
     expect(screen.getByText(/入口探测：有差值/).textContent).not.toContain('monitoring.probe/v2')
   })
@@ -291,8 +301,8 @@ describe('RecordComparisonPage', () => {
       kind: 'command.audit/v1',
       ...WINDOW,
     })
-    expect(await screen.findByRole('heading', { name: '系统差异' })).toBeInTheDocument()
-    expect(document.querySelectorAll('polyline[data-segment]')).toHaveLength(0)
+    expect(await screen.findByRole('list', { name: '非趋势证据精确对比' })).toBeInTheDocument()
+    expect(document.querySelectorAll('polyline')).toHaveLength(0)
     expect(screen.queryByRole('heading', { name: '趋势' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '另存为记录' })).not.toBeInTheDocument()
   })
@@ -324,40 +334,40 @@ describe('RecordComparisonPage', () => {
       tolerance_seconds: 60,
       ...WINDOW,
     })
-    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '横向比较矩阵' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '另存为记录' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存为记录' }))
 
-    expect(await screen.findByRole('heading', { name: '比较不可用' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '比较结果' })).not.toBeInTheDocument()
+    expect(await screen.findByText('比较不可用')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '横向比较矩阵' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '趋势' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '可比性审查' })).not.toBeInTheDocument()
     expect(screen.queryByText('技术细节')).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '结论与另存' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试确认另存' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '返回记录列表' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '移出第 1 项' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '移出第 2 项' })).toBeInTheDocument()
-    expect(screen.getByText('2 项')).toBeInTheDocument()
+    expectBasketRemovable()
+    expect(screen.getByText('2 份')).toBeInTheDocument()
     expect(api.compare).toHaveBeenCalledTimes(1)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
     fireEvent.click(await screen.findByRole('button', { name: '取消比较' }))
-    expect(screen.getByRole('heading', { name: '已取消比较' })).toBeInTheDocument()
+    expect(screen.getByText('已取消比较')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '结论与另存' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '比较结果' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '横向比较矩阵' })).not.toBeInTheDocument()
     expect(api.compare).toHaveBeenCalledTimes(2)
     expect(api.compare.mock.calls[1]?.[1]?.aborted).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
-    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '比较不可用' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '已取消比较' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '横向比较矩阵' })).toBeInTheDocument()
+    expect(screen.queryByText('比较不可用')).not.toBeInTheDocument()
+    expect(screen.queryByText('已取消比较')).not.toBeInTheDocument()
     expect(api.compare).toHaveBeenCalledTimes(3)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
-    const saveSection = screen.getByRole('region', { name: '结论与另存' })
-    fireEvent.click(within(saveSection).getByRole('button', { name: '重试确认另存' }))
-    expect(await within(saveSection).findByText('比较记录已保存')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认另存为记录' }))
+    fireEvent.click(screen.getByRole('button', { name: '重试确认另存' }))
+    expect((await screen.findAllByText('比较记录已保存。')).length).toBeGreaterThan(0)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(2)
     expect(api.saveComparisonRecord.mock.calls[1]?.slice(0, 2)).toEqual(api.saveComparisonRecord.mock.calls[0]?.slice(0, 2))
   })
@@ -387,26 +397,27 @@ describe('RecordComparisonPage', () => {
       ...WINDOW,
     }
     const first = renderCompare(state)
-    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '横向比较矩阵' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '另存为记录' }))
-    expect(await screen.findByRole('heading', { name: '比较不可用' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存为记录' }))
+    expect(await screen.findByText('比较不可用')).toBeInTheDocument()
     first.unmount()
 
     renderCompare(state)
     fireEvent.click(await screen.findByRole('button', { name: '取消比较' }))
-    expect(screen.getByRole('heading', { name: '已取消比较' })).toBeInTheDocument()
+    expect(screen.getByText('已取消比较')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '结论与另存' })).not.toBeInTheDocument()
     expect(api.compare).toHaveBeenCalledTimes(2)
     expect(api.compare.mock.calls[1]?.[1]?.aborted).toBe(true)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
-    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '横向比较矩阵' })).toBeInTheDocument()
     expect(api.compare).toHaveBeenCalledTimes(3)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
-    const saveSection = screen.getByRole('region', { name: '结论与另存' })
-    fireEvent.click(within(saveSection).getByRole('button', { name: '重试确认另存' }))
-    expect(await within(saveSection).findByText('比较记录已保存')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认另存为记录' }))
+    fireEvent.click(screen.getByRole('button', { name: '重试确认另存' }))
+    expect((await screen.findAllByText('比较记录已保存。')).length).toBeGreaterThan(0)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(2)
     expect(api.saveComparisonRecord.mock.calls[1]?.slice(0, 2)).toEqual(api.saveComparisonRecord.mock.calls[0]?.slice(0, 2))
   })
@@ -439,32 +450,33 @@ describe('RecordComparisonPage', () => {
       tolerance_seconds: 60,
       ...WINDOW,
     })
-    expect(await screen.findByRole('heading', { name: '比较结果' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '横向比较矩阵' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '另存为记录' }))
-    expect(await screen.findByRole('heading', { name: '比较不可用' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存为记录' }))
+    expect(await screen.findByText('比较不可用')).toBeInTheDocument()
 
     // The evaluation succeeds but is not saveable: results show, save stays blocked, one restart action remains.
     fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
-    expect(await screen.findByRole('heading', { name: '暂不能重试确认' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '比较结果' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '比较不可用' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '已取消比较' })).not.toBeInTheDocument()
+    expect(await screen.findByText(/需重新比较到可另存后才能重试确认/)).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '横向比较矩阵' })).toBeInTheDocument()
+    expect(screen.queryByText('比较不可用')).not.toBeInTheDocument()
+    expect(screen.queryByText('已取消比较')).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: '重新比较' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: '重试确认另存' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '另存为记录' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '移出第 1 项' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '移出第 2 项' })).toBeInTheDocument()
+    expectBasketRemovable()
     expect(api.compare).toHaveBeenCalledTimes(2)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: '重新比较' }))
-    const retry = await screen.findByRole('button', { name: '重试确认另存' })
-    expect(screen.queryByRole('heading', { name: '暂不能重试确认' })).not.toBeInTheDocument()
+    const retry = await screen.findByRole('button', { name: '确认另存为记录' })
+    expect(screen.queryByText(/需重新比较到可另存后才能重试确认/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重新比较' })).not.toBeInTheDocument()
     expect(api.compare).toHaveBeenCalledTimes(3)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(1)
     fireEvent.click(retry)
-    expect(await screen.findByText('比较记录已保存')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试确认另存' }))
+    expect((await screen.findAllByText('比较记录已保存。')).length).toBeGreaterThan(0)
     expect(api.saveComparisonRecord).toHaveBeenCalledTimes(2)
     expect(api.saveComparisonRecord.mock.calls[1]?.slice(0, 2)).toEqual(api.saveComparisonRecord.mock.calls[0]?.slice(0, 2))
   })

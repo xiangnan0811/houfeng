@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
-
+import { Icon } from '../ui'
 import { Button, Modal } from './atoms'
+import './shared.css'
 
 export type ActionConfirmationModalProps = {
   open: boolean
@@ -21,70 +22,23 @@ export type ActionConfirmationModalProps = {
   children?: ReactNode
 }
 
-export function ActionConfirmationModal({
-  open,
-  title,
-  current,
-  result,
-  impact,
-  unchanged,
-  confirmLabel,
-  cancelLabel,
-  error = null,
-  disabled = false,
-  cancelDisabled,
-  closeDisabled = false,
-  onConfirm,
-  onCancel,
-  children,
-}: ActionConfirmationModalProps) {
-  const resolvedCancelDisabled = cancelDisabled ?? disabled
-
+/** 先说会变成什么，再说代价，最后说不受影响的部分。 */
+export function ActionConfirmationModal({ open, title, current, result, impact, unchanged, confirmLabel, cancelLabel, error = null, disabled = false, cancelDisabled, closeDisabled = false, onConfirm, onCancel, children }: ActionConfirmationModalProps) {
   return (
-    <Modal open={open} onClose={onCancel} title={title} dialogRole="alertdialog" size="md" closeDisabled={closeDisabled}>
-      <div className="action-confirm__body page-stack">
-        <p className="page-panel__eyebrow">操作确认</p>
-        <div className="action-confirm__migration">
-          <div className="action-confirm__pane action-confirm__pane--current">
-            <span className="action-confirm__pane-label">当前</span>
-            <span className="action-confirm__pane-value">{current}</span>
-          </div>
-          <span className="action-confirm__arrow" aria-hidden>
-            →
-          </span>
-          <div className="action-confirm__pane action-confirm__pane--result">
-            <span className="action-confirm__pane-label">之后</span>
-            <span className="action-confirm__pane-value">{result}</span>
-          </div>
-        </div>
-        <div className="action-confirm__callouts">
-          <p className="action-confirm__callout action-confirm__callout--impact">
-            <span className="action-confirm__callout-mark" aria-hidden>
-              ✓
-            </span>
-            {impact}
-          </p>
-          <p className="action-confirm__callout action-confirm__callout--unchanged">
-            <span className="action-confirm__callout-mark" aria-hidden>
-              ◯
-            </span>
-            {unchanged}
-          </p>
-        </div>
+    <Modal open={open} onClose={onCancel} title={title} dialogRole="alertdialog" size="md" closeDisabled={closeDisabled} contentClassName="hf-confirm-modal"
+      footer={<>
+        <Button variant="ghost" disabled={cancelDisabled ?? disabled} onClick={onCancel}>{cancelLabel ?? '取消'}</Button>
+        <Button variant="primary" disabled={disabled} onClick={onConfirm}>{confirmLabel}</Button>
+      </>}>
+      <div className="hf-confirm">
+        <p className="hf-confirm__from">{current}</p>
+        <p className="hf-confirm__to">{result.replace(/^操作后[：:]\s*/, '')}</p>
+        <ul>
+          <li><Icon name="alert" size={15} /><span>{impact}</span></li>
+          <li><Icon name="lock" size={15} /><span>{unchanged}</span></li>
+        </ul>
         {children}
-        {error ? (
-          <p className="watchtower-runtime-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        <div className="action-confirm__actions">
-          <Button variant="secondary" disabled={resolvedCancelDisabled} onClick={onCancel}>
-            {cancelLabel ?? '取消'}
-          </Button>
-          <Button variant="primary" disabled={disabled} onClick={onConfirm}>
-            {confirmLabel}
-          </Button>
-        </div>
+        {error ? <p className="hf-confirm__error" role="alert">{error}</p> : null}
       </div>
     </Modal>
   )

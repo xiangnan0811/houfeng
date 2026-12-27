@@ -1,12 +1,15 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as api from '../../../lib/api'
 import type {
   AssetDecisionGroupListFilter,
   AssetDecisionOverview,
+  MonitoringInstanceSparklinesResponse,
+  VPSAssetRecord,
 } from '../../../lib/types'
 import { useAssetDecisionPortfolio } from './useAssetDecisionPortfolio'
+import { vps } from '../testFixtures'
 
 const OVERVIEW: AssetDecisionOverview = {
   snapshot_generated_at: '2026-07-11T06:00:00Z',
@@ -33,15 +36,67 @@ const OVERVIEW: AssetDecisionOverview = {
 
 function deferred<T>() {
   let resolvePromise: (value: T) => void = () => undefined
-  const promise = new Promise<T>((resolve) => {
+  let rejectPromise: (reason?: unknown) => void = () => undefined
+  const promise = new Promise<T>((resolve, reject) => {
     resolvePromise = resolve
+    rejectPromise = reject
   })
-  return { promise, resolve: resolvePromise }
+  return { promise, resolve: resolvePromise, reject: rejectPromise }
 }
 
 describe('useAssetDecisionPortfolio', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'listMonitoringInstanceSparklines').mockResolvedValue({ monitoring_instances: {} })
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('loads the catalog and takes the maximum of available bucket averages, including zero', async () => {
+    const rows = [
+      { ...vps, current_monitoring: { monitoring_instance_id: 'mi_1' } },
+      { ...vps, vps_id: 'vps_empty', current_monitoring: null },
+    ] as VPSAssetRecord[]
+    vi.mocked(api.listMonitoringInstanceSparklines).mockResolvedValue({ monitoring_instances: {
+      mi_1: { cpu_usage_pct: [0, 22, null], mem_used_pct: [48, 40], disk_used_pct: [15] },
+    } })
+    vi.spyOn(api, 'getAssetDecisionOverview').mockResolvedValue(OVERVIEW)
+    const filter: AssetDecisionGroupListFilter = { view: 'needs_decision', renew_within_days: 30 }
+    const { result } = renderHook(() => useAssetDecisionPortfolio({ filter, revision: 0, vpsRows: rows }))
+    await waitFor(() => expect(result.current.peakLoadByVPS.get(vps.vps_id)).toBe(48))
+    expect(result.current.peakLoadByVPS.get('vps_empty')).toBeNull()
+    expect(api.listMonitoringInstanceSparklines).toHaveBeenCalledWith(['cpu_usage_pct', 'mem_used_pct', 'disk_used_pct'])
+  })
+
+  it('keeps the latest sparkline data when older refreshes settle out of order', async () => {
+    const oldFailure = deferred<MonitoringInstanceSparklinesResponse>()
+    const oldSuccess = deferred<MonitoringInstanceSparklinesResponse>()
+    const current = deferred<MonitoringInstanceSparklinesResponse>()
+    vi.mocked(api.listMonitoringInstanceSparklines)
+      .mockReturnValueOnce(oldFailure.promise)
+      .mockReturnValueOnce(oldSuccess.promise)
+      .mockReturnValueOnce(current.promise)
+    vi.spyOn(api, 'getAssetDecisionOverview').mockResolvedValue(OVERVIEW)
+    const filter: AssetDecisionGroupListFilter = { view: 'needs_decision', renew_within_days: 30 }
+    const rows = [{ ...vps, current_monitoring: { monitoring_instance_id: 'mi_1' } }] as VPSAssetRecord[]
+    const { result } = renderHook(() => useAssetDecisionPortfolio({ filter, revision: 0, vpsRows: rows }))
+
+    act(() => result.current.commands.reloadSparklines())
+    act(() => result.current.commands.reloadSparklines())
+    expect(api.listMonitoringInstanceSparklines).toHaveBeenCalledTimes(3)
+    await act(async () => {
+      current.resolve({ monitoring_instances: { mi_1: { cpu_usage_pct: [76], mem_used_pct: [], disk_used_pct: [] } } })
+      await current.promise
+    })
+    expect(result.current.peakLoadByVPS.get(vps.vps_id)).toBe(76)
+
+    await act(async () => {
+      oldFailure.reject(new Error('obsolete request failed'))
+      oldSuccess.resolve({ monitoring_instances: { mi_1: { cpu_usage_pct: [5], mem_used_pct: [], disk_used_pct: [] } } })
+      await Promise.allSettled([oldFailure.promise, oldSuccess.promise])
+    })
+    expect(result.current.peakLoadByVPS.get(vps.vps_id)).toBe(76)
   })
 
   it('loads the overview for the complete asset-decision filter', async () => {
@@ -158,6 +213,28 @@ describe('useAssetDecisionPortfolio', () => {
       error: null,
       overview: nextOverview,
     })
+  })
+
+  it('ignores a stale overview failure after the filter changes', async () => {
+    const previous = deferred<AssetDecisionOverview>()
+    const nextOverview = { ...OVERVIEW, group_count: 5 }
+    vi.spyOn(api, 'getAssetDecisionOverview')
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce(nextOverview)
+    const first: AssetDecisionGroupListFilter = { view: 'needs_decision', renew_within_days: 30 }
+    const second: AssetDecisionGroupListFilter = { view: 'cost', renew_within_days: 30 }
+    const { result, rerender } = renderHook(
+      ({ filter }) => useAssetDecisionPortfolio({ filter, revision: 0 }),
+      { initialProps: { filter: first } },
+    )
+
+    rerender({ filter: second })
+    await waitFor(() => expect(result.current.state.overview).toBe(nextOverview))
+    await act(async () => {
+      previous.reject(new Error('obsolete request failed'))
+      await Promise.allSettled([previous.promise])
+    })
+    expect(result.current.state).toEqual({ loading: false, error: null, overview: nextOverview })
   })
 
   it('reloads only its own overview when requested locally', async () => {

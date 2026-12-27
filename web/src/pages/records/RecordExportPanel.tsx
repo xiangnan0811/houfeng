@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
+import { Icon } from '../../ui'
 
 import { Button, Select } from '../../components/atoms'
 import { PageState } from '../../components/PageState'
@@ -9,8 +10,19 @@ import {
   previewRecordExport,
 } from '../../lib/recordsApi'
 import type { RecordExportKind, RecordExportPreview } from '../../lib/types'
+import { clockOf } from './recordSearchPresentation'
 
 type ExportSurface = 'form' | 'revoked' | 'deleted'
+
+const FORMATS: { kind: RecordExportKind; ext: string; label: string; use: string; evidence?: boolean }[] = [
+  { kind: 'markdown', ext: 'MD', label: 'Markdown', use: '编辑或迁移到其他工具' },
+  { kind: 'pdf', ext: 'PDF', label: 'PDF 派生展示', use: '阅读与分享' },
+  { kind: 'archive', ext: 'ZIP', label: '机器归档 ZIP', use: '可再次导入候风' },
+  { kind: 'comparison_json', ext: 'JSON', label: '比较结果 JSON', use: '横向比较的结论', evidence: true },
+  { kind: 'evidence_json', ext: 'JSON', label: '证据 JSON', use: '单份证据快照', evidence: true },
+]
+const MATERIAL_LABELS: Record<string, string> = { evidence: '证据', attachment: '附件' }
+const fileSize = (bytes: number) => bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`
 
 type RecordExportPanelProps = {
   recordId: string
@@ -45,6 +57,7 @@ export function RecordExportPanel({ recordId, revisionId, snapshotIds = [], reco
     () => snapshotIds.filter((id) => id.startsWith('evs_')),
     [snapshotIds],
   )
+  const groupName = useId()
   const [kind, setKind] = useState<RecordExportKind>('markdown')
   const [snapshotId, setSnapshotId] = useState(comparisonSnapshots[0] ?? '')
   const [preview, setPreview] = useState<RecordExportPreview | null>(null)
@@ -85,7 +98,7 @@ export function RecordExportPanel({ recordId, revisionId, snapshotIds = [], reco
   function runDownload() {
     if (!preview) return
     setBusy(true)
-    setMessage('')
+    setMessage('正在生成导出文件…')
     void createRecordExport({
       preview_id: preview.preview_id,
       preview_token: preview.preview_token,
@@ -100,6 +113,7 @@ export function RecordExportPanel({ recordId, revisionId, snapshotIds = [], reco
         link.download = file?.name ?? 'record-export'
         link.click()
         URL.revokeObjectURL(url)
+        setMessage('')
       })
       .catch((error: unknown) => {
         const next = exportSurfaceFor(error, true)
@@ -115,69 +129,70 @@ export function RecordExportPanel({ recordId, revisionId, snapshotIds = [], reco
 
   if (surface === 'revoked') {
     return (
-      <section className="record-tool" aria-label="记录导出">
+      <section className="rs-tool" aria-label="记录导出">
         <PageState kind="empty" title="导出访问已撤销" description="下载租约已撤销，停止继续读取。" />
       </section>
     )
   }
   if (surface === 'deleted') {
     return (
-      <section className="record-tool" aria-label="记录导出">
+      <section className="rs-tool" aria-label="记录导出">
         <PageState kind="empty" title="导出目标已删除" description="当前预览已失效，记录或导出材料已不存在。" />
       </section>
     )
   }
 
+  const needsSnapshot = kind === 'comparison_json' || kind === 'evidence_json' || (kind === 'archive' && comparisonSnapshots.length > 0)
+  const formats = FORMATS.filter((format) => !format.evidence || comparisonSnapshots.length > 0)
+
   return (
-    <section className="record-tool" aria-label="记录导出">
-      {recordLabel ? <p className="record-tool__target">当前导出：{recordLabel}</p> : null}
-      <div className="record-tool__fields">
+    <section className="rs-tool" aria-label="记录导出">
+      {recordLabel ? <p className="rs-tool__target hf-clip" title={recordLabel}>{recordLabel}</p> : null}
+      <fieldset className="rs-formats" disabled={busy}>
+        <legend className="visually-hidden">导出类型</legend>
+        {formats.map((format) => (
+          <label key={format.kind}>
+            <input type="radio" name={groupName} className="visually-hidden" checked={kind === format.kind}
+              onChange={() => { setKind(format.kind); setPreview(null); setMessage('') }} />
+            <b>{format.ext}</b><span>{format.label}<small>{format.use}</small></span>
+          </label>
+        ))}
+      </fieldset>
+      {needsSnapshot ? (
         <Select
-          label="导出类型"
-          value={kind}
+          label="证据快照"
+          value={snapshotId}
+          disabled={busy}
           onChange={(event) => {
-            setKind(event.target.value as RecordExportKind)
+            setSnapshotId(event.target.value)
             setPreview(null)
             setMessage('')
           }}
         >
-          <option value="markdown">Markdown</option>
-          <option value="pdf">PDF 派生展示</option>
-          <option value="archive">机器归档 ZIP</option>
-          {comparisonSnapshots.length > 0 ? <option value="comparison_json">比较结果 JSON</option> : null}
-          {comparisonSnapshots.length > 0 ? <option value="evidence_json">证据 JSON</option> : null}
+          {comparisonSnapshots.map((id) => (
+            <option key={id} value={id}>{id}</option>
+          ))}
         </Select>
-        {kind === 'comparison_json' || kind === 'evidence_json' || (kind === 'archive' && comparisonSnapshots.length > 0) ? (
-          <Select
-            label="证据快照"
-            value={snapshotId}
-            onChange={(event) => {
-              setSnapshotId(event.target.value)
-              setPreview(null)
-              setMessage('')
-            }}
-          >
-            {comparisonSnapshots.map((id) => (
-              <option key={id} value={id}>{id}</option>
-            ))}
-          </Select>
-        ) : null}
-      </div>
-      <div className="record-tool__actions">
-        <Button size="lg" variant="secondary" disabled={busy} onClick={runPreview}>预览导出</Button>
-        <Button size="lg" disabled={busy || !preview} onClick={runDownload}>下载</Button>
-      </div>
-      {preview ? (
-        <ul className="record-tool__list">
-          {preview.expected_files.map((file) => (
-            <li key={file.name}>{file.name} · {file.byte_size} 字节</li>
-          ))}
-          {preview.unavailable.map((item) => (
-            <li key={`${item.kind}-${item.id}`}>{item.kind} {item.id}：{item.reason}</li>
-          ))}
-        </ul>
       ) : null}
-      {message ? <p className="record-tool__message" role="status">{message}</p> : null}
+      {preview ? (
+        <div className="rs-files">
+          {preview.expected_files.map((file) => (
+            <div key={file.name}><Icon name="download" size={18} /><strong>{file.name}</strong><span title={`${file.byte_size} 字节`}>{fileSize(file.byte_size)}</span><small>{clockOf(preview.expires_at)} 前有效</small></div>
+          ))}
+          {preview.unavailable.length ? (
+            <ul aria-label="不可用材料">
+              {preview.unavailable.map((item) => (
+                <li key={`${item.kind}-${item.id}`}><Icon name="unlink" size={13} /><span title={item.id}>{MATERIAL_LABELS[item.kind] ?? item.kind} <code>{item.id}</code></span><em>{item.reason}</em></li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="rs-tool__foot">
+        {message ? <p role="status">{message}</p> : null}
+        <Button variant={preview ? 'ghost' : 'primary'} disabled={busy} onClick={runPreview}>{busy && !preview ? '正在生成预览…' : preview ? '重新预览' : '预览导出'}</Button>
+        {preview ? <Button disabled={busy} onClick={runDownload}><Icon name="download" size={15} />下载</Button> : null}
+      </div>
     </section>
   )
 }

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { Input, Select } from '../../components/atoms'
 import type { AssetDomainStatus, AssetServiceRecord, TargetRecord } from '../../lib/types'
 import type { DomainDraftState } from './types'
+import { VPSFormSection } from './VPSDetailDialog'
 import { DOMAIN_STATUS_OPTIONS } from './vpsDetailOptions'
 
 type VPSDomainsFormProps = {
@@ -42,17 +43,17 @@ export function VPSDomainsForm({
       ? `入口探测列表不可用：${targetsError}`
       : targets.length === 0
         ? '没有可关联的入口探测；可先创建观测入口，或保留为空。'
-        : '入口探测仅用于跳转引用，不会创建或修改探测项。'
+        : ''
 
   return (
-    <form id={formId} className="vps-form" onSubmit={onSubmit} aria-busy={submitting}>
-      <div className="vps-form-grid">
-        <Input
+    <form id={formId} className="as-form" onSubmit={onSubmit} aria-busy={submitting}>
+      <VPSFormSection title="域名">
+        <div className="is-wide"><Input
           label="域名"
           value={draft.domainName}
           onChange={(event) => update('domainName', event.target.value)}
           placeholder="www.example.com"
-        />
+        /></div>
         <Select
           label="域名状态"
           value={draft.status}
@@ -68,12 +69,14 @@ export function VPSDomainsForm({
           onChange={(event) => update('purpose', event.target.value)}
           placeholder="官网 / API / 回源"
         />
+      </VPSFormSection>
+      <VPSFormSection title="指向">
         <Select
           label="关联服务"
           value={draft.serviceID}
           disabled={services.length === 0}
           onChange={(event) => update('serviceID', event.target.value)}
-          hint={services.length === 0 ? '当前 VPS 还没有服务记录，可先创建服务或保留为空。' : '仅关联当前 VPS 的服务记录。'}
+          {...(services.length === 0 ? { hint: '当前 VPS 还没有服务记录，可先创建服务或保留为空。' } : {})}
         >
           <option value="">不关联服务</option>
           {services.map((service) => (
@@ -102,6 +105,8 @@ export function VPSDomainsForm({
             </option>
           ))}
         </Select>
+      </VPSFormSection>
+      <VPSFormSection title="注册">
         <Input
           label="注册商"
           value={draft.registrar}
@@ -114,8 +119,7 @@ export function VPSDomainsForm({
           value={draft.expiresAt}
           onChange={(event) => update('expiresAt', event.target.value)}
         />
-      </div>
-      <div className="vps-inline">
+      <div className="as-checks is-wide">
         <label>
           <input
             type="checkbox"
@@ -133,14 +137,16 @@ export function VPSDomainsForm({
           已启用 HTTPS
         </label>
       </div>
-      <Input
+      </VPSFormSection>
+      <VPSFormSection title="说明">
+      <div className="is-wide"><Input
         label="域名标签"
         hint="用逗号分隔"
         value={draft.labels}
         onChange={(event) => update('labels', event.target.value)}
         placeholder="prod, public"
-      />
-      <label className="input-field">
+      /></div>
+      <label className="input-field is-wide">
         <span className="input-field__label">域名备注</span>
         <textarea
           className="input"
@@ -150,6 +156,7 @@ export function VPSDomainsForm({
           placeholder="例如：Cloudflare 代理到主站服务"
         />
       </label>
+      </VPSFormSection>
     </form>
   )
 }

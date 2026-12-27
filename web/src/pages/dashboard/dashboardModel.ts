@@ -172,7 +172,7 @@ function buildAttentionItems(overview: DashboardOverview): DashboardAttentionIte
       const severityDelta = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]
       return severityDelta !== 0 ? severityDelta : b.incidentCount - a.incidentCount
     })
-    .slice(0, 3)
+    .slice(0, 4)
 }
 
 function targetAttentionDetail(item: DashboardOverview['abnormal_targets'][number]): string {

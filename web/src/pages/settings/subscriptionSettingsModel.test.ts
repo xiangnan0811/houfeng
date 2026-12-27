@@ -59,4 +59,15 @@ describe('buildBudgetValues', () => {
     expect(() => buildBudgetValues({ month: '2026-07', monthlyLimit: '', warningPct: '80', note: '' }, 'CNY')).toThrow('月预算不能为空。')
     expect(() => buildBudgetValues({ month: '2026-07', monthlyLimit: '10', warningPct: '0', note: '' }, 'CNY')).toThrow('预警比例必须在 1-100 之间。')
   })
+
+  // 输入框是文本框，浏览器不再拦截非数字；截断解析会把金额悄悄存错。
+  it.each(['1,000', '12abc', '-5', '10.005', '1e3', '.'])('rejects the malformed amount %s instead of truncating it', (monthlyLimit) => {
+    expect(() => buildBudgetValues({ month: '2026-07', monthlyLimit, warningPct: '80', note: '' }, 'CNY')).toThrow('月预算必须为非负数字')
+  })
+
+  it('rejects partially numeric ratios, lead days and stale hours', () => {
+    expect(() => buildBudgetValues({ month: '2026-07', monthlyLimit: '10', warningPct: '80.5', note: '' }, 'CNY')).toThrow('预警比例必须在 1-100 之间。')
+    expect(() => buildSettingsInput({ ...INITIAL_SETTINGS_DRAFT, maxLeadDays: '45天' })).toThrow('最远提前提醒天数必须大于 0。')
+    expect(() => buildSettingsInput({ ...INITIAL_SETTINGS_DRAFT, staleHours: '3.5' })).toThrow('汇率过期小时必须大于 0。')
+  })
 })

@@ -58,7 +58,7 @@ describe('RecordTrashRetentionSection', () => {
     render(<RecordTrashRetentionSection recordId="rec_1" refreshKey="a" />)
 
     expect(await screen.findByText('未受保护')).toBeInTheDocument()
-    expect(expiryValue()?.querySelector('.timestamp')).not.toBeNull()
+    expect(expiryValue()?.querySelector('time[datetime]')).not.toBeNull()
     expect(screen.getByText(/最早移入的记录可能提前清理/)).toBeInTheDocument()
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/settings/record-trash?record_id=rec_1')
   })
@@ -68,7 +68,7 @@ describe('RecordTrashRetentionSection', () => {
     render(<RecordTrashRetentionSection recordId="rec_1" refreshKey="a" />)
 
     expect(await screen.findByText('自动清理未启用')).toBeInTheDocument()
-    expect(expiryValue()?.querySelector('.timestamp')).toBeNull()
+    expect(expiryValue()?.querySelector('time[datetime]')).toBeNull()
   })
 
   it('keeps the grace fact but promises no cleanup date while enabled cleanup is paused', async () => {
@@ -77,7 +77,7 @@ describe('RecordTrashRetentionSection', () => {
 
     expect(await screen.findByText('宽限期至')).toBeInTheDocument()
     expect(expiryValue()).toHaveTextContent('自动清理已暂停')
-    expect(expiryValue()?.querySelector('.timestamp')).toBeNull()
+    expect(expiryValue()?.querySelector('time[datetime]')).toBeNull()
   })
 
   it('says the cleanup time is uncertain instead of falling back to the retention expiry', async () => {
@@ -86,7 +86,7 @@ describe('RecordTrashRetentionSection', () => {
 
     expect(await screen.findByText('未受保护')).toBeInTheDocument()
     expect(expiryValue()).toHaveTextContent(/^时间无法确定$/)
-    expect(expiryValue()?.querySelector('.timestamp')).toBeNull()
+    expect(expiryValue()?.querySelector('time[datetime]')).toBeNull()
     expect(screen.getByText(/暂时无法确定这条记录的自动清理时间/)).toBeInTheDocument()
     // 保留期满只在自己的标签下作为期限事实出现。
     expect(screen.getByText('保留期限').nextElementSibling).toHaveTextContent('期满')
@@ -106,7 +106,7 @@ describe('RecordTrashRetentionSection', () => {
     const { unmount } = render(<RecordTrashRetentionSection recordId="rec_1" refreshKey="a" />)
 
     expect(await screen.findByText(/回收站当前超出容量上限/)).toHaveTextContent('这条记录可能在保留期满前被删除。')
-    expect(expiryValue()?.querySelector('.timestamp')).not.toBeNull()
+    expect(expiryValue()?.querySelector('time[datetime]')).not.toBeNull()
     unmount()
 
     stubPolicy({ ...POLICY, over_capacity_bytes: 5_000_000, record: { ...RECORD, grace_until: '2027-01-14T00:00:00Z', earliest_cleanup_at: '2027-01-14T00:00:00Z' } })
@@ -120,8 +120,8 @@ describe('RecordTrashRetentionSection', () => {
     stubPolicy({ ...POLICY, record: { ...RECORD, overdue: true, grace_until: '2027-01-14T00:00:00Z', earliest_cleanup_at: '2027-01-14T00:00:00Z' } })
     render(<RecordTrashRetentionSection recordId="rec_1" refreshKey="a" />)
 
-    expect(await screen.findByText('已到期')).toBeInTheDocument()
-    expect(screen.getByText('宽限期至').nextElementSibling?.querySelector('.timestamp')).not.toBeNull()
+    expect(await screen.findByText(/已到期/)).toBeInTheDocument()
+    expect(screen.getByText('宽限期至').nextElementSibling?.querySelector('time[datetime]')).not.toBeNull()
     expect(screen.getByText(/宽限期结束前不会被自动删除/)).toBeInTheDocument()
   })
 

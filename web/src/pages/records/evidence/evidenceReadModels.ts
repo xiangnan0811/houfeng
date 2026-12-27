@@ -317,6 +317,48 @@ export type CommandAuditEvidenceReadModel = {
   audits: CommandAuditItemReadModel[]
 }
 
+export type ComparisonResultReadModel = {
+  items: Array<{ kind: string; copied_snapshot_id?: string }>
+  baseline_index: number
+  system_differences: Array<{ item_index: number; compatible: boolean; matched?: number; unmatched_item?: number; unmatched_baseline?: number }>
+  requested_from: string
+  requested_to: string
+}
+
+/** Only expose fields declared by the server's comparison result descriptor. */
+export function decodeComparisonResultReadModel(value: unknown): ComparisonResultReadModel | null {
+  const input = record(value)
+  if (!input || input.version !== 'comparison_result_read_model/v1') return null
+  const rawItems = boundedArray(input.items, 6)
+  const rawDifferences = boundedArray(input.system_differences, 1000)
+  const baseline = countField(input, 'baseline_index')
+  const from = stringField(input, 'requested_from')
+  const to = stringField(input, 'requested_to')
+  if (!rawItems || !rawDifferences || baseline === null || baseline >= rawItems.length || !from || !to || !Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to))) return null
+  const items: ComparisonResultReadModel['items'] = []
+  for (const value of rawItems) {
+    const item = record(value)
+    if (!item) return null
+    const kind = nonEmptyStringField(item, 'kind', MAX_FIELD_ATOM)
+    const copy = optionalStringField(item, 'copied_snapshot_id', MAX_FIELD_ATOM)
+    if (!kind || copy === null) return null
+    items.push({ kind, ...(copy ? { copied_snapshot_id: copy } : {}) })
+  }
+  const differences: ComparisonResultReadModel['system_differences'] = []
+  for (const value of rawDifferences) {
+    const item = record(value)
+    if (!item) return null
+    const index = countField(item, 'item_index')
+    const compatible = booleanField(item, 'compatible')
+    const matched = optionalIntegerField(item, 'matched')
+    const unmatchedItem = optionalIntegerField(item, 'unmatched_item')
+    const unmatchedBaseline = optionalIntegerField(item, 'unmatched_baseline')
+    if (index === null || index >= items.length || compatible === null || [matched, unmatchedItem, unmatchedBaseline].some((n) => n === null || (n !== undefined && n < 0))) return null
+    differences.push({ item_index: index, compatible, ...(matched != null ? { matched } : {}), ...(unmatchedItem != null ? { unmatched_item: unmatchedItem } : {}), ...(unmatchedBaseline != null ? { unmatched_baseline: unmatchedBaseline } : {}) })
+  }
+  return { items, baseline_index: baseline, system_differences: differences, requested_from: from, requested_to: to }
+}
+
 function record(value: unknown): JSONRecord | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   return value as JSONRecord

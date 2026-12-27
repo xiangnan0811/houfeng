@@ -1,7 +1,7 @@
 import type { VPSOverviewSectionState } from '../../lib/types'
 
 export const OVERVIEW_SOURCE_STATE_LABELS = {
-  stale: '数据陈旧',
+  stale: '观测过期',
   unavailable: '暂不可用',
 } as const
 
@@ -49,7 +49,7 @@ export function overviewSourceIsKnownReadFailure(section: VPSOverviewSectionStat
 
 export function overviewSourceStateLabel(section: VPSOverviewSectionState): string | null {
   return section.state === 'stale' || section.state === 'unavailable'
-    ? OVERVIEW_SOURCE_STATE_LABELS[section.state]
+    ? section.reason_code === 'monitoring_heartbeat_stale' ? '心跳过期' : OVERVIEW_SOURCE_STATE_LABELS[section.state]
     : null
 }
 
@@ -94,7 +94,7 @@ export function overviewSourceReason(
     case 'ip_quality_stale':
       return `${sourceLabel}数据超过新鲜度阈值。`
     case 'source_timestamp_invalid':
-      return `${sourceLabel}来源时间异常，已标记为陈旧。`
+      return `${sourceLabel}来源时间异常，按观测过期处理。`
     case 'monitoring_timeout':
     case 'ip_quality_timeout':
     case 'subscription_timeout':

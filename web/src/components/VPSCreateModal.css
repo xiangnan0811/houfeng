@@ -1,0 +1,15 @@
+@layer pages {
+/* The fields belong to VPSFactsEditForm; this file owns the sheet's footer and the nested provider form. */
+.vps-create .modal-footer { display: block }
+.vps-create__foot { display: grid; gap: 10px }
+.vps-create__actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px }
+.vps-create__error { margin: 0; color: var(--red); font-size: 13px; line-height: 20px; overflow-wrap: anywhere }
+.vps-create__foot > .vps-create__error { padding: 8px 12px; border-radius: var(--r-m); background: color-mix(in srgb, var(--red) 10%, transparent); animation: hf-pop var(--quick) var(--ease) }
+.vps-create__provider { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--accent-border); border-radius: var(--r-m); background: var(--tint); animation: hf-pop var(--quick) var(--ease) }
+.vps-create__provider > p:first-child { display: flex; align-items: baseline; justify-content: space-between; margin: 0; font-size: 13px; font-weight: 600 } .vps-create__provider > p:first-child span { color: var(--dim); font-size: 12px; font-weight: 400 }
+.vps-create__provider > div:nth-child(2) { display: grid; grid-template-columns: 1fr 1fr; gap: 14px }
+.vps-create__provider-actions { display: flex; justify-content: flex-end; gap: 8px }
+.vps-create__provider-link { justify-self: start; align-self: flex-start; padding: 0; font-size: 13px }
+.vps-create__provider-link:disabled { opacity: .45 }
+@media (max-width: 640px) { .vps-create__provider > div:nth-child(2) { grid-template-columns: 1fr } }
+}

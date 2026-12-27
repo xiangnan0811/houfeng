@@ -14,6 +14,7 @@ import { apiRouteKey } from './fixtures/contracts'
 import { expect, test } from './fixtures'
 import {
   authenticatedProfile,
+  dashboardProfile,
   comparisonWorkbenchHref,
   comparisonWorkbenchProfile,
   subjectActivityFixture,
@@ -52,6 +53,7 @@ function dashboardStateProfile(options: {
   dashboardWaitFor?: Promise<void>
 } = {}) {
   return authenticatedProfile({
+    ...dashboardProfile(),
     [apiRouteKey('GET', '/api/dashboard')]: {
       status: 200,
       body: options.overview ?? dashboardStateOverview(),
@@ -171,12 +173,12 @@ for (const mode of DASHBOARD_MODES) {
 
     await page.goto('/')
 
-    const action = page.getByRole('link', { name: mode.action, exact: true })
+    const action = page.locator('.hf-head__actions').getByRole('link', { name: mode.action, exact: true })
     await expect(action).toBeVisible()
     await expect(action).toHaveAttribute('href', mode.href)
-    await expect(page.getByRole('region', { name: '工作台决策面' })).toBeVisible()
+    await expect(page.getByRole('heading',{name:'工作台',level:1})).toBeVisible()
     if (mode.name === 'critical') {
-      await expect(page.getByText('异常总数 2（严重已包含）', { exact: true })).toBeVisible()
+      await expect(page.getByRole('heading',{name:'需要关注 2'})).toBeVisible()
     }
   })
 }
@@ -192,9 +194,9 @@ test('does not turn a VPS 503 into Dashboard onboarding', async ({ api, page }) 
 
   await page.goto('/')
 
-  await expect(page.getByRole('heading', { name: '部分事实待确认' })).toBeVisible()
+  await expect(page.getByRole('button',{name:'重试局部数据'})).toBeVisible()
   await expect(page.getByRole('link', { name: '创建第一台 VPS' })).toHaveCount(0)
-  await expect(page.getByText('局部数据不可用', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/VPS.*不可用|VPS.*失败|关联覆盖不可用/).first()).toBeVisible()
 })
 
 test('Dashboard supporting retry does not reload its successful overview', async ({ api, page }) => {
@@ -208,7 +210,8 @@ test('Dashboard supporting retry does not reload its successful overview', async
 
   api.useProfile(dashboardStateProfile())
   await page.getByRole('button', { name: '重试局部数据' }).click()
-  await expect(page.getByRole('heading', { name: '当前没有紧急处理项' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '重试局部数据' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '主机状态' })).toBeVisible()
 
   expect(api.requestCount('GET', '/api/dashboard')).toBe(1)
   expect(api.requestCount('GET', '/api/vps')).toBe(2)
@@ -270,7 +273,7 @@ test('renders the PageState success surface with provider workflow data', async 
   await page.goto('/providers')
 
   await expect(page.getByText(PROVIDER.name, { exact: true }).first()).toBeVisible()
-  await expect(page.getByRole('region', { name: '服务商与入口' })).toBeVisible()
+  await expect(page.getByRole('region', { name: '服务商目录' })).toBeVisible()
 })
 
 test('VPS 概览 keeps loading until the overview response is released', async ({
@@ -346,7 +349,7 @@ test('VPS 概览 keeps independently loaded resources available during partial o
   await page.goto('/vps/vps_001')
 
   await expect(page.getByRole('heading', { name: 'Tokyo Edge' })).toBeVisible()
-  await expect(page.getByRole('rowgroup', { name: 'IP 质量', exact: true })).toContainText('数据陈旧')
+  await expect(page.getByRole('listitem', { name: 'IP 质量', exact: true })).toContainText('观测过期')
   await expect(page.getByLabel('续费新鲜度')).toContainText('暂不可用')
   await expect(page.getByText('Overview Gateway', { exact: true })).toBeVisible()
   await expect(page.getByText('edge.example.com', { exact: true })).toBeVisible()
@@ -369,19 +372,21 @@ test('单主体时间线 loading / empty / local-error states', async ({ api, pa
   const gate = controlledPromise()
   api.useProfile(subjectActivityProfile({ activityWaitFor: gate.promise }))
   await page.goto('/vps/vps_001/activity')
-  await expect(page.getByRole('heading', { name: '正在加载活动' })).toBeVisible()
+  await expect(page.getByText(/正在加载活动/)).toBeVisible()
   gate.resolve()
   await expect(page.getByText('E2E 时间线条目')).toBeVisible()
+  await page.waitForLoadState('networkidle')
 
   api.useProfile(subjectActivityProfile({
     activity: subjectActivityFixture({ items: [] }),
   }))
   await page.goto('/vps/vps_001/activity')
-  await expect(page.getByText('主体尚无活动')).toBeVisible()
+  await expect(page.getByText('还没有与该主体相关的活动')).toBeVisible()
+  await page.waitForLoadState('networkidle')
 
   api.useProfile(subjectActivityProfile({ activityStatus: 503 }))
   await page.goto('/vps/vps_001/activity')
-  await expect(page.getByRole('heading', { name: '活动投影不可用' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({has:page.getByRole('button',{name:'重试'})})).toBeVisible()
 })
 
 test('横向比较工作台 keeps loading until the compare gate opens', async ({ api, page }) => {
@@ -399,8 +404,8 @@ test('横向比较工作台 keeps loading until the compare gate opens', async (
     kind: 'monitoring.host/v1',
     metric: 'cpu_usage_pct',
   }))
-  await expect(page.getByRole('heading', { name: '正在加载比较' })).toBeVisible()
+  await expect(page.getByText(/正在对齐并计算差异/)).toBeVisible()
   await expect(page.getByRole('button', { name: '取消比较' })).toBeVisible()
   gate.resolve()
-  await expect(page.getByRole('heading', { name: '可比性审查' })).toBeVisible()
+  await expect(page.getByRole('button',{name:/可比性检查摘要/})).toBeVisible()
 })

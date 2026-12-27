@@ -55,11 +55,11 @@ vi.mock('../../lib/recordsApi', () => ({
 describe('RecordNewPage', () => {
   it('renders the new record workspace without loading an existing record', async () => {
     render(<MemoryRouter><RecordNewPage /></MemoryRouter>)
-    expect(await screen.findByRole('heading', { name: '新建运维记录' })).toBeInTheDocument()
-    expect(screen.getByLabelText('标题')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '新建记录' })).toBeInTheDocument()
+    expect(await screen.findByLabelText('标题')).toBeInTheDocument()
     expect(screen.getByLabelText('Markdown 源文')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '发布修订' })).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByText('主体：尚未选择')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '发布' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByLabelText('主体')).toHaveTextContent('选择主体')
   })
 
   it('preselects the subject carried by the existing new-record codec', async () => {
@@ -70,8 +70,8 @@ describe('RecordNewPage', () => {
         </Routes>
       </MemoryRouter>,
     )
-    expect(await screen.findByText('主体：VPS · vps_001')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '返回主体' })).toHaveAttribute('href', '/vps/vps_001/activity')
+    expect(await screen.findByLabelText('主体')).toHaveTextContent('VPS · vps_001')
+    expect(screen.getByRole('link', { name: /返回主体/ })).toHaveAttribute('href', '/vps/vps_001/activity')
   })
 
   it('ignores a non-canonical return_to', async () => {
@@ -82,7 +82,7 @@ describe('RecordNewPage', () => {
         </Routes>
       </MemoryRouter>,
     )
-    await screen.findByRole('heading', { name: '新建运维记录' })
+    await screen.findByRole('heading', { name: '新建记录' })
     expect(screen.queryByRole('link', { name: '返回主体' })).not.toBeInTheDocument()
   })
 })

@@ -5,6 +5,8 @@
 - VPS 详情页所有 await 后更改 notice/draft/dialog/navigation 的写操作都必须受 VPS identity、view generation 和 transport owner 保护。不得只给 facts/decision 加归属。晚到的 A 结果不得关闭 B 的界面或导航离开 B；服务端请求不必取消，但 finally 仅释放自身 token。
 - Asset Ledger 共享值必须跟后端同步：`AssetScope = 'current'|'archived'|'all'`；VPS 生命周期仅 active/archived，用途使用自由多选 `usage_tags[]`，续费意向仅 unreviewed/keep/cancel。`RenewalMode = 'auto'|'manual'|'auto_cancelled'`；抽奖、赠送等获取来源使用 VPS `acquisition_source`，不能作为续费方式。
 
+- 服务商目录在服务商清单返回后即可搜索、编辑。关联 VPS 与订阅仍在读取时，数量和费用保持待确认，不能显示为零。较早发出的列表请求不得覆盖随后新建成功的服务商。
+
 ## 生命周期处理与恢复入口
 
 - 管理中 VPS 始终提供“结束使用并归档”，不受续费意向控制；归档资产展示历史与带原因恢复，不能重复显示归档资格。恢复默认用途为闲置，不恢复历史监控、会话权限、关联、探测或命令。

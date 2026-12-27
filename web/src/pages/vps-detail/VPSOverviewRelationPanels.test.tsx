@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as api from '../../lib/api'
 import type {
@@ -12,8 +12,6 @@ import type {
 } from '../../lib/types'
 import { useVPSManagementController } from './hooks/useVPSManagementController'
 import { VPSOverviewRelationPanels } from './VPSOverviewRelationPanels'
-
-vi.mock('./VPSLifecycleWorkspace', () => ({ VPSLifecycleWorkspace: () => null }))
 
 const MONITORING: VPSMonitoringInstanceSummary = {
   monitoring_instance_id: 'mi_001',
@@ -109,6 +107,11 @@ function renderHarness() {
 }
 
 describe('VPSOverviewRelationPanels', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'listVPSAssociations').mockResolvedValue([])
+    vi.spyOn(api, 'listAssetServices').mockResolvedValue([])
+    vi.spyOn(api, 'listAssetDomains').mockResolvedValue([])
+  })
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -124,14 +127,13 @@ describe('VPSOverviewRelationPanels', () => {
     expect(api.listVPSDomains).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: '打开监控关系' }))
-    expect(await screen.findByRole('dialog', { name: '已关联监控实例' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '监控实例' })).toBeInTheDocument()
     expect(screen.getByText('东京监控')).toBeInTheDocument()
     expect(screen.getByText('mi_001')).toBeInTheDocument()
     expect(screen.getByText('监控配置')).toBeInTheDocument()
     expect(screen.getByText('监控配置').tagName).toBe('DT')
     expect(screen.getByText('启用')).toBeInTheDocument()
-    expect(screen.getByText('观测健康')).toBeInTheDocument()
-    expect(screen.getByText('观测健康').tagName).not.toBe('DT')
+    expect(screen.getByText('观测数据不可用')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '监控观测' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '查看监控实例' })).toHaveAttribute('href', '/monitoring/mi_001?return_vps=vps_001')
     expect(api.listVPSMonitoringInstances).toHaveBeenCalledWith('vps_001', 'all')
@@ -140,7 +142,7 @@ describe('VPSOverviewRelationPanels', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
     fireEvent.click(screen.getByRole('button', { name: '打开服务关系' }))
-    expect(await screen.findByRole('dialog', { name: '已关联服务' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '服务' })).toBeInTheDocument()
     expect(screen.getByText('Gateway')).toBeInTheDocument()
     expect(screen.getByText('入口探测')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '服务资产' })).not.toBeInTheDocument()
@@ -168,13 +170,13 @@ describe('VPSOverviewRelationPanels', () => {
     fireEvent.click(screen.getByRole('button', { name: '打开服务关系' }))
     expect(screen.getByRole('status')).toHaveTextContent('正在加载服务')
     await act(async () => pending.resolve([]))
-    expect(await screen.findByText('尚未记录服务')).toBeInTheDocument()
+    expect(await screen.findByText('暂无关联。')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     fireEvent.click(screen.getByRole('button', { name: '打开服务关系' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('service catalog offline')
     fireEvent.click(screen.getByRole('button', { name: '重试加载服务' }))
-    expect(await screen.findByText('尚未记录服务')).toBeInTheDocument()
+    expect(await screen.findByText('暂无关联。')).toBeInTheDocument()
     expect(services).toHaveBeenCalledTimes(3)
     expect(api.listVPSMonitoringInstances).not.toHaveBeenCalled()
     expect(api.listVPSDomains).not.toHaveBeenCalled()
@@ -189,10 +191,10 @@ describe('VPSOverviewRelationPanels', () => {
     const trigger = screen.getByRole('button', { name: '打开服务关系' })
     trigger.focus()
     fireEvent.click(trigger)
-    expect(await screen.findByRole('dialog', { name: '已关联服务' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '服务' })).toBeInTheDocument()
     fireEvent.keyDown(document, { key: 'Escape' })
 
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '已关联服务' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '服务' })).not.toBeInTheDocument())
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 
@@ -221,7 +223,7 @@ describe('VPSOverviewRelationPanels', () => {
     expect(api.listVPSServices).toHaveBeenLastCalledWith('vps_002')
 
     await act(async () => nextServices.resolve([]))
-    expect(await screen.findByText('尚未记录服务')).toBeInTheDocument()
+    expect(await screen.findByText('暂无关联。')).toBeInTheDocument()
   })
 
   it('keeps complete service entries and valid actions for missing and non-HTTP endpoints', async () => {
@@ -254,7 +256,7 @@ describe('VPSOverviewRelationPanels', () => {
     ])
     renderHarness()
     fireEvent.click(screen.getByRole('button', { name: '打开服务关系' }))
-    const dialog = await screen.findByRole('dialog', { name: '已关联服务' })
+    const dialog = await screen.findByRole('dialog', { name: '服务' })
     const rows = within(dialog).getAllByRole('listitem')
     expect(rows).toHaveLength(3)
 
@@ -285,13 +287,13 @@ describe('VPSOverviewRelationPanels', () => {
     renderHarness()
 
     fireEvent.click(screen.getByRole('button', { name: '打开域名关系' }))
-    const dialog = await screen.findByRole('dialog', { name: '已关联域名' })
+    const dialog = await screen.findByRole('dialog', { name: '域名' })
     expect(await screen.findByText('edge.example.com')).toBeInTheDocument()
     expect(within(dialog).getByText('svc_001')).toBeInTheDocument()
     expect(screen.queryByText('Gateway')).not.toBeInTheDocument()
     expect(api.listVPSDomains).toHaveBeenCalledWith('vps_001')
     expect(servicesSpy).toHaveBeenCalledWith('vps_001')
-    expect(await screen.findByRole('alert')).toHaveTextContent('service catalog offline')
+    expect(await screen.findByText('service catalog offline')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试加载服务' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试加载域名' })).not.toBeInTheDocument()
     expect(api.listVPSDomains).toHaveBeenCalledTimes(1)
@@ -365,7 +367,7 @@ describe('VPSOverviewRelationPanels', () => {
     expect(screen.queryByText('edge.example.com')).not.toBeInTheDocument()
 
     await act(async () => nextDomains.resolve([]))
-    expect(await screen.findByText('尚未记录域名')).toBeInTheDocument()
+    expect(await screen.findByText('暂无关联。')).toBeInTheDocument()
     expect(screen.queryByText('Gateway')).not.toBeInTheDocument()
   })
 
@@ -383,10 +385,10 @@ describe('VPSOverviewRelationPanels', () => {
       delayedDomains.resolve([{ ...DOMAIN, service_id: 'svc_001' }])
     })
 
-    const dialog = await screen.findByRole('dialog', { name: '已关联域名' })
+    const dialog = await screen.findByRole('dialog', { name: '域名' })
     expect(await screen.findByText('edge.example.com')).toBeInTheDocument()
     expect(within(dialog).getByText('svc_001')).toBeInTheDocument()
-    expect(await screen.findByRole('alert')).toHaveTextContent('service catalog fast failure')
+    expect(await screen.findByText('service catalog fast failure')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试加载服务' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试加载域名' })).not.toBeInTheDocument()
   })

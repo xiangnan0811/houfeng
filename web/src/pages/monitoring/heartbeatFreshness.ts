@@ -93,6 +93,6 @@ export function heartbeatFreshnessLabel(freshness: HeartbeatFreshness): string {
     case 'fresh':
       return ''
     case 'stale':
-      return '数据陈旧'
+      return '心跳过期'
   }
 }

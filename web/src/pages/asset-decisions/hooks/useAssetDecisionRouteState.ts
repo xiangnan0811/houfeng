@@ -96,10 +96,9 @@ export function useAssetDecisionRouteState(): {
     value: SecondaryWorkbench | null
   } | null>(null)
   const searchSignature = searchParams.toString()
-  const selectedSecondary = manualSecondary?.searchSignature === searchSignature
+  const secondary = manualSecondary?.searchSignature === searchSignature
     ? manualSecondary.value
-    : null
-  const secondary = selectedSecondary ?? urlSecondary
+    : urlSecondary
 
   function updateSearchParams(mutator: (next: URLSearchParams) => void) {
     const next = new URLSearchParams(searchParams)
@@ -139,10 +138,7 @@ export function useAssetDecisionRouteState(): {
     next.delete(type)
     const nextSignature = next.toString()
     if (nextSignature === searchSignature) return
-    setManualSecondary((current) => ({
-      searchSignature: nextSignature,
-      value: current?.value ?? null,
-    }))
+    setManualSecondary({ searchSignature: nextSignature, value: secondary })
     setSearchParams(next)
   }
 

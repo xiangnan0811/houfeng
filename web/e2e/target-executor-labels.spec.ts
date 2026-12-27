@@ -64,7 +64,9 @@ test('create target dialog adds the execution label to an unlabeled instance aft
   expect(request.postDataJSON()).toEqual({ group: 'edge', labels: ['jp'], note: 'first agent' })
   expect(request.headers()['if-match']).toBe('"2026-08-20T09:00:05Z"')
 
-  await expect(dialog.getByText('将由 Tokyo Monitor 执行。')).toBeVisible()
+  await expect(dialog.getByRole('status').filter({ hasText: '将由' })).toContainText('将由 1 台实例执行')
+  const matched = dialog.getByRole('list', { name: '已有监控实例标签' }).getByRole('listitem').filter({ hasText: 'Tokyo Monitor' })
+  await expect(matched.getByRole('button', { name: 'jp' })).toHaveAttribute('aria-pressed', 'true')
   await expect(assign).toHaveCount(0)
   await expect(executionLabels).toBeFocused()
   const scan = await new AxeBuilder({ page }).include('[role="dialog"]').analyze()

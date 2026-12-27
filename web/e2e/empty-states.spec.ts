@@ -12,10 +12,11 @@ test('an empty VPS inventory shows one centered first-use state without blank pa
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 900 }]) {
     await page.setViewportSize(viewport)
     await page.goto('/vps')
-    const empty = page.locator('.vps-canvas .page-state--empty')
+    const empty = page.locator('.inv-panel .page-state--empty')
     await expect(empty.getByRole('heading', { name: '还没有录入 VPS' })).toBeVisible()
-    await expect(page.locator('.vps-ledger, .vps-workbench, .vps-inspector')).toHaveCount(0)
-    const canvasBorder = await page.locator('.vps-canvas').evaluate((element) => getComputedStyle(element).borderTopWidth)
+    await expect(page.locator('.inv-directory, .inv-table, .inv-inspector')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '创建第一台 VPS' })).toBeVisible()
+    const canvasBorder = await empty.evaluate((element) => getComputedStyle(element).borderTopWidth)
     expect(canvasBorder).toBe('0px')
     await expectNoDocumentOverflow(page)
   }

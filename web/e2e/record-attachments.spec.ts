@@ -72,8 +72,9 @@ test('retrying a failed Center PUT reuses the live reservation', async ({ api, p
     if (path.startsWith('/api/attachment-uploads')) calls.push(`${request.method()} ${path}`)
   })
   await page.goto('/records/rec_e2e001/edit')
-  await page.getByRole('button', { name: '管理材料' }).click()
-  const dialog = page.getByRole('dialog', { name: '材料与引用' })
+  await page.getByRole('button', { name: '采集证据', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '材料与证据采集' })
+  await dialog.getByRole('button', { name: '上传附件' }).click()
   await dialog.locator('input[type=file]').setInputFiles({ name: UPLOADED_METADATA.display_name, mimeType: '', buffer: ZIP_BYTES })
   const retry = dialog.getByRole('button', { name: `重试上传${UPLOADED_METADATA.display_name}` })
   await expect(retry).toBeEnabled()
@@ -89,10 +90,10 @@ test('retrying a failed Center PUT reuses the live reservation', async ({ api, p
   await retry.click()
   await unavailable
   await expect(dialog.getByText('安全检查中')).toBeVisible()
-  await expect(page.getByRole('button', { name: '发布修订' })).toBeDisabled()
+  await expect(page.locator('.hf-head').getByRole('button', { name: '发布', exact: true, includeHidden: true })).toBeDisabled()
   api.useProfile(routes)
   await expect(dialog.getByRole('button', { name: `插入${UPLOADED_METADATA.display_name}` })).toBeEnabled({ timeout: 15_000 })
-  await expect(page.getByRole('button', { name: '发布修订' })).toBeEnabled()
+  await expect(page.locator('.hf-head').getByRole('button', { name: '发布', exact: true, includeHidden: true })).toBeEnabled()
   expect(calls).toEqual([
     'POST /api/attachment-uploads', `PUT ${content}`, `PUT ${content}`,
     `POST /api/attachment-uploads/${UPLOAD.upload_id}/complete`,
@@ -104,8 +105,9 @@ test('uploaded attachments pass the safety check before joining the draft', asyn
   api.useProfile({ ...base, ...uploadRoutes('quarantined') })
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto('/records/rec_e2e001/edit')
-  await page.getByRole('button', { name: '管理材料' }).click()
-  const dialog = page.getByRole('dialog', { name: '材料与引用' })
+  await page.getByRole('button', { name: '采集证据', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '材料与证据采集' })
+  await dialog.getByRole('button', { name: '上传附件' }).click()
   await expect(dialog).toBeVisible()
 
   const uploadRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/attachment-uploads')
@@ -127,8 +129,8 @@ test('uploaded attachments pass the safety check before joining the draft', asyn
   expect(put.headers()['x-houfeng-draft-id']).toBe('rdf_e2e_revise')
   expect(put.headers()['x-content-sha256']).toMatch(/^[0-9a-f]{64}$/u)
   await expect(dialog.getByText('安全检查中')).toBeVisible()
-  await expect(page.getByText('附件上传中，完成后可发布')).toBeVisible()
-  await expect(page.getByRole('button', { name: '发布修订' })).toBeDisabled()
+  await expect(page.getByText('附件上传中…')).toBeVisible()
+  await expect(page.locator('.hf-head').getByRole('button', { name: '发布', exact: true, includeHidden: true })).toBeDisabled()
   const axe = await new AxeBuilder({ page }).include('[role="dialog"]').analyze()
   expect(axe.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical')).toEqual([])
 
@@ -136,7 +138,7 @@ test('uploaded attachments pass the safety check before joining the draft', asyn
   api.useProfile({ ...base, ...uploadRoutes('available') })
   await expect(dialog.getByRole('button', { name: '插入beta-节点日志.zip' })).toBeEnabled()
   await expect(dialog.getByText('安全检查中')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '发布修订' })).toBeEnabled()
+  await expect(page.locator('.hf-head').getByRole('button', { name: '发布', exact: true, includeHidden: true })).toBeEnabled()
   const patched = (await draftPatch).postDataJSON() as { payload: { attachment_ids: string[] } }
   expect(patched.payload.attachment_ids).toEqual([RECORD_ATTACHMENT_METADATA.attachment_id, UPLOAD.attachment_id])
 })
@@ -166,7 +168,7 @@ for (const viewport of [
     })
     await page.setViewportSize(viewport)
     await page.goto('/records/rec_e2e001')
-    const aside = page.getByRole('complementary', { name: '记录信息' })
+    const aside = page.getByRole('complementary', { name: '行动项、材料与关注' })
     await expect(aside.getByText('mtr-第三晚-alpha.txt')).toBeVisible()
     await expect(aside.getByText(/^文本 · /u)).toBeVisible()
 

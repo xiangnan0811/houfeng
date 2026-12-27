@@ -1,71 +1,127 @@
-# Current interface language
+# 界面语言
 
-## Intent
+本文是现行 V8 界面的设计基准：外观取值、状态表达、布局边界和验收方法。组件职责见[组件与页面原则](component-patterns.md)，CSS 归属与 CSP 写法见[样式规范](../spec/web/styling-guidelines.md)。数值与代码不一致时先核对 `web/src/ui/`，再同步修正其中一处。
 
-Houfeng should feel like a quiet engineering instrument: calm, high-density, legible for long sessions, and honest about what the system does and does not know.
+## 意图
 
-The useful imagery from earlier exploration still applies as direction, not doctrine:
+候风是一件安静的工程仪器：平静、密集、适合长时间阅读，并如实说明系统知道什么、不知道什么。
 
-- observation and signal over decoration;
-- restrained surfaces over marketing layout;
-- dense but scannable work areas;
-- state and evidence made visible without exaggerated dashboard theater.
+- 主值、状态和下一步先于装饰。每个视图只有一个实色主操作，其余操作保持安静。
+- 用同一套仪器语言表达数据：刻度、阈值虚线、断档斜线、当前点。图形帮助比较，数字和文字必须能单独读懂。
+- 正常状态不反复宣告。颜色留给需要注意的读数。
+- 不做廉价的“中国风”装饰、大面积留白的 SaaS 面板或霓虹监控大屏，也不暗示后端没有给出的确定性。
 
-Avoid cheap "Chinese style" decoration, large empty SaaS panels, neon monitoring-center theatrics, and UI that implies confidence the backend does not have.
+## 主题
 
-## Visual defaults
+三种风格共用同一布局、组件和交互，只改变配色与圆角：
 
-Current UI defaults:
+| 风格 | 明暗 | 特征 |
+| --- | --- | --- |
+| 候风（默认） | 深色、浅色 | 墨绿与薄荷 |
+| 精密 | 深色、浅色 | 深蓝灰与靛色 |
+| 观测台 | 仅深色 | 近黑底；圆角收紧到 3–6px，选浅色时显示候风浅色 |
 
-- dark-first theme with an equally usable light theme;
-- three operator-selectable presets that share one layout, component set, and interaction model and differ only in palette, elevation, corner radius, and background texture: 候风 (default; sage instrument panel, dark and light), 精密 (cool slate with indigo accent, dark and light), and 观测台 (terminal teal/amber with tighter 2–5px token radii and a faint grid, dark only — light falls back to 候风 light; a few legacy shell rules still use fixed radii). Presets are a local browser preference, not a per-page choice;
-- layered surfaces with soft card elevation and short, calm transitions (roughly 120–240ms) instead of flat, instant panels; severity changes stay immediate;
-- eyebrow labels (`--type-eyebrow-size`) are 12px so Chinese text stays legible at high density; some older 10–11px badge and hint rules remain and are not yet part of this guarantee;
-- CSS custom properties in `web/src/styles/tokens.css`;
-- the shared shell and workspaces consume the same semantic theme tokens; layout choices must not introduce independent palettes or overwrite the global theme preference;
-- compact spacing based on the existing token scale;
-- high-density tables for list scanning;
-- cards for repeated items, modals, warnings, and contained tools, not for wrapping every page section;
-- monospace treatment for IDs, hostnames, IPs, timestamps, versions, durations, prices, counts, and other technical facts;
-- status shown by both color and shape where possible.
+深色优先，浅色同等可用。主题是当前浏览器的偏好，点选即生效，不进入保存流程。页面不得自带配色或改写全局主题。
 
-These defaults are expected for ordinary UI work. They can change through a task that updates the tokens/components/tests/docs together.
+颜色只在 `web/src/ui/tokens.css` 定义：
 
-## State language
+- 层级从低到高是 `--rail`、`--bg`、`--panel`、`--raised`，输入与轨道用 `--sunk`。层级靠底色和 1px 边线区分，阴影只用于浮层。
+- 文字分三级：`--text` 主值与正文，`--sub` 次要正文，`--dim` 说明与单位。`--dim` 是最低一级，不再叠加透明度；停用或关闭的内容降为 `--dim`，不用整块半透明。
+- `--accent` 用于主操作、当前项和已选项。实色背景上的文字用 `--on-accent`。
 
-State UI should help the operator answer "what happened, where, how fresh is it, and what can I safely do next?"
+普通文字对比度至少 4.5:1，五套主题都要满足。
 
-Health results are normal, notice, alert, and critical; unknown means evidence is insufficient. Binding, heartbeat freshness, maintenance, and pause are separate runtime dimensions, not alternative health results. Keep known historical health beside its freshness qualifier rather than letting a maintenance/pause glyph hide it. Severity or health color changes should be immediate, not animated as if the state were still settling.
+## 字号与间距
 
-Loading, error, and empty states should be local to the affected surface:
+| 用途 | 取值 |
+| --- | --- |
+| 说明、单位 | 12px（`--fs-note`） |
+| 表格、密集正文 | 13px（`--fs-dense`） |
+| 正文 | 14px（`--fs-body`） |
+| 对象名、面板标题 | 15px（`--fs-name`、`--fs-panel`） |
+| 页面标题 | 20px（`--fs-page`） |
+| 主读数 | 26px，单页最重要的读数可到 40px |
+| 区块间距 | 16px（`--gap`） |
+| 页面左右边距 | 28px（`--gutter`），≤760px 为 14px |
+| 圆角 | 6 / 8 / 12 / 16px（`--r-s` 到 `--r-xl`） |
 
-- Loading should state that data is loading and avoid fake precision.
-- Errors should include a human summary, a bounded technical summary, and a retry path when retry is meaningful.
-- Empty states should explain whether the absence is normal, a setup gap, or a filter result.
+图表刻度和计数角标可以用 10–11px，不承载唯一信息。ID、主机名、IP、版本和需要纵向比较的数字用等宽字体。
 
-## Evidence language
+动效用 `--quick`（130ms）和 `--calm`（260ms），只说明出现、移动或展开。严重程度与健康颜色立即切换，不做渐变过渡。系统要求减少动态效果时，样式动画和脚本滚动都要停用。
 
-Every UI, doc, PR, and final report should name the evidence level honestly:
+## 状态语言
 
-- mock API proves representative frontend rendering, not backend correctness;
-- local center sample proves local integration against disposable or manually entered data, not real inventory completeness;
-- real data requires privacy review and still only proves the specific data and account scope used;
-- browser sanity proves route rendering and obvious layout failures, not visual taste or product correctness.
+状态界面要回答：发生了什么、在哪里、数据有多新、接下来能安全地做什么。
 
-Do not present screenshots, browser checks, unit tests, or sample data as broader proof than they actually provide.
+组件只接收语气，不自行挑颜色。业务文字通过 `toneOf` 映射到以下七种：
 
-## Current browser-sanity workflow
+| 语气 | 含义 | 颜色 |
+| --- | --- | --- |
+| `ok` | 正常、启用、完成 | 强调色圆点，文字保持次要色 |
+| `notice` | 关注、待核对、待接入 | 黄 |
+| `alert` | 告警、异常 | 琥珀 |
+| `critical` | 严重、失败 | 红 |
+| `stale` | 未知、过期、尚无观测 | 蓝 |
+| `maintenance` | 维护中 | 次要文字色 |
+| `idle` | 暂停、停用、已归档 | 说明色 |
 
-Use `docs/development/ui-preview-and-browser-sanity.md` for user-visible frontend work. It defines:
+- 健康结果只有正常、关注、告警、严重；“未知”表示证据不足。绑定、心跳新鲜度、维护和暂停是独立维度，不能盖住已知的历史健康。
+- 状态必须有文字，颜色和图形只作辅助。
+- 慢、空、数据多是正常情况，如实说明，不显示成错误。
+- 加载、错误和空状态留在受影响的区域内。错误给出可读原因，能重试时给重试入口，不展示后端原始细节。
+- 空状态说明是正常没有、尚未配置，还是筛选没有匹配。
+- 未知就写“未知”，不写 0，也不画成空的进度条。
+- 已生效与草稿分开写。改动保存前不得显示为已经生效；已保存但运行链路没有采用的设置要明说。
+- 结果无法确认时说明“可能已经生效”，重新读取后再允许操作，不直接报失败。
 
-- preview URL reporting;
-- route and viewport checks;
-- mock API profiles for protected routes;
-- local screenshot policy;
-- what browser sanity can and cannot prove.
+## 布局边界
 
-Repository Playwright and Chromium verification are established workflows. Use the maintained development guide and quality policy; adding another browser framework or CI visual regression system needs a separate technical decision.
+### 1440 基准
 
-## Change rule
+以 1440px 宽校准。导航栏 220px，顶栏 64px，其余为主工作区。顶栏只出现一次页面标题、状态摘要和操作，正文不重复标题。主次两栏默认约 1.85:1，次栏不窄于 320px。
 
-When a future task needs a different visual direction, do not argue from "v1" or "v2". Compare against current code, current user workflow, evidence quality, and the safety boundaries in `product-and-architecture.md`, then update this file if the new direction should guide future work.
+### 宽度变化
+
+| 视口 | 行为 |
+| --- | --- |
+| >1100px | 完整导航，可手动折叠 |
+| 761–1100px | 默认 64px 图标栏，可展开；双栏逐步改为单栏 |
+| ≤760px | 固定 56px 图标栏；页边距 14px；页头依次换行 |
+
+各工作区可在内容放不下时增加自己的断点。同一组件会出现在宽窄不同的容器里时，用容器查询而不是视口断点。
+
+### 390 小屏必须保住的内容
+
+- 页面标题完整显示，长名称换行而不省略。状态、视图切换和操作在标题后换行，不裁切，也不隐藏。
+- 状态、来源、生效方式、错误原因等信息可以换行或改为逐项排列，不能因为列放不下而删除。唯一例外是同页另有明确入口能看到同样的信息，例如监控列表的网络与趋势保留在“快览”里。
+- 多列刻度排不下时，保留图形，把说明改成列表。
+- 对象列表改为每项一张多行卡片；需要横向比较的宽表在自己的区域内滚动。页面本身不横向滚动。
+- 搜索入口、清除按钮和返回列表的路径命中区至少 44×44px，搜索输入框与每条结果至少 44px 高。图标导航项不小于 44×36px，其他独立按钮不小于 24×24px。
+- 横向的分区导航要把当前项带入视野；切换分区后从新分区的开头显示。
+
+## 证据语言
+
+界面、文档、PR 和报告都要说明证据层级：
+
+- 模拟 API 证明有代表性的前端渲染，不证明后端正确；
+- 本地 center 样本证明对临时或手工数据的本地集成，不证明真实库存完整；
+- 真实数据需要隐私审查，并且只证明所用数据和账号范围；
+- 浏览器检查证明路由能渲染、没有明显布局故障，不证明审美或产品正确。
+
+截图、浏览器检查、单元测试和样本数据不得表述为更强的证明。
+
+## 界面验收
+
+用户可见的改动按[界面预览与浏览器检查](../development/ui-preview-and-browser-sanity.md)执行，并核对：
+
+1. 1440、1024、390 三个宽度，深色与浅色各一次；主题相关改动覆盖五套主题。
+2. 页面不横向溢出，没有文字重叠、裁掉的操作或 0 宽标题。
+3. 默认、加载、空、错误、长文本和大量数据等真实会出现的状态。
+4. 键盘能到达并触发全部操作；弹层关闭后焦点回到触发处；提交失败后焦点落到出错的字段或提交按钮。
+5. axe 的 WCAG A/AA 检查无违规。
+
+仓库已有 Playwright 与 Chromium 流程。引入其他浏览器框架或 CI 视觉回归系统需要单独的技术决策。
+
+## 变更规则
+
+需要改变视觉方向时，不以“旧版如此”或“新版如此”为依据。对照现行代码、实际工作流程、证据质量和[产品与架构](product-and-architecture.md)中的安全边界判断；要长期采用的方向，连同令牌、组件、测试和本文一起更新。

@@ -46,9 +46,9 @@ const UI = {
 } as const
 
 // 夹具时间按 Asia/Shanghai 渲染（playwright.config timezoneId）。
-const ROUND1_TIME = '2026/10/03 20:00'
-const ROUND2_TIME = '2026/10/04 20:00'
-const IPV6_PREVIOUS_TIME = '2026/09/28 16:30'
+const ROUND1_TIME = '2026-10-03 20:00'
+const ROUND2_TIME = '2026-10-04 20:00'
+const IPV6_PREVIOUS_TIME = '2026-09-28 16:30'
 const IPV4_ROUND2_IP = '198.51.100.20'
 const IPV6_ROUND2_IP = '2001:db8:ffff:ffff:ffff:ffff:ffff:5678'
 
@@ -66,7 +66,7 @@ const THEMES = [
   { preset: 'observatory', mode: 'dark' },
 ] as const
 
-const basicInfo = (page: Page) => page.getByRole('region', { name: '基础信息' })
+const basicInfo = (page: Page) => page.getByLabel('基础信息')
 const sectionByHeading = (page: Page, name: string) => page.locator('section').filter({ has: page.getByRole('heading', { level: 2, name, exact: true }) })
 
 function familyButton(page: Page, ipVersion: IPQualityIPVersion): Locator {
@@ -159,21 +159,24 @@ for (const viewport of VIEWPORTS) {
     // 失败行残留的 blocked/US/范围一律不展示。
     const servicesSection = page.locator('section.ipq-services')
     await expect(servicesSection.getByRole('heading', { level: 2, name: '服务解锁' })).toBeVisible()
-    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('5 可用')
-    const netflix = servicesSection.locator('.ipq-service').filter({ hasText: 'Netflix' })
-    await expect(netflix).toContainText('可用 · DE')
-    await expect(servicesSection.locator('.ipq-service').filter({ hasText: 'ChatGPT' })).toContainText('部分可用')
-    const disney = servicesSection.locator('.ipq-service').filter({ hasText: 'Disney+' })
-    await expect(disney).toHaveClass(/ipq-service--unknown/)
+    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('5/7 可用')
+    const netflix = servicesSection.getByRole('button', { name: /Netflix：可用 · DE/ })
+    await expect(netflix).toBeVisible()
+    await expect(servicesSection.getByRole('button', { name: /ChatGPT：部分可用/ })).toBeVisible()
+    const disney = servicesSection.getByRole('button', { name: 'Disney+：未知' })
+    await expect(disney).toHaveClass(/is-void/)
     await expect(disney).toContainText('未知')
-    await expect(disney).toContainText('服务要求人机验证')
     await expect(disney).not.toContainText('US')
     await expect(disney).not.toContainText('受限')
+    await disney.click()
+    const disneyProof = page.getByRole('dialog', { name: '检测证据' })
+    await expect(disneyProof).toContainText('服务要求人机验证')
+    await disneyProof.getByRole('button', { name: /关闭/ }).click()
     await expect(servicesSection).not.toContainText('catalog_sample')
     await expect(servicesSection).not.toContainText('连接方式未检测')
 
     // 来源表：每个默认来源一行，失败来源只显示短失败态；未接入占位只在诊断里。
-    const providerSection = sectionByHeading(page, '风险评分与因子')
+    const providerSection = page.locator('.q-sources')
     await expect(providerSection.getByRole('row')).toHaveCount(6)
     await expect(providerSection.getByRole('row').filter({ hasText: 'ip2location.io' })).toContainText('查询失败')
     await expect(riskHits).not.toContainText('VPN')
@@ -183,8 +186,8 @@ for (const viewport of VIEWPORTS) {
     await expect(sectionByHeading(page, '黑名单')).toContainText('旧版报告无此项')
 
     // 诊断：失败/未接入分开计数，原始 18 来源覆盖可见；raw JSON 限高可滚动且无 HTML。
-    const diagnostics = page.getByLabel('采集诊断')
-    await diagnostics.getByRole('heading', { name: '采集诊断' }).click()
+    await page.getByRole('button', { name: '采集诊断', exact: true }).filter({ visible: true }).click()
+    const diagnostics = page.getByRole('dialog', { name: '采集诊断' })
     await expect(diagnostics).toContainText('18 个来源 · 7 项服务探测')
     await expect(diagnostics).toContainText('未接入 13')
     await expect(diagnostics).not.toContainText('未配置')
@@ -202,13 +205,14 @@ for (const viewport of VIEWPORTS) {
     expect(await code.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
     await expectNoDocumentOverflow(page)
 
+    await diagnostics.getByRole('button', { name: /关闭/ }).click()
     // revision 1 历史：链接携带族与 ID，detail API 只带 ID；供应商 high 不被摘要 low 遮盖。
-    const historySection = page.locator('section.ipq-history')
+    const historySection = page.locator('section.q-history')
     await historySection.scrollIntoViewIfNeeded()
     await historySection.locator('a[href*="report_id=ipq_hist_rev1"]').click()
     await expectSelection(page, 4, 'ipq_hist_rev1')
-    expect(api.requestCount('GET', ipqDetailPath('ipq_hist_rev1'))).toBe(1)
     await expect(page.locator('.badge').filter({ hasText: '历史报告' })).toBeVisible()
+    expect(api.requestCount('GET', ipqDetailPath('ipq_hist_rev1'))).toBe(1)
     // 历史报告也可发起新采集；采集后仍停留在该历史 ID（见历史采集场景）。
     await expect(page.getByRole('button', { name: '立即采集' })).toHaveCount(1)
     await expect(servicesSection.getByLabel('服务状态统计')).toContainText('探测已停用')
@@ -227,9 +231,12 @@ for (const viewport of VIEWPORTS) {
     await historySection.locator('a[href*="report_id=ipq_hist_legacy"]').click()
     await expectSelection(page, 4, 'ipq_hist_legacy')
     await expect(servicesSection.getByLabel('服务状态统计')).toContainText('旧版规则')
-    await expect(servicesSection).toContainText('服务返回异常状态')
-    await expect(servicesSection).not.toContainText('HTTP 403')
-    await expect(servicesSection).not.toContainText('http status 403')
+    await servicesSection.getByRole('button', { name: /Reddit：未知/ }).click()
+    const oldProof = page.getByRole('dialog', { name: '检测证据' })
+    await expect(oldProof).toContainText('服务返回异常状态')
+    await expect(oldProof).not.toContainText('HTTP 403')
+    await expect(oldProof).not.toContainText('http status 403')
+    await oldProof.getByRole('button', { name: /关闭/ }).click()
     await expect(providerSection.getByRole('row').filter({ hasText: 'scamalytics' })).toContainText('查询失败')
     await expectNoDocumentOverflow(page)
 
@@ -254,27 +261,29 @@ for (const viewport of VIEWPORTS) {
     const pageRoot = page.locator('.ipq-page')
     const identity = page.getByLabel('报告身份')
     const servicesSection = page.locator('section.ipq-services')
-    const historySection = page.locator('section.ipq-history')
+    const historySection = page.locator('section.q-history')
 
     await expect(identity).toContainText(IPV4_IDENTITY.ipAddress)
     await expectSelection(page, 4)
     expect(api.requestCount('GET', ipqReportPath())).toBe(1)
     expect(api.requestCount('GET', ipqReportPath(4))).toBe(0)
     await expect(basicInfo(page)).toContainText(IPV4_IDENTITY.asn)
-    await expect(identity).toContainText(ROUND1_TIME)
+    await expect(basicInfo(page).locator('time')).toHaveAttribute('title', ROUND1_TIME)
     // 结果优先：没有综合评级或证据完整性口号；风险只看服务端事实。
     // 无阳性时风险区不给泛化的安全/阴性结论。
     await expect(page.getByRole('group', { name: '风险命中' })).toHaveText('')
     await expect(pageRoot).not.toContainText('证据不完整')
-    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('6 可用')
-    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('1 受限')
+    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('6/7 可用')
+    await expect(servicesSection.getByRole('button', { name: /TikTok：受限/ })).toBeVisible()
     await expect(sectionByHeading(page, '邮件连通性')).toContainText('可连接 11/12')
     await expect(sectionByHeading(page, '黑名单')).toContainText('命中 0 / 已查 3')
     await expect(basicInfo(page)).toContainText('原生 IP')
-    await expect(basicInfo(page).getByText('更多信息')).toBeVisible()
-    await expect(basicInfo(page).locator('details.ipq-identity__more')).not.toHaveAttribute('open')
-    await expect(sectionByHeading(page, '多源定位')).toContainText('Los Angeles')
-    await expect(historySection).toContainText('共 2 份')
+    await basicInfo(page).getByRole('button', { name: /归属详情/ }).click()
+    const evidence = page.getByRole('dialog', { name: '检测证据' })
+    await evidence.getByRole('tab', { name: /^定位/ }).click()
+    await expect(evidence.getByRole('region', { name: '多源定位' })).toContainText('Los Angeles')
+    await evidence.getByRole('button', { name: /关闭/ }).click()
+    await expect(historySection.getByRole('button', { name: '全部 2 份' })).toBeVisible()
     await expect(pageRoot).not.toContainText(IPV6_IDENTITY.ipAddress)
     await expect(pageRoot).not.toContainText(IPV6_PREVIOUS_TIME)
     await expectNoDocumentOverflow(page)
@@ -288,26 +297,31 @@ for (const viewport of VIEWPORTS) {
     await expect(pageRoot).not.toContainText(IPV4_IDENTITY.ipAddress)
     await expect(pageRoot).not.toContainText(IPV4_IDENTITY.asn)
     // IPv6 自己的服务端计数与模块：DNSBL 只在支持的地址族查询。
-    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('2 可用')
-    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('1 部分')
+    await expect(servicesSection.getByLabel('服务状态统计')).toContainText('2/7 可用')
     await expect(servicesSection.getByLabel('服务状态统计')).toContainText('4 未知')
+    await expect(servicesSection.getByRole('button', { name: /部分可用/ })).toHaveCount(1)
     await expect(sectionByHeading(page, '黑名单')).toContainText('命中 0 / 已查 1')
-    await expect(sectionByHeading(page, '黑名单').getByRole('row').filter({ hasText: 'SpamCop' })).toContainText('不支持')
-    await expect(sectionByHeading(page, '多源定位')).toContainText('Tokyo')
-    await expect(sectionByHeading(page, '多源定位')).not.toContainText('Los Angeles')
+    await expect(sectionByHeading(page, '黑名单').getByRole('button', { name: /SpamCop：不支持/ })).toBeVisible()
+    await basicInfo(page).getByRole('button', { name: /归属详情/ }).click()
+    await evidence.getByRole('tab', { name: /^定位/ }).click()
+    await expect(evidence.getByRole('region', { name: '多源定位' })).toContainText('Tokyo')
+    await expect(evidence.getByRole('region', { name: '多源定位' })).not.toContainText('Los Angeles')
+    await evidence.getByRole('button', { name: /关闭/ }).click()
     // YouTube 只有可信页面地区 CN：未知 + 页面地区，残留 US 与 CN 都不能推出受限。
-    const youtube = servicesSection.locator('.ipq-service').filter({ hasText: 'YouTube Premium' })
+    const youtube = servicesSection.getByRole('button', { name: 'YouTube Premium：未知' })
     await expect(youtube).toContainText('未知')
-    await expect(youtube).toContainText('页面地区 CN')
     await expect(youtube).not.toContainText('US')
     await expect(youtube).not.toContainText('受限')
+    await youtube.click()
+    await expect(evidence).toContainText('页面地区CN')
+    await evidence.getByRole('button', { name: /关闭/ }).click()
     // 普通 403 不是业务拒绝。
     for (const name of ['Prime Video', 'Reddit']) {
-      await expect(servicesSection.locator('.ipq-service').filter({ hasText: name })).not.toContainText('受限')
+      await expect(servicesSection.getByRole('button', { name: new RegExp(`${name}：`) })).not.toContainText('受限')
     }
-    await expect(servicesSection.locator('.ipq-service').filter({ hasText: 'Netflix' })).not.toContainText('连接方式未检测')
-    await expect(historySection).toContainText('共 2 份')
-    await expect(historySection).toContainText(IPV6_PREVIOUS_TIME)
+    await expect(servicesSection.getByRole('button', { name: /Netflix：/ })).not.toContainText('连接方式未检测')
+    await expect(historySection.getByRole('button', { name: '全部 2 份' })).toBeVisible()
+    await expect(historySection.locator('a[href*="report_id=ipq_v6_prev"]')).toHaveAttribute('aria-label', /2026\/09\/28 16:30/)
     await expectIdentityFits(page)
     await expectNoDocumentOverflow(page)
     await page.screenshot({ path: testInfo.outputPath('dual-stack-ipv6.png'), fullPage: true })
@@ -316,9 +330,9 @@ for (const viewport of VIEWPORTS) {
     await historySection.scrollIntoViewIfNeeded()
     await historySection.locator('a[href*="report_id=ipq_v6_prev"]').click()
     await expectSelection(page, 6, 'ipq_v6_prev')
-    expect(api.requestCount('GET', ipqDetailPath('ipq_v6_prev'))).toBe(1)
     await expect(page.locator('.badge').filter({ hasText: '历史报告' })).toBeVisible()
-    await expect(identity).toContainText(IPV6_PREVIOUS_TIME)
+    expect(api.requestCount('GET', ipqDetailPath('ipq_v6_prev'))).toBe(1)
+    await expect(basicInfo(page).locator('time')).toHaveAttribute('title', IPV6_PREVIOUS_TIME)
     await expect(pageRoot).not.toContainText(IPV4_IDENTITY.ipAddress)
 
     // 从历史切族：清除 report_id，显示 IPv4 最新。
@@ -365,11 +379,9 @@ async function boxOf(locator: Locator) {
 /** 吸顶后的上下文贴住滚动视口顶边（其上没有正文透出），完整位于视口内，且目标元素顶部不被它遮挡。 */
 async function expectContextVisibleAbove(page: Page, target: Locator) {
   const viewport = page.viewportSize()!
-  const scrollportTop = await page.locator('.main').evaluate((element) => element.getBoundingClientRect().top)
-  const header = await boxOf(page.locator('.ipq-header'))
+  const scrollport = await page.locator('#main-content').evaluate((element) => ({ top: element.getBoundingClientRect().top, scrollTop: element.scrollTop }))
   const context = await boxOf(reportContext(page))
-  // 页头已滚出视口时上下文必须吸顶并贴住视口顶边，不能留出正文透出的内边距带。
-  if (header.y + header.height <= scrollportTop) expect(Math.abs(context.y - scrollportTop)).toBeLessThanOrEqual(1)
+  if (scrollport.scrollTop > 0) expect(Math.abs(context.y - scrollport.top)).toBeLessThanOrEqual(1)
   expect(context.y + context.height).toBeLessThanOrEqual(viewport.height)
   const targetBox = await boxOf(target)
   expect(targetBox.y).toBeGreaterThanOrEqual(context.y + context.height - 1)
@@ -393,11 +405,11 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
     await expect(context.getByRole('note', { name: '地址族采集状态' })).toHaveCount(0)
     await expect(context.getByRole('link', { name: '查看最新报告' })).toHaveAttribute('href', `${IPQ_PAGE_PATH}?ip_version=6`)
 
-    for (const heading of ['服务解锁', '风险评分与因子', '多源定位', '邮件连通性', '黑名单', '历史报告']) {
-      const target = page.getByRole('heading', { level: 2, name: heading, exact: true })
+    for (const heading of ['服务解锁', '来源判断', '邮件连通性', '黑名单', '历史报告']) {
+      const target = page.getByRole('heading', { level: 2, name: new RegExp(`^${heading}`) })
       await target.scrollIntoViewIfNeeded()
       await expect(context.getByLabel('报告身份')).toContainText(IPV6_IDENTITY.ipAddress)
-      await expect(context.getByLabel('报告身份')).toContainText(IPV6_PREVIOUS_TIME)
+      await expect(basicInfo(page).locator('time')).toHaveAttribute('title', IPV6_PREVIOUS_TIME)
       await expect(context.getByLabel('报告身份')).toContainText('IPv6')
       const viewportBox = page.viewportSize()!
       const contextBox = await boxOf(context)
@@ -407,7 +419,7 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
     await page.screenshot({ path: testInfo.outputPath('stale-history-scrolled.png') })
 
     // 页头“历史”锚点：键盘激活后标题真实获得焦点、落在上下文下方不被遮挡，下一次 Tab 进入历史操作。
-    await page.evaluate(() => document.querySelector('.main')?.scrollTo(0, 0))
+    await page.evaluate(() => document.querySelector('#main-content')?.scrollTo(0, 0))
     const historyAnchor = page.getByRole('link', { name: '历史', exact: true })
     const historyHeading = page.getByRole('heading', { level: 2, name: '历史报告', exact: true })
     await historyAnchor.focus()
@@ -416,12 +428,12 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
     await expect(page).toHaveURL(/#ip-quality-history-title$/)
     await expectContextVisibleAbove(page, historyHeading)
     await page.keyboard.press('Tab')
-    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('section.ipq-history')) && document.activeElement?.tagName !== 'H2')).toBe(true)
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('section.q-history')) && document.activeElement?.tagName !== 'H2')).toBe(true)
     await expectNoDocumentOverflow(page)
 
     // 修饰键点击属于新窗口/标签语义：不把焦点劫持到标题。文档级监听在页面处理之后才取消默认动作，只为不真的打开标签页。
     await page.evaluate(() => {
-      document.querySelector('.main')?.scrollTo(0, 0)
+      document.querySelector('#main-content')?.scrollTo(0, 0)
       document.addEventListener('click', (event) => { if (event.ctrlKey || event.metaKey) event.preventDefault() })
     })
     await historyAnchor.focus()
@@ -442,10 +454,10 @@ test('latest report after a failed attempt marks the last valid result and the s
   const attempt = context.getByRole('note', { name: '地址族采集状态' })
   await expect(attempt).toContainText(UI.lookupFailed(4))
   await expect(attempt).toContainText('最近尝试')
-  await expect(attempt).toContainText(ROUND2_TIME)
+  await expect(attempt.locator('time')).toHaveAttribute('title', ROUND2_TIME)
   // 报告观察时间仍是上次有效报告自己的时间，不被最近尝试替换。
-  await expect(context.getByLabel('报告身份')).toContainText(ROUND1_TIME)
-  await expect(context.getByLabel('报告身份')).not.toContainText(ROUND2_TIME)
+  await expect(basicInfo(page).locator('time')).toHaveAttribute('title', ROUND1_TIME)
+  await expect(basicInfo(page).locator('time')).not.toHaveAttribute('title', ROUND2_TIME)
   await expectContextVisibleAbove(page, page.getByRole('heading', { level: 2, name: '历史报告', exact: true }))
 })
 
@@ -455,6 +467,7 @@ test('a slow family switch keeps the selector in place and shows only the target
   api.useProfile(ipQualityScenarioProfile(scenario, {
     overrides: { 6: { status: 200, body: scenario.views[6], waitFor: release.promise } },
   }))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(IPQ_PAGE_PATH)
   await expectSelection(page, 4)
   const selectorBefore = await boxOf(page.getByRole('group', { name: UI.familyGroup }))
@@ -570,7 +583,7 @@ test('IPv4-only server keeps IPv4 default and explains the missing IPv6 family w
   await expect(page.getByRole('heading', { level: 1, name: 'IP 质量报告' })).toBeVisible()
   // 失败占位不是出口、不是风险、不借 IPv4 事实。
   await expect(page.getByLabel('报告身份')).toContainText('暂无报告')
-  await expect(page.getByRole('heading', { name: '风险评分与因子' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: /^来源判断/ })).toHaveCount(0)
   await expect(pageRoot).not.toContainText('0.0.0.0')
   await expect(pageRoot).not.toContainText(IPV4_IDENTITY.ipAddress)
   await expect(pageRoot).not.toContainText(UI.lookupFailed(6))
@@ -606,13 +619,13 @@ test('IPv4 lookup failure keeps IPv4 selected with the last valid result while I
   await expect(pageRoot).toContainText(UI.lastValid)
   await expect(pageRoot).not.toContainText(UI.unavailable(4))
   await expect(page.getByLabel('报告身份')).toContainText(IPV4_IDENTITY.ipAddress)
-  await expect(page.getByLabel('报告身份')).toContainText(ROUND1_TIME)
+  await expect(basicInfo(page).locator('time')).toHaveAttribute('title', ROUND1_TIME)
 
   await familyButton(page, 6).click()
   await expectSelection(page, 6)
   await expect(page.getByLabel('报告身份')).toContainText(IPV6_ROUND2_IP)
-  await expect(page.getByLabel('报告身份')).toContainText(ROUND2_TIME)
-  await expect(page.locator('section.ipq-history')).toContainText('共 3 份')
+  await expect(basicInfo(page).locator('time')).toHaveAttribute('title', ROUND2_TIME)
+  await expect(page.locator('section.q-history').getByRole('button', { name: '全部 3 份' })).toBeVisible()
 })
 
 test('fresh unavailable keeps the old same-family report reachable; stale unavailable is not called current', async ({ api, page }) => {
@@ -626,7 +639,7 @@ test('fresh unavailable keeps the old same-family report reachable; stale unavai
   await expect(pageRoot).toContainText(UI.unavailable(6))
   await expect(pageRoot).toContainText(UI.lastValid)
   await expect(page.getByLabel('报告身份')).toContainText(IPV6_IDENTITY.ipAddress)
-  await expect(page.getByLabel('报告身份')).toContainText(IPV6_PREVIOUS_TIME)
+  await expect(basicInfo(page).locator('time')).toHaveAttribute('title', IPV6_PREVIOUS_TIME)
 
   api.useProfile(ipQualityScenarioProfile('ipv6_unavailable_stale'))
   await page.goto(ipqPageURL({ ipVersion: 6 }))
@@ -715,32 +728,32 @@ test('history rows state each report’s own collection facts without a negative
   await page.goto(ipqPageURL({ ipVersion: 4 }))
   await expectSelection(page, 4)
 
-  const historySection = page.locator('section.ipq-history')
-  const row = (reportId: string) => historySection.locator('li').filter({ has: page.locator(`a[href*="report_id=${reportId}"]`) })
-  const currentRow = historySection.locator('li[aria-current="page"]')
+  const historySection = page.locator('section.q-history')
+  const row = (reportId: string) => historySection.locator(`a[href*="report_id=${reportId}"]`)
+  const currentRow = historySection.locator('li[aria-current="page"] [aria-label]')
   await historySection.scrollIntoViewIfNeeded()
   await expect(historySection).not.toContainText('未见风险命中')
   // 当前报告采集成功、无已知阳性：只陈述“采集成功”，服务数独立呈现。
-  await expect(currentRow).toContainText('采集成功')
-  await expect(currentRow).toContainText('服务 6 可用')
-  await expect(row('ipq_v4_prev')).toContainText('部分采集')
-  await expect(row('ipq_v4_prev')).toContainText('服务 6 可用')
-  await expect(row('ipq_v4_prev')).not.toContainText('采集成功')
+  await expect(currentRow).toHaveAttribute('aria-label', /采集成功/)
+  await expect(currentRow).toHaveAttribute('aria-label', /服务 6 可用/)
+  await expect(row('ipq_v4_prev')).toHaveAttribute('aria-label', /部分采集/)
+  await expect(row('ipq_v4_prev')).toHaveAttribute('aria-label', /服务 6 可用/)
+  await expect(row('ipq_v4_prev')).not.toHaveAttribute('aria-label', /采集成功/)
 
   // IPv6 本身是部分采集：同样只写过程事实。
   await familyButton(page, 6).click()
   await expectSelection(page, 6)
   await expect(historySection).not.toContainText('未见风险命中')
-  await expect(currentRow).toContainText('部分采集')
-  await expect(currentRow).toContainText('服务 2 可用')
+  await expect(currentRow).toHaveAttribute('aria-label', /部分采集/)
+  await expect(currentRow).toHaveAttribute('aria-label', /服务 2 可用/)
 
   // 打开改过的旧报告：页头与历史行给出同一份事实，链接绑定原报告。
   await familyButton(page, 4).click()
   await expectSelection(page, 4)
-  await row('ipq_v4_prev').getByRole('link').click()
+  await row('ipq_v4_prev').click()
   await expectSelection(page, 4, 'ipq_v4_prev')
-  await expect(page.locator('.ipq-header__marks')).toContainText('部分采集')
-  await expect(currentRow).toContainText('部分采集')
+  await expect(page.getByRole('group', { name: '报告状态' })).toContainText('部分采集')
+  await expect(currentRow).toHaveAttribute('aria-label', /部分采集/)
   expect(api.requestCount('GET', ipqDetailPath('ipq_v4_prev'))).toBe(1)
   await expectNoDocumentOverflow(page)
 })
@@ -870,66 +883,48 @@ test('every disagreeing identity field leads to its own source evidence with foc
   await expectSelection(page, 4)
 
   const identity = basicInfo(page)
-  await identity.getByText('更多信息').click()
-  for (const [field, section, anchor] of [
-    ['城市', '多源定位', 'ip-quality-location-title'],
-    ['使用地', '多源定位', 'ip-quality-location-title'],
-    ['省 / 州', '多源定位', 'ip-quality-location-title'],
-    ['使用类型', '风险因子', 'ip-quality-factors-title'],
-    ['公司类型', '风险因子', 'ip-quality-factors-title'],
+  await expect(identity.getByRole('button', { name: '城市来源有分歧，查看证据' })).toBeVisible()
+  await expect(identity.getByRole('button', { name: '使用地来源有分歧，查看证据' })).toBeVisible()
+  await identity.getByRole('button', { name: /归属详情/ }).click()
+  const evidence = page.getByRole('dialog', { name: '检测证据' })
+  for (const [field, section] of [
+    ['城市', '多源定位'], ['使用地', '多源定位'], ['省 / 州', '多源定位'],
+    ['使用类型', '风险因子'], ['公司类型', '风险因子'],
   ] as const) {
-    await expect(identity.getByRole('link', { name: `${field}来源有分歧，查看${section}` })).toHaveAttribute('href', `#${anchor}`)
+    await expect(evidence.getByRole('button', { name: `${field}来源有分歧，查看${section}` })).toBeVisible()
   }
 
-  // 注册地与公司名称：就近披露，列出主样本的供应商、方式与原值；方向标记关闭指右、打开指下，名称不含字形。
-  const caretTransform = (details: Locator) => details.locator('summary .ipq-disagreement__caret').evaluate((element) => getComputedStyle(element).transform)
-  const registration = identity.locator('details.ipq-disagreement').filter({ has: page.locator('summary[aria-label="查看注册地来源分歧"]') })
+  // 注册地与公司名称披露主样本的供应商、方式与原值。
+  const registration = evidence.locator('details.q-differ').filter({ has: page.locator('summary[aria-label="查看注册地来源分歧"]') })
   const registrationSummary = registration.locator('summary')
   await expect(registration).not.toHaveAttribute('open')
-  await expect(registrationSummary).toHaveAccessibleName('查看注册地来源分歧')
-  await expect(registration.locator('.ipq-disagreement__caret')).toBeVisible()
-  expect(await caretTransform(registration)).toBe('none')
   await registrationSummary.press('Enter')
   await expect(registration).toHaveAttribute('open')
-  expect(await caretTransform(registration)).not.toBe('none')
-  await expect(registrationSummary).toHaveCSS('border-top-style', 'solid')
   await expect(registration).toContainText(`${first.provider} · 认证US`)
   await expect(registration).toContainText(`${second.provider}`)
   await expect(registration).toContainText('DE')
   await expect(registration).not.toContainText('FR')
   await registrationSummary.press('Enter')
   await expect(registration).not.toHaveAttribute('open')
-  expect(await caretTransform(registration)).toBe('none')
-  await expect(registrationSummary).toHaveCSS('border-top-style', 'dashed')
-  // 跳转链接保持原文字链接，不带展开标记。
-  await expect(identity.locator('a .ipq-disagreement__caret')).toHaveCount(0)
-  const company = identity.locator('details.ipq-disagreement').filter({ has: page.locator('summary[aria-label="查看公司名称来源分歧"]') })
+  const company = evidence.locator('details.q-differ').filter({ has: page.locator('summary[aria-label="查看公司名称来源分歧"]') })
   const companySummary = company.locator('summary')
-  await expect(companySummary).toHaveAccessibleName('查看公司名称来源分歧')
-  expect(await caretTransform(company)).toBe('none')
   await companySummary.focus()
   await page.keyboard.press('Space')
   await expect(company).toHaveAttribute('open')
-  expect(await caretTransform(company)).not.toBe('none')
   await expect(company).toContainText('Alpha Hosting')
   await expect(company).toContainText('Beta Net')
   await expect(company).not.toContainText('Anon Co')
   await companySummary.click()
   await expect(company).not.toHaveAttribute('open')
-  expect(await caretTransform(company)).toBe('none')
   await companySummary.click()
   await expect(company).toHaveAttribute('open')
   await expectNoDocumentOverflow(page)
 
-  // 键盘激活：焦点移到目标标题，且标题不被吸顶上下文遮挡。
-  await identity.getByRole('link', { name: '城市来源有分歧，查看多源定位' }).press('Enter')
-  const locationHeading = page.getByRole('heading', { level: 2, name: '多源定位', exact: true })
-  await expect(locationHeading).toBeFocused()
-  await expectContextVisibleAbove(page, locationHeading)
-  await identity.getByRole('link', { name: '使用类型来源有分歧，查看风险因子' }).click()
-  const factorsHeading = page.getByRole('heading', { level: 3, name: '风险因子', exact: true })
-  await expect(factorsHeading).toBeFocused()
-  await expectContextVisibleAbove(page, factorsHeading)
+  await evidence.getByRole('button', { name: '城市来源有分歧，查看多源定位' }).press('Enter')
+  await expect(evidence.getByRole('region', { name: '多源定位' })).toBeVisible()
+  await evidence.getByRole('tab', { name: /^归属/ }).click()
+  await evidence.getByRole('button', { name: '使用类型来源有分歧，查看风险因子' }).click()
+  await expect(evidence.getByRole('region', { name: '风险因子' })).toBeVisible()
 
   // 样本按钮：读出供应商与动作，同一按钮切换且焦点不丢。
   const toggle = page.getByRole('button', { name: `展开 ${first.provider} 的另外 1 个样本` })
@@ -1005,7 +1000,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 900
     const menu = page.getByRole('menu', { name: '立即采集' })
     await expect(menu).toBeVisible()
     const items = menu.getByRole('menuitem')
-    await expect(items).toHaveText(['采集 IPv4', '采集 IPv6', UI.collectDual])
+    await expect(items).toHaveCount(3)
+    await expect(items.nth(0)).toContainText('采集 IPv4')
+    await expect(items.nth(1)).toContainText('采集 IPv6')
+    await expect(items.nth(2)).toHaveText(UI.collectDual)
     await expect(items.first()).toBeFocused()
     // 菜单紧贴按钮下方，且不撑出视口。
     const [triggerBox, menuBox] = await Promise.all([trigger.boundingBox(), menu.boundingBox()])
@@ -1066,7 +1064,7 @@ test('IPv4 failure in a partial round keeps the last IPv4 result and never claim
   await expect(pageRoot).toContainText(UI.lookupFailed(4))
   await expect(pageRoot).toContainText(UI.lastValid)
   await expect(page.getByLabel('报告身份')).toContainText(IPV4_IDENTITY.ipAddress)
-  await expect(page.getByLabel('报告身份')).toContainText(ROUND1_TIME)
+  await expect(basicInfo(page).locator('time')).toHaveAttribute('title', ROUND1_TIME)
   await expect(pageRoot).not.toContainText(IPV4_ROUND2_IP)
 
   // 手动切 IPv6：成功族的本轮事实，不混入 IPv4。
@@ -1097,7 +1095,7 @@ test('a collection finishing while a history report is open stays on that histor
   await page.goto(IPQ_PAGE_PATH)
   await startCollect(page, api, ipQualityScenario('dual_stack'), 'both_success')
 
-  const historySection = page.locator('section.ipq-history')
+  const historySection = page.locator('section.q-history')
   await historySection.scrollIntoViewIfNeeded()
   await historySection.locator('a[href*="report_id=ipq_v4_prev"]').click()
   await expectSelection(page, 4, 'ipq_v4_prev')

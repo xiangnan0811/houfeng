@@ -27,7 +27,7 @@ describe('ActionConfirmationModal', () => {
     renderModal()
 
     expect(screen.getByRole('alertdialog', { name: '确认切换' })).toBeInTheDocument()
-    expect(screen.getByText('操作确认')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '确认' })).toBeEnabled()
     expect(screen.getByText('当前：A')).toBeInTheDocument()
     expect(screen.getByText('结果：B')).toBeInTheDocument()
     expect(screen.getByText('影响：立即生效')).toBeInTheDocument()

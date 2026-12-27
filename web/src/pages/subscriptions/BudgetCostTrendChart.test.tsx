@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { SubscriptionSeriesPoint } from '../../lib/types'
 import { BudgetCostTrendChart } from './BudgetCostTrendChart'
@@ -44,7 +44,7 @@ describe('BudgetCostTrendChart component', () => {
       <BudgetCostTrendChart buckets={sampleBuckets} baseCurrency="CNY" />,
     )
 
-    const svg = screen.getByRole('region', { name: /月度成本与预算趋势图表/ })
+    const svg = screen.getByRole('region', { name: /月度成本与预算图表/ })
     expect(svg).toBeInTheDocument()
     expect(svg).toHaveAttribute('tabindex', '0')
 
@@ -56,10 +56,8 @@ describe('BudgetCostTrendChart component', () => {
     expect(readout).toHaveTextContent('持平')
     expect(readout).toHaveTextContent('0.0%')
 
-    // Only active marks are rendered (1 hairline, at most 2 circles), NOT all-month circles
-    const circles = container.querySelectorAll('circle.subscription-trend-chart__point')
-    expect(circles.length).toBeLessThanOrEqual(2)
-    expect(container.querySelector('.subscription-trend-chart__hairline')).toBeInTheDocument()
+    expect(container.querySelectorAll('.sub-month')).toHaveLength(sampleBuckets.length)
+    expect(container.querySelector('.sub-month[data-active]')).toHaveTextContent('10')
   })
 
   it('keeps fractional axis ticks consistent with an adaptive small-cost scale', () => {
@@ -69,16 +67,15 @@ describe('BudgetCostTrendChart component', () => {
         baseCurrency="USD"
       />,
     )
-    // Adaptive domain for flat cost 4: [3.6, 4, 4.4] (non-zero yMin, truthful fractions)
-    expect(screen.getByText('3.6')).toBeInTheDocument()
-    expect(screen.getByText('4.4')).toBeInTheDocument()
-    expect(screen.queryByText('0')).not.toBeInTheDocument()
+    // Bars use a zero baseline, with an adaptive scale that contains the cost.
+    expect(screen.getByText('0')).toBeInTheDocument()
+    expect(screen.getByText('5')).toBeInTheDocument()
   })
 
   it('navigates through months using keyboard (ArrowLeft, ArrowRight, Home, End)', () => {
     render(<BudgetCostTrendChart buckets={sampleBuckets} baseCurrency="CNY" />)
 
-    const svg = screen.getByRole('region', { name: /月度成本与预算趋势图表/ })
+    const svg = screen.getByRole('region', { name: /月度成本与预算图表/ })
     const readout = screen.getByRole('status')
 
     // Initial: 2025-10
@@ -119,7 +116,7 @@ describe('BudgetCostTrendChart component', () => {
     const { rerender } = render(
       <BudgetCostTrendChart buckets={sampleBuckets} baseCurrency="CNY" />,
     )
-    const svg = screen.getByRole('region', { name: /月度成本与预算趋势图表/ })
+    const svg = screen.getByRole('region', { name: /月度成本与预算图表/ })
     const readout = screen.getByRole('status')
     expect(readout).toHaveTextContent('2025-10')
 
@@ -140,7 +137,7 @@ describe('BudgetCostTrendChart component', () => {
       <BudgetCostTrendChart buckets={sampleBuckets} baseCurrency="CNY" />,
     )
 
-    const hitColumns = container.querySelectorAll<SVGRectElement>('.subscription-trend-chart__hit-column')
+    const hitColumns = container.querySelectorAll<HTMLButtonElement>('.sub-month')
     expect(hitColumns.length).toBe(sampleBuckets.length)
 
     // Click on 2025-08 column (index 1)
@@ -148,6 +145,10 @@ describe('BudgetCostTrendChart component', () => {
     const readout = screen.getByRole('status')
     expect(readout).toHaveTextContent('2025-08')
     expect(readout).toHaveTextContent('超预算')
+    act(() => hitColumns[0]!.focus())
+    expect(readout).toHaveTextContent('2025-07')
+    fireEvent.click(hitColumns[2]!)
+    expect(readout).toHaveTextContent('2025-09')
   })
 
   it('handles zero budget properly without NaN or divide by zero', () => {
@@ -187,14 +188,8 @@ describe('BudgetCostTrendChart component', () => {
       <BudgetCostTrendChart buckets={sampleBuckets} baseCurrency="CNY" />,
     )
 
-    const costLine = container.querySelector('.subscription-trend-chart__line--cost')
-    expect(costLine).toBeInTheDocument()
-
-    const budgetLine = container.querySelector('.subscription-trend-chart__line--budget')
-    expect(budgetLine).toBeInTheDocument()
-
-    const overAreas = container.querySelectorAll('.subscription-trend-chart__area--over')
-    const underAreas = container.querySelectorAll('.subscription-trend-chart__area--under')
-    expect(overAreas.length + underAreas.length).toBeGreaterThan(0)
+    expect(container.querySelectorAll('.sub-month__cost')).toHaveLength(4)
+    expect(container.querySelectorAll('.sub-month__budget')).toHaveLength(3)
+    expect(container.querySelectorAll('.sub-month__cost > i')).toHaveLength(1)
   })
 })

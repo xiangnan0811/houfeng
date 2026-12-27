@@ -11,6 +11,16 @@ type ReconcileResponse = { allowed: string[]; invalidate: string[]; pending: str
 // survives reloads, so it would let two documents share one cleanup cursor.
 const browserIDs = new Map<string, string>()
 
+type AuthorizeList = (ids: readonly string[]) => Promise<ReadonlySet<string>>
+const listAuthorizers = new Map<string, AuthorizeList>()
+
+/** A list response may predate registration of its rows on this document's cleanup stream. */
+export async function reconcileRecordList(userId: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+  const authorize = listAuthorizers.get(userId)
+  if (!authorize) throw new Error('记录清理同步尚未就绪，请重试')
+  return authorize(ids)
+}
+
 export function startRecordClientCleanup(userId: string, options: ConsumerOptions): RecordCleanupConsumer {
   const store = options.store ?? openIndexedDBDraftBuffer()
   const abort = new AbortController()
@@ -28,6 +38,7 @@ export function startRecordClientCleanup(userId: string, options: ConsumerOption
   function stop() {
     if (stopped) return
     stopped = true
+    if (listAuthorizers.get(userId) === authorizeList) listAuthorizers.delete(userId)
     abort.abort()
     unsubscribe()
     socketGeneration += 1
@@ -46,7 +57,18 @@ export function startRecordClientCleanup(userId: string, options: ConsumerOption
     browserIDs.set(userId, id)
     return id
   }
-  async function reconcile(recordIds: readonly string[], references: readonly RecordClientAllocationReference[]) {
+  async function authorizeList(ids: readonly string[]) {
+    const allowed = new Set<string>()
+    enqueue(async () => {
+      for (const id of ids) targets.add(id)
+      const refs = ids.flatMap(id => allocations.has(id) ? [allocations.get(id)!] : [])
+      await reconcile(ids, refs, allowed)
+    })
+    await queue
+    if (stopped || listAuthorizers.get(userId) !== authorizeList) throw new Error('记录清理同步已暂停，请重试')
+    return allowed
+  }
+  async function reconcile(recordIds: readonly string[], references: readonly RecordClientAllocationReference[], allowed?: Set<string>) {
     const pending = [...references].sort((left, right) => left.record_id.localeCompare(right.record_id))
     const allocationIDs = new Set(pending.map((reference) => reference.record_id))
     const unique = [...new Set(recordIds)].filter((recordId) => !allocationIDs.has(recordId)).sort()
@@ -72,6 +94,7 @@ export function startRecordClientCleanup(userId: string, options: ConsumerOption
         throw new Error('记录清理协调身份不匹配')
       }
       for (const recordId of result.allowed) {
+        allowed?.add(recordId)
         if (allocations.has(recordId)) {
           allocations.delete(recordId)
           targets.add(recordId)
@@ -178,6 +201,7 @@ export function startRecordClientCleanup(userId: string, options: ConsumerOption
     await reconcile([...targets], [...allocations.values()])
     await connect()
   })()
+  listAuthorizers.set(userId, authorizeList)
   queue = ready.catch(fail)
   return { stop, ready }
 }

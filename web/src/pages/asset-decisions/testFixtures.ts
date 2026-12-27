@@ -712,6 +712,9 @@ export function initialWorkbenchResponse(url: string, options: InitialWorkbenchO
   if (url === '/api/asset-decisions/scenario-templates') {
     return options.templatesBody ?? [scenarioTemplate()]
   }
+  if (url.startsWith('/api/monitoring-instances/sparklines?')) {
+    return { monitoring_instances: {} }
+  }
   if (url.startsWith('/api/subscriptions?renew_within_days=')) {
     return options.renewalEvidenceBody ?? [subscription]
   }
@@ -808,121 +811,70 @@ export async function findSecondaryWorkbenchButton(label: SecondaryWorkbenchLabe
 }
 
 export async function openSecondaryWorkbench(label: SecondaryWorkbenchLabel) {
-  const button = await findSecondaryWorkbenchButton(label)
+  if (label === '已保存的决定') {
+    const button = await screen.findByRole('button', { name: /保存的决定/ })
+    fireEvent.click(button)
+    return button
+  }
+  const button = await screen.findByRole('button', { name: '更多资产决策工具' })
   fireEvent.click(button)
+  const menuLabel = label === '自定义分组' ? '自定义组合' : label === '续费窗口' ? '续费窗口明细' : '逐台处理队列'
+  fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(menuLabel) }))
   return button
 }
 
 export function expectAutomaticGroupDefaultCover(dialog: HTMLElement) {
   expectTabPanelRelationship(dialog, '决策组详情分区')
-  expect(within(dialog).getByLabelText('决策组当前判断')).toBeInTheDocument()
-  expectDecisionCoverDensity(within(dialog).getByLabelText('决策组当前判断'))
-  expect(within(dialog).getByRole('button', { name: '创建组合' })).toBeInTheDocument()
-  expect(within(dialog).getByRole('tab', { name: '概览' })).toBeInTheDocument()
-  expect(within(dialog).getByRole('tab', { name: /成员/ })).toBeInTheDocument()
-  expect(within(dialog).getByRole('tab', { name: '保存' })).toBeInTheDocument()
-  expect(within(dialog).queryByRole('heading', { name: '当前判断' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByText(/预算压力集中在弱承载成员/)).not.toBeInTheDocument()
-  expect(within(dialog).queryByText(/先创建自定义组合/)).not.toBeInTheDocument()
-  expect(within(dialog).queryByText(/成员 \d+/)).not.toBeInTheDocument()
-  expect(within(dialog).queryByText(/CNY/)).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '保存为决策记录' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('详情二级面板')).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '成员明细' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '已保存的决定面板' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('决策组详情目录')).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '成员取舍' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('关键成员摘要')).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('heading', { name: '关键成员摘要' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('Germany Primary')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('Germany Standby')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('主力候选：承载服务且监控证据可用')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('补证据候选：缺订阅和监控关联后再判断是否备用')).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '处理' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '原始明细' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '完整明细' })).not.toBeInTheDocument()
+  expect(within(dialog).getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
+  expect(within(dialog).getByRole('tab', { name: /^成员(?:\s|$)/ })).toBeInTheDocument()
+  expect(within(dialog).getByRole('tab', { name: '取舍与保存' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: '转为自定义组合' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: '保存组合决定' })).toBeInTheDocument()
 }
 
 
 export function openAutomaticGroupMembers(dialog: HTMLElement) {
-  fireEvent.click(within(dialog).getByRole('tab', { name: /成员/ }))
-  return within(dialog).getByLabelText('成员取舍列表')
+  fireEvent.click(within(dialog).getByRole('tab', { name: /^成员(?:\s|$)/ }))
+  return within(dialog).getByRole('tabpanel')
 }
 
 export function expectAutomaticGroupMembersPanelIsCompact(dialog: HTMLElement, memberDecisions: HTMLElement) {
-  expect(within(dialog).getByRole('heading', { name: '成员取舍' })).toBeInTheDocument()
-  expect(within(dialog).queryByText('MEMBER DECISIONS')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('按当前判断排序，优先看角色、动作、成本承载和证据缺口。')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('服务 2 · 域名 1 · Target 1 · 监控 1')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('服务 0 · 域名 0 · Target 0 · 监控 0')).not.toBeInTheDocument()
-  expect(within(memberDecisions).queryByText(/Hetzner ·/)).not.toBeInTheDocument()
-  expect(within(memberDecisions).queryByText(/USD .*\/月/)).not.toBeInTheDocument()
-  expect(within(memberDecisions).queryByText(/cx22|CPX31/i)).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('成本')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('证据')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('风险')).not.toBeInTheDocument()
   expect(within(dialog).queryByLabelText('决策组成员对比')).not.toBeInTheDocument()
   expect(within(memberDecisions).getAllByText('Germany Primary').length).toBeGreaterThan(0)
   expect(within(memberDecisions).getAllByText('Germany Standby').length).toBeGreaterThan(0)
-  expect(within(memberDecisions).getAllByText('主力候选').length).toBeGreaterThan(0)
   expect(within(memberDecisions).getAllByText('保留').length).toBeGreaterThan(0)
-  expect(within(memberDecisions).getAllByText('补证据').length).toBeGreaterThan(0)
-  expectMemberRowsUseSingleAction(memberDecisions)
+  expect(within(memberDecisions).getAllByText('补齐资料').length).toBeGreaterThan(0)
 }
 
 export function expectAutomaticSavePanelIsBrief(dialog: HTMLElement) {
-  expect(within(dialog).getByRole('heading', { name: '保存组合决策记录' })).toBeInTheDocument()
-  expect(within(dialog).queryByText('SAVE DECISION')).not.toBeInTheDocument()
-  expect(within(dialog).getByLabelText('标题')).toBeInTheDocument()
+  expect(within(dialog).getByLabelText('决定标题')).toBeInTheDocument()
   expect(within(dialog).getByLabelText('状态')).toBeInTheDocument()
-  expect(within(dialog).getByLabelText('组合目标')).toBeInTheDocument()
+  expect(within(dialog).getByLabelText('组合结论 / 目标')).toBeInTheDocument()
   expect(within(dialog).queryAllByLabelText('角色')).toHaveLength(0)
   expect(within(dialog).queryAllByLabelText('动作')).toHaveLength(0)
   expect(within(dialog).queryAllByLabelText('理由')).toHaveLength(0)
-  expect(within(dialog).getByRole('button', { name: '编辑 Germany Primary 成员理由' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: '编辑 Germany Primary 理由与细项' })).toBeInTheDocument()
 }
 
 
 export function openManualGroupMembers(dialog: HTMLElement) {
-  fireEvent.click(within(dialog).getByRole('tab', { name: /成员/ }))
-  return within(dialog).getByLabelText('自定义组合成员取舍')
+  fireEvent.click(within(dialog).getByRole('tab', { name: /^成员(?:\s|$)/ }))
+  return within(dialog).getByRole('tabpanel')
 }
 
 export function expectTemplateDefaultCover(dialog: HTMLElement) {
   expectTabPanelRelationship(dialog, '场景模板详情分区')
-  const cover = within(dialog).getByLabelText('场景模板当前判断')
-  expect(cover).toBeInTheDocument()
-  expectDecisionCoverDensity(cover)
-  expect(within(dialog).getByRole('tab', { name: '概览' })).toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('场景模板详情目录')).not.toBeInTheDocument()
-  expect(within(dialog).getByRole('button', { name: '创建组合' })).toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '成员蓝图' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '状态维护' })).not.toBeInTheDocument()
+  expect(within(dialog).getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
+  expect(within(dialog).getByRole('button', { name: '从模板创建组合' })).toBeInTheDocument()
   expect(within(dialog).queryByRole('heading', { name: '从模板创建自定义组合' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('heading', { name: '成员蓝图' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '归档模板' })).not.toBeInTheDocument()
 }
 
 
 export function expectSavedRecordDefaultCover(dialog: HTMLElement) {
   expectTabPanelRelationship(dialog, '决策记录详情分区')
-  const cover = within(dialog).getByLabelText('已保存决定的当前判断')
-  expect(cover).toBeInTheDocument()
-  expectDecisionCoverDensity(cover)
-  expect(within(dialog).getByRole('tab', { name: '概览' })).toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('详情二级面板')).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('heading', { name: '保存时判断依据' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '执行跟进' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '成员跟进' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '来源复核' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('已保存的决定成员摘要')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('快照成员 1')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText('主力保留')).not.toBeInTheDocument()
-  expect(within(dialog).queryByText(/Germany Primary|Germany Standby|fra-legacy-cancel|ams-core-01|sjc-edge-02/)).not.toBeInTheDocument()
-  expect(within(dialog).queryByLabelText('Germany Primary 跟进状态')).not.toBeInTheDocument()
+  expect(within(dialog).getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
+  expect(within(dialog).getByLabelText('成员执行跟进')).toBeInTheDocument()
   expect(within(dialog).queryByLabelText('决策记录成员')).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '原始成员' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '完整明细' })).not.toBeInTheDocument()
 }
 
 
@@ -962,21 +914,15 @@ export function expectNoDetailCoverWhileInTaskPanel(dialog: HTMLElement) {
 }
 
 export function expectSavedRecordMembersPanelIsCompact(dialog: HTMLElement) {
-  const panel = within(dialog).getByLabelText('成员跟进列表')
-  expect(panel.querySelector('.asset-table-scroll')).toBeNull()
+  const panel = within(dialog).getByLabelText('成员执行跟进')
   expect(panel.querySelector('table')).toBeNull()
-  expect(panel.querySelectorAll('.asset-decision-record-followup-row').length).toBeGreaterThan(0)
-  expect(panel.querySelectorAll('input, textarea, select')).toHaveLength(0)
-  expect(within(panel).queryByRole('columnheader', { name: 'VPS' })).not.toBeInTheDocument()
-  expect(within(panel).queryByRole('columnheader', { name: '当前事实' })).not.toBeInTheDocument()
-  expect(within(panel).queryByRole('columnheader', { name: '跟进' })).not.toBeInTheDocument()
+  expect(panel.querySelectorAll('.ad-followup-row').length).toBeGreaterThan(0)
   expect(panel).not.toHaveTextContent(/仍有 active 订阅|IP 203\.0\.113\.9|风险 provider 2|受阻 ChatGPT、Netflix|服务 2 · 域名 1/)
 }
 
 export function openSavedRecordRawMembersPanel(dialog: HTMLElement): boolean {
-  const rawButton = within(dialog).queryByRole('button', { name: '查看完整明细' })
-  if (!rawButton) return false
-  fireEvent.click(rawButton)
+  const rawTab = within(dialog).getByRole('tab', { name: '完整明细' })
+  fireEvent.click(rawTab)
   expect(within(dialog).getByLabelText('决策记录成员')).toBeInTheDocument()
   return true
 }

@@ -1,3 +1,4 @@
+import { parseRecordAllocation, sameRecordAllocation } from '../../lib/recordAllocation'
 import { isRecordId } from '../../lib/recordIdentity'
 import type { CreateRecordInput, RecordAllocation, RecordDraftPayload, RecordSubjectReference } from '../../lib/types'
 
@@ -69,6 +70,14 @@ export class DraftWriteInvalidatedError extends Error {
   }
 }
 
+/** A legacy draft cannot be moved without choosing between competing owners. */
+export class DraftBufferClaimConflictError extends Error {
+  constructor() {
+    super('本地草稿或预留归属无法确认，请从原入口恢复后再打开此草稿')
+    this.name = 'DraftBufferClaimConflictError'
+  }
+}
+
 /** A bound publication is unresolved: ordinary buffer writes must not replace it. */
 export class DraftPublicationPendingError extends Error {
   constructor() {
@@ -81,6 +90,20 @@ export function boundPublication(value: UnsyncedDraft | undefined) {
   return value?.publication?.phase === 'bound' ? value.publication : undefined
 }
 
+function legacyReservationMatchesPublication(source: UnsyncedDraft, reservation: UnsyncedDraft): boolean {
+  const publication = source.publication
+  const evidence = reservation.evidenceReservation
+  if (reservation.draftId !== undefined || publication?.phase !== 'bound' || !evidence?.allocation
+    || typeof publication.request.record_id !== 'string'
+    || typeof evidence.allocationKey !== 'string' || typeof evidence.requestDigest !== 'string') return false
+  try {
+    const expected = { purpose: 'evidence_preview' as const, idempotencyKey: evidence.allocationKey, requestDigest: evidence.requestDigest, recordId: publication.request.record_id }
+    return sameRecordAllocation(parseRecordAllocation(evidence.allocation, expected), parseRecordAllocation(publication.request.allocation, expected))
+  } catch {
+    return false
+  }
+}
+
 function publicationRecordId(value: UnsyncedDraft): string | undefined {
   return boundPublication(value)?.request.record_id ?? value.evidenceReservation?.allocation?.record_id
 }
@@ -91,8 +114,10 @@ export type DraftBufferStore = {
   validateScopes(scopes: readonly DraftWriteScope[]): Promise<void>
   get(key: string): Promise<UnsyncedDraft | undefined>
   readUnexpired(key: string, now: number): Promise<UnsyncedDraft | undefined>
+  claimLegacyDraft(draftId: string, scope: DraftWriteScope): Promise<void>
   set(value: UnsyncedDraft, scope: DraftWriteScope): Promise<void>
   delete(key: string): Promise<void>
+  deleteIfUnchanged(expected: UnsyncedDraft, scope: DraftWriteScope): Promise<void>
   /** Explicit user discard: drops only the matching envelope, keeping the local payload. */
   discardPublication(key: string, idempotencyKey: string): Promise<void>
   bindPublication(key: string, reservation: Extract<PendingRecordPublication, { phase: 'reserving' }>, publication: Extract<PendingRecordPublication, { phase: 'bound' }>, scope: DraftWriteScope): Promise<boolean>
@@ -196,6 +221,37 @@ function createDraftBufferStore(run: RunTransaction): DraftBufferStore {
         return value
       })
     },
+    claimLegacyDraft(draftId, scope) {
+      return run('readwrite', async (tx) => {
+        await requireCurrentDraftScope(tx, scope)
+        if (scope.recordId || !/^rdf_[a-z0-9]{1,64}$/.test(draftId)) throw new DraftWriteInvalidatedError()
+        const targetKey = draftBufferKey(scope.userId, draftBufferRecordId(undefined, undefined, draftId))
+        const prefix = `${scope.userId}:new`
+        const candidates = (await tx.list()).filter((value) => {
+          if (value.userId !== scope.userId || value.recordId || value.draftId !== draftId || value.key.endsWith(':evidence-reservation')) return false
+          return value.key === prefix || (value.key.startsWith(`${prefix}:`) && !value.key.startsWith(`${prefix}:draft:`))
+        })
+        if (!candidates.length) return
+        if (candidates.length !== 1 || await tx.get(targetKey)) throw new DraftBufferClaimConflictError()
+        const source = candidates[0]!
+        if (source.publication && source.publication.request.draft_id !== draftId) throw new DraftBufferClaimConflictError()
+        const oldReservationKey = `${source.key}:evidence-reservation`
+        const newReservationKey = `${targetKey}:evidence-reservation`
+        const reservation = await tx.get(oldReservationKey)
+        if (reservation) {
+          if (reservation.userId !== scope.userId || reservation.recordId
+            || (reservation.draftId !== draftId && !legacyReservationMatchesPublication(source, reservation)) || await tx.get(newReservationKey)) {
+            throw new DraftBufferClaimConflictError()
+          }
+        }
+        await tx.put({ ...source, key: targetKey })
+        if (reservation) {
+          await tx.put({ ...reservation, key: newReservationKey })
+          await tx.delete(oldReservationKey)
+        }
+        await tx.delete(source.key)
+      })
+    },
     set(input, scope) {
       const value = structuredClone(input)
       return run('readwrite', async (tx) => {
@@ -226,6 +282,15 @@ function createDraftBufferStore(run: RunTransaction): DraftBufferStore {
       return run('readwrite', async (tx) => {
         if ((await tx.get(key))?.publication) throw new DraftPublicationPendingError()
         await tx.delete(key)
+      })
+    },
+    deleteIfUnchanged(expected, scope) {
+      const snapshot = structuredClone(expected)
+      return run('readwrite', async (tx) => {
+        await requireCurrentDraftScope(tx, scope)
+        if (snapshot.userId !== scope.userId || snapshot.recordId !== scope.recordId) throw new DraftWriteInvalidatedError()
+        const current = await tx.get(snapshot.key)
+        if (current && !current.publication && JSON.stringify(current) === JSON.stringify(snapshot)) await tx.delete(snapshot.key)
       })
     },
     discardPublication(key, idempotencyKey) {
@@ -367,9 +432,11 @@ export function draftBufferKey(userId: string, recordId = 'new'): string {
 export function draftBufferRecordId(
   recordId?: string,
   seedSubjects?: readonly Pick<RecordSubjectReference, 'kind' | 'source_id' | 'primary'>[],
+  draftId?: string,
 ): string {
   const trimmedRecord = recordId?.trim()
   if (trimmedRecord) return trimmedRecord
+  if (draftId) return `new:draft:${draftId}`
   const primary = seedSubjects?.find((subject) => subject.primary) ?? seedSubjects?.[0]
   const kind = primary?.kind?.trim()
   const sourceId = primary?.source_id?.trim()

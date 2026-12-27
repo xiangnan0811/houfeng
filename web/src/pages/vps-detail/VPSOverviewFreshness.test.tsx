@@ -20,7 +20,7 @@ describe('VPSOverviewFreshness', () => {
       />,
     )
 
-    expect(screen.getByText('数据陈旧')).toBeInTheDocument()
+    expect(screen.getByText('观测过期')).toBeInTheDocument()
     expect(screen.getByText('IP 质量数据超过新鲜度阈值。')).toBeInTheDocument()
     expect(screen.getByText('数据时间')).toBeInTheDocument()
     expect(screen.getByText('最近成功')).toBeInTheDocument()
@@ -83,7 +83,7 @@ describe('VPSOverviewFreshness', () => {
     expect(screen.queryByText('观测')).not.toBeInTheDocument()
     expect(screen.queryByText('最近成功')).not.toBeInTheDocument()
     expect(screen.getByText(/续费更新/)).toBeInTheDocument()
-    expect(screen.getByText(/2026/)).toBeInTheDocument()
+    expect(document.querySelector('time')).toHaveAttribute('datetime', '2026-09-10T02:00:00Z')
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
@@ -144,7 +144,7 @@ describe('VPSOverviewFreshness', () => {
       />,
     )
 
-    expect(screen.getByText('数据陈旧')).toBeInTheDocument()
+    expect(screen.getByText('观测过期')).toBeInTheDocument()
     expect(screen.queryByText(/读取失败/)).not.toBeInTheDocument()
     expect(screen.queryByText(/暂不可用/)).not.toBeInTheDocument()
     expect(screen.queryByText('sample_heartbeat_stale')).not.toBeInTheDocument()

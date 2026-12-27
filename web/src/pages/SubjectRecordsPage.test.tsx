@@ -78,7 +78,7 @@ describe('SubjectRecordsPage', () => {
     await waitFor(() => expect(screen.getByText('修订记录')).toBeInTheDocument())
     expect(list).toHaveBeenCalledWith('vps', 'vps_001', { view: 'records' })
     expect(screen.getByRole('link', { name: '记录' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: '查看修订' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /修订记录/ })).toHaveAttribute(
       'href',
       '/records/rec_001/revisions/rrv_002',
     )

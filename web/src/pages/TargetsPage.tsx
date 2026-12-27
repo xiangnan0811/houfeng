@@ -1,88 +1,58 @@
-import { Fragment, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
-import { Badge, ColumnResizeHandle, Modal, Hostname, MonoDigits, Tabs, Timestamp, isInteractiveRowTarget } from '../components/atoms'
+import { Icon, Notice, PageHead, Views } from '../ui'
+import { Timestamp } from '../components/atoms'
 import { PageState } from '../components/PageState'
-import { useColumnWidths } from '../lib/useColumnWidths'
 import {
   ApiError,
   archiveTarget,
   createTarget,
   enterTargetMaintenance,
   exitTargetMaintenance,
+  getTargetLifecycleReview,
   listTargetAssetContexts,
   listTargetSparklines,
   listTargets,
   pauseTarget,
-  getTargetLifecycleReview,
   restoreTargetToPaused,
   resumeTarget,
 } from '../lib/api'
 import { requiresSharedImpactConfirmation } from '../lib/assetLifecycle'
-import { useVisibleRefresh, type VisibleRefreshContext } from '../lib/useVisibleRefresh'
 import type { AssetContextForTarget, CreateTargetInput, TargetRecord, TargetSparklinesResponse } from '../lib/types'
-import {
-  assetContextHasAttention,
-  assetContextMessage,
-  assetContextPrimarySummary,
-  subscriptionStateLabel,
-  vpsLifecycleLabel,
-} from './assetContextSummary'
+import { useVisibleRefresh, type VisibleRefreshContext } from '../lib/useVisibleRefresh'
 import { CreateTargetPanel } from './targets/CreateTargetPanel'
+import { attentionFirst, hourRange, latestHour, targetHours } from './targets/latency'
+import { LatencyScale } from './targets/LatencyScale'
 import { TargetsBatchPanel } from './targets/TargetsBatchPanel'
 import { TargetsFilterPanel } from './targets/TargetsFilterPanel'
-import { TargetsTrendCell } from './targets/TargetsTrendCell'
+import { TargetsWall } from './targets/TargetsWall'
 import {
   buildCreateTargetInput,
+  combineCurrentAndRetiredTargets,
   countAbnormalTargets,
   countArchivedTargets,
   countCoverageGapTargets,
   countPausedTargets,
   countStaleTargets,
   countUnobservedTargets,
-  combineCurrentAndRetiredTargets,
   describeError,
   distinctSorted,
   initialCreateForm,
-  parseMultiValue,
   isAbnormalTarget,
   isCoverageGapTarget,
   isStaleTarget,
   isTargetListInvalidatingError,
   isUnobservedTarget,
+  parseMultiValue,
   targetMatchesGroup,
-  targetAttentionBadges,
-  targetCoverageNotices,
-  targetKnownHealthNote,
-  targetCoverageSummary,
-  targetTypePresentation,
 } from './targets/targetHelpers'
-import type {
-  CreateTargetFormState,
-  TargetFilterState,
-  TargetRuntimeAction,
-} from './targets/types'
+import type { CreateTargetFormState, TargetFilterState, TargetRuntimeAction } from './targets/types'
+import './targets/targets.css'
 
-const TARGET_LIST_COLUMN_WIDTHS = [40, 180, 72, 168, 210, 120, 140]
-const TARGET_LIST_HEADERS = ['', '目标', '类型', 'Host', '健康', '资产上下文', '近 24h 延迟'] as const
 const TAB_OWNED_RUN_STATUS = new Set(['暂停'])
 
 type TargetQuickView = 'all' | 'abnormal' | 'unobserved' | 'stale' | 'paused' | 'archived' | 'coverage'
-
-function TargetTypeCell({ value }: { value: string }) {
-  const presented = targetTypePresentation(value)
-  return (
-    <span className="probe-kind">
-      {presented.label}
-      {presented.raw ? (
-        <details>
-          <summary>诊断信息</summary>
-          <span>{presented.raw}</span>
-        </details>
-      ) : null}
-    </span>
-  )
-}
 
 export function TargetsPage() {
   const location = useLocation()
@@ -99,7 +69,12 @@ export function TargetsPage() {
   const [createError, setCreateError] = useState<string | null>(null)
   const [createForm, setCreateForm] = useState<CreateTargetFormState>(initialCreateForm)
   const [sparklines, setSparklines] = useState<TargetSparklinesResponse | null>(null)
+  const [sparklinesAt, setSparklinesAt] = useState(() => Date.now())
+  const [sparklinesError, setSparklinesError] = useState(false)
+  const [hour, setHour] = useState<number | null>(null)
+  const [pointedId, setPointedId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const selectAllRef = useRef<HTMLInputElement>(null)
   const [frozenBatchIds, setFrozenBatchIds] = useState<string[] | null>(null)
   const [batchSubmitting, setBatchSubmitting] = useState(false)
   const [pendingBatchAction, setPendingBatchAction] = useState<string | null>(null)
@@ -159,12 +134,16 @@ export function TargetsPage() {
   }, [])
 
   const refreshTrends = useCallback(async (context: VisibleRefreshContext) => {
+    const requestedAt = Date.now()
     try {
       const data = await listTargetSparklines()
       if (!mountedRef.current || !context.isCurrent()) return
       setSparklines(data)
+      setSparklinesAt(requestedAt)
+      setSparklinesError(false)
     } catch {
-      /* the trend column keeps its last successful series; the list lane owns visible refresh failures */
+      if (!mountedRef.current || !context.isCurrent()) return
+      setSparklinesError(true)
     }
   }, [])
 
@@ -271,11 +250,6 @@ export function TargetsPage() {
     }
   }, [])
 
-  const { widths: targetColumnWidths, startResize: startTargetColumnResize } = useColumnWidths(
-    'targets-list',
-    TARGET_LIST_COLUMN_WIDTHS,
-  )
-
   function resetCreateFlow() {
     createRequestRef.current += 1
     setCreateSubmitting(false)
@@ -366,7 +340,7 @@ export function TargetsPage() {
 
   const filteredTargets = useMemo(() => {
     const needle = searchQuery.trim().toLowerCase()
-    return targets.filter((target) => {
+    return attentionFirst(targets.filter((target) => {
       if (filterState.lifecycle && target.lifecycle_status !== filterState.lifecycle) return false
       if (target.lifecycle_status === 'retired' && (filterState.runStatus || filterState.abnormal || filterState.unobserved || filterState.stale || filterState.coverageGap)) return false
       if (filterState.group && !targetMatchesGroup(target, filterState.group)) return false
@@ -397,7 +371,7 @@ export function TargetsPage() {
       if (filterState.stale && !isStaleTarget(target)) return false
       if (filterState.coverageGap && !isCoverageGapTarget(target)) return false
       return true
-    })
+    }))
   }, [targets, filterState, searchQuery])
 
   const abnormalTargetCount = useMemo(() => countAbnormalTargets(targets), [targets])
@@ -610,64 +584,52 @@ export function TargetsPage() {
     setSelectedIds(checked ? [...visibleIds] : [])
   }
 
-  function shouldNavigateOnRowClick() {
-    return !navigationLocked
-  }
+  const clearSelection = useCallback(() => setSelectedIds([]), [])
+  const openTarget = (target: TargetRecord) => navigate(`/targets/${target.target_id}`, { state: detailState })
 
-  if (loading) {
-    return <PageState kind="loading" title="正在加载目标列表…" />
-  }
+  const rows = useMemo(
+    () => filteredTargets.map((target) => ({ target, hours: targetHours(target, sparklines) })),
+    [filteredTargets, sparklines],
+  )
+  const scaleRows = useMemo(
+    () => rows.filter(({ target }) => target.lifecycle_status !== 'retired' && target.run_status !== '暂停'),
+    [rows],
+  )
+  const scaleEntries = useMemo(
+    () => scaleRows.map(({ target, hours }) => ({ target, value: hour == null ? latestHour(hours) : hours?.[hour] ?? null })),
+    [scaleRows, hour],
+  )
+  const scaleHasAnySample = useMemo(
+    () => scaleRows.some(({ hours }) => hours != null && hours.some((value) => value != null)),
+    [scaleRows],
+  )
 
-  if (error) {
-    return (
-      <PageState
-        kind="error"
-        title="目标列表不可用"
-        description={error}
-        technicalSummary={error}
-      />
-    )
-  }
+  if (loading) return <PageState kind="loading" title="正在加载目标列表…" />
+  if (error) return <PageState kind="error" title="目标列表不可用" description={error} technicalSummary={error} />
 
   return (
-    <div className="page targets-page">
-      <header className="page__head">
-        <h1 className="page__title">入口探测</h1>
-        <div className="page__actions">
-          <button
-            type="button"
-            className="btn md ghost"
-            onClick={() => void handleManualRefresh()}
-            disabled={refreshing || batchSubmitting}
-          >
-            {refreshing ? '正在刷新…' : '刷新'}
-          </button>
-          <button
-            type="button"
-            className="btn md primary"
-            onClick={createOpen ? closeCreateDrawer : openCreateDrawer}
-          >
-            新建目标
-          </button>
-        </div>
-      </header>
+    <div className="hf-page tg-page">
+      <PageHead
+        title="入口探测"
+        actions={(
+          <>
+            <button type="button" className="btn md ghost" onClick={() => void handleManualRefresh()} disabled={refreshing || batchSubmitting}>
+              <Icon name="refresh" size={15} />{refreshing ? '正在刷新…' : '刷新'}
+            </button>
+            <button type="button" className="btn md primary" onClick={openCreateDrawer}><Icon name="plus" size={15} />新建目标</button>
+          </>
+        )}
+      />
 
-      <Modal
+      <CreateTargetPanel
         open={createOpen}
-        onClose={closeCreateDrawer}
-        title="创建目标"
-        ariaLabel="创建目标"
-        persistent
-      >
-        <CreateTargetPanel
-          form={createForm}
-          submitting={createSubmitting}
-          error={createError}
-          onCancel={closeCreateDrawer}
-          onSubmit={handleCreate}
-          onFieldChange={updateCreateField}
-        />
-      </Modal>
+        form={createForm}
+        submitting={createSubmitting}
+        error={createError}
+        onCancel={closeCreateDrawer}
+        onSubmit={handleCreate}
+        onFieldChange={updateCreateField}
+      />
 
       {targets.length === 0 ? (
         <PageState
@@ -675,252 +637,111 @@ export function TargetsPage() {
           surface="empty"
           title="候风尚未配置任何观测目标"
           description="创建第一个目标后，可以继续为它配置探测项。"
-          action={
-            <button type="button" className="btn md primary" onClick={() => openCreateDrawer()}>
-              新建第一个目标
-            </button>
-          }
+          action={<button type="button" className="btn md primary" onClick={openCreateDrawer}>新建第一个目标</button>}
         />
       ) : (
         <>
           {refreshFailureAt ? (
-            <p className="asset-operation-feedback asset-operation-feedback--notice" role="status">
+            <Notice
+              tone="stale"
+              action={retiredSnapshotStale ? <button type="button" className="btn sm ghost" onClick={() => void retryPairedListSnapshot()}>重试</button> : null}
+            >
               更新失败，显示上次结果 <Timestamp value={refreshFailureAt} mode="both" />
-              {retiredSnapshotStale ? (
-                <button type="button" className="btn sm ghost" onClick={() => void retryPairedListSnapshot()}>
-                  重试
-                </button>
-              ) : null}
-            </p>
+            </Notice>
           ) : null}
-          <div className="monitoring-page__tools">
-            <div className="monitoring-page__views">
-              <Tabs
-                label="关注视图"
-                idBase="target-quick-view"
-                activation="manual"
-                value={quickView}
-                onChange={(view) => {
-                  if (!navigationLocked) setQuickView(view)
-                }}
-                items={[
-                  { value: 'all', label: '全部', count: targets.length },
-                  { value: 'abnormal', label: '异常', count: abnormalTargetCount },
-                  { value: 'unobserved', label: '尚无观测', count: unobservedTargetCount },
-                  { value: 'stale', label: '观测过期', count: staleTargetCount },
-                  { value: 'paused', label: '暂停', count: pausedTargetCount },
-                  { value: 'archived', label: '退役', count: archivedTargetCount },
-                  { value: 'coverage', label: '覆盖缺口', count: coverageGapTargetCount },
-                ]}
-              />
-            </div>
-            <div className="monitoring-page__controls">
-              <TargetsFilterPanel
-                searchQuery={searchQuery}
-                filterState={filterState}
-                groupOptions={groupOptions}
-                hasActiveFilters={hasActiveFilters}
-                onSearchChange={setSearchQuery}
-                onClearAll={clearAllFilters}
-                onSingleFilterChange={setSingleFilter}
-                onRemoveMultiFilter={removeMultiFilter}
-                batch={(
-                  <TargetsBatchPanel
-                    selectedCount={batchTargetIds.length}
-                    batchSubmitting={batchSubmitting}
-                    batchError={batchError}
-                    pendingBatchAction={pendingBatchAction}
-                    onBatchAction={(action) => void executeBatchTargetAction(action as TargetRuntimeAction)}
-                    onConfirmBatchPause={() => void runBatchOnIds('pause', batchTargetIds)}
-                    onConfirmBatchArchive={() => void runBatchOnIds('archive', batchTargetIds)}
-                    onCancelBatchConfirm={() => {
-                      setPendingBatchAction(null)
-                      setFrozenBatchIds(null)
-                    }}
-                  />
-                )}
-              />
-            </div>
-          </div>
-          {targetAssetContextError ? (
-            <p className="asset-operation-feedback asset-operation-feedback--notice" role="status">
-              {targetAssetContextError}
-            </p>
+          {targetAssetContextError ? <Notice tone="notice">{targetAssetContextError}</Notice> : null}
+          {sparklinesError ? (
+            <Notice tone="stale" action={<button type="button" className="btn sm ghost" onClick={() => void refreshTrendLane()}>重试趋势</button>}>
+              {sparklines ? <>延迟趋势更新失败，显示上次结果 <Timestamp value={new Date(sparklinesAt).toISOString()} mode="both" /></> : '延迟趋势不可用，暂时无法判断是否有样本。'}
+            </Notice>
           ) : null}
-          {filteredTargets.length === 0 ? (
-            <PageState
-              kind="empty"
-              surface="empty"
-              title="没有匹配当前筛选的目标"
-              description="请尝试调整筛选条件，或清空筛选恢复完整列表。"
-              action={
-                <button type="button" className="btn sm secondary" onClick={clearAllFilters}>
-                  清空筛选
-                </button>
-              }
+          {batchError ? (
+            <Notice tone="critical" action={<button type="button" className="btn sm ghost" onClick={() => setBatchError(null)}>知道了</button>}>{batchError}</Notice>
+          ) : null}
+
+          <LatencyScale
+            entries={scaleEntries}
+            moment={hour == null ? '最近一小时' : hourRange(sparklinesAt, hour)}
+            keepMounted={scaleHasAnySample || hour != null}
+            pointedId={pointedId}
+            onPoint={setPointedId}
+            onOpen={openTarget}
+            locked={navigationLocked}
+          />
+
+          <section className="hf-panel is-flush">
+            <TargetsFilterPanel
+              views={(
+                <Views
+                  label="关注视图"
+                  value={quickView}
+                  onChange={(view) => {
+                    if (!navigationLocked) setQuickView(view)
+                  }}
+                  items={[
+                    { value: 'all', label: '全部', count: targets.length },
+                    { value: 'abnormal', label: '异常', count: abnormalTargetCount || undefined, tone: 'alert' },
+                    { value: 'stale', label: '观测过期', count: staleTargetCount || undefined, tone: 'stale' },
+                    { value: 'unobserved', label: '尚无观测', count: unobservedTargetCount || undefined },
+                    { value: 'coverage', label: '覆盖缺口', count: coverageGapTargetCount || undefined, tone: 'notice' },
+                    { value: 'paused', label: '暂停', count: pausedTargetCount || undefined },
+                    { value: 'archived', label: '退役', count: archivedTargetCount || undefined },
+                  ]}
+                />
+              )}
+              searchQuery={searchQuery}
+              filterState={filterState}
+              groupOptions={groupOptions}
+              hasActiveFilters={hasActiveFilters}
+              onSearchChange={setSearchQuery}
+              onClearAll={clearAllFilters}
+              onSingleFilterChange={setSingleFilter}
+              onRemoveMultiFilter={removeMultiFilter}
             />
-          ) : (
-            <div className="page__work" role="region" aria-label="入口清单" tabIndex={0}>
-              <table className="table table--resizable targets-table">
-                <colgroup>
-                  {targetColumnWidths.map((width, index) => (
-                    <col key={index} width={width} />
-                  ))}
-                </colgroup>
-                <thead>
-                  <tr>
-                    {TARGET_LIST_HEADERS.map((label, index) => (
-                      <th key={`${label}-${index}`} scope="col">
-                        {index === 0 ? (
-                          <input
-                            type="checkbox"
-                            className="monitoring-table__select-check"
-                            checked={allVisibleSelected}
-                            disabled={navigationLocked}
-                            ref={(node) => {
-                              if (node) node.indeterminate = someVisibleSelected
-                            }}
-                            onChange={(event) => toggleSelectAll(event.target.checked)}
-                            aria-label="全选可见目标"
-                          />
-                        ) : (
-                          label
-                        )}
-                        {index > 0 ? (
-                          <ColumnResizeHandle onDragStart={(clientX) => startTargetColumnResize(index, clientX)} />
-                        ) : null}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredTargets.map((target) => {
-                    const hostDisplay = target.base_port
-                      ? `${target.host}:${target.base_port}`
-                      : target.host
-                    const assetContext = targetAssetContexts.get(target.target_id)
-                    const primaryContext = assetContextPrimarySummary(assetContext)
-                    const badges = targetAttentionBadges(target)
-                    const coverageNotes = targetCoverageNotices(target)
-                    const issue = target.lifecycle_status === 'retired' ? '' : target.current_primary_issue_summary.trim()
-                    const healthNote = targetKnownHealthNote(target)
-                    return (
-                      <Fragment key={target.target_id}>
-                        {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
-                        <tr
-                          role="row"
-                          className="data-table__row"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            if (isInteractiveRowTarget(e.target)) return
-                            if (!shouldNavigateOnRowClick()) return
-                            navigate(`/targets/${target.target_id}`, { state: detailState })
-                          }}
-                          onKeyDown={(e) => {
-                            if (isInteractiveRowTarget(e.target)) return
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault()
-                              if (shouldNavigateOnRowClick()) {
-                                navigate(`/targets/${target.target_id}`, { state: detailState })
-                              }
-                            }
-                          }}
-                        >
-                        <td className="monitoring-table__select">
-                          <input
-                            type="checkbox"
-                            className="monitoring-table__select-check"
-                            checked={selectedIds.includes(target.target_id)}
-                            disabled={navigationLocked || target.lifecycle_status === 'retired'}
-                            onChange={() => toggleSelected(target.target_id)}
-                            onClick={(event) => event.stopPropagation()}
-                            aria-label={`选择 ${target.name}`}
-                          />
-                        </td>
-                        <td>
-                          <div className="targets-table__identity">
-                            <div className="targets-table__identity-head">
-                              {navigationLocked ? (
-                                <span className="text-link name" aria-disabled="true">
-                                  {target.name}
-                                </span>
-                              ) : (
-                                <Link
-                                  className="text-link name"
-                                  to={`/targets/${target.target_id}`}
-                                  state={detailState}
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  {target.name}
-                                </Link>
-                              )}
-                            </div>
-                            <div className="sub">
-                              成功 <Timestamp value={target.last_success_at ?? null} mode="relative" />
-                              {' '}· 失败 <Timestamp value={target.last_failure_at ?? null} mode="relative" />
-                            </div>
-                          </div>
-                        </td>
-                        <td><TargetTypeCell value={target.target_type} /></td>
-                        <td className="mono">
-                          {target.group ? <span className="targets-table__group">{target.group} · </span> : null}
-                          <Hostname>{hostDisplay}</Hostname>
-                        </td>
-                        <td>
-                          <div className="targets-table__health">
-                            {badges.length > 0 ? (
-                              <span className="targets-table__health-head">
-                                {badges.map((badge) => (
-                                  <Badge key={badge.label} variant="state" tone={badge.tone}>
-                                    {badge.label}
-                                  </Badge>
-                                ))}
-                                {target.current_active_incident_count > 0 ? (
-                                  <MonoDigits className="targets-table__issue-count">
-                                    {target.current_active_incident_count}
-                                  </MonoDigits>
-                                ) : null}
-                              </span>
-                            ) : (
-                              <span className="targets-table__health-quiet">—</span>
-                            )}
-                            <span className="targets-table__issue-summary">{targetCoverageSummary(target)}</span>
-                            {coverageNotes.map((notice) => (
-                              <span key={notice.key} className="targets-table__issue-summary">{notice.title}</span>
-                            ))}
-                            {issue ? (
-                              <span className="targets-table__issue-summary" title={issue}>{issue}</span>
-                            ) : null}
-                            {healthNote ? (
-                              <span className="targets-table__issue-summary">{healthNote}</span>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td>
-                          {primaryContext ? (
-                            <div className="asset-context-cell">
-                              <span className={assetContextHasAttention(assetContext) ? 'asset-context-pill asset-context-pill--attention' : 'asset-context-pill'}>
-                                {assetContextMessage(assetContext)}
-                              </span>
-                              <small>
-                                {vpsLifecycleLabel(primaryContext.lifecycle_status)} · {subscriptionStateLabel(primaryContext.subscription_state)}
-                              </small>
-                            </div>
-                          ) : (
-                            <span className="asset-context-pill">未关联 VPS</span>
-                          )}
-                        </td>
-                        <td className="targets-table__trends">
-                          <TargetsTrendCell target={target} sparklines={sparklines} />
-                        </td>
-                        </tr>
-                      </Fragment>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+            {filteredTargets.length === 0 ? (
+              <PageState
+                kind="empty"
+                surface="empty"
+                title="没有匹配当前筛选的目标"
+                action={<button type="button" className="btn sm secondary" onClick={clearAllFilters}>清空筛选</button>}
+              />
+            ) : (
+              <TargetsWall
+                rows={rows}
+                trendState={sparklines ? 'ready' : sparklinesError ? 'unavailable' : 'loading'}
+                axisEnd={sparklinesAt}
+                hour={hour}
+                onHour={setHour}
+                pointedId={pointedId}
+                onPoint={setPointedId}
+                assetContexts={targetAssetContexts}
+                selectedIds={selectedIds}
+                allSelected={allVisibleSelected}
+                someSelected={someVisibleSelected}
+                selectAllRef={selectAllRef}
+                onToggle={toggleSelected}
+                onToggleAll={toggleSelectAll}
+                locked={navigationLocked}
+                linkState={detailState}
+                onOpen={openTarget}
+              />
+            )}
+          </section>
+
+          <TargetsBatchPanel
+            selectedCount={batchTargetIds.length}
+            batchSubmitting={batchSubmitting}
+            pendingBatchAction={pendingBatchAction}
+            onBatchAction={(action) => void executeBatchTargetAction(action)}
+            onClearSelection={clearSelection}
+            selectAllRef={selectAllRef}
+            onConfirmBatchPause={() => void runBatchOnIds('pause', batchTargetIds)}
+            onConfirmBatchArchive={() => void runBatchOnIds('archive', batchTargetIds)}
+            onCancelBatchConfirm={() => {
+              setPendingBatchAction(null)
+              setFrozenBatchIds(null)
+            }}
+          />
         </>
       )}
     </div>

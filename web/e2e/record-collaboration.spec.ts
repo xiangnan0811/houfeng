@@ -5,7 +5,7 @@ import { apiRouteKey, type ApiRouteKey } from './fixtures/contracts'
 import { coreRouteProfile } from './fixtures/profiles'
 import { expectLocatorNotClipped, expectNoDocumentOverflow } from './support/geometry'
 
-const INBOX_LIST_PATH = '/api/record-notifications?limit=50'
+const INBOX_LIST_PATH = '/api/record-notifications?limit=100'
 
 test('record inbox remains keyboard-operable, touch-reachable, and closed at 390px', async ({ api, page }) => {
   const active = coreRouteProfile('/record-inbox')
@@ -21,18 +21,18 @@ test('record inbox remains keyboard-operable, touch-reachable, and closed at 390
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/record-inbox')
 
-  await expect(page.getByRole('heading', { name: '记录协作收件箱' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /协作通知/ })).toBeVisible()
   const inspect = page.getByRole('button', { name: '查看“评论提及”的对象' })
   await inspect.scrollIntoViewIfNeeded()
   await expectLocatorNotClipped(inspect)
   await inspect.focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByText('目标：评论 rcm_e2e001')).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: '评论 rcm_e2e001' })).toBeVisible()
 
   const read = page.getByRole('button', { name: '标记“评论提及”为已读' })
   await read.scrollIntoViewIfNeeded()
   await read.click()
-  await expect(page.getByText('已读', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '标记“评论提及”为未读' })).toBeVisible()
 
   const listReadsBeforeDismiss = api.requestCount('GET', INBOX_LIST_PATH)
   expect(listReadsBeforeDismiss).toBeGreaterThan(0)
@@ -55,7 +55,7 @@ test('record inbox mobile state has no serious or critical accessibility violati
   await page.setViewportSize({ width: 390, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/record-inbox')
-  await expect(page.getByRole('heading', { name: '记录协作收件箱' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /协作通知/ })).toBeVisible()
 
   const result = await new AxeBuilder({ page }).analyze()
   expect(result.violations.filter((violation) => (

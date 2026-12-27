@@ -1,11 +1,8 @@
+@layer foundations {
 /* partial: forms.css (extracted from index.css; do not hand-edit large rules here) */
 /* === Form Controls (Scheme D: Ghost Inset) === */
 .tg{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:var(--type-small-size);color:var(--t2);user-select:none}
 .tg input{position:absolute;opacity:0;width:0;height:0}
-.tg .tg-track{width:32px;height:18px;border-radius:9px;position:relative;transition:background-color var(--dur-micro) var(--ease-calm);flex-shrink:0;box-shadow:inset 0 1px 3px rgba(0,0,0,0.2);background:var(--item-bg)}
-.tg .tg-track::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,0.2)}
-.tg input:checked+.tg-track{background:var(--accent);box-shadow:none}
-.tg input:checked+.tg-track::after{transform:translateX(14px)}
 .tg input:disabled~*{opacity:0.4;cursor:not-allowed}
 .tg:has(input:disabled){cursor:not-allowed}
 .empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:40px 20px;text-align:center}
@@ -15,4 +12,4 @@
 .filter-clear:hover{color:var(--err)}
 .metric-chart:hover{border-color:var(--border-h)}
 .metric-chart svg{display:block;width:100%;overflow:visible}
-.probe-kind{font-size:10px;font-weight:600;padding:3px 8px;border-radius:4px;background:var(--accent-soft);color:var(--accent);text-transform:uppercase;font-family:"IBM Plex Mono",monospace}
+}

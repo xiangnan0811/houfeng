@@ -1,22 +1,16 @@
+import { visualAttrs } from '../../ui/visualAttrs'
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 
+import { SegmentedControl } from '../../components/atoms'
 import { PageState } from '../../components/PageState'
-import {
-  getSubscriptionCostSettings,
-  listSubscriptionMonthlyBudgets,
-  updateSubscriptionCostSettings,
-} from '../../lib/api'
+import { getSubscriptionCostSettings, listSubscriptionMonthlyBudgets, updateSubscriptionCostSettings } from '../../lib/api'
 import type { SubscriptionCostSettings, SubscriptionMonthlyBudgetRecord } from '../../lib/types'
-import { SubscriptionBudgetSection } from './SubscriptionBudgetSection'
 import { ExchangeRateNoticeBody } from '../subscriptions/ExchangeRateNoticeBody'
 import { useExchangeRateRefresh } from '../subscriptions/useExchangeRateRefresh'
-import {
-  buildSettingsInput,
-  describeError,
-  INITIAL_SETTINGS_DRAFT,
-  type SettingsDraft,
-  settingsToDraft,
-} from './subscriptionSettingsModel'
+import { Panel } from '../../ui'
+import { Message, UnitInput } from './parts'
+import { SubscriptionBudgetSection } from './SubscriptionBudgetSection'
+import { buildSettingsInput, describeError, INITIAL_SETTINGS_DRAFT, type SettingsDraft, settingsToDraft } from './subscriptionSettingsModel'
 
 type LoadState = {
   loading: boolean
@@ -26,21 +20,34 @@ type LoadState = {
 }
 
 const INITIAL_STATE: LoadState = { loading: true, error: null, settings: null, monthlyBudgets: [] }
+const PROVIDERS = [{ value: 'frankfurter', label: 'Frankfurter' }, { value: 'fixer', label: 'Fixer' }]
+
+/** 到期前的提醒时刻，随输入即时更新。 */
+function ReminderLine({ offsets, lead }: { offsets: string; lead: string }) {
+  const max = Number.parseInt(lead, 10)
+  if (!Number.isInteger(max) || max <= 0) return null
+  const days = [...new Set(offsets.split(',').map((item) => Number.parseInt(item.trim(), 10)).filter((day) => Number.isInteger(day) && day >= 0 && day <= max))]
+  return (
+    <div className="st-reminders" role="img" aria-label={days.length > 0 ? `到期前 ${days.join('、')} 天提醒` : '没有有效的提醒'}>
+      <span className="st-reminders__edge">{max} 天前</span>
+      <span className="st-reminders__line">{days.map((day) => <i key={day} {...visualAttrs({ left: `${(1 - day / max) * 100}%` })}><b>{day === 0 ? '当天' : day}</b></i>)}</span>
+      <span className="st-reminders__edge">到期日</span>
+    </div>
+  )
+}
 
 export function SubscriptionSettingsSection() {
-  const headingId = useId()
-  const fixerHintId = useId()
   const [state, setState] = useState<LoadState>(INITIAL_STATE)
   const [reloadKey, setReloadKey] = useState(0)
   const [budgetsError, setBudgetsError] = useState<string | null>(null)
   // 预算列表刷新可能重叠：只采纳最新一次请求的成功或失败，卸载后丢弃。
   const budgetsRequestRef = useRef(0)
-
   useEffect(() => () => { budgetsRequestRef.current += 1 }, [])
   const [draft, setDraft] = useState<SettingsDraft>(INITIAL_SETTINGS_DRAFT)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const fixerHintId = useId()
   const rateRefresh = useExchangeRateRefresh(() => {})
 
   useEffect(() => {
@@ -58,11 +65,10 @@ export function SubscriptionSettingsSection() {
     return () => { cancelled = true }
   }, [reloadKey])
 
-  const baseCurrency = state.settings?.base_currency ?? draft.baseCurrency
-
-  // 整页重载只用于首次加载失败后的重试；草稿只在加载与成本设置保存成功时重建。
-  function reload() {
-    setReloadKey((key) => key + 1)
+  function patch(next: Partial<SettingsDraft>) {
+    setDraft((current) => ({ ...current, ...next }))
+    setError(null)
+    setNotice(null)
   }
 
   // 预算写入后只刷新预算列表，不触碰成本卡的未保存草稿；刷新失败保留现有列表并局部提示。
@@ -106,117 +112,66 @@ export function SubscriptionSettingsSection() {
     }
   }
 
-  if (state.loading) {
-    return <PageState kind="loading" title="正在加载订阅配置…" surface="empty" compact />
-  }
+  if (state.loading) return <PageState kind="loading" title="正在加载订阅配置…" surface="empty" compact />
   if (state.error) {
     return (
       <PageState
         kind="error"
         title="订阅配置不可用"
         description={state.error}
-        action={<button type="button" className="btn sm secondary" onClick={reload}>重试</button>}
+        action={<button type="button" className="btn sm secondary" onClick={() => setReloadKey((key) => key + 1)}>重试</button>}
         surface="empty"
         compact
       />
     )
   }
 
-  const fixerSelected = draft.provider === 'fixer'
   const fixerConfigured = Boolean(state.settings?.fixer_configured)
-
+  const dirty = JSON.stringify(draft) !== JSON.stringify(settingsToDraft(state.settings))
   return (
-    <div className="subscription-settings">
-      <section className="settings-section subscription-settings__section" aria-labelledby={headingId}>
-        <form onSubmit={handleSave} aria-labelledby={headingId}>
-          <div className="subscription-settings__head">
-            <div>
-              <h2 className="ss-title" id={headingId}>成本基准与汇率</h2>
-              <p className="ss-desc">成本基准、汇率和月预算保存在数据库中，不随部署配置变化。</p>
+    <div className="st-stack">
+      <form onSubmit={handleSave} noValidate>
+        <Panel
+          title="成本基准与汇率"
+          action={(
+            <>
+              {rateRefresh.notice ? <ExchangeRateNoticeBody notice={rateRefresh.notice} className={`st-rate st-rate--${rateRefresh.notice.tone === 'error' ? 'error' : 'success'}`} /> : null}
+              {rateRefresh.statusUnavailable ? <button type="button" className="btn sm secondary" onClick={rateRefresh.readStatus}>重试读取</button> : null}
+              <button type="button" className="btn sm secondary" onClick={rateRefresh.refresh} disabled={rateRefresh.refreshing}>{rateRefresh.buttonLabel}</button>
+            </>
+          )}
+        >
+          <div className="st-cost">
+            <label className="st-field st-field--currency"><span>基准货币</span><input className="input" aria-label="基准货币" maxLength={3} autoComplete="off" value={draft.baseCurrency} onChange={(event) => patch({ baseCurrency: event.target.value })} /></label>
+            <div className="st-field"><span>汇率来源</span>
+              <SegmentedControl
+                label="汇率来源"
+                value={draft.provider}
+                onChange={(provider) => patch({ provider })}
+                items={PROVIDERS.some((item) => item.value === draft.provider) ? PROVIDERS : [...PROVIDERS, { value: draft.provider, label: draft.provider }]}
+              />
             </div>
-            <div className="subscription-settings__head-actions">
-              {rateRefresh.notice ? (
-                <ExchangeRateNoticeBody
-                  notice={rateRefresh.notice}
-                  className={`subscription-settings__rate-notice subscription-settings__rate-notice--${rateRefresh.notice.tone === 'error' ? 'error' : 'success'}`}
-                />
-              ) : null}
-              {rateRefresh.statusUnavailable ? (
-                <button type="button" className="btn sm secondary" onClick={rateRefresh.readStatus}>重试读取</button>
-              ) : null}
-              <button type="button" className="btn sm secondary" onClick={rateRefresh.refresh} disabled={rateRefresh.refreshing}>
-                {rateRefresh.buttonLabel}
-              </button>
-            </div>
-          </div>
-          <div className="settings-row-group settings-row-group--3">
-            <label className="settings-row">
-              <span className="sr-label">基准货币</span>
-              <span className="sr-value">
-                <input className="input input--compact subscription-settings__currency" aria-label="基准货币" maxLength={3} autoComplete="off" value={draft.baseCurrency} onChange={(event) => setDraft({ ...draft, baseCurrency: event.target.value })} />
-              </span>
-            </label>
-            <label className="settings-row">
-              <span className="sr-label">汇率来源</span>
-              <span className="sr-value">
-                <select className="input input--compact" aria-label="汇率来源" value={draft.provider} onChange={(event) => setDraft({ ...draft, provider: event.target.value })}>
-                  <option value="frankfurter">Frankfurter</option>
-                  <option value="fixer">Fixer</option>
-                </select>
-              </span>
-            </label>
             {/* Fixer key 只在选择 Fixer 时需要；留空不修改已配置的 key。 */}
-            {fixerSelected ? (
-              <label className="settings-row">
-                <span className="sr-label">Fixer key{fixerConfigured ? <span className="subscription-settings__configured" id={fixerHintId}>已配置</span> : null}</span>
-                <span className="sr-value">
-                  <input
-                    className="input"
-                    aria-label="Fixer key"
-                    aria-describedby={fixerConfigured ? fixerHintId : undefined}
-                    type="password"
-                    autoComplete="off"
-                    value={draft.fixerApiKey}
-                    onChange={(event) => setDraft({ ...draft, fixerApiKey: event.target.value })}
-                    placeholder={fixerConfigured ? (state.settings?.fixer_masked_summary || '留空则不修改') : '输入 Fixer API key'}
-                  />
-                </span>
+            {draft.provider === 'fixer' ? (
+              <label className="st-field st-field--grow"><span>Fixer key{fixerConfigured ? <em id={fixerHintId}>已配置</em> : null}</span>
+                <input className="input" aria-label="Fixer key" aria-describedby={fixerConfigured ? fixerHintId : undefined} type="password" autoComplete="off" value={draft.fixerApiKey} placeholder={fixerConfigured ? (state.settings?.fixer_masked_summary || '留空则不修改') : '输入 Fixer API key'} onChange={(event) => patch({ fixerApiKey: event.target.value })} />
               </label>
-            ) : <span aria-hidden="true" />}
+            ) : null}
+            <label className="st-field"><span>汇率过期</span><UnitInput wide unit="小时" aria-label="汇率过期小时" value={draft.staleHours} onChange={(event) => patch({ staleHours: event.target.value })} /></label>
           </div>
-          <div className="settings-row-group settings-row-group--3">
-            <label className="settings-row">
-              <span className="sr-label">提前提醒</span>
-              <span className="sr-value">
-                <input className="input input--compact subscription-settings__offsets" aria-label="提前提醒天数" inputMode="numeric" value={draft.reminderOffsets} onChange={(event) => setDraft({ ...draft, reminderOffsets: event.target.value })} /> 天
-              </span>
-            </label>
-            <label className="settings-row">
-              <span className="sr-label">最远提前</span>
-              <span className="sr-value">
-                <input className="input input--compact" type="number" min="1" inputMode="numeric" aria-label="最远提前天数" value={draft.maxLeadDays} onChange={(event) => setDraft({ ...draft, maxLeadDays: event.target.value })} /> 天
-              </span>
-            </label>
-            <label className="settings-row">
-              <span className="sr-label">汇率过期</span>
-              <span className="sr-value">
-                <input className="input input--compact" type="number" min="1" inputMode="numeric" aria-label="汇率过期小时" value={draft.staleHours} onChange={(event) => setDraft({ ...draft, staleHours: event.target.value })} /> 小时
-              </span>
-            </label>
+          <div className="st-cost st-cost--reminders">
+            <label className="st-field"><span>提前提醒</span><UnitInput wide unit="天" aria-label="提前提醒天数" inputMode="text" value={draft.reminderOffsets} onChange={(event) => patch({ reminderOffsets: event.target.value })} /></label>
+            <label className="st-field"><span>最远提前</span><UnitInput wide unit="天" aria-label="最远提前天数" value={draft.maxLeadDays} onChange={(event) => patch({ maxLeadDays: event.target.value })} /></label>
+            <ReminderLine offsets={draft.reminderOffsets} lead={draft.maxLeadDays} />
           </div>
-          <div className="settings-save-footer subscription-settings__footer">
-            <div>
-              {error ? <p className="settings-save-footer__message settings-save-footer__message--error" role="alert">{error}</p> : null}
-              {notice ? <p className="settings-save-footer__message settings-save-footer__message--success" role="status">{notice}</p> : null}
-            </div>
-            <button className="btn md primary" type="submit" disabled={submitting}>
-              {submitting ? '保存中…' : '保存订阅配置'}
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <SubscriptionBudgetSection budgets={state.monthlyBudgets} budgetsError={budgetsError} baseCurrency={baseCurrency} onSaved={reloadBudgets} />
+          <footer className="st-panel__foot">
+            {error ? <Message tone="error">{error}</Message> : notice ? <Message tone="success">{notice}</Message> : null}
+            {dirty ? <button type="button" className="btn ghost" disabled={submitting} onClick={() => patch(settingsToDraft(state.settings))}>放弃修改</button> : null}
+            <button className={dirty ? 'btn primary' : 'btn secondary'} type="submit" disabled={submitting}>{submitting ? '保存中…' : '保存订阅配置'}</button>
+          </footer>
+        </Panel>
+      </form>
+      <SubscriptionBudgetSection budgets={state.monthlyBudgets} budgetsError={budgetsError} baseCurrency={state.settings?.base_currency ?? draft.baseCurrency} onSaved={reloadBudgets} />
     </div>
   )
 }

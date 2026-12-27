@@ -118,7 +118,7 @@ describe('CSS analyzer CLI contract', () => {
     const result = spawnSync(
       process.execPath,
       [analyzerPath, '--dist', emptyDist, '--format', 'json', '--budget-policy', 'advisory'],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
     )
 
 

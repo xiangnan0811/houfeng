@@ -643,6 +643,8 @@ export function recordDetailProfile(options: {
     ? { ...baseRevision, evidence_snapshot_ids: [...options.revisionSave.evidenceSnapshotIds] }
     : baseRevision
   return authenticatedProfile({
+    [apiRouteKey('GET', '/api/vps')]: { status: 200, body: [] },
+    [apiRouteKey('GET', '/api/vps/vps_0123456789abcdef/monitoring-instances?scope=current')]: { status: 200, body: [] },
     // 记录页按 attachment_ids 逐个读取附件元数据，展示文件名、类型与大小。
     [apiRouteKey('GET', `/api/attachments/${RECORD_ATTACHMENT_ID}`)]: {
       status: 200,
@@ -702,6 +704,9 @@ export function recordDetailProfile(options: {
         },
     },
     ...(options.populated ? {
+      [apiRouteKey('GET', '/api/records/rec_e2e001/revisions?limit=50')]: {
+        status: 200, body: { items: [revision, RECORD_REVISION] },
+      },
       [apiRouteKey('GET', `/api/records/rec_e2e001/revisions/${RECORD_REVISION.revision_id}`)]: {
         status: 200,
         body: RECORD_REVISION,
@@ -725,6 +730,10 @@ export function dashboardProfile(options: {
   subscription?: SubscriptionOverview
 } = {}): ApiFixtureProfile {
   return authenticatedProfile({
+    [apiRouteKey('GET', '/api/monitoring-instances')]: {status:200,body:options.dashboard?.abnormal_monitoring_instances??[]},
+    [apiRouteKey('GET', '/api/monitoring-instances/sparklines?metrics=cpu_usage_pct,mem_used_pct,disk_used_pct&window=24h&downsample=24')]: {status:200,body:MONITORING_SPARKLINES},
+    [apiRouteKey('GET', '/api/targets/sparklines?metrics=latency&window=24h&downsample=24')]: {status:200,body:TARGET_SPARKLINES},
+    [apiRouteKey('GET', '/api/settings')]: {status:200,body:SETTINGS},
     [apiRouteKey('GET', '/api/vps')]: {
       status: 200,
       body: options.vps ?? [vpsAssetFixture()],
@@ -854,6 +863,7 @@ export function coreRouteProfile(path: CoreRoutePath): ApiFixtureProfile {
       })
     case '/asset-decisions':
       return authenticatedProfile({
+        [apiRouteKey('GET', '/api/monitoring-instances/sparklines?metrics=cpu_usage_pct,mem_used_pct,disk_used_pct&window=24h&downsample=24')]: {status:200,body:MONITORING_SPARKLINES},
         [apiRouteKey('GET', '/api/asset-decisions/overview?view=needs_decision&renew_within_days=30')]: {
           status: 200,
           body: ASSET_DECISION_OVERVIEW,
@@ -921,7 +931,8 @@ export function coreRouteProfile(path: CoreRoutePath): ApiFixtureProfile {
       })
     case '/record-inbox':
       return authenticatedProfile({
-        [apiRouteKey('GET', '/api/record-notifications?limit=50')]: {
+        [apiRouteKey('GET','/api/records/rec_e2e001')]: recordDetailProfile()[apiRouteKey('GET','/api/records/rec_e2e001')]!,
+        [apiRouteKey('GET', '/api/record-notifications?limit=100')]: {
           status: 200,
           body: { items: [RECORD_NOTIFICATION] },
         },
@@ -1348,7 +1359,11 @@ export function vpsOverviewProfile(options: {
   const subscriptionsStatus = options.subscriptionsStatus ?? 200
   const servicesStatus = options.servicesStatus ?? 200
   const domainsStatus = options.domainsStatus ?? 200
+  const runtimePath=apiRouteKey('GET','/api/monitoring-instances/mi_001/runtime-facts?window=24h')
   return authenticatedProfile({
+    [runtimePath]: monitoringInstanceDetailProfile()[runtimePath]!,
+    [apiRouteKey('GET','/api/settings')]:{status:200,body:SETTINGS},
+    [apiRouteKey('GET','/api/vps/vps_001/timeline')]:{status:200,body:{vps_id:'vps_001',renewal_decisions:[],price_histories:[],ip_histories:[],spec_snapshots:[],experience_logs:[]}},
     [apiRouteKey('GET', '/api/vps/vps_001/overview')]: {
       status: overviewStatus,
       body: overviewStatus >= 400
@@ -1401,6 +1416,7 @@ export function subjectActivityProfile(options: {
   const status = options.activityStatus ?? 200
   const path = options.path ?? '/api/subjects/vps/vps_001/activity'
   return authenticatedProfile({
+    [apiRouteKey('GET','/api/records/rec_e2e001')]:recordDetailProfile()[apiRouteKey('GET','/api/records/rec_e2e001')]!,
     [apiRouteKey('GET', path)]: {
       status,
       body: status >= 400
@@ -1623,7 +1639,13 @@ export function comparisonWorkbenchProfile(options: {
             schema_version: 1,
             compatible: true,
             reason: '',
-            values: { equal: false, matched: 10, unmatched_baseline: 0, unmatched_item: 2, deltas: [{ delta: 4 }, { delta: 0 }] },
+            values: {
+              version: 'monitoring_series_comparison/v1', item_index: 1, equal: false, matched: 2, unmatched_baseline: 0, unmatched_item: 2,
+              deltas: [
+                { baseline_start: '2026-07-01T00:00:00Z', baseline_end: '2026-07-01T00:05:00Z', item_start: '2026-07-01T00:00:00Z', item_end: '2026-07-01T00:05:00Z', baseline_value: 12, item_value: 16, delta: 4 },
+                { baseline_start: '2026-07-01T00:05:00Z', baseline_end: '2026-07-01T00:10:00Z', item_start: '2026-07-01T00:05:00Z', item_end: '2026-07-01T00:10:00Z', baseline_value: 14, item_value: 14, delta: 0 },
+              ],
+            },
           }],
           series: [
             comparisonTrendSeries(0, '2026-07-01T00:00:00Z', [[12, 14, 13, 18, 22, 19, 17, 15, 16, 14, 13, 12]]),

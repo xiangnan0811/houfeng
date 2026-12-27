@@ -29,7 +29,9 @@ describe('RecordExportPanel', () => {
     })
     render(<RecordExportPanel recordId="rec_001" snapshotIds={['evs_ok', 'evs_denied']} />)
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('evidence evs_denied：unauthorized')).toBeInTheDocument()
+    const unavailable = await screen.findByLabelText('不可用材料')
+    expect(unavailable).toHaveTextContent('evs_denied')
+    expect(unavailable).toHaveTextContent('unauthorized')
     expect(api.previewRecordExport).toHaveBeenCalledWith(
       expect.objectContaining({ record_id: 'rec_001', export_kind: 'markdown' }),
       expect.any(String),
@@ -62,9 +64,9 @@ describe('RecordExportPanel', () => {
       revokeObjectURL: () => undefined,
     })
     render(<RecordExportPanel recordId="rec_001" snapshotIds={['evs_comparison01']} />)
-    fireEvent.change(screen.getByLabelText('导出类型'), { target: { value: 'comparison_json' } })
+    fireEvent.click(screen.getByRole('radio', { name: /比较结果 JSON/ }))
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    await screen.findByText('comparison.result_v1.json · 2 字节')
+    await screen.findByText('comparison.result_v1.json')
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
     await waitFor(() => expect(api.downloadRecordExportContent).toHaveBeenCalledWith('rej_2'))
     expect(screen.queryByText(/csv/i)).toBeNull()
@@ -82,9 +84,10 @@ describe('RecordExportPanel', () => {
       expires_at: '2026-08-21T13:00:00Z',
     })
     render(<RecordExportPanel recordId="rec_001" snapshotIds={['evs_comparison01']} />)
-    fireEvent.change(screen.getByLabelText('导出类型'), { target: { value: 'archive' } })
+    fireEvent.click(screen.getByRole('radio', { name: /机器归档 ZIP/ }))
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('houfeng-record-archive-v1.zip · 64 字节')).toBeInTheDocument()
+    expect(await screen.findByText('houfeng-record-archive-v1.zip')).toBeInTheDocument()
+    expect(screen.getByTitle('64 字节')).toBeInTheDocument()
     expect(api.previewRecordExport).toHaveBeenCalledWith(
       expect.objectContaining({
         record_id: 'rec_001',
@@ -108,9 +111,10 @@ describe('RecordExportPanel', () => {
       expires_at: '2026-08-21T13:00:00Z',
     })
     render(<RecordExportPanel recordId="rec_001" />)
-    fireEvent.change(screen.getByLabelText('导出类型'), { target: { value: 'pdf' } })
+    fireEvent.click(screen.getByRole('radio', { name: /PDF 派生展示/ }))
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('record.pdf · 32 字节')).toBeInTheDocument()
+    expect(await screen.findByText('record.pdf')).toBeInTheDocument()
+    expect(screen.getByTitle('32 字节')).toBeInTheDocument()
     expect(api.previewRecordExport).toHaveBeenCalledWith(
       expect.objectContaining({ record_id: 'rec_001', export_kind: 'pdf' }),
       expect.any(String),
@@ -129,12 +133,13 @@ describe('RecordExportPanel', () => {
       expires_at: '2026-08-21T13:00:00Z',
     })
     render(<RecordExportPanel recordId="rec_001" recordLabel="磁盘笔记（rec_001）" />)
-    expect(screen.getByText('当前导出：磁盘笔记（rec_001）')).toBeInTheDocument()
+    expect(screen.getByText('磁盘笔记（rec_001）')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('record.md · 12 字节')).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('导出类型'), { target: { value: 'pdf' } })
-    expect(screen.queryByText('record.md · 12 字节')).toBeNull()
-    expect(screen.getByRole('button', { name: '下载' })).toBeDisabled()
+    expect(await screen.findByText('record.md')).toBeInTheDocument()
+    expect(screen.getByTitle('12 字节')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: /PDF 派生展示/ }))
+    expect(screen.queryByText('record.md')).toBeNull()
+    expect(screen.queryByRole('button', { name: '下载' })).toBeNull()
   })
 
   it('invalidates a preview when the target record changes', async () => {
@@ -152,13 +157,14 @@ describe('RecordExportPanel', () => {
       <RecordExportPanel key="rec_001" recordId="rec_001" recordLabel="磁盘笔记（rec_001）" />,
     )
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('record.md · 12 字节')).toBeInTheDocument()
+    expect(await screen.findByText('record.md')).toBeInTheDocument()
+    expect(screen.getByTitle('12 字节')).toBeInTheDocument()
     rerender(
       <RecordExportPanel key="rec_002" recordId="rec_002" recordLabel="大阪笔记（rec_002）" />,
     )
-    expect(screen.getByText('当前导出：大阪笔记（rec_002）')).toBeInTheDocument()
-    expect(screen.queryByText('record.md · 12 字节')).toBeNull()
-    expect(screen.getByRole('button', { name: '下载' })).toBeDisabled()
+    expect(screen.getByText('大阪笔记（rec_002）')).toBeInTheDocument()
+    expect(screen.queryByText('record.md')).toBeNull()
+    expect(screen.queryByRole('button', { name: '下载' })).toBeNull()
   })
 
   it('shows a revoked shell after a lease is revoked mid-download', async () => {
@@ -176,7 +182,8 @@ describe('RecordExportPanel', () => {
     api.createRecordExport.mockRejectedValue(new ApiError(409, 'revoked', { code: 'export_lease_revoked' }))
     render(<RecordExportPanel recordId="rec_001" />)
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('record.md · 12 字节')).toBeInTheDocument()
+    expect(await screen.findByText('record.md')).toBeInTheDocument()
+    expect(screen.getByTitle('12 字节')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
     expect(await screen.findByRole('heading', { name: '导出访问已撤销' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '下载' })).toBeNull()
@@ -197,7 +204,8 @@ describe('RecordExportPanel', () => {
     api.createRecordExport.mockRejectedValue(new ApiError(404, 'gone', { code: 'resource_not_found' }))
     render(<RecordExportPanel recordId="rec_001" />)
     fireEvent.click(screen.getByRole('button', { name: '预览导出' }))
-    expect(await screen.findByText('record.md · 12 字节')).toBeInTheDocument()
+    expect(await screen.findByText('record.md')).toBeInTheDocument()
+    expect(screen.getByTitle('12 字节')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
     expect(await screen.findByRole('heading', { name: '导出目标已删除' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '下载' })).toBeNull()

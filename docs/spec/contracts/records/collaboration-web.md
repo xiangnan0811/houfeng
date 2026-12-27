@@ -10,7 +10,7 @@
   `recordInboxUnreadApi.ts`；
 - `RecordRevisionCollaborationControls`、`RecordActionPanel`、
   `RecordCommentThread`、`RecordWatchControl`、`RecordCommentMarkdown`；
-- `web/src/pages/RecordInboxPage.tsx`、`app/router.tsx` 或 TopBar unread badge；
+- `web/src/pages/RecordInboxPage.tsx`、`app/router.tsx` 或 RailTools unread badge；
 - collaboration 的 loading/empty/error/revoked/deleted、modal/focus、390px、Axe、
   bundle/CSS budget 行为。
 
@@ -77,10 +77,13 @@ RecordInboxPage                       route-owned list/target/transition orchest
 - `/record-inbox` 在 `web/src/app/router.tsx` 使用 `React.lazy` + 现有 route fallback。
 - Inbox page、collaboration façade、comments/actions/Markdown renderer 不得进入 eager
   entry graph。
-- TopBar 只可 import `recordInboxUnreadApi.ts` 的 narrow unread-count seam；不得 import
+- RailTools 只可 import `recordInboxUnreadApi.ts` 的 narrow unread-count seam；不得 import
   `recordCollaborationApi.ts`、Records transport façade 或 route page。
 - 四个 collaboration component 保持跨页纯受控；route-private controller/state 留在
   `RecordInboxPage`，Records workspace composition 由 `RecordWorkspace` 拥有。
+
+- 侧栏的记录通知入口展示未读数。协作通知页每次最多读取 100 项，列表与选中通知详情联动。记录标题按权限独立读取，失去权限时撤下原题名，通知仍能标记和移除。查看对象需显式触发，不能仅靠列表数据推断目标。
+- 阅读页在正文旁提供行动、材料与关注区，窄屏排在正文后。行动徽标优先展示未完成数量，全部完成时展示总数。编辑页在光标或选区包含任务行时提供提升入口，确认后保留正文和原勾选状态。
 
 ### 3.3 State / races
 
@@ -134,7 +137,7 @@ RecordInboxPage                       route-owned list/target/transition orchest
 
   component，且不进入 production router/bundle。
 - Bad：component 内直接 fetch，或把整个 comment object/body 放进异步 closure/cache。
-- Bad：TopBar import collaboration façade，导致 comment/action renderer 进入 entry chunk。
+- Bad：RailTools import collaboration façade，导致 comment/action renderer 进入 entry chunk。
 - Bad：用 innerHTML 渲染 server Markdown，或用 JSON stringify 作为 fallback。
 - Bad：为通过视觉测试新增生产 demo route、复制 DOM，或抬高 bundle/CSS budget。
 
@@ -147,7 +150,7 @@ RecordInboxPage                       route-owned list/target/transition orchest
 - 记录编辑页 Chromium：延迟协作读取后仍可预览，数据就绪后按原选择确认。覆盖创建回执成功但列表读取失败、只重读列表后看到新项，以及正文不变和弹窗焦点归还。
 - Component browser：test-only Vite harness 渲染真实四组件，desktop/390px、keyboard/tap、
   alertdialog focus/Escape/restore、loading/empty/error/revoked/deleted、Axe。
-- Primary Playwright：`/record-inbox` desktop/1024/390、keyboard/touch/Axe、TopBar unread。
+- Primary Playwright：`/record-inbox` desktop/1024/390、keyboard/touch/Axe、RailTools unread。
 - Node 必须是 22；运行 `make verify-web`、primary Playwright、component browser。
 - Fresh build 后运行 bundle/CSS budgets；entry、max async、CSS source/production 都不得
   抬 ratchet。检查 production router/bundle 不含 test harness。

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type RefObject } from 'react'
 
 import type { VPSManagementController, VPSManagementPanel } from './hooks/useVPSManagementController'
+import { Icon, type IconName } from '../../ui'
 
 type Props = {
   lifecycleStatus: string
@@ -9,97 +10,72 @@ type Props = {
   returnFocusRef?: RefObject<HTMLButtonElement | null> | undefined
   menuId?: string
 }
-
-type MenuGroup = 'business' | 'runtime' | 'relations' | 'lifecycle'
 type MenuPanel = Exclude<VPSManagementPanel, null | 'menu' | 'monitoring-instance-create'>
+type MenuGroup = { label: string; items: Array<{ panel: MenuPanel; label: string; icon: IconName }> }
 
-const GROUP_ORDER: MenuGroup[] = ['business', 'runtime', 'relations', 'lifecycle']
-const GROUP_LABELS: Record<MenuGroup, string> = {
-  business: '业务 / 账单',
-  runtime: '运行',
-  relations: '关联',
-  lifecycle: '生命周期',
-}
-
-const ITEMS: Array<{
-  panel: MenuPanel
-  label: string
-  group: MenuGroup
-}> = [
-  { panel: 'facts', label: '编辑事实', group: 'business' },
-  { panel: 'decision', label: '续费决策', group: 'business' },
-  { panel: 'subscription', label: '订阅', group: 'business' },
-  { panel: 'validity-extension', label: '延长有效期', group: 'business' },
-  { panel: 'monitoring-instance-evidence', label: '监控实例', group: 'runtime' },
-  { panel: 'services-detail', label: '服务', group: 'relations' },
-  { panel: 'service', label: '新增服务', group: 'relations' },
-  { panel: 'domains-detail', label: '域名', group: 'relations' },
-  { panel: 'domain', label: '新增域名', group: 'relations' },
-  { panel: 'followups', label: '跟进事项 / 迁移', group: 'lifecycle' },
-  { panel: 'maintenance', label: 'VPS 维护', group: 'runtime' },
-  { panel: 'archive', label: '结束使用并归档', group: 'lifecycle' },
+// 左右两列各六项，方向键左右在同一行之间移动。
+const COLUMNS: MenuGroup[][] = [
+  [
+    { label: '业务 / 账单', items: [
+      { panel: 'facts', label: '编辑事实', icon: 'edit' },
+      { panel: 'decision', label: '续费决策', icon: 'scale' },
+      { panel: 'subscription', label: '订阅', icon: 'card' },
+      { panel: 'validity-extension', label: '延长有效期', icon: 'calendar' },
+    ] },
+    { label: '运行', items: [
+      { panel: 'monitoring-instance-evidence', label: '监控实例', icon: 'activity' },
+      { panel: 'maintenance', label: 'VPS 维护', icon: 'wrench' },
+    ] },
+  ],
+  [
+    { label: '关联', items: [
+      { panel: 'services-detail', label: '服务', icon: 'server' },
+      { panel: 'service', label: '新增服务', icon: 'plus' },
+      { panel: 'domains-detail', label: '域名', icon: 'globe' },
+      { panel: 'domain', label: '新增域名', icon: 'plus' },
+    ] },
+    { label: '生命周期', items: [
+      { panel: 'followups', label: '跟进事项 / 迁移', icon: 'flag' },
+      { panel: 'archive', label: '结束使用并归档', icon: 'archive' },
+    ] },
+  ],
 ]
-
-function visibleManagementPanels(lifecycleStatus: string): MenuPanel[] {
-  return lifecycleStatus === 'active' ? ITEMS.map((item) => item.panel) : []
-}
-
-function menuItems(root: HTMLElement | null): HTMLButtonElement[] {
-  return Array.from(root?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
-}
+const ROWS = 6
 
 export function VPSManagementMenu({ lifecycleStatus, controller, returnFocusRef, menuId }: Props) {
   const generatedId = useId()
-  const resolvedMenuId = menuId ?? generatedId
   const rootRef = useRef<HTMLDivElement>(null)
   const { closeMenu, menuOpen } = controller
-  const items = ITEMS.filter((item) => visibleManagementPanels(lifecycleStatus).includes(item.panel))
 
   useEffect(() => {
     if (!menuOpen) return
-    menuItems(rootRef.current)[0]?.focus()
+    const items = () => Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+    items()[0]?.focus({ preventScroll: true })
 
     const closeAndRestoreFocus = () => {
       closeMenu()
       queueMicrotask(() => returnFocusRef?.current?.focus())
     }
     const onPointer = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node) && !returnFocusRef?.current?.contains(event.target as Node)) {
-        closeAndRestoreFocus()
-      }
+      const target = event.target as Node
+      if (!rootRef.current?.contains(target) && !returnFocusRef?.current?.contains(target)) closeAndRestoreFocus()
     }
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const buttons = menuItems(rootRef.current)
-      if (event.key === 'Tab') {
-        closeMenu()
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        closeAndRestoreFocus()
-        return
-      }
-      if (buttons.length === 0) return
-      const currentIndex = Math.max(0, buttons.findIndex((button) => button === document.activeElement))
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        buttons[(currentIndex + 1) % buttons.length]?.focus()
-        return
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        buttons[(currentIndex - 1 + buttons.length) % buttons.length]?.focus()
-        return
-      }
-      if (event.key === 'Home') {
-        event.preventDefault()
-        buttons[0]?.focus()
-        return
-      }
-      if (event.key === 'End') {
-        event.preventDefault()
-        buttons[buttons.length - 1]?.focus()
-      }
+      if (event.key === 'Tab') { closeMenu(); return }
+      if (event.key === 'Escape') { event.preventDefault(); closeAndRestoreFocus(); return }
+      const buttons = items()
+      const count = buttons.length
+      if (count === 0) return
+      const index = Math.max(0, buttons.findIndex((button) => button === document.activeElement))
+      const next = event.key === 'ArrowDown' ? index + 1
+        : event.key === 'ArrowUp' ? index - 1 + count
+        : event.key === 'ArrowRight' || event.key === 'ArrowLeft' ? index + ROWS
+        : event.key === 'Home' ? 0
+        : event.key === 'End' ? count - 1
+        : null
+      if (next === null) return
+      event.preventDefault()
+      buttons[next % count]?.focus()
     }
     document.addEventListener('mousedown', onPointer)
     document.addEventListener('keydown', onKeyDown)
@@ -112,37 +88,28 @@ export function VPSManagementMenu({ lifecycleStatus, controller, returnFocusRef,
   if (!menuOpen) return null
 
   return (
-    <div className="vps-overview-management" ref={rootRef}>
-      <ul
-        id={resolvedMenuId}
-        className="vps-overview-management__menu"
-        role="menu"
-        aria-label="管理"
-        aria-orientation="vertical"
-      >
-        {GROUP_ORDER.map((group) => {
-          const groupItems = items.filter((item) => item.group === group)
-          if (groupItems.length === 0) return null
-          return (
-            <li key={group} role="none" className="vps-overview-management__group">
-              <p className="vps-overview-management__group-label">{GROUP_LABELS[group]}</p>
-              {groupItems.map((item) => (
+    <div className="hf-menu as-menu" ref={rootRef} id={menuId ?? generatedId} role="menu" aria-label="管理">
+      {lifecycleStatus === 'active' ? COLUMNS.map((groups) => (
+        <div key={groups[0]!.label} role="none">
+          {groups.map((group) => (
+            <div key={group.label} role="group" aria-label={group.label}>
+              <p aria-hidden="true">{group.label}</p>
+              {group.items.map((item) => (
                 <button
                   key={item.panel}
                   type="button"
                   role="menuitem"
-                  className="btn lg ghost vps-overview-management__item"
-                  onClick={() => {
-                    controller.openPanel(item.panel)
-                  }}
+                  tabIndex={-1}
+                  className={item.panel === 'archive' ? 'is-danger' : undefined}
+                  onClick={() => controller.openPanel(item.panel)}
                 >
-                  {item.label}
+                  <Icon name={item.icon} size={15} />{item.label}
                 </button>
               ))}
-            </li>
-          )
-        })}
-      </ul>
+            </div>
+          ))}
+        </div>
+      )) : <p>当前状态没有可执行的管理操作。</p>}
     </div>
   )
 }

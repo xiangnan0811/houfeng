@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 
 import AxeBuilder from '@axe-core/playwright'
@@ -5,8 +6,276 @@ import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
 import { apiRouteKey, type ApiFixtureProfile, type ApiFixtureResponse } from './fixtures/contracts'
+import { ApiFixtureController } from './fixtures/router'
+import { BrowserDiagnostics } from './support/diagnostics'
 import { authenticatedProfile, RECORD_ATTACHMENT_METADATA, recordDetailProfile, recordEvidenceRoutes, recordSearchProfile } from './fixtures/profiles'
 import { expectLocatorNotClipped, expectNoDocumentOverflow } from './support/geometry'
+
+for (const width of [390, 1024]) {
+  test(`record search keyboard focus remains visible in a long list at ${width}px`, async ({ api, page }) => {
+    const profile = recordSearchProfile()
+    const searchKey = apiRouteKey('GET', '/api/records/search?lifecycle=active&lifecycle=archived')
+    const search = profile[searchKey]!
+    const body = search.body as { items: Array<{ current: Record<string, unknown> } & Record<string, unknown>> }
+    const base = body.items[0]!
+    const items = Array.from({ length: 30 }, (_, index) => {
+      const id = `rec_keyboard${index}`
+      const title = index === 15 ? `第十五条${'需要完整换行的记录标题'.repeat(5)}` : `键盘记录 ${index}`
+      return { ...base, record_id: id, current: { ...base.current, record_id: id, title } }
+    })
+    api.useProfile({ ...profile, [searchKey]: { ...search, body: { ...body, items } } })
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/records')
+    const middle = page.getByRole('link', { name: /第十五条需要完整换行的记录标题/ })
+    await middle.scrollIntoViewIfNeeded()
+    await middle.focus()
+    await expect(middle).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    const next = page.getByRole('link', { name: '键盘记录 16' })
+    await expect(next).toBeFocused()
+    await expect(page.getByRole('article', { name: '预览 键盘记录 16' })).toBeAttached()
+    const bounds = await next.evaluate((node) => {
+      const rect = node.getBoundingClientRect()
+      return { top: rect.top, bottom: rect.bottom, viewport: window.innerHeight }
+    })
+    expect(bounds.top).toBeGreaterThanOrEqual(0)
+    expect(bounds.bottom).toBeLessThanOrEqual(bounds.viewport)
+    await page.keyboard.press('Tab')
+    const afterTab = page.getByRole('link', { name: '键盘记录 17' })
+    await expect(afterTab).toBeFocused()
+    const tabBounds = await afterTab.evaluate((node) => {
+      const rect = node.getBoundingClientRect()
+      return { top: rect.top, bottom: rect.bottom, viewport: window.innerHeight }
+    })
+    expect(tabBounds.top).toBeGreaterThanOrEqual(0)
+    expect(tabBounds.bottom).toBeLessThanOrEqual(tabBounds.viewport)
+    if (width === 390) {
+      const title = await middle.boundingBox()
+      expect(title?.height).toBeGreaterThan(22)
+    }
+    await expectNoDocumentOverflow(page)
+  })
+}
+
+test('expired independent draft does not close or erase another tab’s unsynced new record', async ({ api, page, context }) => {
+  const profile = authenticatedProfile({
+    [apiRouteKey('POST', '/api/record-drafts')]: { status: 503, body: { message: '暂时无法保存' }, expectedBodyKeys: ['payload'] },
+    [apiRouteKey('GET', '/api/record-drafts/rdf_expired')]: { status: 404, body: { code: 'resource_not_found', message: '草稿不可用' } },
+  })
+  api.useProfile(profile)
+  await page.goto('/records/new')
+  const title = page.getByLabel('标题', { exact: true })
+  await title.fill('未同步的独立记录 A')
+  await page.getByLabel('Markdown 源文').fill('必须保留的 A 正文')
+  const key = 'usr_0e2e0000000000000000e2e0:new'
+  const readTitle = async () => page.evaluate(async (bufferKey) => new Promise<string | null>((resolve, reject) => {
+    const open = indexedDB.open('houfeng-record-drafts', 2)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const request = db.transaction('unsynced').objectStore('unsynced').get(bufferKey)
+      request.onsuccess = () => { resolve(request.result?.payload?.title ?? null); db.close() }
+      request.onerror = () => { reject(request.error); db.close() }
+    }
+  }), key)
+  await expect.poll(readTitle).toBe('未同步的独立记录 A')
+
+  const other = await context.newPage()
+  const diagnostics = new BrowserDiagnostics()
+  await diagnostics.install(other)
+  const otherApi = new ApiFixtureController(other, diagnostics)
+  otherApi.useProfile(profile)
+  await otherApi.install()
+  try {
+    await other.goto('/records/new?draft=rdf_expired')
+    await expect(other.getByText('当前新建记录已收起，可返回记录列表重新新建。')).toBeVisible()
+    await expect(other.getByLabel('标题', { exact: true })).toHaveCount(0)
+    await expect(title).toHaveValue('未同步的独立记录 A')
+    await expect.poll(readTitle).toBe('未同步的独立记录 A')
+    await page.reload()
+    await expect(page.getByLabel('标题', { exact: true })).toHaveValue('未同步的独立记录 A')
+    await expect(page.getByLabel('Markdown 源文')).toHaveValue('必须保留的 A 正文')
+    otherApi.assertNoUnexpectedRequests()
+    await otherApi.assertRuntimeStreamsClean()
+    await diagnostics.assertClean(other)
+  } finally {
+    await other.close()
+  }
+})
+
+test('legacy selected draft keeps its local body and ETag through cross-tab recovery', async ({ api, page, context }) => {
+  const userId = 'usr_0e2e0000000000000000e2e0'
+  const serverPayload = {
+    title: '线上草稿 B', body_markdown: '线上正文', markdown_dialect_version: 1, record_type: 'note',
+    business_status: '', impact_level: '', visibility: { kind: 'project', allowed_roles: [], allowed_group_ids: [] },
+    subjects: [], tags: [], attachment_ids: [], owner_id: userId, participant_ids: [], save_reason: '',
+  }
+  const profile = authenticatedProfile({
+    [apiRouteKey('GET', '/api/record-drafts/rdf_legacy')]: {
+      status: 200,
+      body: { draft_id: 'rdf_legacy', etag: 'server-etag', version: 2, payload: serverPayload, created_at: '2026-08-20T00:00:00Z', updated_at: '2026-08-20T00:00:00Z', warning_at: '2026-08-21T00:00:00Z', expires_at: '2026-08-22T00:00:00Z' },
+    },
+  })
+  api.useProfile(profile)
+  await page.goto('/records/new')
+  await page.getByLabel('标题', { exact: true }).waitFor()
+  await page.evaluate(async ({ userId, serverPayload }) => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('houfeng-record-drafts', 2)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('unsynced', 'readwrite')
+      tx.objectStore('unsynced').put({ key: `${userId}:new`, userId, draftId: 'rdf_legacy', etag: 'local-etag', payload: { ...serverPayload, title: '未同步 B', body_markdown: '本地 B 正文' }, updatedAt: Date.now() })
+      tx.oncomplete = () => { db.close(); resolve() }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  }), { userId, serverPayload })
+
+  const other = await context.newPage()
+  const diagnostics = new BrowserDiagnostics()
+  await diagnostics.install(other)
+  const otherApi = new ApiFixtureController(other, diagnostics)
+  otherApi.useProfile(profile)
+  await otherApi.install()
+  try {
+    await other.goto('/records/new?draft=rdf_legacy')
+    await expect(other.getByRole('alertdialog', { name: '修订冲突' })).toBeVisible()
+    await expect(other.getByRole('alertdialog', { name: '修订冲突' })).toContainText('未同步 B')
+    await expect(other.getByRole('alertdialog', { name: '修订冲突' })).toContainText('线上草稿 B')
+    const buffers = await other.evaluate(async (id) => new Promise<{ old: unknown; selected: { etag?: string; payload?: { body_markdown?: string } } | undefined }>((resolve, reject) => {
+      const open = indexedDB.open('houfeng-record-drafts', 2)
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const db = open.result
+        const store = db.transaction('unsynced').objectStore('unsynced')
+        const old = store.get(`${id}:new`)
+        const selected = store.get(`${id}:new:draft:rdf_legacy`)
+        selected.onsuccess = () => { resolve({ old: old.result, selected: selected.result }); db.close() }
+        selected.onerror = () => { reject(selected.error); db.close() }
+      }
+    }), userId)
+    expect(buffers.old).toBeUndefined()
+    expect(buffers.selected).toMatchObject({ etag: 'local-etag', payload: { body_markdown: '本地 B 正文' } })
+    await other.reload()
+    await expect(other.getByRole('alertdialog', { name: '修订冲突' })).toContainText('未同步 B')
+    otherApi.assertNoUnexpectedRequests()
+    await otherApi.assertRuntimeStreamsClean()
+    await diagnostics.assertClean(other)
+  } finally {
+    await other.close()
+  }
+})
+
+test('legacy bound evidence publication replays its original request after migration', async ({ api, page, context }) => {
+  const userId = 'usr_0e2e0000000000000000e2e0'
+  const allocation = { allocation_id: `rqa_${'1'.repeat(32)}`, reservation_id: `rba_${'2'.repeat(32)}`, record_id: `rec2_${'3'.repeat(32)}`, purpose: 'evidence_preview', request_digest: '4'.repeat(64), generation: 0, idempotency_key: 'legacy-evidence-key' }
+  const request = { draft_id: 'rdf_evidencelegacy', draft_etag: 'old-etag', record_id: allocation.record_id, allocation, evidence_items: [{ capture_intent_id: 'eci_original' }] }
+  const payload = { title: '待确认的旧草稿', body_markdown: '保留原始正文', markdown_dialect_version: 1, record_type: 'note', business_status: '', impact_level: '', visibility: { kind: 'project', allowed_roles: [], allowed_group_ids: [] }, subjects: [], tags: [], attachment_ids: [], owner_id: userId, participant_ids: [], save_reason: '' }
+  const canonical = { allocation: { allocation_id: allocation.allocation_id, generation: allocation.generation, idempotency_key: allocation.idempotency_key, purpose: allocation.purpose, record_id: allocation.record_id, request_digest: allocation.request_digest, reservation_id: allocation.reservation_id }, draft_etag: request.draft_etag, draft_id: request.draft_id, evidence_items: request.evidence_items, record_id: request.record_id }
+  const publication = { version: 1, phase: 'bound', idempotencyKey: 'legacy-publish-key', publicationDigest: createHash('sha256').update(JSON.stringify(canonical)).digest('hex'), request }
+  const profile = authenticatedProfile({
+    [apiRouteKey('POST', '/api/records')]: { status: 503, body: { message: '结果暂不可确认' }, expectedBodyKeys: ['draft_id', 'draft_etag', 'record_id', 'allocation', 'evidence_items'] },
+  })
+  api.useProfile(profile)
+  await page.goto('/records/new')
+  await page.getByLabel('标题', { exact: true }).waitFor()
+  await page.evaluate(async ({ userId, payload, publication, allocation }) => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('houfeng-record-drafts', 2)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('unsynced', 'readwrite')
+      const store = tx.objectStore('unsynced')
+      store.put({ key: `${userId}:new`, userId, draftId: 'rdf_evidencelegacy', etag: 'old-etag', payload, updatedAt: Date.now(), publication })
+      store.put({ key: `${userId}:new:evidence-reservation`, userId, payload, updatedAt: Date.now(), evidenceReservation: { allocationKey: allocation.idempotency_key, requestDigest: allocation.request_digest, allocation } })
+      tx.oncomplete = () => { db.close(); resolve() }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  }), { userId, payload, publication, allocation })
+  const other = await context.newPage()
+  const diagnostics = new BrowserDiagnostics()
+  await diagnostics.install(other)
+  const otherApi = new ApiFixtureController(other, diagnostics)
+  otherApi.useProfile(profile)
+  await otherApi.install()
+  try {
+    const replay = other.waitForRequest((item) => item.method() === 'POST' && new URL(item.url()).pathname === '/api/records')
+    await other.goto('/records/new?draft=rdf_evidencelegacy')
+    const sent = await replay
+    expect(sent.postDataJSON()).toEqual(request)
+    expect(sent.headers()['idempotency-key']).toBe('legacy-publish-key')
+    await expect.poll(() => otherApi.requestCount('POST', '/api/records')).toBe(1)
+    expect(otherApi.requestCount('POST', '/api/record-allocations')).toBe(0)
+    const keys = await other.evaluate(async (userId) => new Promise<{ legacy: unknown; legacyReservation: unknown; draft: unknown; reservation: unknown }>((resolve, reject) => {
+      const open = indexedDB.open('houfeng-record-drafts', 2)
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const db = open.result
+        const store = db.transaction('unsynced').objectStore('unsynced')
+        const legacy = store.get(`${userId}:new`)
+        const legacyReservation = store.get(`${userId}:new:evidence-reservation`)
+        const draft = store.get(`${userId}:new:draft:rdf_evidencelegacy`)
+        const reservation = store.get(`${userId}:new:draft:rdf_evidencelegacy:evidence-reservation`)
+        reservation.onsuccess = () => { resolve({ legacy: legacy.result, legacyReservation: legacyReservation.result, draft: draft.result, reservation: reservation.result }); db.close() }
+        reservation.onerror = () => { reject(reservation.error); db.close() }
+      }
+    }), userId)
+    expect(keys.legacy).toBeUndefined()
+    expect(keys.legacyReservation).toBeUndefined()
+    expect(keys.draft).toMatchObject({ etag: 'old-etag', payload: { body_markdown: '保留原始正文' }, publication })
+    expect(keys.reservation).toMatchObject({ evidenceReservation: { allocationKey: allocation.idempotency_key, requestDigest: allocation.request_digest, allocation } })
+    otherApi.assertNoUnexpectedRequests()
+    await otherApi.assertRuntimeStreamsClean()
+    await diagnostics.assertClean(other)
+  } finally {
+    await other.close()
+  }
+})
+
+test('search export stays pinned and closes when another tab invalidates its target', async ({ api, page, context }) => {
+  const profile = recordSearchProfile()
+  const searchKey = apiRouteKey('GET', '/api/records/search?lifecycle=active&lifecycle=archived')
+  const search = profile[searchKey]!
+  const body = search.body as { items: Array<{ current: Record<string, unknown> } & Record<string, unknown>> }
+  const base = body.items[0]!
+  const items = ['A', 'B'].map((name) => ({ ...base, record_id: `rec_exportbrowser${name.toLowerCase()}`, current: { ...base.current, record_id: `rec_exportbrowser${name.toLowerCase()}`, title: `导出浏览器 ${name}` } }))
+  const configured = { ...profile, [searchKey]: { ...search, body: { ...body, items } } }
+  api.useProfile(configured)
+  await page.goto('/records')
+  await expect(page.getByRole('link', { name: '导出浏览器 B' })).toBeVisible()
+  await page.getByRole('article', { name: '预览 导出浏览器 A' }).getByRole('button', { name: '导出' }).click()
+  const exportPanel = page.getByRole('region', { name: '记录导出' })
+  await expect(exportPanel).toContainText('导出浏览器 A')
+  await page.locator('a[href="/records/rec_exportbrowserb"]').evaluate((link) => (link as HTMLElement).focus())
+  await expect(exportPanel).toContainText('导出浏览器 A')
+
+  const other = await context.newPage()
+  const diagnostics = new BrowserDiagnostics()
+  await diagnostics.install(other)
+  const otherApi = new ApiFixtureController(other, diagnostics)
+  otherApi.useProfile(configured)
+  await otherApi.install()
+  try {
+    await other.goto('/records')
+    await expect(other.getByRole('link', { name: '导出浏览器 B' })).toBeVisible()
+    await other.evaluate(() => {
+      const channel = new BroadcastChannel('houfeng-record-security')
+      channel.postMessage({ type: 'invalidate', userId: 'usr_0e2e0000000000000000e2e0', recordId: 'rec_exportbrowsera' })
+      channel.close()
+    })
+    await expect(exportPanel).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '导出浏览器 A' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '导出浏览器 B' })).toBeVisible()
+    await page.getByRole('article', { name: '预览 导出浏览器 B' }).getByRole('button', { name: '导出' }).click()
+    await expect(page.getByRole('region', { name: '记录导出' })).toContainText('导出浏览器 B')
+    otherApi.assertNoUnexpectedRequests()
+    await otherApi.assertRuntimeStreamsClean()
+    await diagnostics.assertClean(other)
+  } finally {
+    await other.close()
+  }
+})
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 1000 },
@@ -21,13 +290,13 @@ for (const viewport of VIEWPORTS) {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/records/new')
 
-    await expect(page.getByRole('heading', { name: '新建运维记录' })).toBeVisible()
-    const title = page.getByLabel('标题')
+    await expect(page.getByRole('heading', { name: '新建记录' })).toBeVisible()
+    const title = page.getByRole('textbox', { name: '标题', exact: true })
     await title.scrollIntoViewIfNeeded()
     await expectLocatorNotClipped(title)
     await title.fill('第三晚观测')
     await expect(page.getByLabel('Markdown 源文')).toBeVisible()
-    await expect(page.getByRole('button', { name: '发布修订' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '发布', exact: true })).toBeVisible()
     await expectNoDocumentOverflow(page)
   })
 }
@@ -37,7 +306,7 @@ test('record editor new state has no serious or critical accessibility violation
   await page.setViewportSize({ width: 390, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/records/new')
-  await expect(page.getByRole('heading', { name: '新建运维记录' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '新建记录' })).toBeVisible()
 
   const result = await new AxeBuilder({ page }).analyze()
   expect(result.violations.filter((violation) => (
@@ -51,20 +320,20 @@ test('record editor new state has no serious or critical accessibility violation
 
 for (const viewport of VIEWPORTS) {
   test(`record material drawer stays operable at ${viewport.width}x${viewport.height}`, async ({ api, page }) => {
-    api.useProfile(authenticatedProfile())
+    api.useProfile(authenticatedProfile({ [apiRouteKey('GET', '/api/vps')]: { status: 200, body: [] } }))
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/records/new')
-    await expect(page.getByRole('heading', { name: '新建运维记录' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '新建记录' })).toBeVisible()
 
-    const openMaterials = page.getByRole('button', { name: '管理材料' })
+    const openMaterials = page.getByRole('button', { name: '采集证据', exact: true })
     await openMaterials.scrollIntoViewIfNeeded()
     await expectLocatorNotClipped(openMaterials)
     await openMaterials.click()
 
-    const drawer = page.getByRole('dialog', { name: '材料与引用' })
+    const drawer = page.getByRole('dialog', { name: '材料与证据采集' })
     await expect(drawer).toBeVisible()
-    await expect(page.getByText('当前修订没有可引用材料')).toBeVisible()
+    await expect(page.getByText('当前草稿尚未附带材料。')).toBeVisible()
     await expect(page.getByRole('button', { name: '关闭' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(drawer).toHaveCount(0)
@@ -80,7 +349,7 @@ for (const viewport of VIEWPORTS) {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/records/rec_e2e001')
 
-    await expect(page.locator('.page__head').getByRole('heading', {
+    await expect(page.locator('.hf-head').getByRole('heading', {
       name: '第三晚 TCP 观测',
       level: 1,
     })).toBeVisible()
@@ -104,7 +373,7 @@ for (const viewport of VIEWPORTS) {
     const source = page.getByLabel('Markdown 源文')
     await expect(source).toBeVisible()
 
-    const layout = page.getByRole('toolbar', { name: '编辑布局' })
+    const layout = page.getByRole('group', { name: '编辑布局' })
     await layout.scrollIntoViewIfNeeded()
     await expectLocatorNotClipped(layout)
     await layout.getByRole('button', { name: '预览' }).click()
@@ -130,11 +399,11 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/records/rec_e2e001/edit')
     await expect(page.getByLabel('Markdown 源文')).toBeVisible()
 
-    const openMaterials = page.getByRole('button', { name: '管理材料' })
+    const openMaterials = page.getByRole('button', { name: '采集证据', exact: true })
     await openMaterials.scrollIntoViewIfNeeded()
     await openMaterials.click()
 
-    const drawer = page.getByRole('dialog', { name: '材料与引用' })
+    const drawer = page.getByRole('dialog', { name: '材料与证据采集' })
     await expect(drawer).toBeVisible()
     // 证据按快照显示“类型 · 标题”，同样不露出快照 ID。
     await expect(drawer.getByText(/^主机监控 · /u)).toBeVisible()
@@ -173,7 +442,7 @@ test('published record reading surface has no serious or critical accessibility 
   await page.setViewportSize({ width: 390, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/records/rec_e2e001')
-  await expect(page.locator('.page__head').getByRole('heading', {
+  await expect(page.locator('.hf-head').getByRole('heading', {
     name: '第三晚 TCP 观测',
     level: 1,
   })).toBeVisible()
@@ -189,12 +458,12 @@ test('published record reading surface has no serious or critical accessibility 
 })
 
 test('record material drawer has no serious or critical accessibility violations', async ({ api, page }) => {
-  api.useProfile(authenticatedProfile())
+  api.useProfile(authenticatedProfile({ [apiRouteKey('GET', '/api/vps')]: { status: 200, body: [] } }))
   await page.setViewportSize({ width: 390, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/records/new')
-  await page.getByRole('button', { name: '管理材料' }).click()
-  await expect(page.getByRole('dialog', { name: '材料与引用' })).toBeVisible()
+  await page.getByRole('button', { name: '采集证据', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '材料与证据采集' })).toBeVisible()
 
   const result = await new AxeBuilder({ page }).analyze()
   expect(result.violations.filter((violation) => (
@@ -214,10 +483,12 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/records/rec_e2e001')
 
     const document = page.getByRole('article', { name: '记录正文' })
-    const aside = page.getByRole('complementary', { name: '记录信息' })
+    const aside = page.getByRole('complementary', { name: '行动项、材料与关注' })
     const actionsHeading = page.getByRole('heading', { name: /^行动项/ })
     await expect(actionsHeading).toBeVisible()
-    await expect(page.getByRole('navigation', { name: '正文大纲' })).toBeVisible()
+    const outline = page.getByRole('navigation', { name: '正文大纲' })
+    if (viewport.width > 1020) await expect(outline).toBeVisible()
+    else await expect(document.getByRole('heading', { name: '现象' })).toBeVisible()
     const table = page.getByRole('region', { name: '正文表格' })
     await expect(table).toHaveAttribute('tabindex', '0')
     if (viewport.width < 500) {
@@ -237,17 +508,19 @@ for (const viewport of VIEWPORTS) {
     const asideBox = await aside.boundingBox()
     const actionsBox = await actionsHeading.boundingBox()
     if (!documentBox || !asideBox || !actionsBox) throw new Error('expected layout boxes')
-    if (viewport.width >= 1200) {
+    if (viewport.width >= 1024) {
       expect(asideBox.x).toBeGreaterThan(documentBox.x + documentBox.width)
-      expect(documentBox.width).toBeGreaterThan(viewport.width * 0.45)
+      expect(documentBox.width).toBeGreaterThanOrEqual(Math.min(640, viewport.width * 0.4))
     } else {
       expect(asideBox.y).toBeGreaterThan(documentBox.y + documentBox.height)
-      expect(actionsBox.y).toBeGreaterThan(asideBox.y + asideBox.height)
+      expect(actionsBox.y).toBeGreaterThanOrEqual(asideBox.y)
     }
 
     // 计数是紧凑徽标，不会被拉成整行。
-    const count = actionsHeading.locator('.record-count')
-    await expect(count).toHaveText('2')
+    const count = page.getByRole('region', { name: '行动项' }).locator('.hf-count')
+    await expect(count).toHaveText('1')
+    await expect(aside.getByRole('button', { name: /完成“联系服务商核对上游线路”/ })).toBeVisible()
+    await expect(aside.getByRole('button', { name: /重开“确认监控告警时间线”/ })).toBeVisible()
     expect((await count.boundingBox())?.width ?? 999).toBeLessThan(40)
 
     await expect(page.getByLabel('行动标题')).toHaveCount(0)
@@ -256,7 +529,7 @@ for (const viewport of VIEWPORTS) {
     await addAction.click()
     const actionTitle = page.getByLabel('行动标题')
     await expect(actionTitle).toBeVisible()
-    const submitAction = page.getByRole('button', { name: '添加行动' })
+    const submitAction = page.getByRole('form', { name: '新增行动' }).getByRole('button', { name: '添加', exact: true })
     await submitAction.scrollIntoViewIfNeeded()
     await expectLocatorNotClipped(submitAction)
     await page.getByRole('button', { name: '取消', exact: true }).click()
@@ -271,16 +544,18 @@ test('record export and import open as dialogs from the header', async ({ api, p
   await page.goto('/records/rec_e2e001')
 
   await expect(page.getByRole('region', { name: '记录导出' })).toHaveCount(0)
-  const exportButton = page.getByRole('button', { name: '导出', exact: true })
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  const exportButton = page.getByRole('menuitem', { name: '导出记录', exact: true })
   await exportButton.click()
   const dialog = page.getByRole('dialog', { name: '导出记录' })
   await expect(dialog.getByRole('region', { name: '记录导出' })).toBeVisible()
   await expect(dialog.getByRole('button', { name: '预览导出' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await expect(exportButton).toBeFocused()
+  await expect(page.getByRole('button', { name: '更多记录操作' })).toBeFocused()
 
-  await page.getByRole('button', { name: '导入', exact: true }).click()
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await page.getByRole('menuitem', { name: '导入记录', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '导入记录' }).getByRole('region', { name: '记录导入' })).toBeVisible()
 })
 
@@ -291,18 +566,20 @@ for (const viewport of VIEWPORTS) {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/records/rec_e2e001/revisions/rrv_e2e001')
 
-    await expect(page.getByText('历史修订 #2')).toBeVisible()
+    await expect(page.getByRole('link', { name: /#2 当前查看/ })).toBeVisible()
     await expect(page.getByRole('link', { name: '当前版本' })).toHaveAttribute('href', '/records/rec_e2e001')
-    const diff = page.getByRole('region', { name: '与当前版本的差异' })
+    const diff = page.getByRole('region', { name: '正文差异对比' })
+    await expect(diff).toContainText('第三晚 TCP 观测')
+    await page.getByRole('button', { name: '仅看此旧版' }).click()
+    await expect(diff).toBeHidden()
+    await expect(page.getByRole('article', { name: '历史修订正文' })).toBeVisible()
+    await page.getByRole('button', { name: '与当前版本差异' }).click()
     await expect(diff).toBeVisible()
-    const hunks = diff.getByRole('region', { name: '正文差异' })
-    await expect(hunks).toBeHidden()
-    await diff.locator('summary').click()
-    await expect(hunks).toBeVisible()
 
     const restore = page.getByRole('button', { name: '恢复为新修订' })
     await restore.scrollIntoViewIfNeeded()
     await expectLocatorNotClipped(restore)
+    await restore.click()
     await expect(page.getByLabel('恢复原因')).toHaveValue('恢复历史修订')
     await expectNoDocumentOverflow(page)
   })
@@ -316,18 +593,20 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/records/rec_e2e001/edit')
 
     const editor = page.getByRole('region', { name: '正文编辑' })
-    const aside = page.getByRole('complementary', { name: '记录属性' })
+    const aside = page.getByRole('complementary', { name: '记录属性与材料' })
     await expect(page.getByLabel('Markdown 源文')).toBeVisible()
-    await expect(aside.getByLabel('记录类型')).toHaveValue('troubleshooting')
+    await aside.getByRole('button', { name: '类型', exact: true }).click()
+    await expect(aside.getByLabel('类型', { exact: true })).toHaveValue('troubleshooting')
+    await aside.getByRole('button', { name: '参与人' }).click()
     await expect(aside.getByRole('checkbox', { name: '周衡' })).toBeChecked()
     // 源文代码块里的 "# 复现丢包" 不进入大纲。
     await expect(aside.getByRole('navigation', { name: '正文大纲' }).getByText('复现丢包')).toHaveCount(0)
     const editorBox = await editor.boundingBox()
     const asideBox = await aside.boundingBox()
     if (!editorBox || !asideBox) throw new Error('expected layout boxes')
-    if (viewport.width >= 1200) expect(asideBox.x).toBeGreaterThan(editorBox.x + editorBox.width)
+    if (viewport.width >= 1024) expect(asideBox.x).toBeGreaterThan(editorBox.x + editorBox.width)
     else expect(asideBox.y).toBeGreaterThan(editorBox.y + editorBox.height)
-    await expectLocatorNotClipped(page.getByRole('button', { name: '发布修订' }))
+    await expectLocatorNotClipped(page.getByRole('button', { name: '发布', exact: true }))
     await expectNoDocumentOverflow(page)
   })
 }
@@ -337,11 +616,12 @@ test('publishing an edited record keeps every existing evidence snapshot in orde
   const evidenceSnapshotIds = ['evs_e2ethirdnight', 'evs_e2efirstnight'] as const
   api.useProfile(recordDetailProfile({ revisionSave: { evidenceSnapshotIds } }))
   await page.goto('/records/rec_e2e001/edit')
+  await page.getByRole('button', { name: '发布', exact: true }).click()
   await page.getByLabel('保存原因').fill('补充第三晚复现结论')
 
   const revisionRequest = page.waitForRequest((request) =>
     request.method() === 'POST' && new URL(request.url()).pathname === '/api/records/rec_e2e001/revisions')
-  await page.getByRole('button', { name: '发布修订' }).click()
+  await page.getByRole('button', { name: '确认发布', exact: true }).click()
   const body = (await revisionRequest).postDataJSON() as { evidence_items: unknown }
   expect(body.evidence_items).toEqual(evidenceSnapshotIds.map((id) => ({ existing_snapshot_id: id })))
   await expect.poll(() => api.requestCount('POST', '/api/records/rec_e2e001/revisions')).toBe(1)
@@ -365,6 +645,7 @@ test('re-publishing after resolving a revision conflict rebases the same draft o
   const draftPath = `/api/record-drafts/${String(staleDraft.draft_id)}`
   api.useProfile(base)
   await page.goto('/records/rec_e2e001/edit')
+  await page.getByRole('button', { name: '发布', exact: true }).click()
   await page.getByLabel('保存原因').fill('补充第三晚复现结论')
 
   api.useProfile({
@@ -381,7 +662,7 @@ test('re-publishing after resolving a revision conflict rebases the same draft o
       expectedBodyKeys: ['draft_id', 'draft_etag', 'base_revision_id', 'lock_version', 'authorization_epoch', 'evidence_items'],
     },
   })
-  await page.getByRole('button', { name: '发布修订' }).click()
+  await page.getByRole('button', { name: '确认发布', exact: true }).click()
   const resolver = page.getByRole('alertdialog', { name: '修订冲突' })
   await expect(resolver).toBeVisible()
 
@@ -401,7 +682,8 @@ test('re-publishing after resolving a revision conflict rebases the same draft o
     request.method() === 'POST' && new URL(request.url()).pathname === '/api/records/rec_e2e001/revisions')
   await resolver.getByRole('button', { name: '全部保留本地' }).click()
   await expect(resolver).toHaveCount(0)
-  await page.getByRole('button', { name: '发布修订' }).click()
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '确认发布', exact: true }).click()
 
   // 同一份草稿（附件归属不变）带 If-Match 原子改到新头，再按新头的锁版本与证据发布。
   const rebase = await rebaseRequest
@@ -436,14 +718,15 @@ test('adding a tag while editing keeps an existing tag that contains a comma int
     }
   })
   await page.goto('/records/rec_e2e001/edit')
-  const aside = page.getByRole('complementary', { name: '记录属性' })
-  await aside.getByRole('textbox', { name: '新标签', exact: true }).fill('latency')
-  await aside.getByRole('button', { name: '添加标签', exact: true }).click()
+  const aside = page.getByRole('complementary', { name: '记录属性与材料' })
+  await aside.getByRole('textbox', { name: '添加标签', exact: true }).fill('latency')
+  await aside.getByRole('textbox', { name: '添加标签', exact: true }).press('Enter')
+  await page.getByRole('button', { name: '发布', exact: true }).click()
   await page.getByLabel('保存原因').fill('补充延迟标签')
 
   const revisionRequest = page.waitForRequest((request) =>
     request.method() === 'POST' && new URL(request.url()).pathname === '/api/records/rec_e2e001/revisions')
-  await page.getByRole('button', { name: '发布修订' }).click()
+  await page.getByRole('button', { name: '确认发布', exact: true }).click()
   await revisionRequest
   await expect.poll(() => api.requestCount('POST', '/api/records/rec_e2e001/revisions')).toBe(1)
   expect(draftPayloads.length).toBeGreaterThan(0)
@@ -458,6 +741,7 @@ test('an opaque revision failure hides the editor until the same editable record
   const revisionKey = apiRouteKey('POST', revisionPath)
   api.useProfile(base)
   await page.goto('/records/rec_e2e001/edit')
+  await page.getByRole('button', { name: '发布', exact: true }).click()
   await page.getByLabel('保存原因').fill('保留待修订的记录')
 
   const readback = new EventEmitter()
@@ -471,12 +755,13 @@ test('an opaque revision failure hides the editor until the same editable record
     },
   })
   try {
-    await page.getByRole('button', { name: '发布修订' }).click()
+    await page.getByRole('button', { name: '确认发布', exact: true }).click()
     await expect.poll(() => api.requestCount('GET', recordPath)).toBe(2)
     await expect(page.getByLabel('Markdown 源文')).toHaveCount(0)
   } finally {
     readback.emit('release')
   }
+  await page.getByRole('button', { name: '发布', exact: true }).click()
   await expect(page.getByLabel('保存原因')).toHaveValue('保留待修订的记录')
   expect(api.requestCount('POST', revisionPath)).toBe(1)
 })
@@ -590,9 +875,10 @@ test('record archive lifecycle archives and restores through authoritative detai
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(RECORD_PAGE)
 
-  const header = page.locator('.page__head')
-  const archiveTrigger = header.getByRole('button', { name: '归档', exact: true })
-  const restoreTrigger = header.getByRole('button', { name: '取消归档', exact: true })
+  const header = page.locator('.hf-head')
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  const archiveTrigger = page.getByRole('menuitem', { name: '归档', exact: true })
+  const restoreTrigger = page.getByRole('menuitem', { name: '取消归档', exact: true })
   const editLink = header.getByRole('link', { name: '编辑', exact: true })
   const archivedBadge = header.getByText('已归档', { exact: true })
   const collaboration = page.getByRole('heading', { name: /^行动项/ })
@@ -622,13 +908,14 @@ test('record archive lifecycle archives and restores through authoritative detai
     archivedRead.release()
 
     await expect(archivedBadge).toBeVisible()
+    await page.getByRole('button', { name: '更多记录操作' }).click()
     await expect(restoreTrigger).toBeVisible()
     await expect(editLink).toHaveCount(0)
     await expect(archiveTrigger).toHaveCount(0)
     await expect(collaboration).toHaveCount(0)
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
     // 成功后焦点留在仍可用的页头控件上。
-    await expect.poll(() => header.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await expect(page.getByRole('menuitem').first()).toBeFocused()
     expect(page.url()).toBe(readingURL)
 
     await restoreTrigger.click()
@@ -649,11 +936,12 @@ test('record archive lifecycle archives and restores through authoritative detai
 
     await expect(archivedBadge).toHaveCount(0)
     await expect(editLink).toBeVisible()
+    await page.getByRole('button', { name: '更多记录操作' }).click()
     await expect(archiveTrigger).toBeVisible()
     await expect(restoreTrigger).toHaveCount(0)
     await expect(collaboration).toBeVisible()
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
-    await expect.poll(() => header.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await expect(page.getByRole('menuitem').first()).toBeFocused()
     expect(page.url()).toBe(readingURL)
   } finally {
     for (const gate of [archiveWrite, archivedRead, restoreWrite, restoredRead]) gate.release()
@@ -675,8 +963,9 @@ test('record archive lifecycle confirmation closes on Escape and cancel without 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(RECORD_PAGE)
 
-  const header = page.locator('.page__head')
-  const trigger = header.getByRole('button', { name: '归档', exact: true })
+  const header = page.locator('.hf-head')
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  const trigger = page.getByRole('menuitem', { name: '归档', exact: true })
   await trigger.scrollIntoViewIfNeeded()
   await expectLocatorNotClipped(trigger)
   await trigger.click()
@@ -696,13 +985,14 @@ test('record archive lifecycle confirmation closes on Escape and cancel without 
   }
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await expect(trigger).toBeFocused()
+  await expect(page.getByRole('button', { name: '更多记录操作' })).toBeFocused()
 
   await page.keyboard.press('Enter')
+  await trigger.press('Enter')
   await expect(dialog).toBeVisible()
   await cancel.click()
   await expect(dialog).toHaveCount(0)
-  await expect(trigger).toBeFocused()
+  await expect(page.getByRole('button', { name: '更多记录操作' })).toBeFocused()
 
   expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(0)
   await expect(header.getByText('已归档', { exact: true })).toHaveCount(0)
@@ -722,8 +1012,9 @@ test('record archive lifecycle sends one archive write for repeated confirmation
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(RECORD_PAGE)
 
-  const header = page.locator('.page__head')
-  await header.getByRole('button', { name: '归档', exact: true }).click()
+  const header = page.locator('.hf-head')
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await page.getByRole('menuitem', { name: '归档', exact: true }).click()
   const dialog = page.getByRole('alertdialog', { name: '归档记录' })
   const confirm = dialog.getByRole('button', { name: '确认归档', exact: true })
   let readsBeforeArchive = 0
@@ -742,7 +1033,8 @@ test('record archive lifecycle sends one archive write for repeated confirmation
   }
 
   await expect(header.getByText('已归档', { exact: true })).toBeVisible()
-  await expect(header.getByRole('button', { name: '取消归档', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '取消归档', exact: true })).toBeVisible()
   expect(api.requestCount('GET', RECORD_PATH)).toBeGreaterThan(readsBeforeArchive)
   expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
   expect(writes).toHaveLength(1)
@@ -759,15 +1051,15 @@ test('record archive lifecycle keeps keyboard focus in the pending confirmation 
   })
   await page.goto(RECORD_PAGE)
 
-  const header = page.locator('.page__head')
-  await header.getByRole('button', { name: '归档', exact: true }).press('Enter')
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await page.getByRole('menuitem', { name: '归档', exact: true }).press('Enter')
   const dialog = page.getByRole('alertdialog', { name: '归档记录' })
   const confirm = dialog.getByRole('button', { name: '确认归档', exact: true })
   try {
     await confirm.press('Enter')
     const pending = dialog.getByRole('status').filter({ hasText: '正在提交并核对记录状态' })
     await expect(pending).toBeFocused()
-    await expect(confirm).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '处理中…' })).toBeDisabled()
     await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeDisabled()
     await page.keyboard.press('Escape')
     await expect(pending).toBeFocused()
@@ -782,7 +1074,7 @@ test('record archive lifecycle keeps keyboard focus in the pending confirmation 
     archiveWrite.release()
   }
 
-  await expect(header.getByRole('button', { name: '取消归档', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: '更多记录操作' })).toBeFocused()
   expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
 })
 
@@ -794,7 +1086,8 @@ for (const recovery of ['retry', 'recheck', 'revoked'] as const) {
     const denied = { status: 404, body: OPAQUE_NOT_FOUND }
     api.useProfile({ ...base, [RECORD_KEY]: active })
     await page.goto(RECORD_PAGE)
-    const archive = page.locator('.page__head').getByRole('button', { name: '归档', exact: true })
+    await page.getByRole('button', { name: '更多记录操作' }).click()
+    const archive = page.getByRole('menuitem', { name: '归档', exact: true })
     await archive.press('Enter')
     const reads = api.requestCount('GET', RECORD_PATH)
     api.useProfile({
@@ -814,7 +1107,7 @@ for (const recovery of ['retry', 'recheck', 'revoked'] as const) {
     }))).toBe(true)
     if (recovery === 'retry') {
       await page.keyboard.press('Escape')
-      await expect(archive).toBeFocused()
+      await expect(page.getByRole('button', { name: '更多记录操作' })).toBeFocused()
     } else {
       api.useProfile({
         ...base,
@@ -822,8 +1115,8 @@ for (const recovery of ['retry', 'recheck', 'revoked'] as const) {
       })
       await page.evaluate(() => window.dispatchEvent(new Event('online')))
       const finalTarget = recovery === 'revoked'
-        ? page.getByRole('heading', { name: '记录访问已撤销' })
-        : page.locator('.page__head').getByRole('button', { name: '取消归档', exact: true })
+        ? page.getByRole('status').filter({ hasText: '记录访问已撤销' })
+        : page.getByRole('button', { name: '更多记录操作' })
       await expect(finalTarget).toBeFocused()
     }
     expect(api.requestCount('GET', RECORD_PATH)).toBe(reads + (recovery === 'retry' ? 1 : 2))
@@ -838,8 +1131,9 @@ test('record archive lifecycle hides the record after a denied archive and re-re
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(RECORD_PAGE)
 
-  const header = page.locator('.page__head')
-  const archiveTrigger = header.getByRole('button', { name: '归档', exact: true })
+  const header = page.locator('.hf-head')
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  const archiveTrigger = page.getByRole('menuitem', { name: '归档', exact: true })
   const preview = page.getByRole('article', { name: '记录正文' }).locator('[data-render-contract="houfeng_markdown/v1"]')
   await expect(preview).toBeVisible()
   await expect(archiveTrigger).toBeVisible()
@@ -883,7 +1177,8 @@ test('record archive lifecycle closes protected content when both the archive an
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(RECORD_PAGE)
 
-  const archiveTrigger = page.locator('.page__head').getByRole('button', { name: '归档', exact: true })
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  const archiveTrigger = page.getByRole('menuitem', { name: '归档', exact: true })
   await expect(page.getByRole('article', { name: '记录正文' }).locator('[data-render-contract="houfeng_markdown/v1"]')).toBeVisible()
   const readingURL = page.url()
   const readsBeforeArchive = api.requestCount('GET', RECORD_PATH)
@@ -896,7 +1191,7 @@ test('record archive lifecycle closes protected content when both the archive an
   await archiveTrigger.click()
   await page.getByRole('alertdialog', { name: '归档记录' }).getByRole('button', { name: '确认归档', exact: true }).click()
 
-  const revoked = page.getByRole('heading', { name: '记录访问已撤销' })
+  const revoked = page.getByRole('status').filter({ hasText: '记录访问已撤销' })
   await expect(revoked).toBeVisible()
   await expect(revoked).toBeFocused()
   expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(1)
@@ -905,7 +1200,7 @@ test('record archive lifecycle closes protected content when both the archive an
   await expect(page.getByRole('heading', { name: '第三晚 TCP 观测' })).toHaveCount(0)
   await expect(page.getByText('丢包集中在服务商第二跳', { exact: false })).toHaveCount(0)
   await expect(page.getByText('收到，割接后再跑一轮 mtr 对比。')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '归档', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('menuitem', { name: '归档', exact: true })).toHaveCount(0)
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   expect(page.url()).toBe(readingURL)
 })
@@ -964,8 +1259,9 @@ test('trash and restore preserve readable content and discoverability through li
   }
   api.useProfile({ ...profile, [RECORD_KEY]: trashDetail(base, 'active', 4) })
   await page.goto(RECORD_PAGE)
-  await expect(page.getByRole('button', { name: '归档', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '归档', exact: true })).toBeVisible()
+  await page.getByRole('menuitem', { name: '移入回收站', exact: true }).click()
   const movedRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_PATH)
   await page.getByRole('alertdialog', { name: '移入回收站' }).getByRole('button', { name: '确认移入回收站' }).click()
   const moved = await movedRequest
@@ -975,11 +1271,13 @@ test('trash and restore preserve readable content and discoverability through li
   try {
     api.useProfile({ ...profile, [RECORD_KEY]: trashed })
     moveGate.release()
-    await expect(page.getByRole('button', { name: '从回收站恢复', exact: true })).toBeVisible()
-    await expect.poll(() => page.locator('.page__head').evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await page.getByRole('button', { name: '更多记录操作' }).click()
+    await expect(page.getByRole('menuitem', { name: '从回收站恢复', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem').first()).toBeFocused()
     await expect(page.getByRole('link', { name: '编辑', exact: true })).toHaveCount(0)
     await expect(page.getByRole('heading', { name: /^行动项/ })).toHaveCount(0)
-    const aside = page.getByRole('complementary', { name: '记录信息' })
+    await page.keyboard.press('Escape')
+    const aside = page.getByRole('complementary', { name: '行动项、材料与关注' })
     await aside.getByRole('button', { name: `预览${RECORD_ATTACHMENT_METADATA.display_name}` }).click()
     await expect(page.getByRole('dialog', { name: RECORD_ATTACHMENT_METADATA.display_name }).getByText('trash attachment remains readable')).toBeVisible()
     await page.keyboard.press('Escape')
@@ -988,22 +1286,24 @@ test('trash and restore preserve readable content and discoverability through li
     expect((await download).suggestedFilename()).toBe(RECORD_ATTACHMENT_METADATA.display_name)
 
     await page.goto('/records/rec_e2e001/revisions/rrv_e2e001')
-    await expect(page.getByText('历史修订 #2')).toBeVisible()
+    await expect(page.getByRole('link', { name: /#2 当前查看/ })).toBeVisible()
     await expect(page.getByRole('button', { name: '恢复为新修订' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: `预览${RECORD_ATTACHMENT_METADATA.display_name}` })).toBeVisible()
+    await expect(page.getByRole('region', { name: '历史修订材料' }).getByRole('button', { name: '预览', exact: true })).toBeVisible()
 
     await page.goto('/records')
     await expect(page.getByText('没有在用或已归档的记录')).toBeVisible()
-    await expect(page.getByText('生命周期 → 回收站', { exact: false })).toBeVisible()
+    await expect(page.getByText('高级筛选中查看回收站', { exact: false })).toBeVisible()
     expect(api.requestCount('GET', '/api/records/search?lifecycle=active&lifecycle=archived')).toBeGreaterThan(0)
-    await page.getByRole('combobox', { name: '生命周期', exact: true }).selectOption('trashed')
-    await page.getByRole('form', { name: '记录搜索筛选' }).getByRole('button', { name: '搜索' }).click()
-    await expect(page.getByRole('table', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ })).toBeVisible()
+    await page.getByRole('button', { name: '高级筛选', exact: true }).click()
+    await page.getByRole('dialog').getByText('回收站', { exact: true }).click()
+    await page.getByRole('button', { name: '应用高级筛选' }).click()
+    await expect(page.getByRole('region', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ })).toBeVisible()
     expect(api.requestCount('GET', '/api/records/search?lifecycle=trashed')).toBeGreaterThan(0)
-    await page.getByRole('table', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ }).click()
-    await page.getByRole('button', { name: '从回收站恢复', exact: true }).click()
+    await page.getByRole('region', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ }).click()
+    await page.getByRole('button', { name: '更多记录操作' }).click()
+    await page.getByRole('menuitem', { name: '从回收站恢复', exact: true }).click()
     const restoredRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_RESTORE_PATH)
-    await page.getByRole('alertdialog', { name: '从回收站恢复' }).getByRole('button', { name: '确认从回收站恢复' }).click()
+    await page.getByRole('alertdialog', { name: '从回收站恢复' }).getByRole('button', { name: '确认恢复' }).click()
     const restored = await restoredRequest
     expect(restored.postDataJSON()).toEqual({ current_revision_id: initialDetail.current_revision_id, lock_version: 5, authorization_epoch: 3 })
     expect(restored.headers()['idempotency-key']).toMatch(/\S/u)
@@ -1011,10 +1311,11 @@ test('trash and restore preserve readable content and discoverability through li
     api.useProfile({ ...profile, [RECORD_KEY]: restoredDetail, [DEFAULT_SEARCH_KEY]: { status: 200, body: { items: [restoredDetail.body], generation: 2 } } })
     restoreGate.release()
     await expect(page.getByRole('link', { name: '编辑', exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: '移入回收站', exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: '移入回收站', exact: true })).toBeFocused()
+    await expect(page.getByRole('button', { name: '更多记录操作' })).toBeFocused()
+    await page.getByRole('button', { name: '更多记录操作' }).click()
+    await expect(page.getByRole('menuitem', { name: '移入回收站', exact: true })).toBeVisible()
     await page.goto('/records')
-    await expect(page.getByRole('table', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ })).toBeVisible()
+    await expect(page.getByRole('region', { name: '记录搜索结果' }).getByRole('link', { name: /TCP/ })).toBeVisible()
   } finally {
     moveGate.release()
     restoreGate.release()
@@ -1031,15 +1332,18 @@ test('uncertain trash retry keeps its key and body after cancelling archive conf
     [TRASH_KEY]: { status: 503, body: { code: 'unavailable', message: 'unavailable' }, expectedBodyKeys: LIFECYCLE_BODY_KEYS },
   })
   await page.goto(RECORD_PAGE)
-  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await page.getByRole('menuitem', { name: '移入回收站', exact: true }).click()
   const firstRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_PATH)
   await page.getByRole('alertdialog', { name: '移入回收站' }).getByRole('button', { name: '确认移入回收站' }).click()
   const first = await firstRequest
   await expect(page.getByText(/沿用同一请求重试/)).toBeVisible()
   await page.getByRole('alertdialog').getByRole('button', { name: '取消', exact: true }).click()
-  await page.getByRole('button', { name: '归档', exact: true }).click()
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await page.getByRole('menuitem', { name: '归档', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '取消', exact: true }).click()
-  await page.getByRole('button', { name: '移入回收站', exact: true }).click()
+  await page.getByRole('button', { name: '更多记录操作' }).click()
+  await page.getByRole('menuitem', { name: '移入回收站', exact: true }).click()
   await expect(page.getByText(/沿用同一请求重试/)).toBeVisible()
   api.useProfile({ ...base, [RECORD_KEY]: trashDetail(base, 'active', 4), [TRASH_KEY]: trashWrite(base, 'trashed', 5, 3, { waitFor: retryGate.released }) })
   const retryRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === TRASH_PATH)
@@ -1050,7 +1354,8 @@ test('uncertain trash retry keeps its key and body after cancelling archive conf
     expect(retry.postData()).toBe(first.postData())
     api.useProfile({ ...base, [RECORD_KEY]: trashDetail(base, 'trashed', 5, 3) })
     retryGate.release()
-    await expect(page.getByRole('button', { name: '从回收站恢复' })).toBeVisible()
+    await page.getByRole('button', { name: '更多记录操作' }).click()
+    await expect(page.getByRole('menuitem', { name: '从回收站恢复' })).toBeVisible()
     expect(api.requestCount('POST', ARCHIVE_PATH)).toBe(0)
   } finally {
     retryGate.release()
@@ -1127,6 +1432,8 @@ for (const viewport of PROMOTION_VIEWPORTS) {
 
     const source = page.getByLabel('Markdown 源文')
     await expect(source).toHaveValue(sourceMarkdown)
+    await source.focus()
+    await source.press('Control+a')
     const trigger = page.getByRole('region', { name: '正文编辑' }).getByRole('button', { name: '提升勾选为行动', exact: true })
     const dialog = page.getByRole('alertdialog', { name: '提升为行动项' })
     const firstItem = dialog.getByRole('radio', { name: '确认监控告警时间线' })
@@ -1233,7 +1540,7 @@ for (const viewport of PROMOTION_VIEWPORTS) {
     await expect(created).toBeVisible()
     await expect(created).not.toContainText('列表暂未刷新')
     const actionsPanel = page.getByRole('region', { name: /^行动项/ })
-    await expect(actionsPanel.locator('.record-count')).toHaveText('3')
+    await expect(actionsPanel.getByRole('heading', { name: /^行动项/ })).toHaveAccessibleName('行动项 3')
     const newRow = actionsPanel.getByRole('listitem').filter({ hasText: promotedTitle }).filter({ hasText: '无截止时间' })
     await expect(newRow).toHaveCount(1)
     await newRow.scrollIntoViewIfNeeded()
@@ -1241,7 +1548,8 @@ for (const viewport of PROMOTION_VIEWPORTS) {
 
     // 提升不改写正文：源文逐字不变，预览中的勾选状态仍是原样。
     await expect(source).toHaveValue(sourceMarkdown)
-    const preview = page.getByRole('region', { name: '正文编辑' }).locator('[data-render-contract]')
+    await page.getByRole('group', { name: '编辑布局' }).getByRole('button', { name: '预览' }).click()
+    const preview = page.locator('[data-render-contract]')
     await expect(preview.getByRole('checkbox', { name: '已完成' })).toBeChecked()
     await expect(preview.getByRole('checkbox', { name: '未完成' })).not.toBeChecked()
     await expectNoDocumentOverflow(page)

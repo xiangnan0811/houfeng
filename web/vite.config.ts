@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { geometryStyles } from './geometryStyles'
 import { visualizer } from 'rollup-plugin-visualizer'
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -24,7 +25,13 @@ export default defineConfig(({ mode }) => {
 
   // CSS/JS bundle analysis is opt-in via `ANALYZE=1 npm run build`.
   // Gated so normal dev/build is untouched and the dev server never loads it.
-  const plugins = [react()]
+  const plugins = [react(), {
+    name: 'houfeng-geometry-fallback',
+    enforce: 'pre' as const,
+    transform(_source: string, id: string) {
+      if (id.endsWith('/ui/geometry.css?compat')) return geometryStyles()
+    },
+  }]
   if (process.env.ANALYZE) {
     plugins.push(
       visualizer({

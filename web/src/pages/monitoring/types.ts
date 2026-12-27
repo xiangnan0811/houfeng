@@ -16,7 +16,7 @@ export type MonitoringInstanceQuickView =
   | 'runtime-attention'
   | 'binding-conflict'
 
-export type MonitoringInstanceSortKey = 'identity' | 'issue' | 'location' | 'health' | 'heartbeat'
+export type MonitoringInstanceSortKey = 'identity' | 'issue' | 'location' | 'health' | 'heartbeat' | 'cpu' | 'mem' | 'disk'
 
 export type MonitoringInstanceSortState = {
   key: MonitoringInstanceSortKey

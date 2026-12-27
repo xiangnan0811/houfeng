@@ -1,7 +1,7 @@
 import { EventEmitter, once } from 'node:events'
 
 import { expectMainDocumentCsp } from './support/diagnostics'
-import { dashboardPopulatedProfile, dashboardProfile, unauthenticatedProfile } from './fixtures/profiles'
+import { coreRouteProfile, dashboardPopulatedProfile, dashboardProfile, unauthenticatedProfile } from './fixtures/profiles'
 import { apiRouteKey } from './fixtures/contracts'
 import { expectNoDocumentOverflow } from './support/geometry'
 import { expect, test } from './fixtures'
@@ -16,7 +16,7 @@ test('redirects a protected route to login without an authenticated fixture', as
 
   expectMainDocumentCsp(response)
   await expect(page).toHaveURL(/\/login\?next=%2Fvps$/)
-  await expect(page.getByText('候风', { exact: true })).toBeVisible()
+  await expect(page.locator('.lg-brand').filter({hasText:'候风'})).toBeVisible()
   await expect(page.getByRole('button', { name: '登录' })).toBeVisible()
 })
 
@@ -31,7 +31,32 @@ test('enters the protected dashboard with explicit authenticated fixtures', asyn
   expectMainDocumentCsp(response)
   await expect(page).toHaveURL('/')
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
-  await expect(page.getByRole('region', { name: '工作台决策面' })).toBeVisible()
+  await expect(page.getByRole('heading',{level:1,name:'工作台'})).toBeVisible()
+})
+
+test('the login wind field remains visible after logging out from VPS on narrow screens', async ({ api, page, diagnostics }) => {
+  api.useProfile({
+    ...coreRouteProfile('/vps'),
+    [apiRouteKey('POST', '/api/auth/logout')]: { status: 204, body: null, expectNoBody: true },
+  })
+  await page.setViewportSize({ width: 900, height: 900 })
+  await page.goto('/vps')
+  await expect(page.getByRole('heading', { name: 'VPS 资产' })).toBeVisible()
+  await page.getByRole('button', { name: 'e2e-admin 用户菜单' }).click()
+  // Chromium reports ERR_ABORTED for intercepted 204 responses even when fetch resolves.
+  diagnostics.allowRequestFailure('POST', '/api/auth/logout', 'net::ERR_ABORTED')
+  const logout = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/auth/logout')
+  await page.getByRole('menuitem', { name: '退出登录' }).click()
+  expect((await logout).status()).toBe(204)
+  await expect(page).toHaveURL(/\/login(?:\?|$)/)
+  await expect(page.getByRole('button', { name: '登录' })).toBeVisible()
+  const lines = page.locator('.lg-wind g g path')
+  await expect(lines.first()).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(lines.first()).toBeVisible()
+  await expect(lines.last()).toBeVisible()
+  await expectNoDocumentOverflow(page)
 })
 
 test('logout failure stays visible while the main content is scrolled on a narrow screen', async ({
@@ -53,7 +78,7 @@ test('logout failure stays visible while the main content is scrolled on a narro
 
   try {
     await page.goto('/')
-    await expect(page.getByRole('region', { name: '工作台决策面' })).toBeVisible()
+    await expect(page.getByRole('heading',{level:1,name:'工作台'})).toBeVisible()
     const main = page.locator('main#main-content')
     await expect.poll(() => main.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(200)
     await main.evaluate((element) => { element.scrollTop = 200 })

@@ -1,0 +1,14 @@
+@layer pages {
+.hf-confirm { display: grid; gap: 0 }
+.hf-confirm__from { color: var(--dim); font-size: 13px; line-height: 20px }
+.hf-confirm__to { margin: 6px 0 16px; font-size: 16px; font-weight: 500; line-height: 25px }
+.hf-confirm ul { display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--r-m); background: var(--sunk); color: var(--sub); font-size: 13px; line-height: 20px }
+.hf-confirm li { display: grid; grid-template-columns: 15px 1fr; gap: 10px } .hf-confirm li .hf-icon { margin-top: 2.5px; color: var(--dim) } .hf-confirm li:first-child .hf-icon { color: var(--amber) }
+.hf-confirm > ul ~ * { margin-top: 16px } .hf-confirm__error { padding: 9px 12px; border: 1px solid var(--err-bd); border-radius: var(--r-m); background: var(--err-bg); color: var(--red); font-size: 13px; line-height: 19px }
+.hf-impact { display: grid; gap: 10px; font-size: 13px } .hf-impact h3 { font-size: 14px } .hf-impact p { color: var(--dim); line-height: 20px } .hf-impact table { width: 100%; border-collapse: collapse } .hf-impact :is(th, td) { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere } .hf-impact th { color: var(--dim); font-size: 12px; font-weight: 500 } .hf-impact small { display: block; color: var(--dim); font-size: 12px } .hf-impact__warn { color: var(--t-alert); font-weight: 500; white-space: nowrap }
+.hf-check { display: flex; align-items: flex-start; gap: 10px; color: var(--text); font-size: 13px; line-height: 20px; cursor: pointer } .hf-check input { margin-top: 2px }
+/* 固定命令选择：命令本身是主体 */
+.hf-commands { display: grid; gap: 14px } .hf-commands__list { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--line) }
+.hf-commands__list button { display: grid; align-content: start; gap: 3px; padding: 13px 16px; border: 0; background: var(--panel); text-align: left; transition: background var(--quick) } .hf-commands__list button:hover:not(:disabled) { background: var(--raised) } .hf-commands__list button[aria-pressed=true] { background: var(--tint) } .hf-commands__list button:focus-visible { outline-offset: -2px }
+.hf-commands__list code { display: flex; align-items: center; justify-content: space-between; color: var(--text); font-size: 13px; line-height: 20px } .hf-commands__list em { color: var(--amber); font: 500 12px var(--font-sans) } .hf-commands__list small { color: var(--dim); font-size: 12px; line-height: 18px } .hf-commands > p { color: var(--dim); font-size: 13px; line-height: 20px }
+}

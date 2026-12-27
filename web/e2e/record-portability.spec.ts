@@ -7,7 +7,6 @@ import { apiRouteKey } from './fixtures/contracts'
 import { recordSearchProfile } from './fixtures/profiles'
 import {
   expectLocatorNotClipped,
-  expectMinTouchTarget,
   expectNoDocumentOverflow,
 } from './support/geometry'
 
@@ -42,7 +41,12 @@ async function expectNoBlockingAxe(page: Page): Promise<void> {
 async function expectOperableControl(locator: Locator, viewportWidth: number): Promise<void> {
   await locator.scrollIntoViewIfNeeded()
   await expectLocatorNotClipped(locator)
-  if (viewportWidth === 390) await expectMinTouchTarget(locator)
+  if (viewportWidth === 390) {
+    const box = await locator.boundingBox()
+    expect(box).not.toBeNull()
+    expect.soft(box!.width, `${await locator.getAttribute('aria-label') ?? await locator.textContent()} width`).toBeGreaterThanOrEqual(44)
+    expect.soft(box!.height, `${await locator.getAttribute('aria-label') ?? await locator.textContent()} height`).toBeGreaterThanOrEqual(44)
+  }
 }
 
 for (const viewport of VIEWPORTS) {
@@ -76,7 +80,7 @@ for (const viewport of VIEWPORTS) {
     await expect(kind).toHaveValue('')
     await expect(dryRun).toBeVisible()
     await expect(dryRun).toBeDisabled()
-    await expect(apply).toBeDisabled()
+    await expect(apply).toHaveCount(0)
 
     await importPanel.getByLabel('归档文件').setInputFiles({
       name: 'archive.zip',
@@ -92,7 +96,7 @@ for (const viewport of VIEWPORTS) {
     await subject.selectOption({ label: '东京边缘' })
     await expect(importPanel.getByText('vps_001')).toBeVisible()
     await expect(dryRun).toBeEnabled()
-    await expect(apply).toBeDisabled()
+    await expect(apply).toHaveCount(0)
     await expectOperableControl(kind, viewport.width)
     await expectOperableControl(subject, viewport.width)
     await expectOperableControl(dryRun, viewport.width)
@@ -102,20 +106,20 @@ for (const viewport of VIEWPORTS) {
     await expect(importDialog).toHaveCount(0)
     await expect(importButton).toBeFocused()
 
-    const exportToggle = page.locator('summary').filter({ hasText: /^导出选中记录$/ })
+    const exportToggle = page.getByRole('article', { name: '预览 第三晚 TCP 观测' }).getByRole('button', { name: '导出', exact: true })
     await exportToggle.scrollIntoViewIfNeeded()
     await expectLocatorNotClipped(exportToggle)
     await exportToggle.focus()
     await expect(exportToggle).toBeFocused()
     await page.keyboard.press('Enter')
 
-    const exportPanel = page.getByRole('region', { name: '记录导出' })
+    const exportPanel = page.getByRole('dialog', { name: '导出记录' }).getByRole('region', { name: '记录导出' })
     await expect(exportPanel).toBeVisible()
-    await expect(exportPanel.getByText('当前导出：第三晚 TCP 观测（rec_e2e001）')).toBeVisible()
+    await expect(exportPanel.getByText('第三晚 TCP 观测')).toBeVisible()
 
     const preview = exportPanel.getByRole('button', { name: '预览导出' })
     const download = exportPanel.getByRole('button', { name: '下载' })
-    await expect(download).toBeDisabled()
+    await expect(download).toHaveCount(0)
     await expectOperableControl(preview, viewport.width)
     await preview.focus()
     await page.keyboard.press('Enter')
@@ -133,10 +137,13 @@ test('record search import and export have no serious or critical accessibility 
   await page.goto('/records')
   await expect(page.getByRole('heading', { name: '运维记录' })).toBeVisible()
 
-  const exportToggle = page.locator('summary').filter({ hasText: /^导出选中记录$/ })
+  const exportToggle = page.getByRole('article', { name: '预览 第三晚 TCP 观测' }).getByRole('button', { name: '导出', exact: true })
   await exportToggle.click()
-  await expect(page.getByRole('region', { name: '记录导出' })).toBeVisible()
+  const exportDialog = page.getByRole('dialog', { name: '导出记录' })
+  await expect(exportDialog.getByRole('region', { name: '记录导出' })).toBeVisible()
   await expectNoBlockingAxe(page)
+  await page.keyboard.press('Escape')
+  await expect(exportDialog).toHaveCount(0)
 
   await page.getByRole('button', { name: '导入', exact: true }).click()
   const importDialog = page.getByRole('dialog', { name: '导入记录' })

@@ -74,10 +74,10 @@ describe('AgentUpgradePlanDialog', () => {
 
     await screen.findByRole('radio', { name: /v1\.30\.0/ })
     expect(screen.getByRole('button', { name: '创建升级批次' })).toBeDisabled()
-    fireEvent.change(screen.getByLabelText('金丝雀之后每波主机数'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('金丝雀后每波台数'), { target: { value: '2' } })
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
 
-    await screen.findByText('预览摘要', { exact: false })
+    await screen.findByText(/摘要 digest-1/)
     expect(previewAgentUpgrade).toHaveBeenCalledWith({
       instance_ids: ['mi_001', 'mi_002', 'mi_003'],
       version: 'v1.30.0',
@@ -99,7 +99,7 @@ describe('AgentUpgradePlanDialog', () => {
     renderDialog()
     await screen.findByRole('radio', { name: /v1\.30\.0/ })
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
-    await screen.findByText('预览摘要', { exact: false })
+    await screen.findByText(/摘要 digest-1/)
 
     fireEvent.click(screen.getByRole('checkbox', { name: '金丝雀 Osaka' }))
 
@@ -133,9 +133,11 @@ describe('AgentUpgradePlanDialog', () => {
     await screen.findByRole('radio', { name: /v1\.30\.0/ })
     fireEvent.click(screen.getByRole('button', { name: '从范围移出 Tokyo' }))
     fireEvent.click(screen.getByRole('button', { name: '从范围移出 Seoul' }))
-    expect(screen.queryByLabelText('金丝雀之后每波主机数')).toBeNull()
+    expect(screen.queryByLabelText('金丝雀后每波台数')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
-    expect(await screen.findByRole('region', { name: '升级预览主机' })).toHaveTextContent('Osaka')
+    await screen.findByText(/摘要 digest-1/)
+    expect(screen.getByText(/可升级/)).toBeInTheDocument()
+    expect(screen.getAllByText('Osaka').length).toBeGreaterThan(0)
     expect(previewAgentUpgrade).toHaveBeenCalledWith({
       instance_ids: ['mi_002'], version: 'v1.30.0', canary_ids: ['mi_002'], wave_size: 1,
     })
@@ -149,7 +151,7 @@ describe('AgentUpgradePlanDialog', () => {
     const { onCreated } = renderDialog()
     await screen.findByRole('radio', { name: /v1\.30\.0/ })
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
-    await screen.findByText('预览摘要', { exact: false })
+    await screen.findByText(/摘要 digest-1/)
 
     fireEvent.click(screen.getByRole('button', { name: '创建升级批次' }))
     fireEvent.click(await screen.findByRole('button', { name: '重试创建' }))
@@ -165,11 +167,11 @@ describe('AgentUpgradePlanDialog', () => {
     renderDialog()
     await screen.findByRole('radio', { name: /v1\.30\.0/ })
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
-    await screen.findByText('预览摘要', { exact: false })
+    await screen.findByText(/摘要 digest-1/)
     fireEvent.click(screen.getByRole('button', { name: '创建升级批次' }))
 
     expect(await screen.findByText('预览已过期或范围已变化，未创建批次。请重新生成预览后再确认。')).toBeInTheDocument()
-    expect(screen.queryByText('预览摘要', { exact: false })).toBeNull()
+    expect(screen.queryByText(/摘要 digest-1/)).toBeNull()
     expect(screen.getByRole('button', { name: '创建升级批次' })).toBeDisabled()
     expect(createAgentUpgradeBatch).toHaveBeenCalledTimes(1)
   })
@@ -183,7 +185,7 @@ describe('AgentUpgradePlanDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '查询' }))
     expect(await screen.findByRole('radio', { name: /v1\.30\.0/ })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
-    expect(await screen.findByText('预览摘要', { exact: false })).toBeVisible()
+    expect(await screen.findByText(/摘要 digest-1/)).toBeVisible()
   })
 
   it('fails closed when Center has upgrades disabled', async () => {

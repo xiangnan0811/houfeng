@@ -125,7 +125,7 @@
 - 仓库 Chromium 本地完整 suite、一 worker；CI 两 shard 各两 workers，零 retries，20 分钟 lane 上限，不运行 staging/component/local-live suites。共享进程成功执行 Web 后可复用该次构建，否则 browser 安装依赖并 fresh build；不按时间戳或跨进程旧 dist 推定可复用。
 - fixture router 以 method + canonical path/query 精确匹配；未知 API 返回 501 并在 teardown 失败，mutation fixture 必须声明 body key 集合。loading 使用受控 Promise，不用固定 sleep。
 - broad browser matrix 固定 `/`、`/vps`、`/asset-decisions`、`/monitoring`、`/targets`、`/events`、`/command-audit`、`/providers`、`/subscriptions`、`/settings` × `1440x1000`、`1024x768`、`390x900`。每项断言 main/workflow、document overflow、关键命令裁切与统一 diagnostics。
-- `/command-audit` fixture 只声明 exact default `/api/command-audits`，并故意附加 hostile stdout/stderr/details 字段；浏览器必须证明这些字段不进入 DOM，undeclared cursor query 仍返回 501。390px 合同还要证明 named focusable table wrapper 独占横向滚动、event expand 可用、advanced Modal Tab/Escape/focus restore 正常。
+- `/command-audit` fixture 只声明 exact default `/api/command-audits`，并故意附加 hostile stdout/stderr/details 字段；浏览器必须证明这些字段不进入 DOM，undeclared cursor query 仍返回 501。390px 合同还要证明 具名审计列表可用方向键切换，命令、时间与结果自动换行，详情和事件可读、advanced Modal Tab/Escape/focus restore 正常。
 - CSP 只读取 `internal/center/http/csp-policy.txt`，main document header 必须精确相等；console/page/request/HTTP/CSP/unhandled rejection 默认全部阻断，只有测试显式声明的 method/path/status 可放行。
 - staging real lane 与 deployed-frontend injection lane 必须在 manifest 中分开。真实 lane验证版本、UI 登录、十路由、自定义模板 cancel-only、设置保存/恢复、主题 reload；`/command-audit` 只断言 metadata-only 声明/无 output surface，不要求环境已有审计数据。injection lane验证 Dashboard 五态、503、受控慢响应与长列表三视口，不能冒充后端/生产数据通过。
 - staging 设置 mutation 必须串行、先快照、临时 `+1`、readback，并在 `finally` 恢复/readback。workflow 固定 concurrency 且 `cancel-in-progress: false`；非 `main` ref 在读取 environment secrets 前失败。

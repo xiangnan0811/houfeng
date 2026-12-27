@@ -194,22 +194,22 @@ describe('AppShell', () => {
       removeEventListener: (_: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener),
     }))
     const { container } = renderAuthenticatedAppShell()
-    const layout = container.querySelector('.layout')!
-    expect(layout).toHaveClass('sidebar-collapsed')
+    const layout = container.querySelector('.hf-shell')!
+    expect(layout).toHaveClass('is-narrow')
     const toggle = screen.getByRole('button', { name: '展开侧边栏' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
 
     fireEvent.click(toggle)
-    expect(layout).not.toHaveClass('sidebar-collapsed')
+    expect(layout).not.toHaveClass('is-narrow')
     expect(screen.getByRole('button', { name: '折叠侧边栏' })).toHaveAttribute('aria-expanded', 'true')
 
     // 跨到桌面宽度：保持展开；再回到平板宽度：回到收起的默认值。
     compact = false
     act(() => { for (const listener of listeners) listener({ matches: false } as MediaQueryListEvent) })
-    expect(layout).not.toHaveClass('sidebar-collapsed')
+    expect(layout).not.toHaveClass('is-narrow')
     compact = true
     act(() => { for (const listener of listeners) listener({ matches: true } as MediaQueryListEvent) })
-    expect(layout).toHaveClass('sidebar-collapsed')
+    expect(layout).toHaveClass('is-narrow')
   })
 
   it('owns one route-persistent VPS write registry and resets it when the authenticated user changes', async () => {
@@ -292,7 +292,7 @@ describe('AppShell', () => {
     stubDashboardFetch(vi.fn().mockResolvedValue(mockJSONResponse(baseOverview())))
 
     renderAuthenticatedAppShell()
-    const layout = document.querySelector('.layout')
+    const layout = document.querySelector('.hf-shell')
     expect(layout).not.toBeNull()
     expect(layout!.textContent).not.toMatch(/单用户|全权限|个人系统|V1 冻结基线/)
   })
@@ -390,8 +390,8 @@ describe('AppShell', () => {
       expect(syncEl).toHaveClass('tp-sync--anomaly')
     })
     // Sidebar shows anomaly count badges
-    expect(screen.getByText('3')).toHaveClass('nav-badge')
-    expect(screen.getByText('2')).toHaveClass('nav-badge')
+    expect(screen.getByText('3')).toHaveAttribute('data-tone','alert')
+    expect(screen.getByText('2')).toHaveAttribute('data-tone','alert')
   })
 
   it('resets the shell summary to loading instead of reusing a previous load', async () => {
@@ -422,8 +422,8 @@ describe('AppShell', () => {
     const syncEl = document.querySelector('.tp-sync')
     expect(syncEl).toHaveClass('tp-sync--loading')
     expect(syncEl).toHaveAttribute('title', '正在读取系统摘要')
-    expect(document.querySelectorAll('.nav-badge')).toHaveLength(0)
-    expect(document.querySelectorAll('.nav-subbadge')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-nav b[data-tone=alert]')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-gap-link')).toHaveLength(0)
   })
 
   it('marks loaded summaries with active anomalies as degraded', async () => {
@@ -466,8 +466,8 @@ describe('AppShell', () => {
     expect(screen.getByText('运行异常 0')).toBeInTheDocument()
     expect(document.querySelector('.tp-sync-summary')).toHaveAttribute('aria-label', expect.stringMatching(/^当前运行异常计数为 0，系统摘要生成于/))
     expect(screen.queryByText('系统摘要无异常')).not.toBeInTheDocument()
-    expect(screen.getByText(/系统摘要生成于/)).toBeInTheDocument()
-    expect(document.querySelector('.layout')).not.toHaveTextContent('系统正常')
+    expect(screen.getByTitle(/系统摘要生成于/)).toBeInTheDocument()
+    expect(document.querySelector('.hf-shell')).not.toHaveTextContent('系统正常')
   })
 
   it('shows unobserved targets separately from known abnormalities', async () => {
@@ -512,8 +512,8 @@ describe('AppShell', () => {
     const syncEl = document.querySelector('.tp-sync')
     expect(syncEl).toHaveClass('tp-sync--stale')
     expect(syncEl).toHaveAttribute('title', '系统摘要已过期')
-    expect(document.querySelectorAll('.nav-badge')).toHaveLength(0)
-    expect(document.querySelectorAll('.nav-subbadge')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-nav b[data-tone=alert]')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-gap-link')).toHaveLength(0)
   })
 
   it('refreshes on visibility and focus while deduplicating an in-flight request', async () => {
@@ -553,7 +553,7 @@ describe('AppShell', () => {
     await waitFor(() => {
       expect(document.querySelector('.tp-sync')).toHaveClass('tp-sync--anomaly')
     })
-    expect(screen.getByText('2')).toHaveClass('nav-badge')
+    expect(screen.getByText('2')).toHaveAttribute('data-tone','alert')
   })
 
   it('keeps the last successful snapshot but marks it stale when refresh fails', async () => {
@@ -573,7 +573,7 @@ describe('AppShell', () => {
 
     renderAuthenticatedAppShell()
     await waitFor(() => {
-      expect(screen.getByText('2')).toHaveClass('nav-badge')
+      expect(screen.getByText('2')).toHaveAttribute('data-tone','alert')
     })
 
     fireEvent(window, new Event('focus'))
@@ -583,9 +583,9 @@ describe('AppShell', () => {
       expect(syncEl).toHaveClass('tp-sync--stale')
       expect(syncEl).toHaveAttribute('title', '更新失败，显示上次结果')
     })
-    expect(screen.getByText(/系统摘要生成于/)).toBeInTheDocument()
-    expect(document.querySelectorAll('.nav-badge')).toHaveLength(0)
-    expect(document.querySelectorAll('.nav-subbadge')).toHaveLength(0)
+    expect(screen.getByTitle(/系统摘要生成于/)).toBeInTheDocument()
+    expect(document.querySelectorAll('.hf-nav b[data-tone=alert]')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-gap-link')).toHaveLength(0)
   })
 
   it('shows dashboard unavailable when the shell summary request fails', async () => {
@@ -600,8 +600,8 @@ describe('AppShell', () => {
       expect(syncEl).toHaveClass('tp-sync--unavailable')
       expect(syncEl).toHaveAttribute('title', '系统摘要不可用')
     })
-    expect(document.querySelectorAll('.nav-badge')).toHaveLength(0)
-    expect(document.querySelectorAll('.nav-subbadge')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-nav b[data-tone=alert]')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-gap-link')).toHaveLength(0)
   })
 
   it('shows stale targets as their own count and hides them when the snapshot expires', async () => {
@@ -626,8 +626,8 @@ describe('AppShell', () => {
       vi.advanceTimersByTime(5 * 60_000 + 1)
     })
     expect(document.querySelector('.tp-sync')).toHaveAttribute('title', '系统摘要已过期')
-    expect(document.querySelectorAll('.nav-badge')).toHaveLength(0)
-    expect(document.querySelectorAll('.nav-subbadge')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-nav b[data-tone=alert]')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-gap-link')).toHaveLength(0)
   })
 
   it('refreshes a visible summary every 30 seconds and skips hidden focus or interval wakes', async () => {
@@ -670,8 +670,8 @@ describe('AppShell', () => {
     await waitFor(() => {
       expect(document.querySelector('.tp-sync')).toHaveAttribute('title', '系统摘要不可用')
     })
-    expect(document.querySelectorAll('.nav-badge')).toHaveLength(0)
-    expect(document.querySelectorAll('.nav-subbadge')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-nav b[data-tone=alert]')).toHaveLength(0)
+    expect(document.querySelectorAll('.hf-gap-link')).toHaveLength(0)
     expect(screen.queryByText('更新失败，显示上次结果')).not.toBeInTheDocument()
   })
 
@@ -727,7 +727,7 @@ describe('AppShell', () => {
         <AppShell />
       </MemoryRouter>,
     )
-    expect(container.querySelector('.layout')).toBeNull()
+    expect(container.querySelector('.hf-shell')).toBeNull()
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -789,7 +789,7 @@ describe('AppShell', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(await screen.findByRole('heading', { name: '当前没有紧急处理项' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '工作台' })).toBeInTheDocument()
     expect(screen.getByTestId('summary-status')).toHaveTextContent('success')
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(2)
   })
@@ -810,7 +810,7 @@ describe('AppShell', () => {
       </MemoryRouter>,
     )
 
-    const avatarTrigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    const avatarTrigger = screen.getByRole('button', { name: 'admin 用户菜单' })
     fireEvent.click(avatarTrigger)
     fireEvent.click(screen.getByRole('menuitem', { name: '修改密码' }))
     expect(await screen.findByRole('dialog', { name: '修改密码' })).toBeInTheDocument()
@@ -845,7 +845,7 @@ describe('AppShell', () => {
       </MemoryRouter>,
     )
 
-    const avatarTrigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    const avatarTrigger = screen.getByRole('button', { name: 'admin 用户菜单' })
     fireEvent.click(avatarTrigger)
     fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
     expect(logoutMock).toHaveBeenCalledTimes(1)
@@ -911,7 +911,7 @@ describe('AppShell', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByRole('heading', { name: '当前没有紧急处理项' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '工作台' })).toBeInTheDocument()
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('link', { name: '设置' }))
@@ -919,7 +919,7 @@ describe('AppShell', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/dashboard')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('link', { name: 'back home' }))
-    expect(await screen.findByRole('heading', { name: '当前没有紧急处理项' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '工作台' })).toBeInTheDocument()
 
     // Trigger refresh #2 (slow) across hidden/visible wake cycle, then switch session identity to reject stale response #2
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
@@ -940,11 +940,11 @@ describe('AppShell', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('link', { name: /观测过期：4/ })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('link', { name: /观测过期 4/ })).toBeInTheDocument())
 
     await act(async () => {
       resolveDelayed?.(mockJSONResponse(dashboardOverviewFixture({ stale_target_count: 99 })))
     })
-    expect(screen.queryByRole('link', { name: /观测过期：99/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /观测过期 99/ })).not.toBeInTheDocument()
   })
 })

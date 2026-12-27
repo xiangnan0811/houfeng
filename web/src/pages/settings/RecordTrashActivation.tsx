@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
-import { Badge, Button, Modal, Toggle } from '../../components/atoms'
+import { State } from '../../ui'
+import { Modal, Toggle } from '../../components/atoms'
 import { ApiError } from '../../lib/apiRequest'
 import {
   recordTrashActivationOutcomeUnknown,
@@ -11,8 +12,14 @@ import {
 import type { RecordTrashPolicyStatus } from '../../lib/types'
 import { formatDecimalBytes, recordTrashBoundary } from '../records/trash/recordTrashPresentation'
 import { recordTrashPagePath } from '../records/trash/recordTrashRoutes'
+import { Message } from './parts'
 
 type BoundaryChoice = 'defer' | 'view' | 'suggested'
+const CHOICES: { value: BoundaryChoice; label: string; note: string }[] = [
+  { value: 'suggested', label: '启用并立即处理建议项', note: '打开回收站并预选建议处理的记录，永久删除前仍需再次确认。' },
+  { value: 'view', label: '启用并查看回收站', note: '打开回收站，自行决定恢复或删除。' },
+  { value: 'defer', label: '启用，稍后处理', note: '只启用，现有记录享受完整宽限期。' },
+]
 
 export type RecordTrashActivationReread = 'conflict' | 'unconfirmed'
 
@@ -92,124 +99,60 @@ export function RecordTrashActivation({ status, locked, permanentDeleteSupported
 
   if (!status.supported) {
     return (
-      <div className="record-trash-activation">
-        <p className="record-trash-activation__note">
-          {permanentDeleteSupported
-            ? '当前部署不支持自动清理。回收站记录不会被自动删除，可在回收站管理页恢复或手动永久删除。'
-            : '当前部署不支持自动清理，也不提供永久删除。回收站记录会一直保留，可在回收站管理页恢复。'}
-        </p>
-      </div>
+      <p className="st-foot">
+        {permanentDeleteSupported
+          ? '当前部署不支持自动清理。回收站记录不会被自动删除，可在回收站管理页恢复或手动永久删除。'
+          : '当前部署不支持自动清理，也不提供永久删除。回收站记录会一直保留，可在回收站管理页恢复。'}
+      </p>
     )
   }
 
+  const note = settling ? null
+    : status.enabled ? '关闭后不再发起新的清理，已经开始的会继续完成。再次启用时，现有记录重新获得完整宽限期。'
+      : !canEnable ? '策略不可用时不能启用自动清理。'
+        : boundary === 'within' ? `启用后，现有的 ${status.total_count} 条记录从启用时起获得完整 ${status.retention_days} 天保留期，期满前不会被自动删除。`
+          : boundary === 'empty' ? '回收站当前为空。启用后，新移入的记录按规则保留，至少 24 小时。'
+            : '启用后按保留期限与容量上限自动永久删除记录，受保护数据除外。'
+
   return (
-    <div className="record-trash-activation">
-      <div className="record-trash-activation__row">
-        <div className="record-trash-activation__copy">
-          <span className="record-trash-activation__label">自动清理回收站</span>
-          <span className="record-trash-activation__hint">
-            {settling
-              ? '上次切换的结果未确认，正在核对已保存的状态。'
-              : status.enabled
-                ? '关闭后不再发起新的自动清理；已经开始的清理会继续完成。再次启用时，现有记录会重新获得完整宽限期。'
-                : '默认关闭。启用后按保留期限与容量上限自动永久删除记录，受保护数据除外。'}
-          </span>
-        </div>
-        {settling ? (
-          <Badge variant="state" tone="alert" withDot>结果未确认</Badge>
-        ) : (
-          <Toggle
-            checked={status.enabled}
-            label="自动清理回收站"
-            disabled={busy || locked || (!status.enabled && !canEnable)}
-            onChange={toggle}
-          />
-        )}
+    <div className="st-switch">
+      <div>
+        <b>自动清理回收站</b>
+        {note ? <small>{note}</small> : null}
+        {submitting === 'direct' ? <small role="status">正在切换自动清理…</small> : null}
       </div>
-      {settling ? (
-        <p className="settings-save-footer__message settings-save-footer__message--error" role="alert" data-testid="record-trash-activation-unconfirmed">
-          切换自动清理的结果未确认，可能已经生效。正在重新读取已保存的状态，读取成功前不能再次切换。
-        </p>
-      ) : null}
+      {settling ? <State tone="alert">结果未确认</State> : (
+        <Toggle checked={status.enabled} label="自动清理回收站" disabled={busy || locked || (!status.enabled && !canEnable)} onChange={toggle} />
+      )}
+      {settling ? <Message tone="error">切换自动清理的结果未确认，可能已经生效。正在重新读取已保存的状态，读取成功前不能再次切换。</Message> : null}
       {unconfirmedFrom !== null && !settling ? (
-        <p className="settings-save-footer__message" role="status" data-testid="record-trash-activation-unconfirmed">
-          已重新读取已保存的状态：自动清理当前{status.enabled ? '已启用' : '未启用'}。如与预期不同，请按当前状态重新操作。
-        </p>
+        <Message tone="notice">已重新读取已保存的状态：自动清理当前{status.enabled ? '已启用' : '未启用'}。如与预期不同，请按当前状态重新操作。</Message>
       ) : null}
-      {!settling && !status.enabled && boundary === 'within' ? (
-        <p className="record-trash-activation__note" data-testid="record-trash-grace-note">
-          启用后，回收站中现有的 {status.total_count} 条记录从启用时起获得完整 {status.retention_days} 天保留期，期满前不会被自动删除；之后移入的记录至少保留 24 小时。
-        </p>
-      ) : null}
-      {!settling && !status.enabled && boundary === 'empty' ? (
-        <p className="record-trash-activation__note">回收站当前为空。启用后，新移入的记录按规则保留，至少 24 小时。</p>
-      ) : null}
-      {!settling && !status.enabled && !canEnable ? (
-        <p className="record-trash-activation__note">策略不可用时不能启用自动清理。</p>
-      ) : null}
-      {submitting === 'direct' ? <p className="record-trash-activation__note" role="status">正在切换自动清理…</p> : null}
-      {message ? (
-        <p
-          className={`settings-save-footer__message settings-save-footer__message--${message.tone}`}
-          role={message.tone === 'error' ? 'alert' : 'status'}
-        >
-          {message.text}
-        </p>
-      ) : null}
-      {dialogOpen ? (
-        <Modal
-          open
-          onClose={() => { if (!busy) setDialogOpen(false) }}
-          title="回收站已有需要处理的记录"
-          dialogRole="alertdialog"
-          size="md"
-          closeDisabled={busy}
-          footer={(
-            <div className="record-trash-activation__choices">
-              <Button variant="ghost" disabled={busy} onClick={() => setDialogOpen(false)}>取消</Button>
-              <Button variant="secondary" disabled={busy} onClick={() => void apply(true, true, 'defer')}>
-                {submitting === 'defer' ? '正在启用…' : '启用，稍后处理'}
-              </Button>
-              <Button variant="secondary" disabled={busy} onClick={() => void apply(true, true, 'view')}>
-                {submitting === 'view' ? '正在启用…' : '启用并查看回收站'}
-              </Button>
-              <Button variant="primary" disabled={busy} onClick={() => void apply(true, true, 'suggested')}>
-                {submitting === 'suggested' ? '正在启用…' : '启用并立即处理建议项'}
-              </Button>
-            </div>
-          )}
-        >
-          <div className="page-stack record-trash-activation__dialog">
-            {boundary === 'unknown' ? (
-              <p className="record-muted">暂时无法确认回收站中是否有已到期或超出容量的记录。</p>
-            ) : (
-              <dl className="record-trash-facts" aria-label="需要处理的情况">
-                <div className="record-trash-facts__item">
-                  <dt>已到期</dt>
-                  <dd>{status.overdue_count} 条</dd>
-                </div>
-                <div className="record-trash-facts__item">
-                  <dt>超出容量</dt>
-                  <dd>{status.over_capacity_bytes ? formatDecimalBytes(status.over_capacity_bytes) : '未超出'}</dd>
-                </div>
-                <div className="record-trash-facts__item">
-                  <dt>回收站合计</dt>
-                  <dd>{status.total_count} 条</dd>
-                </div>
-              </dl>
-            )}
-            <p className="record-muted">
-              启用后，回收站中现有的记录从现在起获得完整 {status.retention_days} 天宽限期，宽限期内不会被自动删除。期满后，到期记录与超出容量时最早移入的记录会被自动永久删除。
-            </p>
-            <ul className="record-trash-activation__options">
-              <li><strong>启用，稍后处理</strong>：只启用，现有记录享受完整宽限期。</li>
-              <li><strong>启用并查看回收站</strong>：启用后打开回收站，自行决定恢复或删除。</li>
-              <li><strong>启用并立即处理建议项</strong>：启用后打开回收站并预选建议处理的记录；可修改选择，永久删除前仍需再次确认。</li>
-            </ul>
-            <p className="record-muted">取消或关闭此对话框不会启用自动清理。</p>
-          </div>
-        </Modal>
-      ) : null}
+      {message ? <Message tone={message.tone}>{message.text}</Message> : null}
+      <Modal
+        open={dialogOpen}
+        onClose={() => { if (!busy) setDialogOpen(false) }}
+        title="回收站已有需要处理的记录"
+        dialogRole="alertdialog"
+        closeDisabled={busy}
+        footer={<><span className="modal-footer__hint">取消不会启用自动清理</span><button type="button" className="btn ghost" disabled={busy} onClick={() => setDialogOpen(false)}>取消</button></>}
+      >
+        {boundary === 'unknown' ? <Message tone="notice">暂时无法确认回收站中是否有已到期或超出容量的记录。</Message> : (
+          <dl className="st-pairs st-pairs--boxed" aria-label="需要处理的情况">
+            <div><dt>已到期</dt><dd>{status.overdue_count} 条</dd></div>
+            <div><dt>超出容量</dt><dd>{status.over_capacity_bytes ? formatDecimalBytes(status.over_capacity_bytes) : '未超出'}</dd></div>
+            <div><dt>回收站合计</dt><dd>{status.total_count} 条</dd></div>
+          </dl>
+        )}
+        <p>启用后，现有记录从现在起获得完整 {status.retention_days} 天宽限期。期满后，到期记录与超出容量时最早移入的记录会被自动永久删除。</p>
+        <div className="st-choices">
+          {CHOICES.map((choice) => (
+            <button key={choice.value} type="button" className="st-choice" disabled={busy} aria-label={choice.label} onClick={() => void apply(true, true, choice.value)}>
+              <b>{submitting === choice.value ? '正在启用…' : choice.label}</b><small>{choice.note}</small>
+            </button>
+          ))}
+        </div>
+      </Modal>
     </div>
   )
 }

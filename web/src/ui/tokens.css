@@ -1,0 +1,84 @@
+@layer ui {
+/* 候风 V8 — every colour in the product derives from the palette below. */
+html:root {
+  --font-sans: 'IBM Plex Sans', -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Noto Sans CJK SC', monospace;
+  --font-serif: var(--font-sans);
+
+  /* type: 12 note · 13 dense · 14 body · 15 name · 16 panel title · 20 page title · 26 / 40 readout */
+  --fs-note: 12px; --fs-dense: 13px; --fs-body: 14px; --fs-name: 15px; --fs-panel: 15px; --fs-page: 20px; --fs-read: 26px; --fs-hero: 40px;
+
+  --rail-w: 220px; --head-h: 64px; --gutter: 28px; --gap: 16px;
+  --r-s: 6px; --r-m: 8px; --r-l: 12px; --r-xl: 16px;
+  --quick: 130ms; --calm: 260ms; --ease: cubic-bezier(.2, .75, .25, 1);
+}
+
+.theme-houfeng-dark {
+  --bg: #0f1313; --rail: #0b0f0f; --panel: #161b1b; --raised: #1f2626; --sunk: #101515;
+  --line: #262e2d; --line-2: #3a4643; --text: #edf2ef; --sub: #b5c0bc; --dim: #8b9a96;
+  --accent: #9cdec3; --on-accent: #0c1a14;
+  --red: #ff9287; --amber: #f2c177; --yellow: #e3d68c; --blue: #94b9f9; --violet: #b9a7f2; --cyan: #7fcfdc; --pink: #eda1c4;
+}
+.theme-houfeng-light {
+  --bg: #f3f6f4; --rail: #eaefec; --panel: #ffffff; --raised: #eef3f0; --sunk: #f6f9f7;
+  --line: #dfe6e2; --line-2: #c1ccc6; --text: #16201b; --sub: #47554e; --dim: #525f59;
+  --accent: #0c5f42; --on-accent: #ffffff;
+  --red: #bf3627; --amber: #95600a; --yellow: #7c6a10; --blue: #2b60c2; --violet: #6a4fc0; --cyan: #11737f; --pink: #a73a74;
+}
+.theme-precision-dark {
+  --bg: #0d0f15; --rail: #0a0c11; --panel: #141721; --raised: #1e222e; --sunk: #0f121a;
+  --line: #252a37; --line-2: #3b4256; --text: #eceef6; --sub: #b3b8c9; --dim: #8a90a5;
+  --accent: #a3acff; --on-accent: #10132b;
+  --red: #ff8d8b; --amber: #f3bf74; --yellow: #e0d28a; --blue: #7fc0f7; --violet: #c8a6f3; --cyan: #76d0d6; --pink: #f09cc8;
+}
+.theme-precision-light {
+  --bg: #f5f6fa; --rail: #edeff5; --panel: #ffffff; --raised: #eff1f7; --sunk: #f8f9fc;
+  --line: #e1e4ed; --line-2: #c4c9d8; --text: #161923; --sub: #495066; --dim: #555d72;
+  --accent: #444bc9; --on-accent: #ffffff;
+  --red: #c02f33; --amber: #925d0c; --yellow: #7a6810; --blue: #1b6bb0; --violet: #7a45b8; --cyan: #0f717c; --pink: #a6377a;
+}
+.theme-observatory-dark {
+  --bg: #050909; --rail: #040707; --panel: #0a1111; --raised: #132020; --sunk: #060c0c;
+  --line: #172726; --line-2: #2a4542; --text: #dcebe7; --sub: #a3bab4; --dim: #7b948e;
+  --accent: #47dfbe; --on-accent: #04130f;
+  --red: #ff7f6e; --amber: #ffc266; --yellow: #e6dc7d; --blue: #7db0ff; --violet: #bda2ff; --cyan: #5fd2ea; --pink: #f58fc4;
+  --r-s: 3px; --r-m: 4px; --r-l: 5px; --r-xl: 6px;
+}
+
+/* Meaning. Components take a --tone and never pick a colour for themselves. */
+:is(.theme-houfeng-light, .theme-precision-light) { --float: 0 18px 50px -14px rgb(20 32 40 / .28), 0 2px 8px rgb(20 32 40 / .08) }
+
+/* Bridge: production modules that still read the old token names. */
+:root, .theme-houfeng-dark, .theme-houfeng-light, .theme-precision-dark, .theme-precision-light, .theme-observatory-dark {
+  --t-ok: var(--accent); --t-notice: var(--yellow); --t-alert: var(--amber); --t-critical: var(--red);
+  --t-stale: var(--blue); --t-maintenance: var(--sub); --t-idle: var(--dim);
+  --tint: color-mix(in srgb, var(--accent) 11%, transparent);
+  --hover: color-mix(in srgb, var(--text) 4%, transparent);
+  --press: color-mix(in srgb, var(--text) 8%, transparent);
+  --float: 0 18px 60px -12px rgb(0 0 0 / .55), 0 2px 8px rgb(0 0 0 / .25);
+  --chart-1: var(--accent); --chart-2: var(--blue); --chart-3: var(--violet); --chart-4: var(--amber); --chart-5: var(--cyan); --chart-6: var(--pink);
+  --bg-side: var(--rail); --bg-sidebar: var(--rail); --bg-card: var(--panel); --bg-card-h: var(--raised); --bg-texture: none;
+  --border: var(--line); --border-h: var(--line-2); --border-default: var(--line); --border-muted: var(--line); --border-strong: var(--line-2); --border-dashed: var(--line-2);
+  --t1: var(--text); --t2: var(--sub); --t3: var(--dim); --t4: var(--dim);
+  --text-primary: var(--text); --text-secondary: var(--sub); --text-muted: var(--dim); --text-disabled: color-mix(in srgb, var(--dim) 60%, transparent);
+  --accent-soft: var(--tint); --accent-strong: var(--accent); --accent-border: color-mix(in srgb, var(--accent) 38%, var(--line)); --accent-2: var(--amber); --nav-active: var(--tint);
+  --ok: var(--t-ok); --warn: var(--t-alert); --err: var(--t-critical);
+  --err-bg: color-mix(in srgb, var(--red) 9%, transparent); --err-bd: color-mix(in srgb, var(--red) 30%, transparent);
+  --warn-bg: color-mix(in srgb, var(--amber) 9%, transparent); --warn-bd: color-mix(in srgb, var(--amber) 30%, transparent);
+  --item-bg: var(--hover); --item-bd: var(--line);
+  --surface: var(--panel); --surface-elevated: var(--raised); --surface-pressed: var(--sunk); --surface-1: var(--panel); --surface-2: var(--raised); --surface-3: var(--raised);
+  --panel-bg: var(--panel); --panel-bg-elevated: var(--raised); --panel-bg-muted: var(--sunk); --panel-border: var(--line); --panel-border-strong: var(--line-2);
+  --control-bg: var(--sunk); --control-bg-hover: var(--raised); --control-border: var(--line-2); --input-bg: var(--sunk); --input-bg-h: var(--raised);
+  --row-bg: transparent; --row-bg-hover: var(--hover);
+  --color-state-normal: var(--t-ok); --color-state-notice: var(--t-notice); --color-state-alert: var(--t-alert); --color-state-critical: var(--t-critical); --color-state-maintenance: var(--t-maintenance); --color-state-offline: var(--t-idle);
+  --badge-ok-bg: transparent; --badge-ok-c: var(--t-ok); --badge-warn-bg: transparent; --badge-warn-c: var(--t-alert); --badge-err-bg: transparent; --badge-err-c: var(--t-critical); --badge-muted-bg: transparent; --badge-muted-c: var(--dim);
+  --chart-stroke: var(--accent); --chart-fill: var(--tint); --chart-stroke-2: var(--amber); --chart-fill-2: transparent; --chart-warn-fill: transparent;
+  --tooltip-bg: var(--raised); --tooltip-c: var(--text); --tooltip-bd: var(--line-2);
+  --shadow: none; --shadow-sm: none; --shadow-soft: none; --shadow-md: var(--float); --shadow-lg: var(--float); --shadow-xl: var(--float); --shadow-overlay: var(--float);
+  --radius-1: var(--r-s); --radius-2: var(--r-m); --radius-3: var(--r-l); --radius-4: var(--r-l);
+  --type-body-size: 14px; --type-small-size: 13px; --type-eyebrow-size: 12px; --type-code-size: 13px; --type-field-size: 14px; --type-page-size: 20px; --type-h1-size: 20px; --type-h2-size: 15px; --type-display-size: 20px; --type-key-size: 20px; --type-amount-size: 26px;
+  --type-eyebrow-tracking: 0; --type-eyebrow-weight: 500;
+  --control-min-height: 34px; --shell-sidebar-width: var(--rail-w); --shell-main-inline-padding: var(--gutter); --shell-main-gap: var(--gap); --shell-detail-max-width: none; --shell-topbar-min-height: var(--head-h);
+  --dur-micro: var(--quick); --dur-state: var(--quick); --dur-page: var(--calm); --ease-calm: var(--ease);
+}
+}

@@ -4,9 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as authContext from '../lib/auth-context'
 import * as recordsApi from '../lib/recordsApi'
-import type { SubjectActivityListResponse } from '../lib/types'
+import type { EvidenceSnapshotRead, SubjectActivityListResponse } from '../lib/types'
 import { SubjectActivityPage } from './SubjectActivityPage'
 import { SubjectEvidencePage } from './SubjectEvidencePage'
+import type * as DraftBuffer from './records/draftBuffer'
+
+vi.mock('./records/draftBuffer', async (importOriginal) => {
+  const actual = await importOriginal<typeof DraftBuffer>()
+  return { ...actual, openIndexedDBDraftBuffer: () => actual.memoryDraftBufferStore() }
+})
 
 function mockPage(overrides: Partial<SubjectActivityListResponse> = {}): SubjectActivityListResponse {
   return {
@@ -96,8 +102,8 @@ describe('SubjectActivityPage', () => {
     vi.spyOn(recordsApi, 'listSubjectActivity').mockResolvedValue(mockPage({ items: [] }))
 
     renderPage('/vps/vps_001/activity')
-    expect(screen.getByText('正在加载活动')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText('主体尚无活动')).toBeInTheDocument())
+    expect(screen.getByText('正在加载活动…')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('还没有与该主体相关的活动。')).toBeInTheDocument())
   })
 
   it('surfaces single-source degradation without claiming completeness', async () => {
@@ -109,7 +115,7 @@ describe('SubjectActivityPage', () => {
 
     renderPage('/vps/vps_001/activity')
     await waitFor(() => expect(screen.getByText(/命令审计：不可用/)).toBeInTheDocument())
-    expect(screen.getByText('部分来源暂不可用，时间线可能不完整')).toHaveAttribute('role', 'status')
+    expect(screen.getByText(/部分来源暂不可用，时间线可能不完整/).closest('[role="status"]')).toBeInTheDocument()
   })
 
   it('shows refresh when authorized-scope new items are available', async () => {
@@ -123,7 +129,7 @@ describe('SubjectActivityPage', () => {
     }))
 
     renderPage('/monitoring/mi_001/activity')
-    await waitFor(() => expect(screen.getByRole('button', { name: '有新活动，刷新' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: '有新动态，刷新' })).toBeInTheDocument())
   })
 
   it('carries validated return_vps on nested return and local nav without copying other query', async () => {
@@ -140,7 +146,7 @@ describe('SubjectActivityPage', () => {
     renderPage('/monitoring/mi_001/activity?return_vps=vps_tokyo_origin&window=7d')
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument())
-    expect(screen.getByRole('link', { name: '返回详情' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: '概览' })).toHaveAttribute(
       'href',
       '/monitoring/mi_001?return_vps=vps_tokyo_origin',
     )
@@ -177,6 +183,12 @@ describe('SubjectActivityPage', () => {
   })
 
   it('lets evidence clear an activity event-kind carried across tabs so results render', async () => {
+    vi.spyOn(recordsApi, 'getEvidenceSnapshot').mockResolvedValue({
+      snapshot_id: 'evs_9', record_id: 'rec_9', kind: 'unknown', schema_version: 1,
+      renderer_version: 'unknown', read_model: {}, title: '探针证据',
+      actual_window: { start: '2026-08-10T08:00:00Z', end: '2026-08-10T09:00:00Z' },
+      quality: { partial: false },
+    } as unknown as EvidenceSnapshotRead)
     const list = vi.spyOn(recordsApi, 'listSubjectActivity').mockImplementation(async (_kind, _id, query = {}) => {
       if (query.view === 'evidence' && !query.event_kind?.length) {
         return mockPage({

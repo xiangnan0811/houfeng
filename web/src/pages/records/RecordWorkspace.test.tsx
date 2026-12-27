@@ -3,9 +3,12 @@ import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-route
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RecordWorkspace } from './RecordWorkspace'
+import { RecordDetailPage } from './RecordDetailPage'
+import { RecordRevisionPage } from './RecordRevisionPage'
 import { emptyRecordDraftPayload, recordAllocationFixture, recordDetailFixture, recordRevisionFixture } from './testFixtures'
 import { applyRecordClientCleanup, type RecordCleanupAck } from '../../lib/recordClientCleanup'
 import { ApiError } from '../../lib/apiRequest'
+import { requestDigest } from '../../lib/recordAllocation'
 import type { RecordAllocation } from '../../lib/types'
 import { memoryDraftBufferStore, type DraftBufferStore } from './draftBuffer'
 import { recordTrashInspectState } from './trash/recordTrashRoutes'
@@ -15,6 +18,7 @@ const authOwner = vi.hoisted(() => ({ userId: 'usr_1' }))
 const api = vi.hoisted(() => ({
   getRecord: vi.fn(),
   getRecordRevision: vi.fn(),
+  listRecordRevisions: vi.fn(),
   listRecordDrafts: vi.fn(),
   getRecordDraft: vi.fn(),
   createRecordDraft: vi.fn(),
@@ -152,6 +156,22 @@ function mockCapturePreviews() {
   })
 }
 
+async function publishRecord() {
+  fireEvent.click(await screen.findByRole('button', { name: '发布' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认发布' }))
+}
+
+async function restoreRevision() {
+  fireEvent.click(await screen.findByRole('button', { name: '恢复为新修订' }))
+  fireEvent.change(screen.getByLabelText('恢复原因'), { target: { value: '恢复历史内容' } })
+  fireEvent.click(screen.getByRole('button', { name: '确认恢复' }))
+}
+
+async function openMaterials() {
+  fireEvent.click(await screen.findByRole('button', { name: '更多编辑器操作' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '管理材料与证据' }))
+}
+
 async function readyCaptureButton() {
   return waitFor(() => {
     const button = screen.getByRole('button', { name: '生成预览' })
@@ -163,7 +183,7 @@ async function readyCaptureButton() {
 
 function WorkspaceByRecordId({ mode }: { mode: 'read' | 'edit' }) {
   const { recordId } = useParams()
-  return <RecordWorkspace mode={mode} {...(recordId ? { recordId } : {})} />
+  return mode === 'read' ? <RecordDetailPage /> : <RecordWorkspace mode={mode} {...(recordId ? { recordId } : {})} />
 }
 
 function LocationProbe({ testId }: { testId: string }) {
@@ -188,6 +208,7 @@ describe('RecordWorkspace', () => {
     api.createRecordAllocation.mockImplementation(async (input: { purpose: 'record_create' | 'evidence_preview'; request_digest: string }, key: string) =>
       recordAllocationFixture('workspace', { purpose: input.purpose, request_digest: input.request_digest, idempotency_key: key }))
     api.listRecordDrafts.mockResolvedValue({ items: [] })
+    api.listRecordRevisions.mockResolvedValue({ items: [] })
     collab.listRecordActions.mockResolvedValue({ items: [] })
     collab.listRecordComments.mockResolvedValue({ comments: [] })
     collab.getRecordWatch.mockResolvedValue({
@@ -198,18 +219,74 @@ describe('RecordWorkspace', () => {
     })
   })
 
+  it('opens the server draft identified by the formal draft URL', async () => {
+    api.getRecordDraft.mockResolvedValue({ ...draftFixture(), draft_id: 'rdf_url', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'URL 草稿' } })
+    render(<MemoryRouter initialEntries={['/records/new?draft=rdf_url']}><RecordWorkspace mode="new" /></MemoryRouter>)
+    await waitFor(() => expect(api.getRecordDraft).toHaveBeenCalledWith('rdf_url'))
+    expect(await screen.findByDisplayValue('URL 草稿')).toBeInTheDocument()
+    expect(api.createRecordDraft).not.toHaveBeenCalled()
+  })
+
+  it('recovers a proven legacy evidence reservation and replays its exact pending publication', async () => {
+    const store = memoryDraftBufferStore()
+    bufferGate.store = store
+    const scope = await store.captureScope('usr_1')
+    const allocation = recordAllocationFixture('legacyreplay', { purpose: 'evidence_preview' })
+    const request = { draft_id: 'rdf_b', draft_etag: 'etag-b', record_id: allocation.record_id, allocation, evidence_items: [{ capture_intent_id: 'eci_original' }] }
+    const publication = { version: 1 as const, phase: 'bound' as const, idempotencyKey: 'original-publish', publicationDigest: await requestDigest(request), request }
+    const old = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_b', etag: 'etag-b', payload: { ...emptyRecordDraftPayload('usr_1'), title: '未确认的 B' }, updatedAt: Date.now(), publication }
+    const reservation = { key: 'usr_1:new:evidence-reservation', userId: 'usr_1', payload: emptyRecordDraftPayload('usr_1'), updatedAt: Date.now(), evidenceReservation: { allocationKey: allocation.idempotency_key, requestDigest: allocation.request_digest, allocation } }
+    await store.set(old, scope)
+    await store.set(reservation, scope)
+    api.createRecord.mockRejectedValue(new TypeError('response lost'))
+    render(<MemoryRouter initialEntries={['/records/new?draft=rdf_b']}><RecordWorkspace mode="new" /></MemoryRouter>)
+    await waitFor(() => expect(api.createRecord).toHaveBeenCalledTimes(1))
+    expect(api.createRecord).toHaveBeenCalledWith(request, 'original-publish')
+    expect(api.createRecordAllocation).not.toHaveBeenCalled()
+    expect(api.getRecordDraft).not.toHaveBeenCalled()
+    expect(await store.get('usr_1:new:draft:rdf_b')).toEqual({ ...old, key: 'usr_1:new:draft:rdf_b' })
+    expect(await store.get('usr_1:new:draft:rdf_b:evidence-reservation')).toEqual({ ...reservation, key: 'usr_1:new:draft:rdf_b:evidence-reservation' })
+    expect(await store.get(old.key)).toBeUndefined()
+    expect(await store.get(reservation.key)).toBeUndefined()
+  })
+
+  it('retains an ambiguous legacy reservation instead of binding it to a selected draft', async () => {
+    const store = memoryDraftBufferStore()
+    bufferGate.store = store
+    const scope = await store.captureScope('usr_1')
+    const old = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_b', etag: 'etag-b', payload: { ...emptyRecordDraftPayload('usr_1'), title: '本地 B' }, updatedAt: Date.now() }
+    const reservation = { key: 'usr_1:new:evidence-reservation', userId: 'usr_1', payload: emptyRecordDraftPayload('usr_1'), updatedAt: Date.now(), evidenceReservation: { allocationKey: 'old-key', requestDigest: 'old-digest' } }
+    await store.set(old, scope)
+    await store.set(reservation, scope)
+    render(<MemoryRouter initialEntries={['/records/new?draft=rdf_b']}><RecordWorkspace mode="new" /></MemoryRouter>)
+    expect(await screen.findByRole('alert')).toHaveTextContent('本地草稿或预留归属无法确认')
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+    expect(api.getRecordDraft).not.toHaveBeenCalled()
+    expect(await store.get(old.key)).toEqual(old)
+    expect(await store.get(reservation.key)).toEqual(reservation)
+  })
+
+  it.each(['/records/new?draft=', '/records/new?draft=bad%3Aid', '/records/new?draft=rdf_a&draft=rdf_b'])('rejects invalid draft URL %s without opening an unscoped workspace', async (url) => {
+    render(<MemoryRouter initialEntries={[url]}><RecordWorkspace mode="new" /></MemoryRouter>)
+    expect(screen.getByRole('alert')).toHaveTextContent('草稿链接无效')
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+    expect(api.getRecordDraft).not.toHaveBeenCalled()
+  })
+
   it('does not offer checklist promotion on a record that does not exist yet', async () => {
     render(<MemoryRouter><RecordWorkspace mode="new" /></MemoryRouter>)
-    await screen.findByRole('toolbar', { name: '编辑布局' })
+    await screen.findByRole('group', { name: '编辑布局' })
     expect(screen.queryByRole('button', { name: '提升勾选为行动' })).toBeNull()
-    expect(screen.getByRole('toolbar', { name: '编辑布局' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '编辑布局' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '插入模板' })).toBeInTheDocument()
   })
 
   it('defaults a valid business status when switching to a workflow type', async () => {
     render(<MemoryRouter><RecordWorkspace mode="new" /></MemoryRouter>)
-    fireEvent.change(await screen.findByLabelText('记录类型'), { target: { value: 'troubleshooting' } })
-    expect(screen.getByLabelText('业务状态')).toHaveValue('pending_investigation')
+    fireEvent.click(await screen.findByLabelText('类型'))
+    fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'troubleshooting' } })
+    fireEvent.click(screen.getByLabelText('状态'))
+    expect(screen.getByLabelText('状态')).toHaveValue('pending_investigation')
     fireEvent.click(screen.getByRole('button', { name: '插入模板' }))
     expect(screen.getByLabelText('Markdown 源文')).toHaveValue('## 现象\n\n## 排查\n\n## 结论')
   })
@@ -226,9 +303,16 @@ describe('RecordWorkspace', () => {
     }
     const createdRow = { action_id: 'act_1', record_id: 'rec_001', title: 'rotate keys', status: 'open', assignee_id: 'usr_1', version: 1 }
 
+    function openPromotion() {
+      const source = screen.getByLabelText('Markdown 源文') as HTMLTextAreaElement
+      source.setSelectionRange(0, 0)
+      fireEvent.select(source)
+      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+    }
+
     async function openPreviewedPromotion() {
       expect(await screen.findByLabelText('标题')).toHaveValue('Database outage')
-      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      openPromotion()
       fireEvent.click(screen.getByRole('radio', { name: 'rotate keys' }))
       fireEvent.click(screen.getByRole('button', { name: '预览行动项' }))
       return screen.getByRole('button', { name: '确认创建行动项' })
@@ -258,7 +342,7 @@ describe('RecordWorkspace', () => {
       fireEvent.click(confirm)
       fireEvent.click(confirm)
 
-      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect((await screen.findByText('行动项已创建。')).closest('[role="status"]')).not.toBeNull()
       expect(screen.queryByRole('alertdialog')).toBeNull()
       expect(screen.getByRole('button', { name: '完成“rotate keys”' })).toBeInTheDocument()
       expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
@@ -266,8 +350,8 @@ describe('RecordWorkspace', () => {
       expect(screen.getByLabelText('Markdown 源文')).toHaveValue(body)
 
       // 下一次有意的提升从干净状态开始。
-      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
-      expect(screen.queryByText('行动项已创建')).toBeNull()
+      openPromotion()
+      expect(screen.queryByText('行动项已创建。')).toBeNull()
       expect(screen.getByRole('button', { name: '预览行动项' })).toBeEnabled()
     })
 
@@ -277,14 +361,15 @@ describe('RecordWorkspace', () => {
         .mockResolvedValueOnce(receipt)
       collab.listRecordActions.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [createdRow] })
       render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       fireEvent.click(await openPreviewedPromotion())
       expect(await screen.findByText('未能创建行动项')).toBeInTheDocument()
       expect(screen.getByRole('radio', { name: 'rotate keys' })).toBeChecked()
 
       fireEvent.click(screen.getByRole('button', { name: '确认创建行动项' }))
-      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect((await screen.findByText('行动项已创建。')).closest('[role="status"]')).not.toBeNull()
       expect(collab.createRecordAction).toHaveBeenCalledTimes(2)
       expect(collab.createRecordAction.mock.calls[1]?.[2]).not.toBe(collab.createRecordAction.mock.calls[0]?.[2])
     })
@@ -294,7 +379,8 @@ describe('RecordWorkspace', () => {
       collab.createRecordAction.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({ ...receipt, replayed: true })
       collab.listRecordActions.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ items: [createdRow] })
       render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       fireEvent.click(await openPreviewedPromotion())
       expect(await screen.findByText('暂无法确认行动项是否已创建')).toBeInTheDocument()
@@ -302,13 +388,13 @@ describe('RecordWorkspace', () => {
       expect(screen.queryByRole('alertdialog')).toBeNull()
       fireEvent.change(screen.getByLabelText('Markdown 源文'), { target: { value: '- [ ] other task' } })
 
-      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      openPromotion()
       const dialog = screen.getByRole('alertdialog')
       expect(within(dialog).getByText('暂无法确认行动项是否已创建')).toBeInTheDocument()
       expect(within(dialog).getAllByText(/rotate keys/).length).toBeGreaterThan(0)
       fireEvent.click(within(dialog).getByRole('button', { name: '重试确认' }))
 
-      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect((await screen.findByText('行动项已创建。')).closest('[role="status"]')).not.toBeNull()
       const [first, second] = collab.createRecordAction.mock.calls
       expect(second).toEqual(first)
       expect(first?.[1]).toEqual(payload)
@@ -319,7 +405,8 @@ describe('RecordWorkspace', () => {
       collab.createRecordAction.mockRejectedValueOnce(new TypeError('Failed to fetch'))
       collab.setRecordWatch.mockRejectedValueOnce(new ApiError(404, 'not found'))
       render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       fireEvent.click(await openPreviewedPromotion())
       expect(await screen.findByText('暂无法确认行动项是否已创建')).toBeInTheDocument()
@@ -327,7 +414,7 @@ describe('RecordWorkspace', () => {
       fireEvent.click(screen.getByRole('button', { name: '关注全部更新' }))
       await waitFor(() => expect(screen.getAllByText('协作权限已撤销').length).toBeGreaterThan(0))
 
-      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      openPromotion()
       const dialog = screen.getByRole('alertdialog')
       expect(within(dialog).getByText('当前无法创建行动项')).toBeInTheDocument()
       expect(within(dialog).queryByRole('button', { name: '重试确认' })).toBeNull()
@@ -343,7 +430,8 @@ describe('RecordWorkspace', () => {
         .mockResolvedValueOnce({ items: [createdRow] })
       collab.setRecordWatch.mockRejectedValueOnce(new ApiError(503, 'record service unavailable'))
       render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       fireEvent.click(await openPreviewedPromotion())
       expect(await screen.findByText('行动项已创建，列表暂未刷新')).toBeInTheDocument()
@@ -351,9 +439,9 @@ describe('RecordWorkspace', () => {
       fireEvent.click(screen.getByRole('button', { name: '关注全部更新' }))
       expect(await screen.findByText('关注状态暂不可用')).toBeInTheDocument()
 
-      fireEvent.click(screen.getByRole('button', { name: '提升勾选为行动' }))
+      openPromotion()
       fireEvent.click(screen.getByRole('button', { name: '重试读取行动项' }))
-      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect((await screen.findByText('行动项已创建。')).closest('[role="status"]')).not.toBeNull()
       expect(screen.getByRole('button', { name: '完成“rotate keys”' })).toBeEnabled()
       expect(screen.getByText('关注状态暂不可用')).toBeInTheDocument()
       expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
@@ -367,7 +455,8 @@ describe('RecordWorkspace', () => {
         .mockRejectedValueOnce(new TypeError('Failed to fetch'))
         .mockResolvedValueOnce({ items: [createdRow] })
       render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       fireEvent.click(await openPreviewedPromotion())
       expect(await screen.findByText('行动项已创建，列表暂未刷新')).toBeInTheDocument()
@@ -375,7 +464,7 @@ describe('RecordWorkspace', () => {
       expect(screen.getByText('暂无评论')).toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: '重试读取行动项' }))
-      expect(await screen.findByText('行动项已创建')).toHaveAttribute('role', 'status')
+      expect((await screen.findByText('行动项已创建。')).closest('[role="status"]')).not.toBeNull()
       expect(screen.getByRole('button', { name: '完成“rotate keys”' })).toBeInTheDocument()
       expect(collab.createRecordAction).toHaveBeenCalledTimes(1)
       expect(collab.listRecordActions).toHaveBeenCalledTimes(3)
@@ -386,17 +475,19 @@ describe('RecordWorkspace', () => {
       let resolvePost!: (value: typeof receipt) => void
       collab.createRecordAction.mockReturnValueOnce(new Promise((resolve) => { resolvePost = resolve }))
       const view = render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       fireEvent.click(await openPreviewedPromotion())
       expect(await screen.findByText('正在创建行动项')).toBeInTheDocument()
       api.getRecord.mockResolvedValue(recordDetailFixture({ record_id: 'rec_002', current: recordRevisionFixture({ record_id: 'rec_002', body_markdown: body }) }))
       view.rerender(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_002" /></MemoryRouter>)
       expect(screen.queryByRole('alertdialog')).toBeNull()
-      await screen.findByText('暂无行动项')
+      await screen.findByLabelText('Markdown 源文')
+      await waitFor(() => expect(collab.listRecordActions).toHaveBeenCalled())
 
       await act(async () => resolvePost(receipt))
-      expect(screen.queryByText('行动项已创建')).toBeNull()
+      expect(screen.queryByText('行动项已创建。')).toBeNull()
       // 只有两次初始读取，迟到的回执没有触发旧记录的列表刷新。
       expect(collab.listRecordActions.mock.calls.map(([id]) => id)).toEqual(['rec_001', 'rec_002'])
     })
@@ -417,12 +508,13 @@ describe('RecordWorkspace', () => {
     }))
     api.getEvidenceSnapshot.mockResolvedValue({ title: '第三晚 TCP 观测', kind: 'monitoring.host' })
     render(
-      <MemoryRouter>
-        <RecordWorkspace mode="revision" recordId="rec_001" revisionId="rrv_001" />
+      <MemoryRouter initialEntries={['/records/rec_001/revisions/rrv_001']}>
+        <Routes><Route path="/records/:recordId/revisions/:revisionId" element={<RecordRevisionPage />} /></Routes>
       </MemoryRouter>,
     )
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '导出' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更多修订操作' }))
+    expect(screen.getByRole('menuitem', { name: '导出此修订' })).toBeInTheDocument()
     const materials = screen.getByRole('list', { name: '材料清单' })
     // 证据按类型与标题显示，不露出快照 ID；只读取历史修订引用的那一份。
     expect(await within(materials).findByText('主机监控 · 第三晚 TCP 观测')).toBeInTheDocument()
@@ -446,13 +538,12 @@ describe('RecordWorkspace', () => {
     render(
       <MemoryRouter initialEntries={['/records/rec_001/revisions/rrv_001']}>
         <Routes>
-          <Route path="/records/:recordId/revisions/:revisionId" element={<RecordWorkspace mode="revision" recordId="rec_001" revisionId="rrv_001" />} />
+          <Route path="/records/:recordId/revisions/:revisionId" element={<RecordRevisionPage />} />
           <Route path="/records/:recordId" element={<p>record home</p>} />
         </Routes>
       </MemoryRouter>,
     )
-    expect(await screen.findByRole('button', { name: '恢复为新修订' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '恢复为新修订' }))
+    await restoreRevision()
     expect(await screen.findByText('record home')).toBeInTheDocument()
   })
 
@@ -473,12 +564,12 @@ describe('RecordWorkspace', () => {
         state: { vpsInventoryHref: '/vps?workspace=ledger&q=Tokyo&selected=vps_001' },
       }]}>
         <Routes>
-          <Route path="/records/:recordId/revisions/:revisionId" element={<RecordWorkspace mode="revision" recordId="rec_001" revisionId="rrv_001" />} />
+          <Route path="/records/:recordId/revisions/:revisionId" element={<RecordRevisionPage />} />
           <Route path="/records/:recordId" element={<Probe />} />
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: '恢复为新修订' }))
+    await restoreRevision()
     expect(await screen.findByText(/vpsInventoryHref/)).toHaveTextContent(
       '/vps?workspace=ledger&q=Tokyo&selected=vps_001',
     )
@@ -511,7 +602,7 @@ describe('RecordWorkspace', () => {
         </Routes>
       </MemoryRouter>,
     )
-    const back = await screen.findByRole('link', { name: '返回主体' })
+    const back = await screen.findByRole('link', { name: /返回主体/ })
     expect(back).toHaveAttribute('href', '/monitoring/mi_001/records?return_vps=vps_tokyo_origin')
     fireEvent.click(back)
     expect(screen.getByTestId('subject-probe')).toHaveTextContent('/monitoring/mi_001/records?return_vps=vps_tokyo_origin')
@@ -535,7 +626,7 @@ describe('RecordWorkspace', () => {
         </Routes>
       </MemoryRouter>,
     )
-    const back = await screen.findByRole('link', { name: '返回主体' })
+    const back = await screen.findByRole('link', { name: /返回主体/ })
     expect(back).toHaveAttribute('href', '/monitoring/mi_001/records')
     expect(back.getAttribute('href')).not.toContain('return_vps=')
     expect(back.getAttribute('href')).not.toContain('javascript')
@@ -553,21 +644,23 @@ describe('RecordWorkspace', () => {
       <MemoryRouter initialEntries={['/records/rec_001/edit']}>
         <Routes>
           <Route path="/records/:recordId/edit" element={<WorkspaceByRecordId mode="edit" />} />
+          <Route path="/records/:recordId" element={<RecordDetailPage />} />
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.change(screen.getByLabelText('选择附件文件'), { target: { files: [new File(['x'], 'trace.log')] } })
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '上传附件' }))
+    fireEvent.change(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByLabelText('选择附件文件'), { target: { files: [new File(['x'], 'trace.log')] } })
     expect(await screen.findByRole('button', { name: '重试上传trace.log' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
-    fireEvent.click(screen.getByRole('button', { name: '发布修订' }))
+    await publishRecord()
     await waitFor(() => expect(api.createRecordRevision).toHaveBeenCalled())
     await waitFor(() => expect(api.getRecord).toHaveBeenCalledTimes(2))
 
     // 草稿已随发布消费：它名下的失败项不能再对它重试，队列随之清空。
-    fireEvent.click(screen.getByRole('button', { name: '管理材料' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: '重试上传trace.log' })).not.toBeInTheDocument())
+    expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试上传trace.log' })).not.toBeInTheDocument()
   })
 
   it('keeps captured evidence pending on the page and publishes it with the revision', async () => {
@@ -586,11 +679,12 @@ describe('RecordWorkspace', () => {
       <MemoryRouter initialEntries={['/records/rec_001/edit']}>
         <Routes>
           <Route path="/records/:recordId/edit" element={<WorkspaceByRecordId mode="edit" />} />
+          <Route path="/records/:recordId" element={<RecordDetailPage />} />
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     // 主体 VPS 名下的监控实例是默认来源，带记录 ID 预览。
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveDisplayValue('VPS Alpha · Alpha 监控'))
     const addPreview = async () => {
@@ -604,7 +698,7 @@ describe('RecordWorkspace', () => {
       expect.any(AbortSignal),
     )
 
-    const materials = screen.getByRole('dialog', { name: '材料与引用' })
+    const materials = screen.getByRole('dialog', { name: '材料与证据采集' })
     expect(within(materials).getAllByText('待保存')).toHaveLength(2)
     // 已保存的证据不能移除，本次新采集的可以。
     expect(within(materials).queryByRole('button', { name: '移除主机监控 · 上周观测' })).not.toBeInTheDocument()
@@ -612,13 +706,13 @@ describe('RecordWorkspace', () => {
     expect(within(materials).getAllByText('待保存')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
-    fireEvent.click(screen.getByRole('button', { name: '发布修订' }))
+    await publishRecord()
     await waitFor(() => expect(api.createRecordRevision).toHaveBeenCalled())
     expect(api.createRecordRevision).toHaveBeenCalledWith('rec_001', expect.objectContaining({
       evidence_items: [{ existing_snapshot_id: 'evs_old' }, { capture_intent_id: 'eci_2' }],
     }), expect.any(String))
     await waitFor(() => expect(api.getRecord).toHaveBeenCalledTimes(2))
-    fireEvent.click(screen.getByRole('button', { name: '管理材料' }))
+    expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(screen.queryByText('待保存')).not.toBeInTheDocument()
   })
 
@@ -636,8 +730,8 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>
     )
     const first = render(workspace())
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
     await waitFor(() => expect(api.createRecordAllocation).toHaveBeenCalledTimes(1))
@@ -647,7 +741,7 @@ describe('RecordWorkspace', () => {
         requestDigest: api.createRecordAllocation.mock.calls[0]?.[0].request_digest,
       }),
     })]))
-    const firstDialog = screen.getByRole('dialog', { name: '材料与引用' })
+    const firstDialog = screen.getByRole('dialog', { name: '材料与证据采集' })
     expect(await within(firstDialog).findByRole('button', { name: '放弃预留确认' })).toBeEnabled()
     expect(within(firstDialog).getAllByRole('alert')).toHaveLength(1)
     await readyCaptureButton()
@@ -659,8 +753,8 @@ describe('RecordWorkspace', () => {
     expect(screen.getByRole('button', { name: '放弃预留确认' })).toBeEnabled()
     expect(api.createRecordAllocation).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '重试预留确认' }))
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
     await screen.findByRole('region', { name: '证据预览' })
@@ -676,13 +770,13 @@ describe('RecordWorkspace', () => {
     const lookup = deferred.withResolvers<void>()
     bufferGate.previewReadHold = lookup.promise
     render(<MemoryRouter initialEntries={['/records/new?subject=vps%3Avps_0123456789abcdef%3Aaffected%3Aprimary']}><RecordWorkspace mode="new" /></MemoryRouter>)
-    expect(await screen.findByText('正在读取运维记录')).toBeInTheDocument()
+    expect(await screen.findByText('正在读取运维记录…')).toBeInTheDocument()
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '发布修订' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '发布' })).not.toBeInTheDocument()
     expect(api.createRecordAllocation).not.toHaveBeenCalled()
     expect(api.createRecordDraft).not.toHaveBeenCalled()
     await act(async () => { lookup.resolve() })
-    expect(await screen.findByRole('button', { name: '发布修订' })).toHaveAttribute('aria-disabled', 'false')
+    expect(await screen.findByRole('button', { name: '发布' })).toHaveAttribute('aria-disabled', 'false')
   })
 
   it('allows a user to discard an uncertain preview reservation after reload within the capture dialog', async () => {
@@ -694,11 +788,11 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>
     )
     const first = render(workspace())
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
-    const firstDialog = screen.getByRole('dialog', { name: '材料与引用' })
+    const firstDialog = screen.getByRole('dialog', { name: '材料与证据采集' })
     await within(firstDialog).findByRole('button', { name: '放弃预留确认' })
     expect(within(firstDialog).getAllByRole('alert')).toHaveLength(1)
     first.unmount()
@@ -730,16 +824,16 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>
     )
     const first = render(workspace())
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
     await screen.findByRole('region', { name: '证据预览' })
     first.unmount()
 
     render(workspace())
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
     await screen.findByRole('region', { name: '证据预览' })
@@ -780,7 +874,7 @@ describe('RecordWorkspace', () => {
     const lookup = deferred.withResolvers<void>()
     bufferGate.previewReadHold = lookup.promise
     render(<MemoryRouter><RecordWorkspace mode="new" /></MemoryRouter>)
-    expect(await screen.findByText('正在读取运维记录')).toBeInTheDocument()
+    expect(await screen.findByText('正在读取运维记录…')).toBeInTheDocument()
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
     await act(async () => { await applyRecordClientCleanup(store, userId, 'browser3', {
       version: 1, cursor: '1', operation_id: 'rpo_evidencelookup', record_id: allocation.record_id,
@@ -808,8 +902,8 @@ describe('RecordWorkspace', () => {
     )
     const first = render(workspace())
     fireEvent.change(await screen.findByLabelText('标题'), { target: { value: 'private evidence draft' } })
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
     await act(async () => { await reached.promise })
@@ -844,19 +938,21 @@ describe('RecordWorkspace', () => {
         <RecordWorkspace mode="new" />
       </MemoryRouter>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
-    const dialog = screen.getByRole('dialog', { name: '材料与引用' })
+    const dialog = screen.getByRole('dialog', { name: '材料与证据采集' })
     await within(dialog).findByRole('button', { name: '放弃预留确认' })
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
     api.createRecordAllocation.mockImplementationOnce(() => new Promise((_resolve, reject) => {
       failReservation = () => reject(new TypeError('still unavailable'))
     }))
-    const publish = await screen.findByRole('button', { name: '发布修订' })
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '待发布记录' } })
+    const publish = await screen.findByRole('button', { name: '发布' })
     publish.focus()
     fireEvent.click(publish)
+    fireEvent.click(screen.getByRole('button', { name: '确认发布' }))
     await waitFor(() => expect(api.createRecordAllocation).toHaveBeenCalledTimes(2))
     expect(api.createRecordAllocation.mock.calls[1]).toEqual(api.createRecordAllocation.mock.calls[0])
     expect(publish).toHaveAttribute('aria-disabled', 'true')
@@ -881,23 +977,24 @@ describe('RecordWorkspace', () => {
     )
     const first = render(workspace())
     fireEvent.change(await screen.findByLabelText('标题'), { target: { value: '待确认的记录标题' } })
-    fireEvent.click(screen.getByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     fireEvent.click(await readyCaptureButton())
     fireEvent.click(within(await screen.findByRole('region', { name: '证据预览' })).getByRole('button', { name: '加入记录' }))
-    const dialog = screen.getByRole('dialog', { name: '材料与引用' })
+    const dialog = screen.getByRole('dialog', { name: '材料与证据采集' })
     fireEvent.click(within(dialog).getByRole('button', { name: /^插入主机监控/ }))
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    const initialPublish = screen.getByRole('button', { name: '发布修订' })
+    const initialPublish = screen.getByRole('button', { name: '发布' })
     initialPublish.focus()
     fireEvent.click(initialPublish)
+    fireEvent.click(screen.getByRole('button', { name: '确认发布' }))
 
     expect(await screen.findByRole('heading', { name: '待确认的记录标题' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '保存草稿' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
-    expect(screen.getByText('可见性')).toBeInTheDocument()
-    const aside = screen.getByRole('complementary', { name: '记录信息' })
+    expect(screen.getAllByText('可见性').length).toBeGreaterThan(0)
+    const aside = screen.getByRole('complementary', { name: '记录属性与材料' })
     expect(within(aside).getByText(/主机监控.*Alpha 监控/)).toBeInTheDocument()
     expect(within(aside).queryByRole('link', { name: '查看证据' })).not.toBeInTheDocument()
     expect(screen.queryByText('引用已失效')).not.toBeInTheDocument()
@@ -912,7 +1009,7 @@ describe('RecordWorkspace', () => {
     await waitFor(() => expect(api.createRecord).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.getByRole('button', { name: '重试确认发布' })).toHaveAttribute('aria-disabled', 'false'))
     await waitFor(() => {
-      const body = screen.getByRole('article', { name: '记录正文' })
+      const body = screen.getByRole('article', { name: '待确认正文' })
       const reference = within(body).getByText('确认中').closest<HTMLElement>('[data-ref-kind="evidence"]')
       expect(reference).not.toBeNull()
       if (!reference) throw new Error('expected an unconfirmed evidence reference')
@@ -930,11 +1027,11 @@ describe('RecordWorkspace', () => {
     await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'false'))
     expect(retry).toHaveFocus()
     expect(api.createRecord.mock.calls[2]).toEqual(original)
-    const discard = screen.getByRole('button', { name: '放弃确认' })
+    const discard = screen.getByRole('button', { name: '放弃发布确认' })
     discard.focus()
     fireEvent.click(discard)
     await waitFor(() => expect(screen.getByLabelText('标题')).toHaveValue('待确认的记录标题'))
-    expect(screen.getByRole('button', { name: '发布修订' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: '发布' })).toHaveFocus()
   })
 
   it.each(['user', 'route'] as const)('does not apply a delayed evidence allocation after the %s changes', async (changed) => {
@@ -952,8 +1049,8 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>
     )
     const view = render(workspace())
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveValue('monitoring_instance/mi_alpha'))
     expect(screen.getByRole('button', { name: '生成预览' })).toBeEnabled()
     fireEvent.click(await readyCaptureButton())
@@ -974,13 +1071,13 @@ describe('RecordWorkspace', () => {
         </MemoryRouter>,
       )
     }
-    await screen.findByRole('toolbar', { name: '编辑布局' })
+    await screen.findByRole('group', { name: '编辑布局' })
     await act(async () => { finishAllocation?.() })
     expect(api.captureEvidencePreview).not.toHaveBeenCalled()
     if (changed === 'route') return
 
-    fireEvent.click(screen.getByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await screen.findByLabelText('来源')
     await waitFor(() => expect(finishSources).toBeTypeOf('function'))
     expect(screen.getByRole('button', { name: '生成预览' })).toBeDisabled()
@@ -1024,17 +1121,17 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>,
     )
     try {
-      fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-      fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+      await openMaterials()
+      fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
       await waitFor(() => expect(screen.getByLabelText('来源')).toHaveDisplayValue('VPS Alpha · Alpha 监控'))
       fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
       fireEvent.click(within(await screen.findByRole('region', { name: '证据预览' })).getByRole('button', { name: '加入记录' }))
 
       fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-      fireEvent.click(screen.getByRole('button', { name: '发布修订' }))
+      await publishRecord()
       await waitFor(() => expect(api.getRecord).toHaveBeenCalledTimes(2))
-      fireEvent.click(screen.getByRole('button', { name: '管理材料' }))
-      const materials = screen.getByRole('dialog', { name: '材料与引用' })
+      await openMaterials()
+      const materials = screen.getByRole('dialog', { name: '材料与证据采集' })
       // 新修订已带回这份快照：它只作为已保存证据出现一次，不再是“待保存”。
       expect(await within(materials).findByText('主机监控 · 本次观测')).toBeInTheDocument()
       expect(within(materials).queryByText('待保存')).not.toBeInTheDocument()
@@ -1064,17 +1161,17 @@ describe('RecordWorkspace', () => {
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: '管理材料' }))
-    fireEvent.click(screen.getByRole('button', { name: '采集证据' }))
+    await openMaterials()
+    fireEvent.click(within(screen.getByRole('dialog', { name: '材料与证据采集' })).getByRole('button', { name: '采集证据' }))
     await waitFor(() => expect(screen.getByLabelText('来源')).toHaveDisplayValue('VPS Alpha · Alpha 监控'))
     fireEvent.click(screen.getByRole('button', { name: '生成预览' }))
     fireEvent.click(within(await screen.findByRole('region', { name: '证据预览' })).getByRole('button', { name: '加入记录' }))
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
-    fireEvent.click(screen.getByRole('button', { name: '发布修订' }))
+    await publishRecord()
     await waitFor(() => expect(api.createRecordRevision).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByRole('button', { name: '管理材料' }))
-    const materials = screen.getByRole('dialog', { name: '材料与引用' })
+    await openMaterials()
+    const materials = screen.getByRole('dialog', { name: '材料与证据采集' })
     // 已随这次发布提交的证据不能移除，新预览也不能加入。
     expect(within(materials).getByRole('button', { name: '移除主机监控 · VPS Alpha · Alpha 监控' })).toBeDisabled()
     fireEvent.click(within(materials).getByRole('button', { name: '采集证据' }))
@@ -1113,7 +1210,8 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: '发布修订' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: '标题' }), { target: { value: '新记录' } })
+    await publishRecord()
     await waitFor(() => expect(api.createRecord).toHaveBeenCalledWith(expect.objectContaining({
       draft_id: 'dft_001',
       draft_etag: 'etag-1',
@@ -1138,7 +1236,7 @@ describe('RecordWorkspace', () => {
     fireEvent.click(screen.getByRole('link', { name: '编辑' }))
     expect(await screen.findByLabelText('标题')).toHaveValue('Database outage')
     expect(screen.getByTestId('record-probe')).toHaveTextContent(`/records/${NEW_RECORD_ID}/edit?${subjectReturnQuery}`)
-    expect(screen.getByRole('link', { name: '返回主体' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /返回主体/ })).toHaveAttribute(
       'href',
       '/monitoring/mi_001/records?return_vps=vps_tokyo_origin',
     )
@@ -1180,8 +1278,9 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.queryByRole('link', { name: '返回主体' })).not.toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('button', { name: '发布修订' }))
+    expect(screen.queryByRole('link', { name: /返回主体/ })).not.toBeInTheDocument()
+    fireEvent.change(await screen.findByRole('textbox', { name: '标题' }), { target: { value: '新记录' } })
+    await publishRecord()
     await waitFor(() => expect(api.createRecord).toHaveBeenCalled())
 
     const published = await screen.findByTestId('record-probe')
@@ -1191,7 +1290,7 @@ describe('RecordWorkspace', () => {
     expect(published).not.toHaveTextContent('subject=')
     expect(published.textContent).not.toContain(raw)
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '返回主体' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /返回主体/ })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '编辑' })).toHaveAttribute('href', `/records/${NEW_RECORD_ID}/edit`)
   })
 
@@ -1200,13 +1299,15 @@ describe('RecordWorkspace', () => {
     const trashed = recordDetailFixture({ lifecycle: 'trashed', lock_version: active.lock_version + 1, capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false, restore_from_trash: true } })
     api.getRecord.mockResolvedValueOnce(active).mockResolvedValueOnce(trashed)
     api.trashRecord.mockResolvedValue({})
-    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
-    expect(await screen.findByRole('button', { name: '归档' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '移入回收站' }))
+    render(<MemoryRouter initialEntries={['/records/rec_001']}><Routes><Route path="/records/:recordId" element={<RecordDetailPage />} /></Routes></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: '更多记录操作' }))
+    expect(screen.getByRole('menuitem', { name: '归档' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: '移入回收站' }))
     fireEvent.click(within(screen.getByRole('alertdialog', { name: '移入回收站' })).getByRole('button', { name: '确认移入回收站' }))
-    expect(await screen.findByRole('button', { name: '从回收站恢复' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '编辑' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('link', { name: '编辑' })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '更多记录操作' }))
+    expect(screen.getByRole('menuitem', { name: '从回收站恢复' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '归档' })).not.toBeInTheDocument()
   })
 
   it.each([true, false])('focuses the trash action or heading after restore (trash capability: %s)', async (canTrash) => {
@@ -1214,14 +1315,14 @@ describe('RecordWorkspace', () => {
     const active = recordDetailFixture({ capabilities: { read: true, update: true, draft: true, archive: true, restore: false, permanent_delete: false, trash: canTrash } })
     api.getRecord.mockResolvedValueOnce(trashed).mockResolvedValueOnce(active)
     api.restoreRecordFromTrash.mockResolvedValue({})
-    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
-    const restore = await screen.findByRole('button', { name: '从回收站恢复' })
-    restore.focus()
-    fireEvent.click(restore)
-    fireEvent.click(within(screen.getByRole('alertdialog', { name: '从回收站恢复' })).getByRole('button', { name: '确认从回收站恢复' }))
-    await waitFor(() => expect(canTrash
-      ? screen.getByRole('button', { name: '移入回收站' })
-      : screen.getByRole('heading', { name: 'Database outage' })).toHaveFocus())
+    render(<MemoryRouter initialEntries={['/records/rec_001']}><Routes><Route path="/records/:recordId" element={<RecordDetailPage />} /></Routes></MemoryRouter>)
+    const menu = await screen.findByRole('button', { name: '更多记录操作' })
+    fireEvent.click(menu)
+    fireEvent.click(screen.getByRole('menuitem', { name: '从回收站恢复' }))
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: '从回收站恢复' })).getByRole('button', { name: '确认恢复' }))
+    await waitFor(() => expect(menu).toHaveFocus())
+    fireEvent.click(menu)
+    expect(Boolean(screen.queryByRole('menuitem', { name: '移入回收站' }))).toBe(canTrash)
   })
 
   it('keeps its own permanent deletion status visible after the issued cleanup clears the record content', async () => {
@@ -1241,9 +1342,10 @@ describe('RecordWorkspace', () => {
     const accepted = deferred.withResolvers<{ operation_id: string; state: 'online_purging' }>()
     api.executeRecordPermanentDeletion.mockReturnValue(accepted.promise)
     api.getRecordDeletionOperation.mockResolvedValue({ operation_id: 'rpo_cleanup', state: 'online_purged' })
-    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/records/rec_001']}><Routes><Route path="/records/:recordId" element={<RecordDetailPage />} /></Routes></MemoryRouter>)
 
-    fireEvent.click(await screen.findByRole('button', { name: '永久删除…' }))
+    fireEvent.click(await screen.findByRole('button', { name: '更多记录操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '永久删除…' }))
     const dialog = screen.getByRole('alertdialog', { name: '永久删除记录' })
     fireEvent.click(within(dialog).getByRole('button', { name: '获取删除预览' }))
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: '我已了解这条记录将从在线系统永久删除' }))
@@ -1257,7 +1359,7 @@ describe('RecordWorkspace', () => {
     }) })
     expect(screen.queryByText('Database outage')).not.toBeInTheDocument()
     expect(document.querySelector('.record-reading')).toBeNull()
-    expect(screen.getByText('记录不存在')).toBeInTheDocument()
+    expect(screen.getByText('记录不存在或不可访问。')).toBeInTheDocument()
     expect(screen.getByRole('alertdialog', { name: '永久删除记录' })).toBe(dialog)
     expect(within(dialog).queryByText('Database outage')).not.toBeInTheDocument()
     expect(within(dialog).getByText('rec_001')).toBeInTheDocument()
@@ -1281,7 +1383,7 @@ describe('RecordWorkspace', () => {
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(await screen.findByRole('link', { name: '返回回收站审阅' }))
+    fireEvent.click(await screen.findByRole('link', { name: /返回回收站审阅/ }))
     const probe = await screen.findByTestId('trash-probe')
     expect(probe).toHaveTextContent('/records/trash?review=activation')
     expect(JSON.parse(probe.getAttribute('data-state') ?? 'null')).toEqual({ recordTrashResume: 'resume_1' })
@@ -1289,14 +1391,14 @@ describe('RecordWorkspace', () => {
 
   it('does not offer a trash review return without trash navigation state', async () => {
     api.getRecord.mockResolvedValue(recordDetailFixture({ lifecycle: 'trashed' }))
-    render(<MemoryRouter initialEntries={[{ pathname: '/records/rec_001', state: { recordTrashReturn: { path: '/elsewhere', resume: 'x' } } }]}><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    render(<MemoryRouter initialEntries={[{ pathname: '/records/rec_001', state: { recordTrashReturn: { path: '/elsewhere', resume: 'x' } } }]}><Routes><Route path="/records/:recordId" element={<RecordDetailPage />} /></Routes></MemoryRouter>)
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '返回回收站审阅' })).not.toBeInTheDocument()
   })
 
   it('does not offer trash actions when older or denying detail omits the capability', async () => {
     api.getRecord.mockResolvedValue(recordDetailFixture({ lifecycle: 'trashed', capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false } }))
-    render(<MemoryRouter><RecordWorkspace mode="read" recordId="rec_001" /></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/records/rec_001']}><Routes><Route path="/records/:recordId" element={<RecordDetailPage />} /></Routes></MemoryRouter>)
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '从回收站恢复' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '移入回收站' })).not.toBeInTheDocument()
@@ -1308,10 +1410,10 @@ describe('RecordWorkspace', () => {
       capabilities: { read: true, update: false, draft: false, archive: false, restore: false, permanent_delete: false },
     }))
     api.getRecordRevision.mockResolvedValue(recordRevisionFixture())
-    render(<MemoryRouter><RecordWorkspace mode="revision" recordId="rec_001" revisionId="rrv_001" /></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/records/rec_001/revisions/rrv_001']}><Routes><Route path="/records/:recordId/revisions/:revisionId" element={<RecordRevisionPage />} /></Routes></MemoryRouter>)
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '恢复为新修订' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '发布修订' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '发布' })).not.toBeInTheDocument()
     expect(collab.listRecordActions).not.toHaveBeenCalled()
     expect(collab.listRecordComments).not.toHaveBeenCalled()
   })
@@ -1337,7 +1439,7 @@ describe('RecordWorkspace', () => {
         }]}
       >
         <Routes>
-          <Route path="/records/:recordId/revisions/:revisionId" element={<RecordWorkspace mode="revision" recordId="rec_001" revisionId="rrv_001" />} />
+          <Route path="/records/:recordId/revisions/:revisionId" element={<RecordRevisionPage />} />
           <Route path="/records/:recordId" element={<><LocationProbe testId="record-probe" /><WorkspaceByRecordId mode="read" /></>} />
           <Route path="/monitoring/:monitoringInstanceId/records" element={<LocationProbe testId="subject-probe" />} />
         </Routes>
@@ -1348,7 +1450,7 @@ describe('RecordWorkspace', () => {
       'href',
       `/records/rec_001?${subjectReturnQuery}`,
     )
-    fireEvent.click(await screen.findByRole('button', { name: '恢复为新修订' }))
+    await restoreRevision()
     await waitFor(() => expect(api.restoreRecordRevision).toHaveBeenCalled())
 
     const published = await screen.findByTestId('record-probe')
@@ -1399,17 +1501,18 @@ describe('RecordWorkspace', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByRole('link', { name: '返回记录列表' })).toHaveAttribute('href', '/records')
-    expect(screen.getByText('主体：探测目标 · tgt_primary')).toBeInTheDocument()
-    expect(screen.getByText('network, edge')).toBeInTheDocument()
-    expect(screen.getByText('网络，边缘')).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: /返回详情/ })).toHaveAttribute('href', '/records/rec_001')
+    expect(screen.getByLabelText('主体')).toHaveTextContent('Primary Target')
+    expect(screen.getByText('#network, edge')).toBeInTheDocument()
+    expect(screen.getByText('#网络，边缘')).toBeInTheDocument()
     expect(vpsApi.listMonitoringInstances).not.toHaveBeenCalled()
     expect(vpsApi.listTargets).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /发生时间/ }))
     const occurredInput = screen.getByLabelText('发生时间') as HTMLInputElement
     expect(occurredInput.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
 
-    const publish = screen.getByRole('button', { name: '发布修订' })
-    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    const publish = screen.getByRole('button', { name: '发布' })
+    fireEvent.click(screen.getByLabelText('主体'))
     expect(publish).toHaveAttribute('aria-disabled', 'true')
     expect(vpsApi.listMonitoringInstances).not.toHaveBeenCalled()
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
@@ -1417,9 +1520,10 @@ describe('RecordWorkspace', () => {
     expect(screen.getByRole('button', { name: '确认更换主体' })).toBeDisabled()
     fireEvent.change(target, { target: { value: 'mi_900' } })
     fireEvent.click(screen.getByRole('button', { name: '确认更换主体' }))
-    fireEvent.change(screen.getByLabelText('新标签'), { target: { value: 'disk, io，queue' } })
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
-    fireEvent.change(occurredInput, { target: { value: '2026-08-04T09:15' } })
+    fireEvent.change(screen.getByLabelText('添加标签'), { target: { value: 'disk, io，queue' } })
+    fireEvent.keyDown(screen.getByLabelText('添加标签'), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: /发生时间/ }))
+    fireEvent.change(screen.getByLabelText('发生时间'), { target: { value: '2026-08-04T09:15' } })
 
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
     await waitFor(() => expect(api.createRecordDraft).toHaveBeenCalled())
@@ -1439,7 +1543,7 @@ describe('RecordWorkspace', () => {
     vpsApi.listMonitoringInstances.mockResolvedValue([{ monitoring_instance_id: 'mi_1', display_name: '实例甲' }])
     render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
     await screen.findByLabelText('标题')
-    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    fireEvent.click(screen.getByLabelText('主体'))
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
     fireEvent.change(await screen.findByLabelText('目标主体'), { target: { value: 'tgt_1' } })
     expect(screen.getByRole('button', { name: '确认更换主体' })).toBeEnabled()
@@ -1462,15 +1566,15 @@ describe('RecordWorkspace', () => {
     vpsApi.listMonitoringInstances.mockReturnValueOnce(middle.promise)
     render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
     await screen.findByLabelText('标题')
-    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    fireEvent.click(screen.getByLabelText('主体'))
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
     fireEvent.change(await screen.findByLabelText('目标主体'), { target: { value: 'tgt_old' } })
     expect(screen.getByRole('button', { name: '确认更换主体' })).toBeEnabled()
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
-    expect(screen.getByRole('heading', { name: '正在读取资产' })).toBeInTheDocument()
+    expect(screen.getByLabelText('目标主体')).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByRole('option', { name: '旧目标' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('目标主体')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('目标主体')).toBeDisabled()
     const confirm = screen.getByRole('button', { name: '确认更换主体' })
     expect(confirm).toBeDisabled()
     fireEvent.click(confirm)
@@ -1491,18 +1595,18 @@ describe('RecordWorkspace', () => {
     api.getRecord.mockResolvedValue(recordDetailFixture({ current: recordRevisionFixture({ tags: ['network, edge', '网络，边缘'] }) }))
     api.createRecordDraft.mockResolvedValue({ ...draftFixture(), record_id: 'rec_001', base_revision_id: 'rrv_001' })
     render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
-    const input = await screen.findByLabelText('新标签')
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    const input = await screen.findByLabelText('添加标签')
+    fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.getByText('标签不能为空')).toBeInTheDocument()
     fireEvent.change(input, { target: { value: ' NETWORK, EDGE ' } })
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.getByText('标签已存在')).toBeInTheDocument()
     fireEvent.change(input, { target: { value: '😀'.repeat(65) } })
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.getByText('标签不能超过 64 个字符')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '移除标签 网络，边缘' }))
     fireEvent.change(input, { target: { value: 'new，tag' } })
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
+    fireEvent.keyDown(input, { key: 'Enter' })
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
     await waitFor(() => expect(api.createRecordDraft).toHaveBeenCalled())
     expect(api.createRecordDraft.mock.calls[0]?.[0].payload.tags).toEqual(['network, edge', 'new，tag'])
@@ -1517,7 +1621,7 @@ describe('RecordWorkspace', () => {
     vpsApi.listMonitoringInstances.mockResolvedValue([{ monitoring_instance_id: 'mi_1', display_name: '实例甲' }])
     render(<MemoryRouter><RecordWorkspace mode="edit" recordId="rec_001" /></MemoryRouter>)
     await screen.findByLabelText('标题')
-    fireEvent.click(screen.getByRole('button', { name: '更换主体' }))
+    fireEvent.click(screen.getByLabelText('主体'))
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'monitoring_instance' } })
     expect(await screen.findByLabelText('目标主体')).toHaveValue('')
@@ -1525,8 +1629,9 @@ describe('RecordWorkspace', () => {
     expect(screen.queryByRole('option', { name: '目标甲' })).not.toBeInTheDocument()
     vpsApi.listTargets.mockResolvedValue([{ target_id: 'tgt_1', name: '目标甲', host: 'example.test' }])
     fireEvent.change(screen.getByLabelText('主体类型'), { target: { value: 'target' } })
-    fireEvent.change(await screen.findByLabelText('目标主体'), { target: { value: 'tgt_1' } })
-    expect(screen.getByText('该主体和关联角色已存在')).toBeInTheDocument()
+    await screen.findByRole('option', { name: '目标甲' })
+    fireEvent.change(screen.getByLabelText('目标主体'), { target: { value: 'tgt_1' } })
+    expect(screen.getByText('该主体和关联角色已存在。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '确认更换主体' })).toBeDisabled()
   })
 })

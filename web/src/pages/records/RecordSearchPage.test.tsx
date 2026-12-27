@@ -5,6 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as authContext from '../../lib/auth-context'
 import type { RecordDetail } from '../../lib/types'
 import { RecordSearchPage } from './RecordSearchPage'
+import { broadcastRecordInvalidation, createRecordSecurityController } from '../../lib/recordSecurity'
+import type * as DraftBuffers from './draftBuffer'
+
+vi.mock('../../lib/recordClientCleanupConsumer', () => ({
+  reconcileRecordList: async (_userId: string, ids: string[]) => new Set(ids),
+}))
+
+vi.mock('./draftBuffer', async (importOriginal) => {
+  const actual = await importOriginal<typeof DraftBuffers>()
+  return { ...actual, openIndexedDBDraftBuffer: () => actual.memoryDraftBufferStore() }
+})
 
 function mockJSONResponse(body: unknown, status = 200): Response {
   return {
@@ -84,6 +95,7 @@ function renderPage(initialEntry = '/records') {
 
 describe('RecordSearchPage', () => {
   beforeEach(() => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }))
     vi.spyOn(authContext, 'useAuth').mockReturnValue({
       user: {
         user_id: 'u1',
@@ -105,6 +117,7 @@ describe('RecordSearchPage', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('defaults discovery lifecycle on first load without adding URL filters or chips', async () => {
@@ -118,19 +131,95 @@ describe('RecordSearchPage', () => {
     expect(screen.getByRole('heading', { name: '运维记录' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '横向比较' })).toHaveAttribute('href', '/records/compare')
     expect(screen.getByRole('link', { name: '协作通知' })).toHaveAttribute('href', '/record-inbox')
-    await screen.findByText('东京节点磁盘 IO 抖动')
-    expect(await screen.findByRole('region', { name: '记录导出' })).toBeInTheDocument()
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
+    const preview = screen.getByRole('article', { name: '预览 东京节点磁盘 IO 抖动' })
+    expect(within(preview).getByRole('button', { name: '导出' })).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/records/search?lifecycle=active&lifecycle=archived', expect.objectContaining({
       credentials: 'include',
     }))
-    // The filter panel also offers 排障 as an option, so scope to the results.
-    const results = screen.getByRole('table', { name: '记录搜索结果' })
-    expect(within(results).getByText('排障')).toBeInTheDocument()
-    expect(within(results).getByText('排查中')).toBeInTheDocument()
-    expect(within(results).getByText('VPS · Tokyo Edge')).toBeInTheDocument()
+    expect(within(preview).getByText('排障')).toBeInTheDocument()
+    expect(within(preview).getByText('排查中')).toBeInTheDocument()
+    expect(within(preview).getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute('title', 'VPS · 主对象')
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('')
     expect(screen.queryByRole('button', { name: /移除筛选 生命周期/ })).not.toBeInTheDocument()
-    expect(within(screen.getByLabelText('生命周期')).getByRole('option', { name: '在用和已归档' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    expect(screen.getByText('未选时默认在用和已归档')).toBeInTheDocument()
+  })
+
+  it('removes a deleted record and rejects its late page after a cross-tab cleanup', async () => {
+    const removed = searchResult({ record_id: 'rec_searchcleanup', current: { ...searchResult().current, record_id: 'rec_searchcleanup', title: '清理前的私密正文', body_markdown: '不得再次显示' } })
+    const kept = searchResult({ record_id: 'rec_searchkeep', current: { ...searchResult().current, record_id: 'rec_searchkeep', title: '保留记录', body_markdown: '可继续阅读' } })
+    let release!: (response: Response) => void
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockJSONResponse({ items: [removed, kept], next_cursor: 'next' }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderPage()
+    expect(await screen.findByRole('link', { name: '清理前的私密正文' })).toBeInTheDocument()
+    expect(screen.getByText('不得再次显示')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+    const remote = new BroadcastChannel('houfeng-record-security')
+    remote.postMessage({ type: 'cleanup', userId: 'u1', event: {
+      version: 1, cursor: '1', operation_id: 'rpo_searchcleanup', record_id: 'rec_searchcleanup',
+      cleanup_epoch: '1', scopes: ['markdown_workspace'],
+    } })
+    await waitFor(() => expect(screen.queryByText('不得再次显示')).not.toBeInTheDocument())
+    release(mockJSONResponse({ items: [removed, kept] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: '清理前的私密正文' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '保留记录' })).toBeInTheDocument()
+    expect(screen.getByText('可继续阅读')).toBeInTheDocument()
+    remote.close()
+  })
+
+  it('does not expose a first-page response that arrived after cross-tab deletion', async () => {
+    const removed = searchResult({ record_id: 'rec_searchlate', current: { ...searchResult().current, record_id: 'rec_searchlate', title: '迟到的私密记录' } })
+    let release!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve })))
+    renderPage()
+    const received = vi.fn()
+    const witness = createRecordSecurityController('rec_searchlate', 'u1', 0, received)
+    const remote = new BroadcastChannel('houfeng-record-security')
+    remote.postMessage({ type: 'cleanup', userId: 'u1', event: {
+      version: 1, cursor: '1', operation_id: 'rpo_searchlate', record_id: 'rec_searchlate',
+      cleanup_epoch: '1', scopes: ['markdown_workspace'],
+    } })
+    await waitFor(() => expect(received).toHaveBeenCalled())
+    release(mockJSONResponse({ items: [removed, searchResult()] }))
+    expect(await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })).toBeInTheDocument()
+    expect(screen.queryByText('迟到的私密记录')).not.toBeInTheDocument()
+    witness.dispose()
+    remote.close()
+  })
+
+  it('drops an in-flight row invalidated before its identity was returned', async () => {
+    const removed = searchResult({ record_id: 'rec_searchinvalid', current: { ...searchResult().current, record_id: 'rec_searchinvalid', title: '失效的迟到记录' } })
+    let release!: (response: Response) => void
+    const fetchMock = vi.fn().mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderPage()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    broadcastRecordInvalidation('u1', 'rec_searchinvalid')
+    release(mockJSONResponse({ items: [removed, searchResult()] }))
+    expect(await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })).toBeInTheDocument()
+    expect(screen.queryByText('失效的迟到记录')).not.toBeInTheDocument()
+  })
+
+  it.each([390, 1024])('keeps keyboard focus on the selected result at %ipx', async (width) => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: width <= 1080 }))
+    const scroll = vi.fn()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse({ items: [searchResult()] })))
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    try {
+      renderPage()
+      const link = await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
+      link.focus()
+      expect(link).toHaveFocus()
+      expect(scroll).not.toHaveBeenCalled()
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', previous)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    }
   })
 
   it('opens candidate compare when visible results cover two subjects', async () => {
@@ -156,7 +245,7 @@ describe('RecordSearchPage', () => {
       mockJSONResponse({ items: [searchResult(), second], generation: 7 }),
     ))
     renderPage()
-    await screen.findByText('大阪节点网络抖动')
+    await screen.findByRole('link', { name: '大阪节点网络抖动' })
     const href = screen.getByRole('link', { name: '横向比较' }).getAttribute('href') ?? ''
     expect(href.startsWith('/records/compare?state=')).toBe(true)
   })
@@ -184,10 +273,36 @@ describe('RecordSearchPage', () => {
       mockJSONResponse({ items: [searchResult(), second], generation: 7 }),
     ))
     renderPage()
-    await screen.findByText('大阪节点网络抖动')
-    expect(screen.getByText('当前导出：东京节点磁盘 IO 抖动（rec_001）')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('VPS · Osaka Edge'))
-    expect(screen.getByText('当前导出：大阪节点网络抖动（rec_002）')).toBeInTheDocument()
+    await screen.findByRole('link', { name: '大阪节点网络抖动' })
+    fireEvent.click(within(screen.getByRole('article', { name: '预览 东京节点磁盘 IO 抖动' })).getByRole('button', { name: '导出' }))
+    expect(await screen.findByRole('region', { name: '记录导出' })).toHaveTextContent('东京节点磁盘 IO 抖动')
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    fireEvent.focus(screen.getByRole('link', { name: '大阪节点网络抖动' }))
+    fireEvent.click(within(screen.getByRole('article', { name: '预览 大阪节点网络抖动' })).getByRole('button', { name: '导出' }))
+    expect(await screen.findByRole('region', { name: '记录导出' })).toHaveTextContent('大阪节点网络抖动')
+  })
+
+  it.each(['cleanup', 'invalidate'])('closes the pinned export when its record receives %s without exporting the remaining row', async (eventType) => {
+    const firstId = eventType === 'cleanup' ? 'rec_exportcleanup' : 'rec_exportinvalidate'
+    const first = searchResult({ record_id: firstId, current: { ...searchResult().current, record_id: firstId, title: '导出记录 A' } })
+    const second = searchResult({ record_id: 'rec_exportb', current: { ...searchResult().current, record_id: 'rec_exportb', title: '保留记录 B' } })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse({ items: [first, second], generation: 7 })))
+    renderPage()
+    const secondLink = await screen.findByRole('link', { name: '保留记录 B' })
+    fireEvent.click(within(screen.getByRole('article', { name: '预览 导出记录 A' })).getByRole('button', { name: '导出' }))
+    expect(await screen.findByRole('region', { name: '记录导出' })).toHaveTextContent('导出记录 A')
+    fireEvent.focus(secondLink)
+    expect(screen.getByRole('region', { name: '记录导出' })).toHaveTextContent('导出记录 A')
+    const remote = new BroadcastChannel('houfeng-record-security')
+    remote.postMessage(eventType === 'invalidate'
+      ? { type: 'invalidate', userId: 'u1', recordId: firstId }
+      : { type: 'cleanup', userId: 'u1', event: { version: 1, cursor: '1', operation_id: 'rpo_exporta', record_id: firstId, cleanup_epoch: '1', scopes: ['markdown_workspace'] } })
+    await waitFor(() => expect(screen.queryByRole('region', { name: '记录导出' })).not.toBeInTheDocument())
+    expect(screen.getByRole('link', { name: '保留记录 B' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '导出记录 A' })).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('article', { name: '预览 保留记录 B' })).getByRole('button', { name: '导出' }))
+    expect(await screen.findByRole('region', { name: '记录导出' })).toHaveTextContent('保留记录 B')
+    remote.close()
   })
 
   it('sends the filters carried by the URL', async () => {
@@ -223,24 +338,19 @@ describe('RecordSearchPage', () => {
   it('applies the text query through canonical URL state', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockJSONResponse({ items: [], generation: 7 }))
-      .mockResolvedValueOnce(mockJSONResponse({ items: [searchResult()], generation: 7 }))
+      .mockResolvedValue(mockJSONResponse({ items: [searchResult()], generation: 7 }))
     vi.stubGlobal('fetch', fetchMock)
     renderPage()
     await screen.findByText('没有在用或已归档的记录')
-    expect(screen.getByText(/生命周期 → 回收站/)).toBeInTheDocument()
+    expect(screen.getByText(/高级筛选中查看回收站/)).toBeInTheDocument()
 
-    const typeSelect = screen.getByLabelText('记录类型')
-    expect(within(typeSelect).getByRole('option', { name: '全部' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '类型 全部' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '排障' }))
     fireEvent.change(screen.getByLabelText('关键词'), { target: { value: '  磁盘 IO  ' } })
-    fireEvent.change(typeSelect, { target: { value: 'troubleshooting' } })
-    // 追加式筛选：下拉复位，空选项如实显示已选数量并高亮胶囊。
-    expect(typeSelect).toHaveValue('')
-    expect(within(typeSelect).getByRole('option', { name: '已选 1' })).toBeInTheDocument()
-    expect(typeSelect.closest('label')).toHaveClass('is-filtered')
-    expect(screen.getByLabelText('关键词').closest('label')).toHaveClass('is-filtered')
-    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    expect(screen.getByRole('button', { name: '类型 已选 1' })).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByLabelText('关键词'), { key: 'Enter' })
 
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
     await waitFor(() => expect(screen.getByLabelText('当前查询参数')).toHaveTextContent(
       '?q=%E7%A3%81%E7%9B%98+IO&type=troubleshooting',
     ))
@@ -261,7 +371,7 @@ describe('RecordSearchPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage('/records?q=disk')
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
 
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
 
@@ -273,7 +383,7 @@ describe('RecordSearchPage', () => {
       '/api/records/search?q=disk&lifecycle=active&lifecycle=archived&cursor=cursor-2',
       expect.any(Object),
     )
-    expect(screen.getByText('东京节点磁盘 IO 抖动')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '东京节点磁盘 IO 抖动' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument()
   })
 
@@ -284,7 +394,7 @@ describe('RecordSearchPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage('/records?lifecycle=trashed')
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
     expect(screen.getByRole('button', { name: '移除筛选 生命周期: 回收站' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
 
@@ -314,11 +424,11 @@ describe('RecordSearchPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage('/records?q=disk')
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
 
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
 
-    await screen.findByText('重建后的首页记录')
+    await screen.findByRole('link', { name: '重建后的首页记录' })
     expect(screen.getByText(/搜索索引已重建/)).toBeInTheDocument()
     expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?q=disk&lifecycle=active&lifecycle=archived', expect.any(Object))
     expect(screen.queryByText('东京节点磁盘 IO 抖动')).not.toBeInTheDocument()
@@ -337,7 +447,7 @@ describe('RecordSearchPage', () => {
     await screen.findByText('记录搜索暂不可用')
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
 
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
   })
 
   it('drops results from a superseded filter while the next search is in flight', async () => {
@@ -354,13 +464,13 @@ describe('RecordSearchPage', () => {
 
     renderPage()
     fireEvent.change(screen.getByLabelText('关键词'), { target: { value: '磁盘' } })
-    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    fireEvent.keyDown(screen.getByLabelText('关键词'), { key: 'Enter' })
 
-    await screen.findByText('第二次搜索的记录')
+    await screen.findByRole('link', { name: '第二次搜索的记录' })
     releaseFirst?.(mockJSONResponse({ items: [searchResult()], generation: 7 }))
 
     await waitFor(() => expect(screen.queryByText('东京节点磁盘 IO 抖动')).not.toBeInTheDocument())
-    expect(screen.getByText('第二次搜索的记录')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '第二次搜索的记录' })).toBeInTheDocument()
   })
 
   it('immediately applies and re-searches when removing a filter chip', async () => {
@@ -374,7 +484,7 @@ describe('RecordSearchPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '移除筛选 类型: 排障' }))
 
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
     expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?lifecycle=active&lifecycle=archived&tag=io', expect.any(Object))
   })
@@ -389,17 +499,14 @@ describe('RecordSearchPage', () => {
     await screen.findByText('没有匹配的记录')
 
     fireEvent.change(screen.getByLabelText('关键词'), { target: { value: '未提交关键词' } })
-    fireEvent.change(screen.getByLabelText('状态分组'), { target: { value: 'pending' } })
-    expect(screen.getByRole('button', { name: '移除筛选 状态分组: 待处理' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '移除筛选 类型: 排障' }))
 
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock).toHaveBeenLastCalledWith('/api/records/search?lifecycle=active&lifecycle=archived&tag=io', expect.any(Object))
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('?tag=io')
     expect(screen.getByLabelText('当前查询参数')).not.toHaveTextContent('q=')
     expect(screen.getByLabelText('关键词')).toHaveValue('未提交关键词')
-    expect(screen.getByRole('button', { name: '移除筛选 状态分组: 待处理' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '移除筛选 类型: 排障' })).not.toBeInTheDocument()
   })
 
@@ -410,8 +517,9 @@ describe('RecordSearchPage', () => {
     renderPage('/records?tag=io')
     await screen.findByText('没有匹配的记录')
 
-    fireEvent.change(screen.getByLabelText('记录类型'), { target: { value: 'maintenance' } })
-    fireEvent.click(screen.getByRole('button', { name: '移除筛选 类型: 维护' }))
+    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '维护' }))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
 
     expect(screen.queryByRole('button', { name: '移除筛选 类型: 维护' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '移除筛选 标签: io' })).toBeInTheDocument()
@@ -442,14 +550,13 @@ describe('RecordSearchPage', () => {
     ))
 
     renderPage()
-    await screen.findByText('东京节点磁盘 IO 抖动')
+    await screen.findByRole('link', { name: '东京节点磁盘 IO 抖动' })
 
-    expect(screen.getByText('标题链接打开详情。')).toBeInTheDocument()
+    const row = screen.getByRole('link', { name: '东京节点磁盘 IO 抖动' })
+    expect(row).toHaveAttribute('href', '/records/rec_001')
+    expect(screen.queryByRole('button', { name: '导出' })).not.toBeInTheDocument()
+    fireEvent.focus(row)
+    expect(screen.getByRole('article', { name: '预览 东京节点磁盘 IO 抖动' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '记录导出' })).not.toBeInTheDocument()
-    const row = screen.getByText('VPS · Tokyo Edge').closest('tr')
-    expect(row).not.toBeNull()
-    expect(row).not.toHaveClass('data-table__row--selected')
-    fireEvent.click(screen.getByText('VPS · Tokyo Edge'))
-    expect(row).not.toHaveClass('data-table__row--selected')
   })
 })

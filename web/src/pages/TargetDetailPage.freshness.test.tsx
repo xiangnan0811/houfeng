@@ -5,6 +5,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TargetDetailPage } from './TargetDetailPage'
 import type { ProbeObservationFreshness, TargetObservationFreshness, TargetRecord } from '../lib/types'
 
+function profileFact(label: string) {
+  return within(screen.getByRole('region', { name: '入口资料' })).getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement
+}
+
+function managementTrigger() {
+  return screen.getByRole('button', { name: '运行控制操作' })
+}
+
+function openManagement() {
+  const trigger = managementTrigger()
+  if (!trigger.hasAttribute('disabled') && trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
+  return trigger
+}
+
+function managementAction(action: string) {
+  const trigger = openManagement()
+  if (trigger.hasAttribute('disabled')) return trigger
+  return within(screen.getByRole('menu', { name: '运行控制操作' })).getByRole('menuitem', { name: new RegExp(`^${action}`) })
+}
+
+function probeAction(action: string, probeItemId: string) {
+  const trigger = screen.getByRole('button', { name: new RegExp(`^操作 探测项 ${probeItemId}\\b`) })
+  if (trigger.hasAttribute('disabled')) return trigger
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
+  return screen.getByRole('menuitem', { name: action })
+}
+
 const hook = vi.hoisted(() => ({
   epoch: 0,
   callback: null as null | ((context: { isCurrent: () => boolean }) => Promise<void>),
@@ -211,14 +238,14 @@ describe('TargetDetailPage observation freshness', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
     expect(screen.getByText('HTTP 探测失败')).toBeInTheDocument()
     expect(screen.getAllByText('观测已过期').length).toBeGreaterThan(0)
-    expect(screen.getByText('最近已知健康')).toBeInTheDocument()
-    expect(screen.getByText('活跃异常仍以最近已知健康为准。')).toBeInTheDocument()
+    expect(screen.getByTitle('最近已知健康')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /另有 .* 条/ }))
+    expect(screen.getByText('活跃异常仍以最近已知健康为准')).toBeInTheDocument()
     expect(screen.queryByText('当前正常')).not.toBeInTheDocument()
     expect(screen.queryByText('已恢复')).not.toBeInTheDocument()
-    const band = screen.getByLabelText('目标状态')
-    expect(band).toHaveTextContent('新鲜')
-    expect(band).toHaveTextContent('启用')
-    expect(band).toHaveTextContent('评估于')
+    expect(profileFact('观测新鲜度')).toHaveTextContent('观测已过期')
+    expect(profileFact('观测新鲜度').querySelector('[title^="评估于"]')).toBeInTheDocument()
+    expect(profileFact('运行状态')).toHaveTextContent('启用')
   })
 
   it('shows mixed probe deadlines and does not call a historical normal result current', async () => {
@@ -292,7 +319,7 @@ describe('TargetDetailPage observation freshness', () => {
             http_status: 200,
             tls_expiry_days: null,
             maintenance_context: true,
-            is_backfilled: false,
+            is_backfilled: true,
             sync_batch_id: 'sync',
           }],
         })
@@ -304,17 +331,19 @@ describe('TargetDetailPage observation freshness', () => {
     renderDetail()
     await waitFor(() => expect(screen.getByText('HTTP')).toBeInTheDocument())
 
-    const httpRow = screen.getByText('HTTP').closest('tr') as HTMLElement
-    const tlsRow = screen.getByText('TLS').closest('tr') as HTMLElement
-    const disabledRow = screen.getByText('TCP').closest('tr') as HTMLElement
+    const httpRow = screen.getByRole('region', { name: /^探测项 pb_http/ })
+    const tlsRow = screen.getByRole('region', { name: /^探测项 pb_tls/ })
+    const disabledRow = screen.getByRole('region', { name: /^探测项 pb_off/ })
+    expect(within(httpRow).getByText('维护上下文 · 回填记录')).toBeInTheDocument()
+    fireEvent.click(within(httpRow).getByRole('button', { name: /^查看明细/ }))
     expect(screen.getByText('部分观测过期')).toBeInTheDocument()
     expect(screen.getByText('最近一次正常，当前证据不足')).toBeInTheDocument()
     expect(screen.queryByText('当前正常')).not.toBeInTheDocument()
-    expect(within(httpRow).getByText('过期于')).toBeInTheDocument()
-    expect(within(httpRow).getByText('维护上下文')).toBeInTheDocument()
-    expect(within(httpRow).getByText('成功')).toBeInTheDocument()
-    expect(within(tlsRow).getByText('有效至')).toBeInTheDocument()
-    expect(within(tlsRow).getByText('6h')).toBeInTheDocument()
+    expect(within(httpRow).getByText(/过期于/)).toBeInTheDocument()
+    expect(within(httpRow).getByText('最近结果').nextElementSibling).toHaveTextContent('成功，维护上下文，回填记录')
+    fireEvent.click(within(tlsRow).getByRole('button', { name: /^查看明细/ }))
+    expect(within(tlsRow).getByText(/有效至/)).toBeInTheDocument()
+    expect(within(tlsRow).getByText(/每 6 小时/)).toBeInTheDocument()
     expect(within(disabledRow).getAllByText('已停用').length).toBeGreaterThan(0)
     expect(within(disabledRow).queryByText('等待新观测')).not.toBeInTheDocument()
   })
@@ -343,8 +372,8 @@ describe('TargetDetailPage observation freshness', () => {
     await waitFor(() => expect(emptyStateAddProbeButton()).toBeInTheDocument())
     fireEvent.click(emptyStateAddProbeButton())
     fireEvent.change(screen.getByLabelText('端口'), { target: { value: '8443' } })
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    openManagement()
+    fireEvent.click(managementAction('编辑标签与备注'))
     const note = screen.getByLabelText('备注')
     fireEvent.change(note, { target: { value: '草稿备注' } })
     note.focus()
@@ -387,8 +416,8 @@ describe('TargetDetailPage observation freshness', () => {
     renderDetail()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
     const pendingRead = hook.refresh?.()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    openManagement()
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('标签'), { target: { value: 'kept' } })
     fireEvent.click(screen.getByRole('button', { name: '保存标签与备注' }))
     await waitFor(() => expect(hook.epoch).toBeGreaterThan(0))
@@ -401,7 +430,7 @@ describe('TargetDetailPage observation freshness', () => {
     expect(screen.queryByRole('heading', { name: '过期读' })).not.toBeInTheDocument()
 
     save.resolve(mockJSONResponse(saved))
-    await waitFor(() => expect(screen.getByText('标签：kept')).toBeInTheDocument())
+    await waitFor(() => expect(profileFact('标签')).toHaveTextContent('kept'))
     expect(screen.queryByRole('heading', { name: '过期读' })).not.toBeInTheDocument()
   })
 
@@ -425,7 +454,7 @@ describe('TargetDetailPage observation freshness', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
     await flushVisibleRefresh()
 
-    const notice = screen.getByText('更新失败，显示上次结果').closest('.observability-notice')
+    const notice = screen.getByText('更新失败，显示上次结果').closest('[role="status"]')
     expect(notice).not.toBeNull()
     expect(notice?.querySelector('.timestamp')).not.toBeNull()
     expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument()
@@ -545,15 +574,14 @@ describe('TargetDetailPage observation freshness', () => {
 
     renderDetail()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    openManagement()
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '草稿备注' } })
 
     await flushVisibleRefresh()
-    const groupItem = screen.getByText('分组').closest('.target-detail-identity__item')
-    expect(groupItem).toHaveTextContent('west')
+    expect(profileFact('分组')).toHaveTextContent('west')
     expect(screen.getByLabelText('备注')).toHaveValue('草稿备注')
-    expect(screen.getByLabelText('Group')).toHaveValue('prod')
+    expect(screen.getByLabelText('分组')).toHaveValue('prod')
     expect(screen.getByRole('button', { name: '以当前版本为基准' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '保存标签与备注' }))
@@ -598,17 +626,17 @@ describe('TargetDetailPage observation freshness', () => {
 
     renderDetail()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    openManagement()
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '草稿备注' } })
     await flushVisibleRefresh()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
 
     expect(screen.queryByLabelText('备注')).not.toBeInTheDocument()
-    expect(screen.getByText('备注：服务器备注')).toBeInTheDocument()
+    expect(profileFact('备注')).toHaveTextContent('服务器备注')
     expect(screen.queryByRole('button', { name: '以当前版本为基准' })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '第二次草稿' } })
     await flushVisibleRefresh()
     expect(screen.getByRole('button', { name: '以当前版本为基准' })).toBeInTheDocument()
@@ -616,7 +644,7 @@ describe('TargetDetailPage observation freshness', () => {
     expect(screen.queryByRole('button', { name: '以当前版本为基准' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('备注')).toHaveValue('第二次草稿')
     fireEvent.click(screen.getByRole('button', { name: '保存标签与备注' }))
-    await waitFor(() => expect(screen.getByText('备注：第二次草稿')).toBeInTheDocument())
+    await waitFor(() => expect(profileFact('备注')).toHaveTextContent('第二次草稿'))
     expect(matches).toEqual(['"2026-04-24T11:00:00Z"'])
   })
 
@@ -646,14 +674,14 @@ describe('TargetDetailPage observation freshness', () => {
       </MemoryRouter>,
     )
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    openManagement()
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '草稿备注' } })
     fireEvent.click(screen.getByRole('button', { name: 'switch target' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument())
     expect(screen.queryByDisplayValue('草稿备注')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    openManagement()
+    fireEvent.click(managementAction('编辑标签与备注'))
     expect(screen.getByLabelText('备注')).toHaveValue('缓存备注')
   })
 
@@ -693,9 +721,9 @@ describe('TargetDetailPage observation freshness', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderDetail()
-    await waitFor(() => expect(screen.getByRole('button', { name: /停用 探测项 pb_http/ })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '恢复' }))
-    fireEvent.click(screen.getByRole('button', { name: /停用 探测项 pb_http/ }))
+    await waitFor(() => expect(probeAction('停用', 'pb_http')).toBeInTheDocument())
+    fireEvent.click(managementAction('恢复'))
+    fireEvent.click(probeAction('停用', 'pb_http'))
     await waitFor(() => {
       const urls = fetchMock.mock.calls.map(([input]) => requestUrl(input))
       expect(urls).toContain('/api/targets/tg_001/runtime/resume')
@@ -708,9 +736,9 @@ describe('TargetDetailPage observation freshness', () => {
     if (first === 'resume') resumeGate.resolve(resumeResult)
     else probeGate.resolve(probeResult)
     if (first === 'resume') {
-      await waitFor(() => expect(screen.getByRole('button', { name: '暂停' })).toBeInTheDocument())
+      await waitFor(() => expect(managementAction('暂停')).toBeInTheDocument())
     } else {
-      await waitFor(() => expect(screen.getByRole('button', { name: /启用 探测项 pb_http/ })).toBeInTheDocument())
+      await waitFor(() => expect(probeAction('启用', 'pb_http')).toBeInTheDocument())
     }
     expect(targetReads).toBe(1)
     expect(screen.queryByRole('heading', { name: '刷新后' })).not.toBeInTheDocument()

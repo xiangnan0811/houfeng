@@ -104,6 +104,16 @@ function report(overrides: Partial<VPSIPQualityReport> = {}): VPSIPQualityReport
   }
 }
 
+function openRiskEvidence() {
+  fireEvent.click(screen.getAllByRole('button', { name: /评分与因子/ })[0]!)
+  return screen.getByRole('dialog', { name: '检测证据' })
+}
+
+function openOwnerEvidence() {
+  fireEvent.click(screen.getByRole('button', { name: /归属详情/ }))
+  return screen.getByRole('dialog', { name: '检测证据' })
+}
+
 const OBSERVED = '2026-06-08T12:00:00Z'
 
 function productSummary(): IPQualityProductSummary {
@@ -277,17 +287,15 @@ describe('IPQualityDashboard', () => {
     expect(identity).toHaveTextContent('IPv4')
     expect(within(identity).getByRole('button', { name: '复制出口 IP' })).toBeInTheDocument()
     expect(within(identity).queryByText(/link|v1\.1\.0|ipq_001|AS64500/)).not.toBeInTheDocument()
-    const historyAnchor = screen.getByRole('link', { name: '历史' })
-    expect(historyAnchor).toHaveAttribute('href', '#ip-quality-history-title')
-    // 普通激活把焦点移到历史标题；修饰键点击（新窗口/标签）不劫持焦点。
-    const historyHeading = screen.getByRole('heading', { level: 2, name: '历史报告' })
-    historyAnchor.focus()
-    fireEvent.click(historyAnchor, { button: 0, metaKey: true })
-    expect(document.activeElement).toBe(historyAnchor)
-    fireEvent.click(historyAnchor, { button: 0, ctrlKey: true })
-    expect(document.activeElement).toBe(historyAnchor)
-    fireEvent.click(historyAnchor, { button: 0 })
-    expect(document.activeElement).toBe(historyHeading)
+    const history = screen.getByRole('link', { name: '历史' })
+    const heading = screen.getByRole('heading', { level: 2, name: '历史报告' })
+    expect(history).toHaveAttribute('href', '#ip-quality-history-title')
+    history.focus()
+    fireEvent.click(history, { ctrlKey: true })
+    expect(history).toHaveFocus()
+    fireEvent.click(history)
+    expect(heading).toHaveFocus()
+    expect(screen.getByRole('button', { name: '全部 1 份' })).toBeInTheDocument()
     // 旧报告没有 product：只给短标记，不铺解释段落。
     expect(screen.getByText('旧版报告')).toBeInTheDocument()
     expect(screen.queryByRole('note', { name: '服务探测可信度' })).not.toBeInTheDocument()
@@ -296,7 +304,7 @@ describe('IPQualityDashboard', () => {
   it('labels a legacy rating as legacy and keeps product-only modules truthful', () => {
     renderDashboard(report())
 
-    const providers = screen.getByRole('heading', { name: '风险评分与因子' }).closest('section') as HTMLElement
+    const providers = openRiskEvidence()
     expect(within(providers).getByRole('group', { name: '风险命中' })).toHaveTextContent('旧版评级 · 高风险')
     // 旧行只有评级、没有真实原始分：不造评分行，旧版评级只留在头部标记。
     expect(within(providers).queryByRole('list', { name: '风险评分' })).not.toBeInTheDocument()
@@ -318,7 +326,7 @@ describe('IPQualityDashboard', () => {
     expect(mail).toHaveTextContent('旧版报告无此项')
     const blacklist = screen.getByRole('heading', { name: '黑名单' }).closest('section') as HTMLElement
     expect(blacklist).toHaveTextContent('旧版报告无此项')
-    expect(screen.getByRole('region', { name: '基础信息' })).toHaveTextContent('AS64500')
+    expect(screen.getByLabelText('基础信息')).toHaveTextContent('AS64500')
   })
 
   it('keeps one legacy score row only when the source gave an actual score', () => {
@@ -326,7 +334,7 @@ describe('IPQualityDashboard', () => {
     renderDashboard(report({
       provider_results: base.provider_results.map((row) => (row.provider === 'ipinfo' ? { ...row, risk_score: '82' } : row)),
     }))
-    const providers = screen.getByRole('heading', { name: '风险评分与因子' }).closest('section') as HTMLElement
+    const providers = openRiskEvidence()
     const items = within(within(providers).getByRole('list', { name: '风险评分' })).getAllByRole('listitem')
     expect(items).toHaveLength(1)
     expect(items[0]).toHaveTextContent('ipinfo')
@@ -338,14 +346,14 @@ describe('IPQualityDashboard', () => {
     renderDashboard(report())
 
     const services = screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement
-    expect(within(services).getByLabelText('服务状态统计')).toHaveTextContent('1 可用1 受限1 未知')
-    expect(within(services).getByText('解锁 · JP')).toBeInTheDocument()
-    expect(within(services).getByText('受阻')).toBeInTheDocument()
-    // 未知原因只在折叠详情里，主卡片只有短状态。
-    const disney = within(services).getByText('Disney+').closest('li') as HTMLElement
-    expect(within(disney).getByText('未知')).toBeInTheDocument()
-    expect(within(disney).getByText('原因：默认探测暂不支持该服务').closest('details')).not.toHaveAttribute('open')
+    expect(within(services).getByLabelText('服务状态统计')).toHaveTextContent('1/3 可用，1 未知')
+    expect(within(services).getByRole('button', { name: 'ChatGPT：解锁 · JP' })).toHaveTextContent('JP')
+    expect(within(services).getByRole('button', { name: 'Netflix：受阻' })).toBeInTheDocument()
+    const disney = within(services).getByRole('button', { name: 'Disney+：未知' })
+    expect(disney).toHaveTextContent('未知')
     expect(within(services).queryByText(/openai_status_probe|211|skipped|连接方式未检测|服务地区未知/)).not.toBeInTheDocument()
+    fireEvent.click(disney)
+    expect(screen.getByRole('dialog', { name: '检测证据' })).toHaveTextContent('默认探测暂不支持该服务')
   })
 
   it('keeps duplicate service rows distinct by service and source', () => {
@@ -358,8 +366,8 @@ describe('IPQualityDashboard', () => {
 
     const services = screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement
     expect(within(services).getAllByText('ChatGPT')).toHaveLength(2)
-    expect(within(services).getByText('解锁 · JP')).toBeInTheDocument()
-    expect(within(services).getByText('受阻 · US')).toBeInTheDocument()
+    expect(within(services).getByRole('button', { name: 'ChatGPT：解锁 · JP' })).toBeInTheDocument()
+    expect(within(services).getByRole('button', { name: 'ChatGPT：受阻 · US' })).toBeInTheDocument()
   })
 
   it('does not treat unknown service rows as blocked', () => {
@@ -372,8 +380,10 @@ describe('IPQualityDashboard', () => {
     }))
 
     const stats = screen.getByLabelText('服务状态统计')
-    expect(stats).toHaveTextContent('0 受限')
+    expect(stats).toHaveTextContent('0/2 可用')
     expect(stats).toHaveTextContent('2 未知')
+    expect(screen.getByRole('button', { name: 'Netflix：未知' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Disney+：未知' })).toBeInTheDocument()
     expect(screen.getByText('部分采集')).toBeInTheDocument()
   })
 
@@ -394,17 +404,18 @@ describe('IPQualityDashboard', () => {
     renderDashboard(report({ history }))
 
     const section = screen.getByRole('heading', { name: '历史报告' }).closest('section') as HTMLElement
-    const items = within(section).getAllByRole('listitem')
-    expect(items).toHaveLength(5)
-    expect(within(section).getByText('当前查看').closest('li')).toHaveAttribute('aria-current', 'page')
+    fireEvent.click(within(section).getByRole('button', { name: '全部 7 份' }))
+    const dialog = screen.getByRole('dialog', { name: '历史报告 · 7 份' })
+    const items = within(dialog).getAllByRole('listitem')
+    expect(items).toHaveLength(7)
+    expect(items[1]).toHaveAttribute('aria-current', 'page')
     // revision1 历史用服务端事实，不再出现 unknown/低风险冲突；旧报告明确标为旧版评级。
     expect(items[0]).toHaveTextContent('VPN')
     expect(items[0]).toHaveTextContent('黑名单 1')
     expect(items[0]).toHaveTextContent('服务 5 可用')
     expect(items[0]).not.toHaveTextContent('评级')
     expect(items[1]).toHaveTextContent('旧版评级 · 中风险')
-    fireEvent.click(within(section).getByRole('button', { name: '显示全部 7 份' }))
-    const links = within(section).getAllByRole('link', { name: /^查看 .* 的报告$/ })
+    const links = within(dialog).getAllByRole('link')
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       '/vps/vps_001/ip-quality?ip_version=4&report_id=ipq_000',
       '/vps/vps_001/ip-quality?ip_version=4&report_id=ipq_002',
@@ -413,7 +424,7 @@ describe('IPQualityDashboard', () => {
       '/vps/vps_001/ip-quality?ip_version=4&report_id=ipq_005',
       '/vps/vps_001/ip-quality?ip_version=4&report_id=ipq_006',
     ])
-    expect(within(section).getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true')
+    expect(dialog).toBeInTheDocument()
   })
 
   it('states collection facts per history report without a negative risk verdict', () => {
@@ -436,7 +447,9 @@ describe('IPQualityDashboard', () => {
     renderDashboard(report({ history }))
 
     const section = screen.getByRole('heading', { name: '历史报告' }).closest('section') as HTMLElement
-    const items = within(section).getAllByRole('listitem')
+    fireEvent.click(within(section).getByRole('button', { name: '全部 5 份' }))
+    const dialog = screen.getByRole('dialog', { name: '历史报告 · 5 份' })
+    const items = within(dialog).getAllByRole('listitem')
     expect(items).toHaveLength(5)
     for (const item of items) expect(item).not.toHaveTextContent(/未见|无风险|低风险|安全|正常/)
     expect(items[0]).toHaveTextContent('部分采集')
@@ -454,7 +467,7 @@ describe('IPQualityDashboard', () => {
     expect(items[4]).toHaveTextContent('旧版评级 · 中风险')
     expect(items[4]).not.toHaveTextContent(/采集成功|部分采集/)
     for (const item of items.slice(0, 4)) expect(item).not.toHaveTextContent('评级')
-    const links = within(section).getAllByRole('link', { name: /^查看 .* 的报告$/ })
+    const links = within(dialog).getAllByRole('link')
     expect(links.map((link) => link.getAttribute('href'))).toEqual(
       ['ipq_010', 'ipq_011', 'ipq_012', 'ipq_013', 'ipq_014'].map((id) => `/vps/vps_001/ip-quality?ip_version=4&report_id=${id}`),
     )
@@ -465,7 +478,7 @@ describe('IPQualityDashboard', () => {
       renderDashboard(productReport())
 
       expect(screen.queryByText('旧版报告')).not.toBeInTheDocument()
-      const providers = screen.getByRole('heading', { name: '风险评分与因子' }).closest('section') as HTMLElement
+      const providers = openRiskEvidence()
       expect(within(providers).getByRole('group', { name: '风险命中' })).toHaveTextContent('VPN')
 
       // 评分逐源逐项一行，紧邻因子矩阵；只有带分数的来源占行。
@@ -476,18 +489,18 @@ describe('IPQualityDashboard', () => {
       expect(scoreRows[0]).toHaveTextContent('ipapi.is')
       expect(scoreRows[0]).toHaveTextContent('1.83%')
       expect(scoreRows[0]).toHaveTextContent('公司网段')
-      expect(within(scoreRows[0]!).getByText('偏高')).toBeInTheDocument()
+      expect(scoreRows[0]).toHaveTextContent('偏高')
       expect(scoreRows[0]).toHaveTextContent('Elevated')
-      expect(scoreRows[0]!.querySelector('.ipq-score__fill--notice')).not.toBeNull()
+      expect(scoreRows[0]!.querySelector('.q-scale.tone--notice')).not.toBeNull()
       // 只有数值没有等级：中性原尺度条，不捏造阈值等级。
       expect(scoreRows[1]).toHaveTextContent('ipquery.io')
       expect(scoreRows[1]).toHaveTextContent('20')
-      expect(scoreRows[1]!.querySelector('.ipq-score__fill--neutral')).not.toBeNull()
+      expect(scoreRows[1]!.querySelector('.q-scale.tone--neutral')).not.toBeNull()
       expect(scoreRows[1]!.querySelector('.badge')).toBeNull()
 
       const region = within(providers).getByRole('region', { name: '风险因子' })
       const rows = () => within(region).getAllByRole('row').slice(1) as HTMLTableRowElement[]
-      expect(rows().map((row) => row.cells[0]?.textContent)).toEqual(['ipapi.is认证另 1 个样本', 'ipquery.io匿名', 'proxycheck.io'])
+      expect(rows().map((row) => row.cells[0]?.textContent)).toEqual(['ipapi.is认证+1 样本', 'ipquery.io匿名', 'proxycheck.io'])
 
       const ipapi = rows()[0]!
       expect(within(ipapi).getByText('VPN 否')).toBeInTheDocument()
@@ -509,7 +522,7 @@ describe('IPQualityDashboard', () => {
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
       expect(document.activeElement).toBe(toggle)
       const sample = rows()[1]!
-      expect(sample).toHaveClass('ipq-provider-table__sample')
+      expect(sample).toHaveClass('is-sample')
       expect(sample).toHaveTextContent('匿名')
       // 匿名层不提供的风险字段是“不支持”，不是“否”。
       expect(within(sample).getByText('Proxy 来源不支持')).toBeInTheDocument()
@@ -527,7 +540,7 @@ describe('IPQualityDashboard', () => {
         }],
       }))
 
-      const providers = screen.getByRole('heading', { name: '风险评分与因子' }).closest('section') as HTMLElement
+      const providers = openRiskEvidence()
       const row = within(within(providers).getByRole('region', { name: '风险因子' })).getAllByRole('row')[1] as HTMLElement
       expect(within(row).getByText('使用类型 来源错误')).toBeInTheDocument()
       expect(within(row).getByText('公司类型 来源不支持')).toBeInTheDocument()
@@ -535,88 +548,73 @@ describe('IPQualityDashboard', () => {
       expect(within(providers).queryByRole('list', { name: '风险评分' })).not.toBeInTheDocument()
       expect(providers).toHaveTextContent('来源未返回风险评分。')
 
-      const location = screen.getByRole('heading', { name: '多源定位' }).closest('section') as HTMLElement
+      fireEvent.click(within(providers).getByRole('tab', { name: /^定位/ }))
+      const location = within(providers).getByRole('region', { name: '多源定位' })
       const locationRow = within(location).getAllByRole('row')[1] as HTMLElement
       expect(locationRow).toHaveTextContent('US')
       expect(within(locationRow).getByText('省 / 州 来源不支持')).toBeInTheDocument()
       expect(within(locationRow).getByText('城市 未知')).toBeInTheDocument()
       expect(within(locationRow).getByText('经纬度 来源错误')).toBeInTheDocument()
       // 三种缺失状态各有字形，不画成同一个占位。
-      expect(locationRow.querySelector('.ipq-cell--unsupported')).toHaveTextContent('—')
-      expect(locationRow.querySelector('.ipq-cell--unknown')).toHaveTextContent('?')
-      expect(locationRow.querySelector('.ipq-cell--error')).toHaveTextContent('!')
+      expect(locationRow.querySelector('.q-flag.is-unsupported')).toHaveTextContent('—')
+      expect(locationRow.querySelector('.q-flag.is-unknown')).toHaveTextContent('?')
+      expect(locationRow.querySelector('.q-flag.is-error')).toHaveTextContent('!')
     })
 
     it('renders basic, ASN, location, mail and blacklist facts from the product view', () => {
       renderDashboard(productReport())
 
-      const identity = screen.getByRole('region', { name: '基础信息' })
-      // 默认只有六项，按固定顺序；ASN 与组织来自同一份 ASN 资料。
-      const primary = identity.querySelector('.ipq-identity__primary') as HTMLElement
-      expect(Array.from(primary.querySelectorAll('dt')).map((dt) => dt.textContent)).toEqual(['自治系统号', '组织', '城市', '注册地', '使用地', 'IP 类型'])
-      expect(primary).toHaveTextContent('AS64500')
-      expect(primary).toHaveTextContent('EXAMPLE-TRANSIT')
-      expect(primary).not.toHaveTextContent('Example Transit')
-      expect(primary).toHaveTextContent('US')
-      // 两个来源城市不同：不挑选其一，只给逐源对照入口。
-      expect(within(primary).getByRole('link', { name: '城市来源有分歧，查看多源定位' })).toHaveAttribute('href', '#ip-quality-location-title')
-      // 来源没有真实注册国家，不拿 RDAP/ASN 国家冒充注册地；旧报告无 ip_type 时 IP 类型是“未知”，不按 geo_status 重分类。
-      expect(within(primary).getByText('注册地').nextElementSibling).toHaveTextContent('未知')
-      expect(within(primary).getByText('IP 类型').nextElementSibling).toHaveTextContent('未知')
-      expect(primary).not.toHaveTextContent(/原生|广播/)
-      // 其余事实在默认关闭的“更多信息”里，且不重复六项。
-      const more = within(identity).getByText('更多信息').closest('details') as HTMLElement
-      expect(more).not.toHaveAttribute('open')
-      expect(more).toHaveTextContent('host.example.net')
-      expect(more).toHaveTextContent('123 前缀 · 4,096 地址')
-      expect(more).toHaveTextContent('机房')
-      expect(more).toHaveTextContent('注册与使用地一致')
-      expect(Array.from(more.querySelectorAll('dt')).map((dt) => dt.textContent)).not.toContain('自治系统号')
-
-      const location = screen.getByRole('heading', { name: '多源定位' }).closest('section') as HTMLElement
-      // 0 是合法坐标。
+      const identity = screen.getByLabelText('基础信息')
+      expect(identity).toHaveTextContent('AS64500')
+      expect(identity).toHaveTextContent('EXAMPLE-TRANSIT')
+      expect(identity).not.toHaveTextContent('Example Transit')
+      expect(identity).toHaveTextContent('US')
+      expect(within(identity).getByRole('button', { name: '城市来源有分歧，查看证据' })).toBeInTheDocument()
+      expect(identity.querySelector('.q-id__route b')).toHaveTextContent('未知')
+      expect(within(identity).getByText('IP 类型').nextElementSibling).toHaveTextContent('未知')
+      expect(identity).not.toHaveTextContent(/原生|广播/)
+      const owner = openOwnerEvidence()
+      expect(owner).toHaveTextContent('host.example.net')
+      expect(owner).toHaveTextContent('123 前缀 · 4,096 地址')
+      expect(owner).toHaveTextContent('机房')
+      expect(owner).toHaveTextContent('注册与使用地一致')
+      fireEvent.click(within(owner).getByRole('tab', { name: /^定位/ }))
+      const location = within(owner).getByRole('region', { name: '多源定位' })
       expect(location).toHaveTextContent('0, 0')
       expect(location).toHaveTextContent('San Jose')
+      expect(Array.from(location.querySelectorAll('thead th')).every((th) => th.getAttribute('scope') === 'col')).toBe(true)
+      fireEvent.click(within(owner).getByRole('button', { name: /关闭/ }))
 
       const mail = screen.getByRole('heading', { name: '邮件连通性' }).closest('section') as HTMLElement
       expect(mail).toHaveTextContent('可连接 1/2')
-      expect(within(mail).getByText('可连接')).toBeInTheDocument()
-      expect(within(mail).getByText('超时')).toBeInTheDocument()
-      expect(within(mail).queryByText(/gmail-smtp-in\.l\.google\.com/)).not.toBeInTheDocument()
-      fireEvent.click(within(mail).getByRole('button', { name: 'Gmail MX 详情' }))
-      expect(within(mail).getByText(/gmail-smtp-in\.l\.google\.com/)).toBeInTheDocument()
-      // 技术值等宽；已知原因是中文正文，不用等宽。
-      expect(within(mail).getByText(/gmail-smtp-in\.l\.google\.com/)).toHaveClass('mono')
-      fireEvent.click(within(mail).getByRole('button', { name: 'QQ 邮箱 MX 详情' }))
-      const qqReason = within(mail).getAllByText('原因').map((dt) => dt.nextElementSibling as HTMLElement).at(-1)!
+      expect(mail).toHaveTextContent('超时')
+      expect(mail).not.toHaveTextContent('gmail-smtp-in.l.google.com')
+      fireEvent.click(within(mail).getByRole('button', { name: /Gmail/ }))
+      const evidence = screen.getByRole('dialog', { name: '检测证据' })
+      expect(within(evidence).getByText(/gmail-smtp-in\.l\.google\.com/)).toHaveClass('mono')
+      fireEvent.click(within(evidence).getByRole('button', { name: /QQ 邮箱/ }))
+      const qqReason = within(evidence).getByText('原因').nextElementSibling as HTMLElement
       expect(qqReason).not.toHaveClass('mono')
       expect(qqReason.textContent).not.toBe('timeout')
-      // 所有列头都声明列作用域，隐藏的详情列头保留名称。
-      for (const name of ['邮件连通性', '黑名单', '多源定位']) {
-        const headers = (screen.getByRole('heading', { name }).closest('section') as HTMLElement).querySelectorAll('thead th')
-        expect(Array.from(headers).every((th) => th.getAttribute('scope') === 'col')).toBe(true)
-      }
+      fireEvent.click(within(evidence).getByRole('button', { name: /关闭/ }))
 
       const blacklist = screen.getByRole('heading', { name: '黑名单' }).closest('section') as HTMLElement
       expect(blacklist).toHaveTextContent('命中 1 / 已查 2')
-      const drone = within(blacklist).getByText('DroneBL').closest('tr') as HTMLElement
-      expect(drone).toHaveTextContent('已列入')
-      const drop = within(blacklist).getByText('Spamhaus DROP').closest('tr') as HTMLElement
-      expect(drop).toHaveTextContent('未知')
+      expect(within(blacklist).getByRole('button', { name: /DroneBL：已列入/ })).toBeInTheDocument()
+      const drop = within(blacklist).getByRole('button', { name: /Spamhaus DROP：未知/ })
       expect(drop).not.toHaveTextContent('未列入')
 
       const services = screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement
-      expect(within(services).getByLabelText('服务状态统计')).toHaveTextContent('5 可用1 部分0 受限1 未知')
-      // 卡片默认只给短结论与地区；Web/App、样片明细都在折叠详情里。
-      const chatgpt = within(services).getByText('ChatGPT').closest('li') as HTMLElement
-      expect(within(chatgpt).getByText('部分可用')).toBeInTheDocument()
-      const chatgptDetails = within(chatgpt).getByText('详情').closest('details') as HTMLElement
-      expect(chatgptDetails).not.toHaveAttribute('open')
-      expect(chatgptDetails).toHaveTextContent('Web · 可用')
-      expect(chatgptDetails).toHaveTextContent('App · 未知')
-      const netflix = within(services).getByText('Netflix').closest('li') as HTMLElement
-      expect(within(netflix).getByText('可用 · US')).toBeInTheDocument()
-      expect(within(netflix).getByText('详情').closest('details')).toHaveTextContent('样片 70143836 · 受限')
+      expect(within(services).getByLabelText('服务状态统计')).toHaveTextContent('5/2 可用，1 未知')
+      fireEvent.click(within(services).getByRole('button', { name: /ChatGPT：部分可用/ }))
+      const serviceEvidence = screen.getByRole('dialog', { name: '检测证据' })
+      expect(serviceEvidence).toHaveTextContent('Web')
+      expect(serviceEvidence).toHaveTextContent('可用')
+      expect(serviceEvidence).toHaveTextContent('App')
+      expect(serviceEvidence).toHaveTextContent('未知')
+      fireEvent.click(within(serviceEvidence).getByRole('button', { name: /Netflix/ }))
+      expect(serviceEvidence).toHaveTextContent('样片 70143836')
+      expect(serviceEvidence).toHaveTextContent('受限')
     })
 
     it('compares typed country codes, not a source-local country name, in identity and location', () => {
@@ -640,15 +638,17 @@ describe('IPQualityDashboard', () => {
         summary: { ...productSummary(), geo_status: 'unknown' },
       }))
 
-      const identity = screen.getByRole('region', { name: '基础信息' })
+      const identity = screen.getByLabelText('基础信息')
       expect(within(identity).queryAllByRole('link', { name: /来源有分歧/ })).toHaveLength(0)
       expect(identity).toHaveTextContent('US')
-      expect(identity).toHaveTextContent('Wyoming')
+      const owner = openOwnerEvidence()
+      expect(owner).toHaveTextContent('Wyoming')
       expect(identity).toHaveTextContent('Buffalo')
       // 服务端 geo_status 仍为 unknown：不因来源一致而贴原生/广播标签。
       expect(identity).not.toHaveTextContent(/原生|广播|地区分歧/)
 
-      const location = screen.getByRole('heading', { name: '多源定位' }).closest('section') as HTMLElement
+      fireEvent.click(within(owner).getByRole('tab', { name: /^定位/ }))
+      const location = within(owner).getByRole('region', { name: '多源定位' })
       expect(location).not.toHaveTextContent('来源有分歧')
       const ipapi = within(location).getByText('ipapi.is').closest('tr') as HTMLTableRowElement
       // 名称原样显示，不被换成其他来源的代码，也不查表补成 US。
@@ -663,17 +663,19 @@ describe('IPQualityDashboard', () => {
         ],
       }))
 
-      const identity = screen.getByRole('region', { name: '基础信息' })
-      expect(within(identity).getByRole('link', { name: '使用地来源有分歧，查看多源定位' })).toHaveAttribute('href', '#ip-quality-location-title')
-      expect(within(identity).queryByRole('link', { name: /城市来源有分歧/ })).not.toBeInTheDocument()
-      const location = screen.getByRole('heading', { name: '多源定位' }).closest('section') as HTMLElement
-      expect(location).toHaveTextContent('来源有分歧')
+      const identity = screen.getByLabelText('基础信息')
+      const jump = within(identity).getByRole('button', { name: '使用地来源有分歧，查看证据' })
+      expect(within(identity).queryByRole('button', { name: /城市来源有分歧/ })).not.toBeInTheDocument()
+      fireEvent.click(jump)
+      const location = within(screen.getByRole('dialog', { name: '检测证据' })).getByRole('region', { name: '多源定位' })
+      expect(location).toHaveTextContent('US')
+      expect(location).toHaveTextContent('JP')
     })
 
     it.each([
       ['no positives', [], [], ''],
       ['flags only', ['vpn'], [], 'VPN'],
-      ['high-risk sources only', [], ['ipquery.io'], '高风险来源 · ipquery.io'],
+      ['high-risk sources only', [], ['ipquery.io'], 'ipquery.io 高风险'],
     ] as const)('keeps the risk headline to source positives (%s) while blacklist evidence stays separate', (_name, flags, sources, expected) => {
       const report = productReport()
       const summaryValue = { ...productSummary(), risk_flags: [...flags], high_risk_sources: [...sources] }
@@ -699,42 +701,34 @@ describe('IPQualityDashboard', () => {
           { provider: 'ipwho.is', status: 'success', source_type: 'default', details: details({ registered_country_code: ' ', company_name: '', region: 'Hesse', city: 'Frankfurt' }) },
         ],
       }))
-      const identity = screen.getByRole('region', { name: '基础信息' })
+      const identity = screen.getByLabelText('基础信息')
+      expect(within(identity).getByRole('button', { name: '注册地来源有分歧，查看证据' })).toBeInTheDocument()
+      const owner = openOwnerEvidence()
 
-      // 注册地：就近默认关闭的披露，列出供应商、方式与原值（代码统一大写）。
-      const registration = identity.querySelector('summary[aria-label="查看注册地来源分歧"]')?.closest('details') as HTMLElement
+      // 注册地列出供应商、方式与原值（代码统一大写）。
+      const registration = owner.querySelector('summary[aria-label="查看注册地来源分歧"]')?.closest('details') as HTMLElement
       expect(registration).not.toHaveAttribute('open')
       const regRows = Array.from(registration.querySelectorAll('dl > div')).map((row) => row.textContent)
       expect(regRows).toEqual(['ipapi.is · 认证US', 'ipquery.io · 匿名DE'])
       expect(registration).not.toHaveTextContent(/FR|CN/)
-      // 就近展开有装饰性方向标记（对辅助技术隐藏，名称不含字形）；跳转链接不带该标记。
       const regSummary = registration.querySelector('summary') as HTMLElement
       expect(regSummary).toHaveAccessibleName('查看注册地来源分歧')
-      expect(regSummary.querySelector('.ipq-disagreement__caret')).toHaveAttribute('aria-hidden', 'true')
       expect(regSummary).toHaveTextContent('来源有分歧')
-      expect(identity.querySelectorAll('a .ipq-disagreement__caret')).toHaveLength(0)
 
-      fireEvent.click(within(identity).getByText('更多信息'))
-      const company = identity.querySelector('summary[aria-label="查看公司名称来源分歧"]')?.closest('details') as HTMLElement
+      const company = owner.querySelector('summary[aria-label="查看公司名称来源分歧"]')?.closest('details') as HTMLElement
       expect(Array.from(company.querySelectorAll('dl > div')).map((row) => row.textContent)).toEqual(['ipapi.is · 认证Alpha Hosting', 'ipquery.io · 匿名Beta Net'])
       expect(company).not.toHaveTextContent(/Anon Co|Gamma/)
 
-      // 省州/城市指向多源定位；使用/公司类型指向风险因子；每个入口各自命名。
-      expect(within(identity).getByRole('link', { name: '省 / 州来源有分歧，查看多源定位' })).toHaveAttribute('href', '#ip-quality-location-title')
-      expect(within(identity).getByRole('link', { name: '城市来源有分歧，查看多源定位' })).toHaveAttribute('href', '#ip-quality-location-title')
-      const usage = within(identity).getByRole('link', { name: '使用类型来源有分歧，查看风险因子' })
-      expect(usage).toHaveAttribute('href', '#ip-quality-factors-title')
-      expect(within(identity).getByRole('link', { name: '公司类型来源有分歧，查看风险因子' })).toHaveAttribute('href', '#ip-quality-factors-title')
-
-      // 普通激活把焦点移到目标标题；修饰键点击（新窗口/标签）不劫持焦点。
-      fireEvent.click(usage, { button: 0 })
-      expect(document.activeElement).toBe(document.getElementById('ip-quality-factors-title'))
-      const city = within(identity).getByRole('link', { name: '城市来源有分歧，查看多源定位' })
-      city.focus()
-      fireEvent.click(city, { button: 0, ctrlKey: true })
-      expect(document.activeElement).toBe(city)
-      fireEvent.click(city, { button: 0 })
-      expect(document.activeElement).toBe(document.getElementById('ip-quality-location-title'))
+      // 每个字段有自己的证据入口，分别切换到定位或风险因子。
+      expect(within(owner).getByRole('button', { name: '省 / 州来源有分歧，查看多源定位' })).toBeInTheDocument()
+      expect(within(owner).getByRole('button', { name: '城市来源有分歧，查看多源定位' })).toBeInTheDocument()
+      const usage = within(owner).getByRole('button', { name: '使用类型来源有分歧，查看风险因子' })
+      expect(within(owner).getByRole('button', { name: '公司类型来源有分歧，查看风险因子' })).toBeInTheDocument()
+      fireEvent.click(usage)
+      expect(within(owner).getByRole('region', { name: '风险因子' })).toBeInTheDocument()
+      fireEvent.click(within(owner).getByRole('tab', { name: /^归属/ }))
+      fireEvent.click(within(owner).getByRole('button', { name: '城市来源有分歧，查看多源定位' }))
+      expect(within(owner).getByRole('region', { name: '多源定位' })).toBeInTheDocument()
     })
 
     it('offers no disagreement entry when values agree, are missing, or only names differ', () => {
@@ -745,10 +739,11 @@ describe('IPQualityDashboard', () => {
           { provider: 'ipapi.is', status: 'success', source_type: 'default', details: details({ registered_country_code: '', company_name: '' }) },
         ],
       }))
-      const identity = screen.getByRole('region', { name: '基础信息' })
-      expect(identity.querySelectorAll('details.ipq-disagreement')).toHaveLength(0)
-      expect(within(identity).queryAllByRole('link', { name: /来源有分歧/ })).toHaveLength(0)
-      expect(within(identity).getByText('注册地').nextElementSibling).toHaveTextContent('US')
+      const identity = screen.getByLabelText('基础信息')
+      expect(within(identity).queryAllByRole('button', { name: /来源有分歧/ })).toHaveLength(0)
+      const owner = openOwnerEvidence()
+      expect(owner.querySelectorAll('details.q-differ')).toHaveLength(0)
+      expect(within(owner).getByText('注册地').nextElementSibling).toHaveTextContent('US')
     })
 
     it('keeps Agent facts visible while Center enrichment is still running', () => {
@@ -762,10 +757,10 @@ describe('IPQualityDashboard', () => {
       renderDashboard(running, { enrichment: { active: true, failed: false, retry: vi.fn() } })
 
       expect(screen.getByRole('status', { name: '补充资料状态' })).toHaveTextContent('查询中')
-      const identity = screen.getByRole('region', { name: '基础信息' })
+      const identity = screen.getByLabelText('基础信息')
       // Agent 已知 ASN 仍展示；Center 资料未到只写短状态。
       expect(identity).toHaveTextContent('AS64500')
-      expect(within(identity).getAllByText('查询中').length).toBeGreaterThan(0)
+      expect(openOwnerEvidence()).toHaveTextContent('查询中')
       expect(screen.getByRole('heading', { name: '黑名单' }).closest('section')).toHaveTextContent('查询中')
       expect(screen.getByRole('heading', { name: '邮件连通性' }).closest('section')).toHaveTextContent('可连接 1/2')
     })
@@ -789,11 +784,11 @@ describe('IPQualityDashboard', () => {
         providers: [view.providers[0]!, view.providers[1]!, failedCenter('ipapi.is'), failedCenter('abuseipdb')],
       }))
       // 外层 section 与内部滚动区同名；与其它来源表用例一致，先限定到 section 再取滚动区。
-      const providers = screen.getByRole('heading', { name: '风险评分与因子' }).closest('section') as HTMLElement
+      const providers = openRiskEvidence()
       const region = within(providers).getByRole('region', { name: '风险因子' })
       const rows = within(region).getAllByRole('row').slice(1) as HTMLTableRowElement[]
       expect(rows.map((row) => row.cells[0]?.textContent)).toEqual([
-        'ipapi.is匿名增强查询失败另 1 个样本',
+        'ipapi.is匿名增强查询失败+1 样本',
         'ipquery.io匿名',
         'abuseipdb认证',
       ])
@@ -810,8 +805,8 @@ describe('IPQualityDashboard', () => {
 
     it('shows the server IP type and never turns an abuse contact country into the registered country', () => {
       const withIPType = (ipType: NonNullable<IPQualityProductSummary['ip_type']>) => productReport({ summary: { ...productSummary(), ip_type: ipType } })
-      const typeFact = () => within(screen.getByRole('region', { name: '基础信息' })).getByText('IP 类型').nextElementSibling as HTMLElement
-      const registeredFact = () => within(screen.getByRole('region', { name: '基础信息' })).getByText('注册地').nextElementSibling as HTMLElement
+      const typeFact = () => within(screen.getByLabelText('基础信息')).getByText('IP 类型').nextElementSibling as HTMLElement
+      const registeredFact = () => screen.getByLabelText('基础信息').querySelector('.q-id__route b') as HTMLElement
 
       // 服务端生产方向：country_code 是使用国，comparison_country_code 是注册国或滥用联系国家。
       // Hostcram 形态：MaxMind 失败，IPinfo 滥用联系国家 US 与使用国 US 一致 → 原生 IP。
@@ -850,20 +845,20 @@ describe('IPQualityDashboard', () => {
           details: details({ scores: [score('zero', 'Low', 0), score('high', 'High', 60), score('very', 'very high', 80), score('crit', 'CRITICAL', 95), score('odd', 'Suspicious', 50)] }),
         }],
       }))
-      const rows = within(screen.getByRole('list', { name: '风险评分' })).getAllByRole('listitem')
+      const rows = within(within(openRiskEvidence()).getByRole('list', { name: '风险评分' })).getAllByRole('listitem')
       expect(rows).toHaveLength(5)
       // 0 分：保留轨道，不画最小宽度的填充。
-      expect(rows[0]!.querySelector('.ipq-score__track')).not.toBeNull()
-      expect(rows[0]!.querySelector('.ipq-score__fill')).toBeNull()
-      expect(within(rows[0]!).getByText('低')).toBeInTheDocument()
-      expect(within(rows[1]!).getByText('高')).toBeInTheDocument()
-      expect(rows[1]!.querySelector('.ipq-score__fill--alert')).not.toBeNull()
-      expect(within(rows[2]!).getByText('很高')).toBeInTheDocument()
-      expect(within(rows[3]!).getByText('严重')).toBeInTheDocument()
-      expect(rows[3]!.querySelector('.ipq-score__fill--critical')).not.toBeNull()
+      expect(rows[0]!.querySelector('.q-scale')).not.toBeNull()
+      expect(rows[0]!.querySelector('.q-scale i')).toHaveAttribute('data-width', '0%')
+      expect(rows[0]).toHaveTextContent('低')
+      expect(rows[1]).toHaveTextContent('高')
+      expect(rows[1]!.querySelector('.q-scale.tone--alert')).not.toBeNull()
+      expect(rows[2]).toHaveTextContent('很高')
+      expect(rows[3]).toHaveTextContent('严重')
+      expect(rows[3]!.querySelector('.q-scale.tone--critical')).not.toBeNull()
       // 未识别的来源等级保留原文、中性色，不猜高低。
       expect(within(rows[4]!).getByText('Suspicious')).toBeInTheDocument()
-      expect(rows[4]!.querySelector('.ipq-score__fill--neutral')).not.toBeNull()
+      expect(rows[4]!.querySelector('.q-scale.tone--neutral')).not.toBeNull()
       // 不合成总分。
       expect(screen.queryByText(/综合|总分|平均/)).not.toBeInTheDocument()
     })
@@ -902,37 +897,42 @@ describe('IPQualityDashboard', () => {
 
       const services = screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement
       const tile = (name: string) => within(services).getByText(name).closest('li') as HTMLElement
-      expect(within(tile('YouTube Premium')).getByText('可用 · US')).toBeInTheDocument()
-      expect(within(tile('Amazon Prime Video')).getByText('可用 · US')).toBeInTheDocument()
-      expect(within(tile('Netflix')).getByText('仅自制剧 · US')).toBeInTheDocument()
-      expect(within(tile('ChatGPT')).getByText('可用 · US')).toBeInTheDocument()
-      expect(within(tile('TikTok')).getByText('可用 · US')).toBeInTheDocument()
-      expect(within(tile('Disney+')).getByText('受限')).toBeInTheDocument()
-      expect(within(tile('Reddit')).getByText('受限')).toBeInTheDocument()
+      expect(within(tile('YouTube Premium')).getByRole('button')).toHaveAccessibleName('YouTube Premium：可用 · US')
+      expect(within(tile('Amazon Prime Video')).getByRole('button')).toHaveAccessibleName('Amazon Prime Video：可用 · US')
+      expect(within(tile('Netflix')).getByRole('button')).toHaveAccessibleName('Netflix：仅自制剧 · US')
+      expect(within(tile('ChatGPT')).getByRole('button')).toHaveAccessibleName('ChatGPT：可用 · US')
+      expect(within(tile('TikTok')).getByRole('button')).toHaveAccessibleName('TikTok：可用 · US')
+      expect(within(tile('Disney+')).getByRole('button')).toHaveAccessibleName('Disney+：受限')
+      expect(within(tile('Reddit')).getByRole('button')).toHaveAccessibleName('Reddit：受限')
       // 新规则不贴“旧版规则”等标记。
       expect(within(services).getByLabelText('服务状态统计')).not.toHaveTextContent(/旧版规则|探测已停用|来源未知/)
 
       // 默认卡片不展示规则、入口或“未知”长句；iOS 入口风控在详情里如实保留，不宣称 App 实测。
       const chatgpt = tile('ChatGPT')
-      const chatgptDetails = within(chatgpt).getByText('详情').closest('details') as HTMLElement
-      expect(chatgptDetails).not.toHaveAttribute('open')
-      expect(chatgptDetails).toHaveTextContent('规则：openai_cookie_region')
-      // HTTP 状态与原因合成一段，HTTP 403 只出现一次；入口、结果与规则不丢。
-      expect(chatgptDetails).toHaveTextContent('openai-ios · HTTP 403 · 入口拒绝客户端访问 · 未知')
-      expect(chatgptDetails.textContent?.match(/HTTP 403/g)).toHaveLength(1)
       expect(chatgpt).not.toHaveTextContent(/仅 Web|App 未知|未形成可靠业务结论/)
-      const netflixDetails = within(tile('Netflix')).getByText('详情').closest('details') as HTMLElement
-      expect(netflixDetails).toHaveTextContent('范围：仅自制剧可访问')
-      expect(netflixDetails).toHaveTextContent('netflix-80057281 · HTTP 200 · 可用')
-      expect(netflixDetails).toHaveTextContent('netflix-81280792 · HTTP 200 · 受限')
+      fireEvent.click(within(chatgpt).getByRole('button'))
+      const proof = screen.getByRole('dialog', { name: '检测证据' })
+      expect(proof).toHaveTextContent('openai_cookie_region')
+      expect(proof).toHaveTextContent('openai-ios')
+      expect(proof).toHaveTextContent('HTTP 403 · 入口拒绝客户端访问')
+      expect(proof).toHaveTextContent('未知')
+      expect(proof.textContent?.match(/HTTP 403/g)).toHaveLength(1)
+      fireEvent.click(within(proof).getByRole('button', { name: /Netflix/ }))
+      expect(proof).toHaveTextContent('仅自制剧可访问')
+      expect(proof).toHaveTextContent('netflix-80057281')
+      expect(proof).toHaveTextContent('HTTP 200')
+      expect(proof).toHaveTextContent('可用')
+      expect(proof).toHaveTextContent('netflix-81280792')
+      expect(proof).toHaveTextContent('受限')
     })
   })
 
   it('keeps diagnostics and raw JSON folded until requested', () => {
     const { container } = renderDashboard(report())
 
-    const diagnostics = screen.getByLabelText('采集诊断')
-    expect(within(diagnostics).getByRole('heading', { name: '采集诊断' }).closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByRole('dialog', { name: '采集诊断' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: '采集诊断' })[0]!)
+    const diagnostics = screen.getByRole('dialog', { name: '采集诊断' })
     expect(within(diagnostics).getByText('监控关联')).toBeInTheDocument()
     expect(within(diagnostics).getByText('v1.1.0')).toBeInTheDocument()
     expect(within(diagnostics).getByText('openai_status_probe')).toBeInTheDocument()
@@ -974,15 +974,15 @@ describe('IPQualityDashboard', () => {
     })
 
     expect(screen.getByRole('button', { name: /采集中/ })).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent('正在采集 IPv4 / IPv6')
-    expect(screen.getByRole('status')).toHaveTextContent(/agent 已接收，正在检测 · 已用 1\d 秒/)
+    expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('正在采集 IPv4 / IPv6')
+    expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent(/agent 已接收，正在检测 · 已用 1\d 秒/)
   })
 
   it('explains why collection is unavailable and links to settings when disabled', () => {
     renderDashboard(report(), { collect: controller({}, { enabled: false, available: false, unavailable_reason: 'disabled' }) })
 
     expect(screen.getByRole('button', { name: '立即采集' })).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent('IP 质量采集已在设置中关闭')
+    expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('IP 质量采集已在设置中关闭')
     expect(screen.getByRole('link', { name: '前往设置开启' })).toHaveAttribute('href', '/settings?tab=monitoring')
     // 保持历史列表可见可交互
     expect(screen.getByRole('heading', { name: '历史报告' })).toBeInTheDocument()
@@ -994,7 +994,7 @@ describe('IPQualityDashboard', () => {
     })
 
     expect(screen.getByRole('button', { name: '立即采集' })).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent('该 VPS 尚未接入监控 agent')
+    expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('该 VPS 尚未接入监控 agent')
     expect(screen.getByRole('link', { name: '前往监控工作台' })).toHaveAttribute('href', '/vps/vps_001?workbench=monitoring')
     expect(screen.getByRole('heading', { name: '历史报告' })).toBeInTheDocument()
   })
@@ -1010,7 +1010,7 @@ describe('IPQualityDashboard', () => {
     })
 
     expect(screen.getByRole('button', { name: '立即采集' })).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent('监控已暂停')
+    expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('监控已暂停')
     expect(screen.getByRole('link', { name: '前往监控实例' })).toHaveAttribute('href', '/monitoring/mi_001?return_vps=vps_001')
     // 不提供自动恢复或恢复监控按钮
     expect(screen.queryByRole('button', { name: /恢复/ })).not.toBeInTheDocument()
@@ -1027,7 +1027,7 @@ describe('IPQualityDashboard', () => {
     })
 
     expect(screen.getByRole('button', { name: '立即采集' })).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent('监控已暂停')
+    expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('监控已暂停')
     expect(screen.queryByRole('link', { name: '前往监控实例' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '前往监控工作台' })).not.toBeInTheDocument()
 
@@ -1069,7 +1069,7 @@ describe('IPQualityDashboard', () => {
       }),
     })
 
-    const statusRegion = screen.getByRole('status')
+    const statusRegion = screen.getByRole('status', { name: 'IP 质量采集状态' })
     expect(statusRegion).toHaveTextContent('本次采集失败，仍展示上一份有效报告')
     // 安全中文主摘要展示在 primary summary 中
     expect(statusRegion).toHaveTextContent('网络连接失败，未能连接采集源')
@@ -1103,7 +1103,7 @@ describe('IPQualityDashboard', () => {
       }),
     })
 
-    const statusRegion = screen.getByRole('status')
+    const statusRegion = screen.getByRole('status', { name: 'IP 质量采集状态' })
     // 主摘要必须是经过审查的安全中文语句，绝不能直接使用未经审查的混杂 URL/中文原文
     expect(statusRegion).toHaveTextContent('采集执行异常，未能获取有效报告')
 
@@ -1116,7 +1116,7 @@ describe('IPQualityDashboard', () => {
   it('switches header actions when viewing a historical report', () => {
     renderDashboard(report(), { initialEntry: '/vps/vps_001/ip-quality?report_id=ipq_000' })
 
-    expect(screen.getByText('历史报告', { selector: '.badge' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '报告状态' })).toHaveTextContent('历史报告')
     // 回到该历史报告所属族的最新报告。
     expect(screen.getByRole('link', { name: '查看最新报告' })).toHaveAttribute('href', '/vps/vps_001/ip-quality?ip_version=4')
     // 历史报告同样提供采集入口；完成后不切走历史（见采集完成用例）。
@@ -1131,7 +1131,7 @@ describe('IPQualityDashboard', () => {
       ? { summary: { ...summary, ambiguous: true } }
       : { latest_report: { ...report().latest_report!, diagnostics_json: { source_version: 'v2', ip_conflict: true } } }))
     expect(screen.getByText(mark)).toBeInTheDocument()
-    const providers = screen.getByRole('heading', { name: '风险评分与因子' }).closest('section') as HTMLElement
+    const providers = openRiskEvidence()
     expect(within(within(providers).getByRole('region', { name: '风险因子' })).getByText('ipinfo')).toBeInTheDocument()
   })
 
@@ -1187,8 +1187,9 @@ describe('IPQualityDashboard', () => {
     }))
 
     const services = screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement
-    expect(services).toHaveTextContent('原因：响应未形成可靠业务结论')
     expect(within(services).queryByText('service response did not establish a business conclusion')).not.toBeInTheDocument()
+    fireEvent.click(within(services).getByRole('button', { name: /custom-service：未知/ }))
+    expect(screen.getByRole('dialog', { name: '检测证据' })).toHaveTextContent('响应未形成可靠业务结论')
   })
 
   it('shows trusted page geography and endpoint diagnostics without changing service status', () => {
@@ -1229,21 +1230,26 @@ describe('IPQualityDashboard', () => {
     const { unmount } = renderDashboard(ipv6Report(6))
     const services = screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement
     const youtube = within(services).getByText('YouTube Premium').closest('li') as HTMLElement
-    expect(youtube).toHaveClass('ipq-service--unknown')
+    expect(within(youtube).getByRole('button')).toHaveClass('is-void')
     expect(within(youtube).getByText('未知')).toBeInTheDocument()
-    expect(youtube).toHaveTextContent('页面地区 CN')
     // 残留 normalized region 不进入卡片。
     expect(youtube).not.toHaveTextContent('US')
-    expect(within(services).getByLabelText('服务状态统计')).toHaveTextContent('0 可用1 部分0 受限2 未知')
-    const reddit = within(services).getByText('Reddit').closest('li') as HTMLElement
-    expect(reddit).toHaveTextContent('服务拒绝了探测请求（HTTP 403）')
-    // 入口证据在卡片详情里按需展开。
-    const chatgpt = within(services).getByText('ChatGPT').closest('li') as HTMLElement
-    expect(within(chatgpt).getByText('详情').closest('details')).not.toHaveAttribute('open')
-    expect(chatgpt).toHaveTextContent('web_cookie_requirements · HTTP 200 · 可用 · openai_cookie_requirements')
-    expect(chatgpt).not.toHaveTextContent('服务地区未知')
+    expect(within(services).getByLabelText('服务状态统计')).toHaveTextContent('0/3 可用，2 未知')
+    fireEvent.click(within(youtube).getByRole('button'))
+    const proof = screen.getByRole('dialog', { name: '检测证据' })
+    expect(proof).toHaveTextContent('页面地区CN')
+    fireEvent.click(within(proof).getByRole('button', { name: /Reddit/ }))
+    expect(proof).toHaveTextContent('服务拒绝了探测请求（HTTP 403）')
+    fireEvent.click(within(proof).getByRole('button', { name: /ChatGPT/ }))
+    expect(proof).toHaveTextContent('web_cookie_requirements')
+    expect(proof).toHaveTextContent('HTTP 200')
+    expect(proof).toHaveTextContent('可用')
+    expect(proof).toHaveTextContent('openai_cookie_requirements')
+    expect(proof).not.toHaveTextContent('服务地区未知')
+    fireEvent.click(within(proof).getByRole('button', { name: /关闭/ }))
 
-    const diagnostics = screen.getByLabelText('采集诊断')
+    fireEvent.click(screen.getAllByRole('button', { name: '采集诊断' })[0]!)
+    const diagnostics = screen.getByRole('dialog', { name: '采集诊断' })
     const chatgptRow = within(diagnostics).getByText('openai_status_probe').closest('tr') as HTMLElement
     expect(chatgptRow).toHaveTextContent('app_home · 网络不可达 · 未知')
     unmount()
@@ -1252,7 +1258,8 @@ describe('IPQualityDashboard', () => {
     renderDashboard(ipv6Report(4))
     const mismatched = within(screen.getByRole('heading', { name: '服务解锁' }).closest('section') as HTMLElement)
       .getByText('YouTube Premium').closest('li') as HTMLElement
-    expect(mismatched).not.toHaveTextContent('页面地区')
+    fireEvent.click(within(mismatched).getByRole('button'))
+    expect(screen.getByRole('dialog', { name: '检测证据' })).not.toHaveTextContent('页面地区')
   })
 
   describe('dual-stack collection completion and family state', () => {
@@ -1443,7 +1450,7 @@ describe('IPQualityDashboard', () => {
       expect(screen.getByText('正在加载 IPv6 报告')).toBeInTheDocument()
       // 加载时采集入口只是非交互占位。
       expect(screen.queryByRole('button', { name: '立即采集' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('status', { name: 'IP 质量采集状态' })).not.toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toBeEmptyDOMElement()
       unmount()
 
       const retry = vi.fn()
@@ -1496,7 +1503,7 @@ describe('IPQualityDashboard', () => {
       historyView.unmount()
 
       const plain = renderDashboard(report())
-      expect(marks()).toHaveTextContent('所选报告')
+      expect(marks()).toHaveTextContent('旧版报告')
       expect(marks()).not.toHaveTextContent(/实时|上次有效|刷新前|非本轮/)
       plain.unmount()
 
@@ -1512,7 +1519,7 @@ describe('IPQualityDashboard', () => {
       })
       expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('正在采集')
       expect(marks()).not.toHaveTextContent('刷新前报告')
-      expect(marks()).toHaveTextContent('所选报告')
+      expect(marks()).toHaveTextContent('旧版报告')
       progress.unmount()
 
       // 采集结果条自己给出的 reportContext 仍原样保留。

@@ -182,7 +182,7 @@ describe('VPSPage', () => {
     resolveSubscriptions(mockJSONResponse(body, status))
     await waitFor(() => expect(row).toHaveTextContent(fact))
     expect(accordion).toHaveTextContent(fact)
-    expect(screen.getByRole('button', { name: missing ? '缺订阅 1' : '缺订阅' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: missing ? /缺订阅\s*1/ : '缺订阅' })).toBeInTheDocument()
   })
 
   it('keeps the selected asset, search, filters and unrelated URL context when switching workspaces', async () => {
@@ -287,7 +287,7 @@ describe('VPSPage', () => {
     expect(screen.getByRole('button', { name: '缺订阅' })).toBeInTheDocument()
     resolveSubscriptions(mockJSONResponse([]))
     expect(await screen.findByRole('button', { name: '选择 Osaka Missing' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '缺订阅 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /缺订阅\s*1/ })).toBeInTheDocument()
   })
 
   it('bases no-renewal attention on provider verification and excludes archived assets', async () => {
@@ -364,11 +364,11 @@ describe('VPSPage', () => {
     expect(await rowFor('Paused Box')).toHaveTextContent('监控 暂停')
     // 没有可信在线证据时不推断健康，并与“失联”区分。
     expect(await rowFor('Silent Box')).toHaveTextContent('监控 未收到心跳')
-    // 健康暂不可用时：心跳新鲜是“未知”，心跳过期仍是“失联”。
+    // 心跳新鲜但健康不可用是未知，过期时明确显示心跳过期。
     expect(await rowFor('Fresh Unknown Box')).toHaveTextContent('监控 未知')
-    expect(await rowFor('Stale Unknown Box')).toHaveTextContent('监控 失联')
-    // 心跳越过失联阈值时，最后一次“正常”不再代表现在；暂停是操作者主动停止，不报失联。
-    expect(await rowFor('Stale Box')).toHaveTextContent('监控 失联')
+    expect(await rowFor('Stale Unknown Box')).toHaveTextContent('监控 心跳过期')
+    // 心跳过期时最后一次健康不代表现在；主动暂停仍显示暂停。
+    expect(await rowFor('Stale Box')).toHaveTextContent('监控 心跳过期')
     expect(await rowFor('Stale Box')).not.toHaveTextContent('监控 正常')
     expect(await rowFor('Quiet Box')).toHaveTextContent('监控 暂停')
     expect(await rowFor('Bare Box')).toHaveTextContent('未关联监控')
@@ -529,7 +529,7 @@ describe('VPSPage', () => {
       mount('/vps?workspace=workbench')
       await screen.findByRole('button', { name: '选择 Tokyo Edge' })
       const row = screen.getByRole('row', { name: /Tokyo Edge/ })
-      await waitFor(() => expect(row).toHaveTextContent('2026-10-01'))
+      await waitFor(() => expect(within(row).getByTitle('2026-10-01')).toBeInTheDocument())
       expect(row).toHaveTextContent('已逾期 8 天')
       expect(within(row).queryByTitle('续费已过期')).not.toBeInTheDocument()
       expect(within(row).queryByRole('img', { name: '告警' })).not.toBeInTheDocument()
@@ -552,7 +552,7 @@ describe('VPSPage', () => {
       mount('/vps?workspace=workbench')
       await screen.findByRole('button', { name: '选择 Tokyo Edge' })
       const row = screen.getByRole('row', { name: /Tokyo Edge/ })
-      await waitFor(() => expect(row).toHaveTextContent('2026-10-08'))
+      await waitFor(() => expect(within(row).getByTitle('2026-10-08')).toBeInTheDocument())
       expect(row).not.toHaveTextContent('已逾期')
       expect(within(row).queryByRole('img', { name: '告警' })).not.toBeInTheDocument()
     } finally {
@@ -655,8 +655,8 @@ describe('VPSPage', () => {
     mount('/vps?workspace=ledger&source=review')
     await screen.findByRole('button', { name: '选择 Tokyo Edge' })
     const inspector = screen.getByRole('region', { name: 'VPS 检查器' })
-    expect(within(inspector).getByRole('heading', { name: '当前列表' })).toBeInTheDocument()
-    const schedule = within(inspector).getByRole('region', { name: '续费排期' })
+    expect(within(inspector).getByRole('heading', { name: '构成' })).toBeInTheDocument()
+    const schedule = screen.getByRole('region', { name: '续费时间轴' })
     expect(schedule).toHaveTextContent('2026-05-20')
     expect(schedule).toHaveTextContent('1 台无续费日')
     const intent = within(inspector).getByRole('region', { name: '续费意向' })
@@ -682,7 +682,7 @@ describe('VPSPage', () => {
     await screen.findByRole('button', { name: '选择 Osaka Missing' })
     const inspector = screen.getByRole('region', { name: 'VPS 检查器' })
     expect(inspector).toHaveTextContent('选中项不在当前筛选结果中')
-    expect(within(inspector).getByRole('heading', { name: '当前列表' })).toBeInTheDocument()
+    expect(within(inspector).getByRole('heading', { name: '构成' })).toBeInTheDocument()
     expect(within(inspector).queryByRole('heading', { name: 'Tokyo Edge' })).not.toBeInTheDocument()
     expect(within(inspector).queryByRole('heading', { name: 'Osaka Missing' })).not.toBeInTheDocument()
     expect(currentQuery().get('selected')).toBe('vps_001')
@@ -702,7 +702,7 @@ describe('VPSPage', () => {
     mockInventory([vps], [expiredEarlier, subscription])
     const first = mount('/vps?workspace=ledger')
     await screen.findByRole('button', { name: '选择 Tokyo Edge' })
-    let schedule = within(screen.getByRole('region', { name: 'VPS 检查器' })).getByRole('region', { name: '续费排期' })
+    let schedule = screen.getByRole('region', { name: '续费时间轴' })
     await waitFor(() => expect(schedule).toHaveTextContent('2026-05-20'))
     expect(schedule).not.toHaveTextContent('2026-01-01')
     // 汇总只做计数与日期，不解读金额。
@@ -712,7 +712,7 @@ describe('VPSPage', () => {
     mockInventory([vps, missingFactsVPS], [])
     mount('/vps?workspace=ledger')
     await screen.findByRole('button', { name: '选择 Tokyo Edge' })
-    schedule = within(screen.getByRole('region', { name: 'VPS 检查器' })).getByRole('region', { name: '续费排期' })
+    schedule = screen.getByRole('region', { name: '续费时间轴' })
     await waitFor(() => expect(schedule).toHaveTextContent('2 台均无续费日'))
     expect(schedule).not.toHaveTextContent('2 台无续费日')
   })
@@ -725,7 +725,7 @@ describe('VPSPage', () => {
       : original(input, init))
     mount('/vps?workspace=ledger')
     await screen.findByRole('button', { name: '选择 Tokyo Edge' })
-    const schedule = within(screen.getByRole('region', { name: 'VPS 检查器' })).getByRole('region', { name: '续费排期' })
+    const schedule = screen.getByRole('region', { name: '续费时间轴' })
     expect(schedule).toHaveTextContent('订阅加载中…')
     expect(schedule).not.toHaveTextContent('无续费日')
   })
@@ -740,7 +740,7 @@ describe('VPSPage', () => {
     }))
     mount('/vps?workspace=ledger')
     await screen.findByRole('button', { name: '选择 Tokyo Edge' })
-    const schedule = within(screen.getByRole('region', { name: 'VPS 检查器' })).getByRole('region', { name: '续费排期' })
+    const schedule = screen.getByRole('region', { name: '续费时间轴' })
     await waitFor(() => expect(schedule).toHaveTextContent('订阅加载失败，续费日未知'))
     expect(schedule).not.toHaveTextContent('无续费日')
     expect(within(schedule).queryByRole('button')).not.toBeInTheDocument()
@@ -860,18 +860,17 @@ describe('VPSPage', () => {
     expect(screen.getByRole('button', { name: '30天续费' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '30天续费 0' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '缺订阅 0' })).not.toBeInTheDocument()
-    expect(document.querySelector('.vps-page__stats')).toHaveTextContent('1')
-    expect(document.querySelector('.vps-page__stats')).not.toHaveTextContent('显示')
+    expect(screen.getByRole('button', { name: /全部\s*1/ })).toBeInTheDocument()
     expect(screen.queryByText('当前筛选没有匹配 VPS')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '选择 Tokyo Edge' })).not.toBeInTheDocument()
     resolveSubscriptions(mockJSONResponse({ error: 'subscription backend unavailable' }, 503))
     expect(await screen.findByRole('heading', { name: '订阅证据不可用' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '30天续费' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '30天续费 0' })).not.toBeInTheDocument()
-    expect(document.querySelector('.vps-page__stats')).not.toHaveTextContent('显示')
+    expect(screen.getByRole('button', { name: /全部\s*1/ })).toBeInTheDocument()
     expect(screen.queryByText('当前筛选没有匹配 VPS')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '选择 Tokyo Edge' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '全部 1' }))
+    fireEvent.click(screen.getByRole('button', { name: /全部\s*1/ }))
     expect(await screen.findByRole('button', { name: '选择 Tokyo Edge' })).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('subscription backend unavailable')
   })
@@ -881,7 +880,7 @@ describe('VPSPage', () => {
     const first = mount('/vps?workspace=workbench')
     const workbenchLink = await screen.findByRole('link', { name: '查看 Tokyo Edge 详情' })
     expect(workbenchLink).toHaveAttribute('href', '/vps/vps_001')
-    expect(screen.getByRole('row', { name: /Tokyo Edge/ }).querySelector('.vps-workbench__row-price')).toHaveTextContent('USD 12.00 · 每 1 个月')
+    expect(screen.getByRole('row', { name: /Tokyo Edge/ }).querySelector('.inv-row__price')).toHaveTextContent('USD 12.00 · 每 1 个月')
     fireEvent.click(workbenchLink)
     expect(await screen.findByRole('heading', { name: 'VPS 管理详情' })).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveAttribute(
@@ -910,28 +909,39 @@ describe('VPSPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '按厂商' }))
     expect(currentQuery().get('group')).toBe('provider')
-    const groupHeaders = Array.from(document.querySelectorAll('.vps-workbench__group-row th'))
+    const groupHeaders = Array.from(document.querySelectorAll('.inv-group-row th'))
     expect(groupHeaders).toHaveLength(2)
     expect(groupHeaders[0]).toHaveAttribute('scope', 'rowgroup')
     expect(groupHeaders[0]?.textContent).toContain('Hetzner')
     expect(groupHeaders[1]?.textContent).toContain('未指定服务商')
-    const workbenchNames = Array.from(document.querySelectorAll('.vps-workbench__name-text')).map((el) => el.textContent)
+    const workbenchNames = Array.from(document.querySelectorAll('.inv-name__text')).map((el) => el.textContent)
     // Hetzner sorts before 未指定服务商; within Hetzner, unreviewed ranks above keep.
     expect(workbenchNames).toEqual(['Zulu Unreviewed', 'Alpha Keep', 'Osaka Missing'])
-    const keepRowMeta = screen.getByRole('button', { name: '选择 Alpha Keep' }).closest('tr')!.querySelector('.vps-workbench__meta')
+    const keepRowMeta = screen.getByRole('button', { name: '选择 Alpha Keep' }).closest('tr')!.querySelector('.inv-sub')
     expect(keepRowMeta?.textContent).not.toContain('Hetzner')
 
     fireEvent.click(screen.getByRole('button', { name: '目录视图' }))
     fireEvent.click(screen.getByRole('button', { name: '按地区' }))
     expect(currentQuery().get('group')).toBe('region')
-    const groupHeads = Array.from(document.querySelectorAll('.vps-ledger__group-head')).map((el) => el.textContent)
+    const groupHeads = Array.from(document.querySelectorAll('.inv-rack__head')).map((el) => el.textContent)
     expect(groupHeads).toHaveLength(2)
-    expect(groupHeads[0]).toContain('JP · Kanto · Tokyo')
+    expect(groupHeads[0]).toContain('JP · Kanto')
     expect(groupHeads[1]).toContain('位置缺失')
 
     fireEvent.click(screen.getByRole('button', { name: '平铺' }))
     expect(currentQuery().has('group')).toBe(false)
-    expect(document.querySelectorAll('.vps-ledger__group-head')).toHaveLength(0)
+    expect(document.querySelectorAll('.inv-rack__head')).toHaveLength(0)
+  })
+
+  it('keeps same-named regions in different countries in separate groups', async () => {
+    mockInventory([
+      { ...vps, vps_id: 'jp_edge', display_name: 'Japan Edge', country: 'JP', region: 'Central' },
+      { ...vps, vps_id: 'us_edge', display_name: 'US Edge', country: 'US', region: 'Central' },
+    ], [])
+    mount('/vps?workspace=workbench&group=region')
+    await screen.findByRole('button', { name: '选择 Japan Edge' })
+    const groups = Array.from(document.querySelectorAll('.inv-group-row th')).map((item) => item.textContent)
+    expect(groups).toEqual([expect.stringContaining('JP · Central'), expect.stringContaining('US · Central')])
   })
 
   it('uses unified missing-facts chip label matching the quick view button', async () => {
@@ -952,10 +962,10 @@ describe('VPSPage', () => {
 
     expect(await screen.findByRole('button', { name: '选择 Inactive Billing' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '选择 Tokyo Edge' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '缺订阅 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /缺订阅\s*1/ })).toBeInTheDocument()
     const row = screen.getByRole('row', { name: /Inactive Billing/ })
     expect(row).not.toHaveTextContent('无订阅')
-    expect(row.querySelector('.vps-workbench__row-price')).toHaveTextContent('USD 12.00')
+    expect(row.querySelector('.inv-row__price')).toHaveTextContent('USD 12.00')
   })
 
   it('names provider groups from the provider catalog for known IDs and keeps compatibility names otherwise', async () => {
@@ -966,12 +976,12 @@ describe('VPSPage', () => {
     mount('/vps?workspace=workbench&group=provider&q=Alpha')
 
     await screen.findByRole('button', { name: '选择 Alpha' })
-    let headers = Array.from(document.querySelectorAll('.vps-workbench__group-row th')).map((el) => el.textContent)
+    let headers = Array.from(document.querySelectorAll('.inv-group-row th')).map((el) => el.textContent)
     expect(headers).toEqual([expect.stringContaining('Hetzner')])
 
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索 VPS' }), { target: { value: '' } })
     await screen.findByRole('button', { name: '选择 Charlie' })
-    headers = Array.from(document.querySelectorAll('.vps-workbench__group-row th')).map((el) => el.textContent)
+    headers = Array.from(document.querySelectorAll('.inv-group-row th')).map((el) => el.textContent)
     expect(headers).toEqual([expect.stringContaining('Hetzner'), expect.stringContaining('Legacy Host')])
     expect(headers[0]).toContain('2 台')
 
@@ -981,7 +991,7 @@ describe('VPSPage', () => {
     expect(screen.getByRole('button', { name: '选择 Alpha' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '选择 Bravo' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '选择 Charlie' })).not.toBeInTheDocument()
-    expect(document.querySelector('.vps-workbench__group-row th')).toHaveTextContent('Hetzner')
+    expect(document.querySelector('.inv-group-row th')).toHaveTextContent('Hetzner')
 
     fireEvent.change(search, { target: { value: 'Imported Old Name' } })
     expect(screen.getByRole('button', { name: '选择 Alpha' })).toBeInTheDocument()

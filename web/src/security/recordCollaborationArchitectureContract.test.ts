@@ -10,10 +10,10 @@ describe('record collaboration chunk architecture', () => {
   })
 
   it('keeps the eager shell on the bounded unread-count transport only', () => {
-    const topBar = readFileSync('src/app/layout/TopBar.tsx', 'utf8')
-    expect(topBar).toContain("from '../../lib/recordInboxUnreadApi'")
+    const shell = ['TopBar', 'Sidebar', 'RailTools'].map(name => readFileSync('src/app/layout/'+name+'.tsx', 'utf8')).join('\n')
+    expect(shell).toContain("from '../../lib/recordInboxUnreadApi'")
     for (const forbidden of ['recordCollaborationApi', 'recordsApi', 'RecordCommentMarkdown', 'RecordActionPanel']) {
-      expect(topBar).not.toContain(forbidden)
+      expect(shell).not.toContain(forbidden)
     }
 
     const unreadTransport = readFileSync('src/lib/recordInboxUnreadApi.ts', 'utf8')

@@ -11,36 +11,17 @@ async function overflowX(region: Locator) {
   return region.evaluate((element) => element.scrollWidth - element.clientWidth)
 }
 
-test('wide tables show a scroll hint only while they actually overflow', async ({ api, page }) => {
-  for (const [route, name, hint] of [
-    ['/providers', '服务商与入口', '横向滚动查看完整列'],
-    ['/command-audit', '审计记录', '可横向滚动；聚焦表格区域后可使用方向键浏览。'],
-  ] as const) {
-    api.useProfile(coreRouteProfile(route))
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto(route)
-    const region = page.getByRole('region', { name })
-    await expect(region).toBeVisible()
-    await expect(region).toHaveAttribute('tabindex', '0')
-    expect(await overflowX(region)).toBeLessThanOrEqual(1)
-    await expect(page.getByText(hint)).toHaveCount(0)
-    await expect(region).not.toHaveAttribute('aria-describedby')
-
-    // 窄屏溢出时提示出现并作为区域描述，键盘仍可横向滚动。
-    await page.setViewportSize({ width: 390, height: 900 })
-    await expect.poll(() => overflowX(region)).toBeGreaterThan(1)
-    await expect(page.getByText(hint)).toBeVisible()
-    await expect(region).toHaveAccessibleDescription(hint)
-    await region.focus()
-    await page.keyboard.press('ArrowRight')
-    await expect.poll(() => region.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
-    await expectNoDocumentOverflow(page)
-
-    // 回到桌面宽度后提示与描述一并移除，区域仍可聚焦。
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await expect(page.getByText(hint)).toHaveCount(0)
-    await expect(region).not.toHaveAttribute('aria-describedby')
-    await expect(region).toHaveAttribute('tabindex', '0')
+test('provider and audit workspaces reflow without hiding row actions', async ({api,page})=>{
+  for(const route of ['/providers','/command-audit'] as const){
+    api.useProfile(coreRouteProfile(route));await page.goto(route)
+    const region=route==='/providers'?page.getByRole('region',{name:'服务商目录'}):page.getByRole('listbox',{name:/命令审计记录列表/})
+    const action=route==='/providers'?region.getByRole('button',{name:/编辑服务商/}).first():region.getByRole('option').first()
+    for(const width of [1440,390,1440]){
+      await page.setViewportSize({width,height:900});await expect(region).toBeVisible();await page.evaluate(()=>document.fonts.ready)
+      await expect.poll(() => overflowX(region)).toBeLessThanOrEqual(1)
+      await action.focus();await expect(action).toBeFocused();await expect(action).toBeInViewport()
+      await expectNoDocumentOverflow(page)
+    }
   }
 })
 
@@ -49,7 +30,7 @@ test('provider directory header merges counts into quick-view pills without repe
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/providers')
   await expect(page.getByLabel('服务商目录摘要')).toHaveCount(0)
-  await expect(page.locator('.page__head .badge')).toHaveCount(0)
+  await expect(page.locator('.hf-head .badge')).toHaveCount(0)
   const tabs = page.getByRole('group', { name: '服务商视图' })
   await expect(tabs).toBeVisible()
   await expect(tabs).toContainText('全部')
@@ -66,16 +47,17 @@ test('record inbox marks unread items and shows old timestamps once', async ({ a
   api.useProfile(coreRouteProfile('/record-inbox'))
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/record-inbox')
-  const item = page.getByRole('list', { name: '记录通知' }).getByRole('listitem').first()
+  const item = page.getByRole('group', { name: '记录通知' }).getByRole('listitem').first()
   await expect(item).toHaveClass(/is-unread/)
-  const signal = item.locator('.record-inbox-item__signal')
-  expect(await signal.evaluate((element) => getComputedStyle(element).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
+  const signal = item.locator('time')
+  expect(await signal.evaluate((element) => getComputedStyle(element,'::before').backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
   // 夹具事件早于相对时间范围（30 天），relative 已退回绝对日期：只显示一次，不出现“日期 · 日期”。
   await page.clock.setFixedTime(new Date('2026-09-29T04:00:00Z'))
   await page.reload()
-  const timestamp = page.getByRole('list', { name: '记录通知' }).getByRole('listitem').first().locator('.timestamp')
-  await expect(timestamp).toHaveText(/^2026\/08\/17 \d\d:\d\d$/)
-  await expect(item.getByRole('button', { name: '查看“评论提及”的对象' })).toBeVisible()
+  const timestamp = page.getByRole('group', { name: '记录通知' }).getByRole('listitem').first().locator('time')
+  await expect(timestamp).toHaveAttribute('datetime','2026-08-17T09:30:00Z')
+  await expect(timestamp).toHaveText('17:30')
+  await expect(page.getByRole('button', { name: '查看“评论提及”的对象' })).toBeVisible()
 })
 
 test('ledger directory attention text keeps the warning colour', async ({ api, page }) => {
@@ -88,16 +70,16 @@ test('ledger directory attention text keeps the warning colour', async ({ api, p
   })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/vps?workspace=ledger')
-  const attention = page.locator('.vps-ledger__item-attention')
-  await expect(attention).toHaveText('已决定不续费，请核对服务商自动续费')
+  const attention = page.locator('.inv-slot .inv-attention .hf-state')
+  await expect(attention).toHaveText('自动续费待核对')
   const [warn, line] = await Promise.all([
     attention.evaluate((element) => getComputedStyle(element).color),
-    page.locator('.vps-ledger__item-st').first().evaluate((element) => getComputedStyle(element).color),
+    page.locator('.inv-slot__name').first().evaluate((element) => getComputedStyle(element).color),
   ])
   expect(warn).not.toBe(line)
   const expected = await page.evaluate(() => {
     const probe = document.createElement('span')
-    probe.style.color = 'var(--warn)'
+    probe.style.color = 'var(--t-alert)'
     document.body.append(probe)
     const color = getComputedStyle(probe).color
     probe.remove()
@@ -189,7 +171,7 @@ test('target search keeps continuous typing and the detail breadcrumb returns to
 
   await page.getByRole('link', { name: target.name, exact: true }).click()
   await expect(page).toHaveURL((url) => url.pathname === `/targets/${target.target_id}`)
-  const back = page.locator('.topbar').getByRole('link', { name: '返回入口探测列表', exact: true })
+  const back = page.locator('.hf-head').getByRole('link', { name: '返回入口探测列表', exact: true })
   await expect(back).toHaveAttribute('href', /^\/targets\?/u)
   await back.click()
   await expect(page).toHaveURL((url) => url.pathname === '/targets' && url.searchParams.get('q') === 'API 443')
@@ -200,35 +182,80 @@ test('target search keeps continuous typing and the detail breadcrumb returns to
   await expect(back).toHaveAttribute('href', '/targets')
 })
 
-test('target trends keep measured zero buckets and count missing buckets as gaps', async ({ api, page }) => {
-  const measured = targetFixture()
-  const legacy = targetFixture({ target_id: 'tg_002', name: 'Legacy 入口', host: 'legacy.example.invalid' })
-  // 服务端把空桶序列化为 0；bucket_presence 区分真实测得的 0 与缺口：
-  // 第 5 桶为中间缺口，第 21 桶是最新一次实测 0 ms，末尾两桶尚无采样。
-  const latency = Array.from({ length: 24 }, (_, index) => (index === 5 || index >= 21 ? 0 : 20 + index))
-  const presence = latency.map((_, index) => index !== 5 && index < 22)
-  const sparklines = {
-    targets: {
-      [measured.target_id]: { latency },
-      // 旧响应没有 bucket_presence：0 仍按缺口处理，最新值取最后一个非零桶。
-      [legacy.target_id]: { latency: [...Array.from({ length: 22 }, () => 48.5), 0, 0] },
-    },
-    bucket_presence: { [measured.target_id]: { latency: presence } },
-  } satisfies TargetSparklinesResponse
-  api.useProfile({
-    ...coreRouteProfile('/targets'),
-    [apiRouteKey('GET', '/api/targets')]: { status: 200, body: [measured, legacy] },
-    [TARGET_SPARKLINES_KEY]: { status: 200, body: sparklines },
-  })
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/targets')
+function withoutTypedAttr() {
+  const supports = CSS.supports.bind(CSS)
+  CSS.supports = (property: string, value?: string) => {
+    if (value?.startsWith('attr(')) return false
+    return value === undefined ? supports(property) : supports(property, value)
+  }
+}
 
-  const measuredTrend = page.getByRole('row').filter({ hasText: measured.name }).locator('td.targets-table__trends')
-  await expect(measuredTrend).toContainText('0.0 ms')
-  await expect(measuredTrend.getByRole('img', { name: '近 24h 延迟趋势，共 24 个桶，其中 3 个采样缺口', exact: true })).toBeVisible()
-
-  const legacyTrend = page.getByRole('row').filter({ hasText: legacy.name }).locator('td.targets-table__trends')
-  await expect(legacyTrend).toContainText('48.5 ms')
-  await expect(legacyTrend.getByRole('img', { name: '近 24h 延迟趋势，共 24 个桶，其中 2 个采样缺口', exact: true })).toBeVisible()
-  expect(api.requestCount('GET', '/api/targets/sparklines?metrics=latency&window=24h&downsample=24')).toBeGreaterThan(0)
+test('a slow or unavailable compatibility stylesheet offers a way back to the requested page', async ({ api, page, diagnostics }) => {
+  api.useProfile(coreRouteProfile('/targets'))
+  await page.addInitScript(withoutTypedAttr)
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/assets\/geometry-[^/]+\.css$/, async route => {
+    const path = new URL(route.request().url()).pathname
+    diagnostics.allowHttpError('GET', path, 503)
+    diagnostics.allowRequestFailure('GET', path, 'net::ERR_ABORTED')
+    await delayed
+    await route.fulfill({ status: 503, contentType: 'text/css', body: '' })
+  }, { times: 1 })
+  await page.goto('/targets', { waitUntil: 'domcontentloaded' })
+  try {
+    await expect(page.getByText('正在加载图表样式')).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.getByText('图表样式加载失败')).toBeVisible()
+  const retry = page.waitForResponse(/\/assets\/geometry-[^/]+\.css$/)
+  await page.getByRole('button', { name: '重新加载' }).click()
+  expect((await retry).ok()).toBe(true)
+  await expect(page.getByRole('heading', { name: '入口探测' })).toBeVisible()
 })
+
+for (const geometry of ['native', 'fallback']) {
+  test(`target trends keep measured zero buckets and count missing buckets as gaps (${geometry})`, async ({ api, page }) => {
+    if (geometry === 'fallback') await page.addInitScript(withoutTypedAttr)
+    const measured = targetFixture()
+    const legacy = targetFixture({ target_id: 'tg_002', name: 'Legacy 入口', host: 'legacy.example.invalid' })
+    // 服务端把空桶序列化为 0；bucket_presence 区分真实测得的 0 与缺口：
+    // 第 5 桶为中间缺口，第 21 桶是最新一次实测 0 ms，末尾两桶尚无采样。
+    const latency = Array.from({ length: 24 }, (_, index) => (index === 5 || index >= 21 ? 0 : 20 + index))
+    const presence = latency.map((_, index) => index !== 5 && index < 22)
+    const sparklines = {
+      targets: {
+        [measured.target_id]: { latency },
+        // 旧响应没有 bucket_presence：0 仍按缺口处理，最新值取最后一个非零桶。
+        [legacy.target_id]: { latency: [...Array.from({ length: 22 }, () => 48.5), 0, 0] },
+      },
+      bucket_presence: { [measured.target_id]: { latency: presence } },
+    } satisfies TargetSparklinesResponse
+    api.useProfile({
+      ...coreRouteProfile('/targets'),
+      [apiRouteKey('GET', '/api/targets')]: { status: 200, body: [measured, legacy] },
+      [TARGET_SPARKLINES_KEY]: { status: 200, body: sparklines },
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/targets')
+
+    const measuredTrend = page.getByRole('row').filter({ hasText: measured.name }).locator('td.tg-cell-bars')
+    const bars = measuredTrend.getByRole('img').locator('i')
+    await expect(bars).toHaveCount(24)
+    await expect(bars.nth(5)).toHaveClass(/is-gap/)
+    await expect(bars.nth(21)).not.toHaveClass(/is-gap/)
+    const [low, peak, measuredZero] = await bars.evaluateAll(nodes =>
+      [0, 20, 21].map(index => nodes[index]!.getBoundingClientRect().height) as [number, number, number])
+    expect(measuredZero).toBeGreaterThan(0)
+    expect(low).toBeGreaterThan(measuredZero)
+    expect(peak).toBeGreaterThan(low)
+    await expect(measuredTrend.locator('xpath=following-sibling::td[1]')).toHaveAttribute('title',/0\.0 ms/)
+    await expect(measuredTrend.getByRole('img', { name:/近 24 小时延迟，0 至 40 ms，3 个采样缺口/ })).toBeVisible()
+
+    const legacyTrend = page.getByRole('row').filter({ hasText: legacy.name }).locator('td.tg-cell-bars')
+    await expect(legacyTrend.locator('xpath=following-sibling::td[1]')).toHaveAttribute('title',/48\.5 ms/)
+    await expect(legacyTrend.getByRole('img', { name:/近 24 小时延迟，.*2 个采样缺口/ })).toBeVisible()
+    expect(api.requestCount('GET', '/api/targets/sparklines?metrics=latency&window=24h&downsample=24')).toBeGreaterThan(0)
+  })
+}

@@ -1,9 +1,13 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { HostMetricSeriesPoint } from '../../components/monitoring-detail/metricSeries'
 import type { HostSample, MonitoringRuntimeWindow } from '../../lib/types'
 import { MonitoringDetailObservations } from './MonitoringDetailObservations'
+
+vi.mock('../../lib/auth-context', () => ({
+  useAuth: () => ({ loading: false, status: 'anonymous', user: null }),
+}))
 
 function point(overrides: Partial<HostMetricSeriesPoint>): HostMetricSeriesPoint {
   return {
@@ -69,6 +73,7 @@ const runtimeWindow: MonitoringRuntimeWindow = {
 function renderNetwork(metricPoints: HostMetricSeriesPoint[], networkSample: HostSample | null, sample: HostSample | null = networkSample) {
   render(
     <MonitoringDetailObservations
+      instanceId="mi_001"
       sample={sample}
       networkSample={networkSample}
       metricPoints={metricPoints}
@@ -80,38 +85,36 @@ function renderNetwork(metricPoints: HostMetricSeriesPoint[], networkSample: Hos
       onRetryThresholds={() => undefined}
     />,
   )
-  return screen.getByRole('region', { name: '网络' })
+  return screen.getByRole('slider', { name: '网络下行' }).closest('.tb-lane') as HTMLElement
 }
 
 function current(network: HTMLElement) {
-  return network.querySelector('.monitoring-detail-chart__current') as HTMLElement
+  return network.querySelector('.hf-readout') as HTMLElement
 }
 
 function scopeNote(network: HTMLElement) {
-  return within(network).getByText('口径').parentElement as HTMLElement
+  return network.querySelector('.tb-key > small') as HTMLElement
 }
 
-function hoverAt(network: HTMLElement, clientX: number) {
-  const svg = within(network).getByRole('img', { name: /网络/ })
-  svg.getBoundingClientRect = () => ({
-    x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
-  })
-  fireEvent.mouseMove(svg, { clientX, clientY: 40 })
+function selectLastBucket(network: HTMLElement) {
+  fireEvent.keyDown(within(network).getByRole('slider', { name: '网络下行' }), { key: 'End' })
 }
 
 describe('MonitoringDetailObservations network readout', () => {
-  it('reads the raw latest sample, not an older valid aggregate in the same bucket; hover still reads the bucket', () => {
+  it('reads the raw latest sample, not an older valid aggregate in the same bucket; selecting reads the bucket', () => {
     // 10:05 bucket: a valid legacy row and the newer invalid uplink baseline (10:07). SQL keeps the legacy value as history.
     const network = renderNetwork([
       point({ observed_at: '2026-04-24T10:00:00Z' }),
       point({ observed_at: '2026-04-24T10:05:00Z', sample_count: 2, net_in_bytes_per_sec: 20_050_000, net_out_bytes_per_sec: 20_010_000, network_rate_scope: 'legacy' }),
     ], rawSample({ network_rates_valid: false, net_in_bytes_per_sec: 0, net_out_bytes_per_sec: 0 }))
-    expect(current(network)).toHaveTextContent('↓ — ↑ —')
+    expect(current(network)).toHaveTextContent('—')
     expect(current(network)).not.toHaveTextContent('MB/s')
+    expect(scopeNote(network)).toHaveTextContent('上行 —')
     expect(scopeNote(network)).toHaveTextContent('出口网卡')
 
-    hoverAt(network, 352)
-    expect(current(network)).toHaveTextContent('19.1 MB/s')
+    selectLastBucket(network)
+    expect(current(network)).toHaveTextContent(/19\.1\s*MB\/s/)
+    expect(scopeNote(network)).toHaveTextContent('上行 19.1 MB/s')
     expect(scopeNote(network)).toHaveTextContent('旧版汇总')
   })
 
@@ -120,8 +123,9 @@ describe('MonitoringDetailObservations network readout', () => {
     const network = renderNetwork([
       point({ observed_at: '2026-04-24T10:00:00Z', net_in_bytes_per_sec: 18_400_000, net_out_bytes_per_sec: 18_400_000, network_rate_scope: 'legacy' }),
     ], null, retained)
-    expect(current(network)).toHaveTextContent('↓ — ↑ —')
-    expect(scopeNote(network)).toHaveTextContent('—')
+    expect(current(network)).toHaveTextContent('—')
+    expect(scopeNote(network)).toHaveTextContent('上行 —')
+    expect(scopeNote(network)).not.toHaveTextContent('口径')
   })
 
   it('keeps a valid raw zero and labels the selected-uplink scope', () => {
@@ -129,18 +133,69 @@ describe('MonitoringDetailObservations network readout', () => {
       point({ observed_at: '2026-04-24T10:00:00Z', net_in_bytes_per_sec: 18_400_000, net_out_bytes_per_sec: 18_400_000, network_rate_scope: 'legacy' }),
       point({ observed_at: '2026-04-24T10:05:00Z', sample_count: 2, net_in_bytes_per_sec: 9_200_000, net_out_bytes_per_sec: 9_200_000, network_rate_scope: 'legacy' }),
     ], rawSample({ net_in_bytes_per_sec: 0, net_out_bytes_per_sec: 0 }))
-    expect(current(network)).toHaveTextContent('↓ 0 B/s ↑ 0 B/s')
+    expect(current(network)).toHaveTextContent(/0\s*B\/s/)
+    expect(scopeNote(network)).toHaveTextContent('上行 0 B/s')
     expect(scopeNote(network)).toHaveTextContent('出口网卡')
-    expect(network.querySelector('.monitoring-detail-chart__notes')).toHaveAttribute('title', expect.stringContaining('Agent 选定的一个上联接口'))
-    expect(within(network).getByRole('heading', { name: /旧版汇总/ })).toBeInTheDocument()
+    expect(scopeNote(network)).toHaveAttribute('title', expect.stringContaining('Agent 选定的一个上联接口'))
+    selectLastBucket(network)
+    expect(scopeNote(network)).toHaveTextContent('旧版汇总')
   })
 
   it('treats a valid raw rate without an agent version (old payload) as unknown scope', () => {
     const network = renderNetwork([
       point({ observed_at: '2026-04-24T10:00:00Z', net_in_bytes_per_sec: 7_876, net_out_bytes_per_sec: 6_428 }),
     ], rawSample({ agent_version: '', net_in_bytes_per_sec: 7_876, net_out_bytes_per_sec: 6_428 }))
-    expect(current(network)).toHaveTextContent('7.7 KB/s')
+    expect(current(network)).toHaveTextContent(/7\.7\s*KB\/s/)
     expect(scopeNote(network)).toHaveTextContent('未知')
+  })
+
+  it('shows the actual latest network snapshot without inventing trend points', () => {
+    render(
+      <MonitoringDetailObservations
+        instanceId="mi_001"
+        sample={rawSample({})}
+        networkSample={rawSample({})}
+        metricPoints={[]}
+        timeWindow="24h"
+        window={runtimeWindow}
+        thresholds={null}
+        loading={false}
+        error={null}
+        onRetryThresholds={() => undefined}
+      />,
+    )
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('该窗口没有样本')
+    expect(status).toHaveTextContent('最新网络')
+    expect(status.querySelector('time')).toHaveAttribute('datetime', '2026-04-24T10:07:00Z')
+    expect(status).toHaveTextContent('下行 0 B/s')
+    expect(status).toHaveTextContent('上行 0 B/s')
+    expect(status).toHaveTextContent('出口网卡')
+    expect(screen.queryByRole('slider', { name: '网络下行' })).not.toBeInTheDocument()
+  })
+
+  it('does not turn an invalid latest network baseline into zero when history is empty', () => {
+    const invalid = rawSample({ network_rates_valid: false })
+    render(
+      <MonitoringDetailObservations
+        instanceId="mi_001"
+        sample={invalid}
+        networkSample={invalid}
+        metricPoints={[]}
+        timeWindow="24h"
+        window={runtimeWindow}
+        thresholds={null}
+        loading={false}
+        error={null}
+        onRetryThresholds={() => undefined}
+      />,
+    )
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('该窗口没有样本')
+    expect(status).toHaveTextContent('下行 —')
+    expect(status).toHaveTextContent('上行 —')
+    expect(status).toHaveTextContent('出口网卡')
+    expect(status).not.toHaveTextContent('0 B/s')
   })
 
   it('breaks both lines where the scope changes', () => {
@@ -150,8 +205,9 @@ describe('MonitoringDetailObservations network readout', () => {
       point({ observed_at: '2026-04-24T10:10:00Z', net_in_bytes_per_sec: 7_876, net_out_bytes_per_sec: 6_428, network_rate_scope: 'uplink' }),
       point({ observed_at: '2026-04-24T10:15:00Z', net_in_bytes_per_sec: 8_000, net_out_bytes_per_sec: 6_500, network_rate_scope: 'uplink' }),
     ], rawSample({ net_in_bytes_per_sec: 8_000, net_out_bytes_per_sec: 6_500 }))
-    const secondary = network.querySelectorAll('polyline.metric-chart__line--secondary')
-    expect(secondary).toHaveLength(2)
-    expect(network.querySelectorAll('polyline:not(.metric-chart__line)')).toHaveLength(2)
+    const primary = network.querySelector('path.tb-main')
+    const secondary = network.querySelector('path.tb-side')
+    expect(primary?.getAttribute('d')?.match(/M/g)).toHaveLength(2)
+    expect(secondary?.getAttribute('d')?.match(/M/g)).toHaveLength(2)
   })
 })

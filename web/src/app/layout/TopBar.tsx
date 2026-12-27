@@ -1,14 +1,8 @@
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
+import { useEffect } from 'react'
 import { Link, matchPath, useLocation } from 'react-router-dom'
-import { GlobalSearch } from './GlobalSearch'
-import { useThemeOptional, type Mode, type Preset } from '../../lib/theme-context'
-import { SyncStatus, type SyncStatusProps } from './SyncStatus'
 import type { User } from '../../lib/auth-client'
-import {
-  getRecordNotificationUnreadCount,
-  RECORD_INBOX_UNREAD_INVALIDATED_EVENT,
-} from '../../lib/recordInboxUnreadApi'
 import { resolveMonitoringListHref } from '../../pages/monitoring/monitoringListUrl'
+import { Icon } from '../../ui/icon'
 
 const PAGE_TITLES: Record<string, string> = {
   '/': '工作台',
@@ -30,13 +24,6 @@ const PAGE_TITLES: Record<string, string> = {
   '/command-audit': '命令审计',
 }
 
-interface TopBarProps {
-  sync: SyncStatusProps
-  user: User | null
-  onLogout?: () => void
-  onChangePassword?: () => void
-}
-
 interface TopBarBreadcrumb {
   navLabel: string
   linkTo: string
@@ -49,6 +36,7 @@ interface TopBarBreadcrumb {
 const VPS_CHILD_ROUTES = ['/vps/:vpsId', '/vps/:vpsId/ip-quality', '/vps/:vpsId/activity', '/vps/:vpsId/records', '/vps/:vpsId/evidence']
 const MONITORING_CHILD_ROUTES = [
   '/monitoring/compare',
+  '/monitoring/upgrades',
   '/monitoring/upgrades/:batchId',
   '/monitoring/:monitoringInstanceId',
   '/monitoring/:monitoringInstanceId/activity',
@@ -108,7 +96,7 @@ function resolveBreadcrumb(pathname: string, state: unknown, recordsEnabled: boo
     }
   }
   // 记录平台关闭时能力门已给出“返回工作台”，不再指向同样关闭的列表。
-  if (recordsEnabled && matchesRoute(RECORDS_CHILD_ROUTES, pathname)) {
+  if (recordsEnabled && (matchesRoute(RECORDS_CHILD_ROUTES, pathname) || pathname.startsWith('/evidence/'))) {
     return {
       navLabel: '运维记录',
       linkTo: '/records',
@@ -119,389 +107,23 @@ function resolveBreadcrumb(pathname: string, state: unknown, recordsEnabled: boo
   return null
 }
 
-export function TopBar({ sync, user, onLogout, onChangePassword }: TopBarProps) {
+/** The single bar above the page: parent link, then whatever the page puts in with <PageHead>. */
+export function TopBar({ user, slotRef }: { user: User | null; slotRef: (node: HTMLElement | null) => void }) {
   const location = useLocation()
-  const recordsEnabled = user?.runtime_capabilities.records === true
-  const pageTitle = derivePageTitle(location.pathname)
-  const breadcrumb = resolveBreadcrumb(location.pathname, location.state, recordsEnabled)
+  const title = derivePageTitle(location.pathname)
+  const breadcrumb = resolveBreadcrumb(location.pathname, location.state, user?.runtime_capabilities.records === true)
+  useEffect(() => { document.title = `${title} · 候风` }, [title])
   return (
-    <header className="topbar">
+    <header className="hf-head">
       {breadcrumb ? (
-        <nav className="tp-vps-crumb" aria-label={breadcrumb.navLabel}>
-          <Link
-            className="tp-vps-crumb__link"
-            to={breadcrumb.linkTo}
-            {...(breadcrumb.carryState ? { state: location.state } : {})}
-            aria-label={breadcrumb.ariaLabel}
-          >
-            {breadcrumb.linkLabel}
-          </Link>
-          <span className="tp-vps-crumb__sep" aria-hidden="true">/</span>
-          <span className="tp-page">{pageTitle}</span>
+        <nav className="hf-crumb" aria-label={breadcrumb.navLabel}>
+          <Link to={breadcrumb.linkTo} {...(breadcrumb.carryState ? { state: location.state } : {})} aria-label={breadcrumb.ariaLabel}>{breadcrumb.linkLabel}</Link>
+          <Icon name="right" size={12} />
         </nav>
-      ) : (
-        <span className="tp-page">{pageTitle}</span>
-      )}
-      <div className="tp-spacer" />
-      <GlobalSearch recordsEnabled={recordsEnabled} />
-      <div className="tp-divider" />
-      <ThemeSwitcher />
-      {recordsEnabled ? <NotificationBell /> : null}
-      <SyncStatus {...sync} />
-      {user && (
-        <UserAvatar
-          user={user}
-          {...(onLogout ? { onLogout } : {})}
-          {...(onChangePassword ? { onChangePassword } : {})}
-        />
-      )}
-    </header>
-  )
-}
-
-/* --- Theme Switcher --- */
-
-// preset 为 null 的“跟随系统”只切换明暗，保留当前风格。
-const THEME_OPTIONS = [
-  { preset: 'houfeng', mode: 'dark', icon: '☾', label: '候风 深色' },
-  { preset: 'houfeng', mode: 'light', icon: '☀', label: '候风 浅色' },
-  { preset: 'precision', mode: 'dark', icon: '◆', label: '精密 深色' },
-  { preset: 'precision', mode: 'light', icon: '◇', label: '精密 浅色' },
-  { preset: 'observatory', mode: 'dark', icon: '▦', label: '观测台' },
-  { preset: null, mode: 'system', icon: '⚙', label: '跟随系统' },
-] as const satisfies ReadonlyArray<{ preset: Preset | null; mode: Mode; icon: string; label: string }>
-
-function ThemeSwitcher() {
-  const theme = useThemeOptional()
-  const [open, setOpen] = useState(false)
-  const menuId = `${useId()}-menu`
-  const ref = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const pendingFocusIndex = useRef(0)
-
-  useEffect(() => {
-    if (!open) return
-    itemRefs.current[pendingFocusIndex.current]?.focus()
-  }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    const close = (e: MouseEvent) => {
-      if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) setOpen(false)
-    }
-    document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
-  }, [open])
-
-  if (!theme) return null
-
-  const { preset, mode, setPreset, setMode } = theme
-  // 只认精确匹配：观测台 + 浅色没有对应项，此时不勾选任何项，避免误标并在激活时覆盖已保存的预设。
-  const current = THEME_OPTIONS.find(
-    (o) => o.mode === mode && (o.preset === null || o.preset === preset)
-  )
-  const triggerIcon = current?.icon ?? (mode === 'light' ? '☀' : '☾')
-
-  function openMenu(index: number) {
-    pendingFocusIndex.current = index
-    setOpen(true)
-  }
-
-  function closeAndRestoreFocus() {
-    setOpen(false)
-    triggerRef.current?.focus()
-  }
-
-  function selectTheme(option: (typeof THEME_OPTIONS)[number]) {
-    if (option.preset) setPreset(option.preset)
-    setMode(option.mode)
-    closeAndRestoreFocus()
-  }
-
-  function handleTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-    event.preventDefault()
-    openMenu(event.key === 'ArrowDown' ? 0 : THEME_OPTIONS.length - 1)
-  }
-
-  function handleItemKeyDown(
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-    option: (typeof THEME_OPTIONS)[number],
-  ) {
-    let nextIndex: number
-    switch (event.key) {
-      case 'ArrowDown':
-        nextIndex = (index + 1) % THEME_OPTIONS.length
-        break
-      case 'ArrowUp':
-        nextIndex = (index - 1 + THEME_OPTIONS.length) % THEME_OPTIONS.length
-        break
-      case 'Home':
-        nextIndex = 0
-        break
-      case 'End':
-        nextIndex = THEME_OPTIONS.length - 1
-        break
-      case 'Enter':
-      case ' ':
-        event.preventDefault()
-        selectTheme(option)
-        return
-      case 'Escape':
-        event.preventDefault()
-        closeAndRestoreFocus()
-        return
-      case 'Tab':
-        setOpen(false)
-        return
-      default:
-        return
-    }
-
-    event.preventDefault()
-    itemRefs.current[nextIndex]?.focus()
-  }
-
-  return (
-    <div className="tp-theme" ref={ref}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="tp-icon-btn"
-        aria-label="切换主题"
-        aria-haspopup="menu"
-        aria-controls={menuId}
-        aria-expanded={open}
-        onClick={() => {
-          if (open) setOpen(false)
-          else openMenu(0)
-        }}
-        onKeyDown={handleTriggerKeyDown}
-      >
-        {triggerIcon}
-      </button>
-      {open && (
-        <div id={menuId} className="theme-menu open" role="menu" aria-label="主题选项">
-          {THEME_OPTIONS.map((o, index) => (
-            <button
-              key={`${o.preset}-${o.mode}`}
-              ref={(node) => {
-                itemRefs.current[index] = node
-              }}
-              type="button"
-              role="menuitemradio"
-              aria-label={o.label}
-              aria-checked={o === current}
-              className={`tm-item${o === current ? ' active' : ''}`}
-              onClick={() => selectTheme(o)}
-              onKeyDown={(event) => handleItemKeyDown(event, index, o)}
-            >
-              <span className="tm-icon">{o.icon}</span>
-              {o.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function NotificationBell() {
-  const pathname = useLocation().pathname
-  const [unreadCount, setUnreadCount] = useState<number | null | undefined>(undefined)
-  const requestGeneration = useRef(0)
-
-  useEffect(() => {
-    let active = true
-    const refresh = () => {
-      const generation = requestGeneration.current + 1
-      requestGeneration.current = generation
-      getRecordNotificationUnreadCount()
-        .then(({ unread_count }) => {
-          if (active && requestGeneration.current === generation) setUnreadCount(unread_count)
-        })
-        .catch(() => {
-          if (active && requestGeneration.current === generation) setUnreadCount(null)
-        })
-    }
-    refresh()
-    window.addEventListener('focus', refresh)
-    window.addEventListener(RECORD_INBOX_UNREAD_INVALIDATED_EVENT, refresh)
-    return () => {
-      active = false
-      requestGeneration.current += 1
-      window.removeEventListener('focus', refresh)
-      window.removeEventListener(RECORD_INBOX_UNREAD_INVALIDATED_EVENT, refresh)
-    }
-  }, [pathname])
-
-  const label = unreadCount === null ? '记录通知，未读数暂不可用'
-    : unreadCount === undefined ? '记录通知，正在更新未读数'
-      : unreadCount > 0 ? `记录通知，${unreadCount} 条未读` : '记录通知，无未读'
-  return (
-    <Link
-      className="tp-icon-btn tp-record-inbox"
-      to="/record-inbox"
-      aria-label={label}
-      title={label}
-    >
-      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-        <path d="M4 6a4 4 0 018 0c0 4 2 5 2 5H2s2-1 2-5" />
-        <path d="M6.5 13a1.5 1.5 0 003 0" />
-      </svg>
-      {typeof unreadCount === 'number' && unreadCount > 0 ? (
-        <span className="badge badge--count tp-record-inbox__badge" aria-hidden="true">
-          {unreadCount > 99 ? '99+' : unreadCount}
-        </span>
       ) : null}
-    </Link>
-  )
-}
-
-const USER_MENU_ITEM_COUNT = 2
-
-function UserAvatar({
-  user,
-  onLogout,
-  onChangePassword,
-}: {
-  user: User
-  onLogout?: () => void
-  onChangePassword?: () => void
-}) {
-  const [open, setOpen] = useState(false)
-  const baseId = useId()
-  const menuId = `${baseId}-menu`
-  const triggerId = `${baseId}-trigger`
-  const containerRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const pendingFocusIndex = useRef(0)
-
-  useEffect(() => {
-    if (!open) return
-    itemRefs.current[pendingFocusIndex.current]?.focus()
-  }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    const close = (event: MouseEvent) => {
-      if (!(event.target instanceof Node) || !containerRef.current?.contains(event.target)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
-  }, [open])
-
-  const display = user.display_name || user.username || ''
-  const initial = display.slice(0, 1).toUpperCase() || '·'
-
-  function openMenu(index: number) {
-    pendingFocusIndex.current = index
-    setOpen(true)
-  }
-
-  function closeAndRestoreFocus() {
-    setOpen(false)
-    triggerRef.current?.focus()
-  }
-
-  function handleTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-    event.preventDefault()
-    openMenu(event.key === 'ArrowDown' ? 0 : USER_MENU_ITEM_COUNT - 1)
-  }
-
-  function handleItemKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    let nextIndex: number
-    switch (event.key) {
-      case 'ArrowDown':
-        nextIndex = (index + 1) % USER_MENU_ITEM_COUNT
-        break
-      case 'ArrowUp':
-        nextIndex = (index - 1 + USER_MENU_ITEM_COUNT) % USER_MENU_ITEM_COUNT
-        break
-      case 'Home':
-        nextIndex = 0
-        break
-      case 'End':
-        nextIndex = USER_MENU_ITEM_COUNT - 1
-        break
-      case 'Escape':
-        event.preventDefault()
-        closeAndRestoreFocus()
-        return
-      case 'Tab':
-        setOpen(false)
-        return
-      default:
-        return
-    }
-
-    event.preventDefault()
-    itemRefs.current[nextIndex]?.focus()
-  }
-
-  function runCommand(command?: () => void, restoreTriggerFocus = false) {
-    if (restoreTriggerFocus) {
-      triggerRef.current?.focus()
-    }
-    setOpen(false)
-    command?.()
-  }
-
-  return (
-    <div className="tp-user" ref={containerRef}>
-      <button
-        ref={triggerRef}
-        id={triggerId}
-        type="button"
-        className="tp-avatar"
-        title={user.username}
-        aria-label={`${user.username} 账户菜单`}
-        aria-haspopup="menu"
-        aria-controls={menuId}
-        aria-expanded={open}
-        onClick={() => {
-          if (open) setOpen(false)
-          else openMenu(0)
-        }}
-        onKeyDown={handleTriggerKeyDown}
-      >
-        {initial}
-      </button>
-      {open && (
-        <div id={menuId} className="tp-user__menu" role="menu" aria-labelledby={triggerId}>
-          <button
-            ref={(node) => {
-              itemRefs.current[0] = node
-            }}
-            type="button"
-            className="tp-user__item"
-            role="menuitem"
-            onClick={() => runCommand(onChangePassword, true)}
-            onKeyDown={(event) => handleItemKeyDown(event, 0)}
-          >
-            修改密码
-          </button>
-          <button
-            ref={(node) => {
-              itemRefs.current[1] = node
-            }}
-            type="button"
-            className="tp-user__item tp-user__item--danger"
-            role="menuitem"
-            onClick={() => runCommand(onLogout, true)}
-            onKeyDown={(event) => handleItemKeyDown(event, 1)}
-          >
-            退出登录
-          </button>
-        </div>
-      )}
-    </div>
+      <div className="hf-head__slot" ref={slotRef} />
+      <span className="hf-head__fallback">{title}</span>
+    </header>
   )
 }
 

@@ -73,10 +73,16 @@ export function settingsToDraft(settings: SubscriptionCostSettings | null): Sett
   }
 }
 
+/** 只接受完整的非负整数，“45天”“3.5”不会被截成数字。 */
+function parseWhole(value: string): number {
+  const text = value.trim()
+  return /^\d+$/.test(text) ? Number(text) : Number.NaN
+}
+
 /** 校验并构造成本设置请求；校验失败抛出带中文说明的错误。 */
 export function buildSettingsInput(draft: SettingsDraft): SubscriptionCostSettingsUpdateInput {
-  const maxLeadDays = Number.parseInt(draft.maxLeadDays, 10)
-  const staleHours = Number.parseInt(draft.staleHours, 10)
+  const maxLeadDays = parseWhole(draft.maxLeadDays)
+  const staleHours = parseWhole(draft.staleHours)
   const offsets = parseIntegerList(draft.reminderOffsets)
   if (!/^[A-Za-z]{3}$/.test(draft.baseCurrency.trim())) throw new Error('基准货币必须是 3 位代码。')
   if (!Number.isInteger(maxLeadDays) || maxLeadDays <= 0) throw new Error('最远提前提醒天数必须大于 0。')
@@ -107,9 +113,10 @@ export function budgetToDraft(budget: SubscriptionMonthlyBudgetRecord): BudgetDr
 export function buildBudgetValues(draft: BudgetDraft, baseCurrency: string): BudgetValues {
   const trimmed = draft.monthlyLimit.trim()
   if (!trimmed) throw new Error('月预算不能为空。')
-  const monthlyLimit = Number.parseFloat(trimmed)
-  if (!Number.isFinite(monthlyLimit) || monthlyLimit < 0) throw new Error('月预算必须为非负数字。')
-  const warningPct = Number.parseInt(draft.warningPct, 10)
+  // 逐字匹配而不是 parseFloat：“1,000”会被截成 1。
+  const monthlyLimit = /^(?:\d+\.?\d{0,2}|\.\d{1,2})$/.test(trimmed) ? Number(trimmed) : Number.NaN
+  if (!Number.isFinite(monthlyLimit)) throw new Error('月预算必须为非负数字，不含千分位，最多两位小数。')
+  const warningPct = parseWhole(draft.warningPct)
   if (!Number.isInteger(warningPct) || warningPct < 1 || warningPct > 100) throw new Error('预警比例必须在 1-100 之间。')
   return { base_currency: baseCurrency, monthly_limit: monthlyLimit, warning_pct: warningPct, note: draft.note.trim() }
 }

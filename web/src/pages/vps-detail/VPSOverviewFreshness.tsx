@@ -1,5 +1,6 @@
-import { Badge, Button, Timestamp } from '../../components/atoms'
+import { Badge, Button } from '../../components/atoms'
 import type { VPSOverviewSectionState } from '../../lib/types'
+import { When } from './VPSWhen'
 import {
   overviewSourceReason,
   overviewSourceStateLabel,
@@ -80,12 +81,12 @@ export function VPSOverviewFreshnessTime({
     if (!value) return null
     return (
       <>
-        <Timestamp value={value} mode="absolute" />
+        <When value={value} />
         {observedAt && successAt && !times.sameSuccess ? (
           <span className="vps-observation__time-success">
             最近成功
             {' '}
-            <Timestamp value={successAt} mode="absolute" />
+            <When value={successAt} />
           </span>
         ) : null}
       </>
@@ -97,7 +98,7 @@ export function VPSOverviewFreshnessTime({
       <p className="vps-overview-freshness__quiet">
         <span>{timeLabel}</span>
         {' '}
-        <Timestamp value={readyTime} mode="absolute" />
+        <When value={readyTime} />
       </p>
     )
   }
@@ -110,13 +111,13 @@ export function VPSOverviewFreshnessTime({
       {observedAt ? (
         <div>
           <dt>{timeLabel}</dt>
-          <dd><Timestamp value={observedAt} mode="absolute" /></dd>
+          <dd><When value={observedAt} /></dd>
         </div>
       ) : null}
       {successAt && !times.sameSuccess ? (
         <div>
           <dt>最近成功</dt>
-          <dd><Timestamp value={successAt} mode="absolute" /></dd>
+          <dd><When value={successAt} /></dd>
         </div>
       ) : null}
     </dl>
@@ -179,7 +180,7 @@ export function VPSOverviewFreshness({
         <p className="vps-overview-freshness__quiet">
           <span>{sourceLabel}更新</span>
           {' '}
-          <Timestamp value={readyTime} mode="absolute" />
+          <When value={readyTime} />
         </p>
       ) : null}
 

@@ -35,12 +35,12 @@ const MOBILE_COMMANDS = [
   {
     name: 'Asset scenario workspace',
     path: '/asset-decisions',
-    command: (page: Page) => page.getByRole('button', { name: '自定义分组' }),
+    command: (page: Page) => page.getByRole('menuitem', { name: /自定义组合/ }),
   },
   {
     name: 'Provider decision link',
     path: '/providers',
-    command: (page: Page) => page.getByRole('link', {
+    command: (page: Page) => page.getByRole('menuitem', {
       name: '查看 Example Cloud 服务商组合决策',
     }),
   },
@@ -52,6 +52,8 @@ for (const contract of MOBILE_COMMANDS) {
     api.useProfile(coreRouteProfile(contract.path))
     await page.goto(contract.path)
 
+    if(contract.path==='/asset-decisions')await page.getByRole('button',{name:'更多资产决策工具'}).click()
+    if(contract.path==='/providers')await page.getByRole('button',{name:'Example Cloud 更多'}).click()
     const command = contract.command(page)
     await expect(command).toBeVisible()
     await command.scrollIntoViewIfNeeded()
@@ -61,33 +63,13 @@ for (const contract of MOBILE_COMMANDS) {
   })
 }
 
-test('Provider wide table scrolls only inside its named keyboard region', async ({ api, page }) => {
-  await page.setViewportSize({ width: 390, height: 900 })
-  api.useProfile(coreRouteProfile('/providers'))
-  await page.goto('/providers')
-
-  const heading = page.getByRole('heading', { name: '服务商与入口' })
-  const region = page.getByRole('region', { name: '服务商与入口' })
-  await expect(heading).toBeVisible()
-  await expect(region).toHaveAttribute('tabindex', '0')
-  await expect(region).toHaveAttribute('aria-labelledby', await heading.getAttribute('id') ?? '')
-  const descriptionID = await region.getAttribute('aria-describedby')
-  if (!descriptionID) throw new Error('Provider table scroll region must describe keyboard scrolling')
-  await expect(page.locator(`#${descriptionID}`)).toBeVisible()
-
-  const before = await region.evaluate((element) => ({
-    clientWidth: element.clientWidth,
-    scrollWidth: element.scrollWidth,
-    scrollLeft: element.scrollLeft,
-  }))
-  expect(before.scrollWidth).toBeGreaterThan(before.clientWidth)
-  expect(before.scrollLeft).toBe(0)
-  const headingX = (await heading.boundingBox())?.x
-
-  await region.focus()
-  await page.keyboard.press('ArrowRight')
-  await expect.poll(() => region.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
-  expect((await heading.boundingBox())?.x).toBe(headingX)
+test('Provider responsive rows keep all entries within a local keyboard reachable surface',async({api,page})=>{
+  api.useProfile(coreRouteProfile('/providers'));await page.setViewportSize({width:390,height:900});await page.goto('/providers')
+  const region=page.getByRole('region',{name:'服务商目录'})
+  await expect(region).toBeVisible();expect(await region.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+  for(const name of ['查看 Example Cloud VPS','查看 Example Cloud 订阅']){
+    const action=region.getByRole('link',{name});await action.focus();await expect(action).toBeFocused();await expectHitTarget(page,action)
+  }
   await expectNoDocumentOverflow(page)
 })
 

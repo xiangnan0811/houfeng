@@ -1,5 +1,6 @@
 import { formatMoney } from '../../lib/format'
 import type { BadgeTone } from '../../components/atoms'
+import type { Tone } from '../../ui/tone'
 import type {
   AssetDecisionComparisonLane,
   AssetDecisionEvidenceDecisionBias,
@@ -203,6 +204,13 @@ export function roleTone(role: AssetDecisionSuggestedRole): BadgeTone {
   if (role === 'standby_candidate' || role === 'observe_candidate') return 'maintenance'
   if (role === 'retire_candidate') return 'critical'
   return 'notice'
+}
+
+export function memberActionTone(action: AssetDecisionSuggestedAction): Tone {
+  if (action === 'cancel' || action === 'open_archive_preview') return 'critical'
+  if (action === 'migrate' || action === 'review' || action === 'complete_evidence') return 'alert'
+  if (action === 'keep') return 'ok'
+  return 'idle'
 }
 
 export function actionTone(action: AssetDecisionSuggestedAction): BadgeTone {

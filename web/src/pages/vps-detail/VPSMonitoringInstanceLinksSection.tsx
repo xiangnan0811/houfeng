@@ -1,19 +1,16 @@
 import { Link, useLocation } from 'react-router-dom'
+import { Facts, toneOf } from '../../ui'
 
-import { Button, MonoDigits, Timestamp } from '../../components/atoms'
+import { Button, Timestamp } from '../../components/atoms'
 import type { VPSMonitoringInstanceSummary } from '../../lib/types'
-import { HealthBadge } from '../assetPageBadges'
-import { VPSObject } from './VPSDetailDialog'
 import {
-  monitoringConfigurationLabel,
-  monitoringInstanceDetailHref,
-  monitoringInstanceName,
-  monitoringObservedHealthLabel,
-  monitoringProviderLabel,
-  monitoringRegionLabel,
+  monitoringConfigurationLabel, monitoringInstanceDetailHref, monitoringInstanceName,
+  monitoringObservedHealthLabel, monitoringProviderLabel, monitoringRegionLabel,
 } from './vpsDetailResourcePresentation'
+import { VPSObjectCard } from './VPSObjectCard'
+import { When } from './VPSWhen'
 
-type VPSMonitoringInstanceLinksSectionProps = {
+type Props = {
   vpsId: string
   monitoring: VPSMonitoringInstanceSummary[]
   readOnly?: boolean
@@ -22,91 +19,51 @@ type VPSMonitoringInstanceLinksSectionProps = {
   onUpgradeMonitoringInstance: (monitoringInstance: VPSMonitoringInstanceSummary) => void
 }
 
-export function VPSMonitoringInstanceLinksSection({
-  vpsId,
-  monitoring,
-  readOnly = false,
-  writeBlocked = false,
-  onCreateMonitoringInstance,
-  onUpgradeMonitoringInstance,
-}: VPSMonitoringInstanceLinksSectionProps) {
+export function VPSMonitoringInstanceLinksSection({ vpsId, monitoring, readOnly = false, writeBlocked = false, onCreateMonitoringInstance, onUpgradeMonitoringInstance }: Props) {
   const location = useLocation()
-  const hasNoActiveLinks = !monitoring.some((item) => item.lifecycle_status !== '已退役')
-
+  const current = monitoring.filter((item) => item.lifecycle_status !== '已退役')
+  const rows = [...current, ...monitoring.filter((item) => item.lifecycle_status === '已退役')]
   return (
-    <div className="vps-objects">
-      <p className="vps-context">
-        共<MonoDigits>{monitoring.length}</MonoDigits>项
-      </p>
-      {!readOnly && hasNoActiveLinks ? (
-        <div>
-          <Button variant="primary" size="sm" disabled={writeBlocked} onClick={onCreateMonitoringInstance}>接入/升级 agent</Button>
-        </div>
-      ) : null}
-      {monitoring.length > 0 ? (
-        <ul className="vps-object-list">
-          {monitoring.map((monitoringInstance) => {
-            const name = monitoringInstanceName(monitoringInstance)
-            const health = monitoringObservedHealthLabel(monitoringInstance.current_health_status, monitoringInstance)
-            const healthRecorded = health !== '观测健康未记录'
-            const heartbeat = monitoringInstance.last_heartbeat_at?.trim() ?? ''
-            return (
-              <VPSObject
-                key={monitoringInstance.monitoring_instance_id}
-                name={name}
-                id={monitoringInstance.monitoring_instance_id}
-                status={
-                  <span>
-                    {healthRecorded ? <>观测健康 <HealthBadge value={health} /></> : health}
-                  </span>
-                }
-                actions={
-                  <div className="vps-object__actions">
-                    <Link
-                      className="btn sm ghost"
-                      to={monitoringInstanceDetailHref(vpsId, monitoringInstance.monitoring_instance_id)}
-                      state={location.state}
-                    >
-                      查看监控实例
-                    </Link>
-                    {!readOnly ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={writeBlocked}
-                        onClick={() => onUpgradeMonitoringInstance(monitoringInstance)}
-                      >
-                        接入/升级 agent
-                      </Button>
-                    ) : null}
-                  </div>
-                }
-              >
-                <dl className="vps-object__facts">
-                  <div>
-                    <dt>监控配置</dt>
-                    <dd>{monitoringConfigurationLabel(monitoringInstance.monitoring_status)}</dd>
-                  </div>
-                  <div>
-                    <dt>服务商</dt>
-                    <dd>{monitoringProviderLabel(monitoringInstance.provider)}</dd>
-                  </div>
-                  <div>
-                    <dt>区域</dt>
-                    <dd>{monitoringRegionLabel(monitoringInstance.region, monitoringInstance.city)}</dd>
-                  </div>
-                  <div>
-                    <dt>最近心跳</dt>
-                    <dd>{heartbeat ? <Timestamp value={heartbeat} /> : '尚未收到心跳'}</dd>
-                  </div>
-                </dl>
-              </VPSObject>
-            )
-          })}
-        </ul>
-      ) : (
-        <p className="empty-inline">尚未关联监控实例</p>
-      )}
-    </div>
+    <>
+      {!readOnly && current.length === 0 ? (
+        <div className="as-tools"><p>{monitoring.length > 0 ? '历史实例均已退役，当前没有监控。' : '尚未关联监控实例'}</p><Button size="sm" disabled={writeBlocked} onClick={onCreateMonitoringInstance}>接入/升级 agent</Button></div>
+      ) : monitoring.length === 0 ? <p className="as-empty">尚未关联监控实例</p> : null}
+      <ul className="as-objects">
+        {rows.map((item) => {
+          const health = monitoringObservedHealthLabel(item.current_health_status, item)
+          const retired = item.lifecycle_status === '已退役'
+          const heartbeat = item.last_trusted_online_at || item.last_heartbeat_at
+          return (
+            <VPSObjectCard
+              key={item.monitoring_instance_id}
+              icon="activity"
+              name={monitoringInstanceName(item)}
+              id={item.monitoring_instance_id}
+              tone={retired ? 'idle' : toneOf(health)}
+              status={retired ? '已退役' : health}
+              actions={(
+                <>
+                  <Link className="btn sm ghost" to={monitoringInstanceDetailHref(vpsId, item.monitoring_instance_id)} state={location.state}>查看监控实例</Link>
+                  {!readOnly ? <Button variant="secondary" size="sm" disabled={writeBlocked} onClick={() => onUpgradeMonitoringInstance(item)}>接入/升级 agent</Button> : null}
+                </>
+              )}
+            >
+              <Facts columns={3} items={[
+                { label: '生命周期', value: item.lifecycle_status || '待接入' },
+                { label: '绑定状态', value: item.binding_status || '未绑定' },
+                { label: '监控配置', value: monitoringConfigurationLabel(item.monitoring_status) },
+                { label: '最近心跳', value: heartbeat ? <Timestamp value={heartbeat} mode="relative" /> : '尚未收到心跳' },
+                { label: '关联时间', value: item.linked_at ? <span className="mono"><When value={item.linked_at} /></span> : '—' },
+                retired && item.archived_at && { label: '退役时间', value: <span className="mono"><When value={item.archived_at} /></span> },
+                { label: '实例 ID', value: <span className="mono">{item.monitoring_instance_id}</span> },
+                { label: '服务商', value: monitoringProviderLabel(item.provider) },
+                { label: '区域', value: monitoringRegionLabel(item.region, item.city) },
+                item.note.trim() && { label: '关联备注', value: item.note, wide: true },
+              ]} />
+            </VPSObjectCard>
+          )
+        })}
+      </ul>
+    </>
   )
 }

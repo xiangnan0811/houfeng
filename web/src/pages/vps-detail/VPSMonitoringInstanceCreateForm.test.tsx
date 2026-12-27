@@ -78,7 +78,7 @@ describe('VPSMonitoringInstanceCreateForm', () => {
     expect(screen.getByRole('textbox', { name: '关联备注' })).toHaveValue('')
     expect(screen.getByRole('textbox', { name: '区域' })).toHaveAttribute('placeholder', '未知')
     expect(screen.getByRole('textbox', { name: '区域' })).not.toHaveValue('未知')
-    expect(screen.getByText('区域、城市和服务商复制自当前 VPS。创建后为独立副本，之后修改 VPS 不会更新此监控实例。')).toBeInTheDocument()
+    expect(screen.getByText('已从 东京边缘 复制，之后修改 VPS 不会同步到这里。')).toBeInTheDocument()
     expect(screen.queryByDisplayValue('未确认')).not.toBeInTheDocument()
     expect(screen.queryByDisplayValue('未关联服务商')).not.toBeInTheDocument()
     expect(screen.queryByDisplayValue('created from vps detail')).not.toBeInTheDocument()

@@ -399,12 +399,12 @@ const stdout = action.output_expired ? '' : (action.stdout ?? '')
 #### 3. Contracts
 
 - `filterModel.ts` 是 parse → normalize → canonical URL → API query 的唯一 owner。非法/冗余参数用 replace canonicalize；custom browser `datetime-local` 在 API query 转 RFC3339。日期校验必须先验证真实日历日和支持的 datetime/RFC3339 结构，不能只用会把 `2026-02-30` 滚动到三月的 `Date.parse`。
-- 页面保持 applied filters、primary/advanced draft、items、next cursor、expanded IDs 和 request generation。筛选提交必须先清空旧 items/cursor/expanded；过期 response 按 generation 丢弃。
+- 实例搜索防抖 220ms，按 Enter 立即应用。切换结果或时间时一并提交正在输入的实例词。清空筛选、历史导航和卸载取消旧定时器。URL 是已应用筛选的依据，变更后保留最新请求代次的结果、游标和选择，丢弃过期响应。
 - 高级 Modal 打开时从当前 applied/primary draft 初始化；Cancel/Escape/close 丢弃 draft，Reset 只清 advanced fields，Apply 才写 URL/发请求。
 - 首次请求按 URL filters；加载更多只调用 `listCommandAudits({cursor})`，按 action `id` 去重；无 cursor 不发请求。加载更多失败必须保留现有 items 与原 cursor，显示局部错误并允许使用同一 cursor 重试。
 - 表格/时间线只能读取显式字段，禁止 `Object.entries`、spread-to-DOM 或 JSON dump。即使 runtime response 额外带 `stdout` / `stderr` / `details`，页面也不得渲染。
 - 当前实例名称链接 `/monitoring/:id`；`deleted=true` 显示快照名 + 稳定 ID + “已删除”，不生成失效链接。actor 显示优先 display name → username → user ID → 系统。
-- command labels/options/sensitivity 由 `web/src/config/commands.ts` 共享；Monitoring detail 与审计页不得复制 command list。页面不新增 Context、dependency 或 route-private CSS。
+- command labels/options/sensitivity 由 `web/src/config/commands.ts` 共享；Monitoring detail 与审计页不得复制 command list。审计列表与详情共用页面级状态，样式由 `command-audit.css` 负责。
 
 #### 4. Validation & Error Matrix
 
@@ -433,7 +433,7 @@ const stdout = action.output_expired ? '' : (action.stdout ?? '')
 - `filterModel.test.ts`: default omission、custom RFC3339、trim、非法/不存在日历日期 canonicalization 和 stable filter key。
 - `api.test.ts` / `commandAuditContract.test.ts`: `observabilityApi` 的 default no-query、normalized initial query、cursor-only 和 source/type output-field absence。
 - `CommandAuditPage.test.tsx` + private component tests: drafts、race、load-more success/failure retry/dedupe/reset、five outcomes、actor fallback、deleted link、event order、hostile output 和 named local scroll region；宽表尺寸使用共享 spacing token，不新增硬编码像素。
-- `web/e2e`: exact default fixture + undeclared cursor fail-closed，10×3 core route，axe，390px keyboard scroll/expand/Modal focus；staging 只要求 metadata-only copy，不依赖存在真实 audit rows。
+- `web/e2e`: exact default fixture + undeclared cursor fail-closed，10×3 core route，axe，390px keyboard list selection, phase inspection and Modal focus；staging 只要求 metadata-only copy，不依赖存在真实 audit rows。
 
 #### 7. Wrong vs Correct
 
@@ -484,7 +484,7 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 #### Contracts
 
 - Quick view 负责表达当前扫描主线，至少覆盖全部、异常、待接入、维护/暂停、绑定异常；维护/暂停视图必须同时包含 `monitoring_status === '维护中'` 与 `monitoring_status === '暂停'`，不要用单个 `run_status` 推断。
-- 筛选使用可见的 FilterBar 并即时应用；更新 URL 使用 replace，保留无关 query 和 history state。没有 Drawer draft 或 Apply 步骤。≤760px 时 FilterBar 启用窄屏收起：搜索、已生效筛选的 chip 与“筛选 (N)”按钮常驻，其余筛选点开后原位展开，仍即时应用（见 component-patterns）。
+- 快捷视图、搜索、筛选按钮和已生效的筛选标签留在列表。筛选弹窗内的字段即时应用，关闭弹窗保留选择，移除标签即可撤销对应条件。更新 URL 使用 replace，保留无关 query 和 history state。
 - 窄屏“筛选 (N)”的 N 只统计已应用的字段筛选：health、run status、group、region、city、provider、lifecycle，以及每个 label 各计 1，与“清空所有”的判定同一组字段；搜索 `q` 在窄屏常驻可见，不计入 N；quick view 本身也不混入字段筛选计数。
 - 批量操作区默认隐藏；只有用户显式打开批量操作、已经选择全量/部分监控实例、存在待确认批量动作、提交中或错误需要展示时才出现。批量动作按钮仍必须以明确选择为前提，不因列表有数据而默认高亮。
 - MonitoringPage 不承载资产判断支撑面，也不展示 MonitoringInstance 资产上下文列；Hero 之后应直接进入 toolbar/filter/batch/table。资产侧判断导向资产决策页、VPS 库存 / 详情和结束使用并归档入口，Monitoring 列表只保留运行观测扫描职责。
@@ -546,13 +546,11 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 
  The URL-backed default window is 24h, and the single range control sits in the resource-trend section head. It still governs the whole chart section. Every window opens the runtime WebSocket for online evidence; only realtime subscribes to samples. Historical charts retain their selected snapshot. The connection word sits beside the control, and connection status is not heartbeat evidence. Interrupted evidence is labelled as a previous read, with no current online conclusion.
 
- The detail column fills the same `.main` well as `/monitoring`; it is not a centered 1600px reading column. Eight equal tiles: CPU, memory (used + swap), disk, Inode, load 1/5/15, I/O wait + disk busy, network in+out, disk read+write. Wide consoles are 4×2, medium 2×4, narrow one column. Plot height is a fixed 200px and does not grow with the viewport. Dual-series tiles share one vertical scale and aligned hover. CPU and I/O wait are never stacked on one axis. Snapshot notes under memory are available and capacity only; swap is a line. Disk notes keep capacity only.
+资源趋势使用同一时间轴的八行曲线，分别显示 CPU、内存与交换、磁盘容量、Inode、1/5/15 分钟负载、I/O 等待与磁盘繁忙、网络下行与上行、磁盘读取与写入。双序列共用纵轴。CPU 和 I/O 等待分行。聚焦放大一行时，其余行仍按同一时刻读数。鼠标悬停、点击锁定和键盘定位共用同一选择，Escape 解除锁定。切换实例或窗口清除旧选择。
 
-Each tile sits on the page ground with a real border and a 2px top edge that takes the warning/alert/critical color when the current value crosses a threshold. The tile header keeps the title (ellipsized, full hint on hover) and the current value on the first row and moves the series legend to its own second row; tiles without a legend reserve that row so plots in one row stay aligned, and dual-series values never overlap the title. The same section padding variables apply when target detail reuses these sections. They are not the old uppercase `watchtower-metric-card` tiles and not unframed plots inside one mural.
+当前点、桶均值、归档实采和回填必须明确区分。缺样桶只保留时间位置，不计入最新、峰值、同期中位数或连线。真实零值仍显示。只有绑定样本或选中时刻的真实快照可以提供 CPU 窃取率。选择归档峰值时，其余指标显示同一时刻的值，不能各自取峰值。历史统计按指标有效样本数加权。心跳回填和实时接收分开计数，空窗口不伪造可用时间范围。只有最新网络快照时仍展示采样时间、速率及口径，曲线区明确显示无样本。运行时长不得由浏览器自行递增。
 
-Percentage plots mark their warning level with a 1px dashed warning line and no filled band. Data-scaled plots draw only the threshold lines that fall inside their axis and label only the topmost, and their axis follows the data with no artificial lower bound.
-
- Facts with no history annotate the relevant plot as a definition list. The section footer shows the available window range (`近 24h · start – end`); empty windows keep `近 24h` and must not invent the requested-window clock span. Uptime never ticks locally. Hover can add a selected timestamp; realtime can add the live point. Unknown network validity renders an em dash, explicitly valid zero stays zero, and a window whose buckets are all gaps reports no samples rather than zero. Detail-specific scaling, alert bands and second-series options are opt-in and must not silently change Target or Compare charts. Compare uses a compact dual-column cut of the same tile language, not two copies of the 200px eight-tile workbench. Target latency charts must not reuse host CPU/disk tiles.
+七日基线由用户显式开启，当前 30 天窗口可复用已加载的数据，否则按实例读取 30 天运行事实。单次失败提供重试，切换实例后旧响应不能覆盖新实例。用前七天每天同一时刻附近的有效点取中位数，时间容差最多半小时，至少四天有样本才绘制。基线和归档读取不改变所选窗口和实时订阅。入口延迟与双机对比保持各自的坐标、数据源和独立缩放语义。
 
  Recent events show at most three rows without object ids, and the history / activity / records / evidence entries are always present, so the history drawer stays reachable with zero events. Empty, loading and failed event states are one quiet line beside those entries, not a zero-count card. When `last_action` exists, the header also surfaces a quick trigger to inspect the latest command result.
 

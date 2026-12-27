@@ -1,43 +1,47 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { visualAttrs } from '../../ui/visualAttrs'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 
 import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
-import { Button, DataTable, Input, MonoDigits, Timestamp, type DataTableColumn } from '../../components/atoms'
-import { ObservabilityNotice } from '../../components/observability'
-import { PageState } from '../../components/PageState'
+import { Button, Input, Modal, MonoDigits } from '../../components/atoms'
 import {
   classifyAgentUpgradeError,
   getAgentUpgradeBatch,
   postAgentUpgradeAction,
   type AgentUpgradeAction,
+  type AgentUpgradeAudit,
   type AgentUpgradeBatch,
+  type AgentUpgradeBatchAction,
   type AgentUpgradeBatchTarget,
   type AgentUpgradeFailure,
 } from '../../lib/agentUpgradeApi'
 import { READ_ONLY_PREVIEW } from '../../lib/readOnlyPreview'
+import { useCopyToClipboard } from '../../lib/useCopyToClipboard'
+import { cx, Facts, Icon, Menu, Notice, PageHead, Panel, Spine, SpineItem, State, type MenuItem, type Tone } from '../../ui'
 import {
   ACTION_LABELS,
   agentUpgradeReasonLabel,
   agentUpgradeStateCopy,
   auditActionLabel,
-  batchActions,
-  releaseExceptions,
-  blockedActions,
   BATCH_ACTIONS,
-  TARGET_ACTIONS,
+  batchActions,
+  blockedActions,
   countBatchTargets,
   groupByWave,
+  releaseExceptions,
   shortDigest,
+  TARGET_ACTIONS,
   targetActions,
   totalWaves,
   waveLabel,
 } from './agentUpgradePresentation'
-import { AgentUpgradeStateBadge } from './AgentUpgradeStateBadge'
 import { agentUpgradeBatchPath, agentUpgradeHistoryHref } from './agentUpgradeRoutes'
-import './AgentUpgrade.css'
+import { batchTone, formatFullTime, formatShortTime, targetTone } from './waveTrackModel'
+import './agent-upgrades.css'
 
 /** Bounded follow-up while permits are outstanding; stops once nothing can change without an operator. */
 const ACTIVE_REFRESH_MS = 5_000
+const DEFAULT_AUDIT_LIMIT = 6
 
 type PendingAction = {
   action: AgentUpgradeAction
@@ -46,7 +50,12 @@ type PendingAction = {
   key: string
 }
 
-function actionCopy(action: AgentUpgradeAction, batch: AgentUpgradeBatch, target: AgentUpgradeBatchTarget | undefined, exceptions: number) {
+function actionCopy(
+  action: AgentUpgradeAction,
+  batch: AgentUpgradeBatch,
+  target: AgentUpgradeBatchTarget | undefined,
+  exceptions: number,
+) {
   const host = target ? target.name || target.instance_id : ''
   switch (action) {
     case 'pause':
@@ -101,6 +110,244 @@ function actionCopy(action: AgentUpgradeAction, batch: AgentUpgradeBatch, target
   }
 }
 
+function hostNodeStageText(target: AgentUpgradeBatchTarget): string {
+  switch (target.state) {
+    case 'pending':
+      return '等待放行'
+    case 'authorized':
+      return '已授权'
+    case 'issued':
+      return '已下发'
+    case 'installed':
+      return '已安装待确认'
+    case 'uncertain':
+      return '待对账'
+    case 'succeeded':
+      return '已确认'
+    case 'failed':
+      return target.reason === 'rolled_back' ? '已回滚' : '失败'
+    case 'cancelled':
+      return '已取消'
+    default:
+      return agentUpgradeStateCopy('target', target.state).label
+  }
+}
+
+function hostNodeClass(state: string): string {
+  if (state === 'failed') return 'is-failed'
+  if (state === 'uncertain') return 'is-uncertain'
+  if (state === 'authorized' || state === 'issued' || state === 'installed') return 'is-progress'
+  if (state === 'succeeded') return 'is-succeeded'
+  return 'is-pending'
+}
+
+function gateShortReason(code: string | undefined): string {
+  switch (code) {
+    case 'canary_failed':
+      return '金丝雀未通过'
+    case 'wave_not_settled':
+      return '本波未完成'
+    case 'batch_terminal':
+      return '已结束'
+    case 'no_exception':
+      return '已暂停'
+    default:
+      return '暂不可放行'
+  }
+}
+
+type HostStageStep = {
+  key: string
+  label: string
+  time: string | null
+  detail?: string
+  tone: Tone
+  solid: boolean
+}
+
+function buildHostStages(target: AgentUpgradeBatchTarget, audit: readonly AgentUpgradeAudit[]): HostStageStep[] {
+  const hostAudit = [...audit]
+    .filter((entry) => entry.instance_id === target.instance_id)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+
+  // 执行阶段只采信当前尝试（target.attempt_id）的证据；重试清空 attempt_id 后绝不复用旧尝试记录（旧记录留在“历史尝试”）
+  const currentAttemptId = target.attempt_id.trim()
+  const currentAttempt = currentAttemptId
+    ? target.attempts.find((a) => a.id === currentAttemptId)
+    : undefined
+  const findEvent = (actions: readonly string[]) => {
+    if (!currentAttemptId) return undefined
+    const matches = hostAudit.filter(
+      (e) => actions.includes(e.action) && e.attempt_id === currentAttemptId,
+    )
+    return matches.at(-1)
+  }
+
+  const permitEv = findEvent(['permit_issued', 'offer'])
+  const sourceEv = findEvent(['source_observed'])
+  const installEv = findEvent(['installed', 'rollback_installed'])
+  const finalEv = findEvent(['succeeded', 'failed', 'rolled_back', 'uncertain', 'attempt_cancelled'])
+  const batchCancelEv = [...audit]
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .filter((e) => e.action === 'cancel' && (!e.instance_id || e.instance_id === target.instance_id))
+    .at(-1)
+
+  const hasPermitEvidence = Boolean(
+    (currentAttemptId && (permitEv || currentAttempt))
+      || ['issued', 'installed', 'succeeded', 'failed', 'uncertain'].includes(target.state),
+  )
+  const permitTime = hasPermitEvidence ? (permitEv?.at ?? currentAttempt?.created_at ?? null) : null
+  const steps: HostStageStep[] = []
+
+  // 1. 签发许可（仅凭真实许可/尝试证据标记已签发）
+  steps.push({
+    key: 'permit',
+    label: '签发许可',
+    time: permitTime,
+    detail: hasPermitEvidence
+      ? (target.attempt_id ? `尝试 ${shortDigest(target.attempt_id)}` : '已签发许可')
+      : target.state === 'cancelled'
+        ? '未签发许可（取消前未下发）'
+        : target.state === 'authorized'
+          ? '已授权当前波次，等待下发许可'
+          : '等待放行波次',
+    tone: hasPermitEvidence ? 'ok' : target.state === 'authorized' ? 'notice' : 'idle',
+    solid: hasPermitEvidence,
+  })
+
+  if (target.state === 'cancelled') {
+    steps.push({
+      key: 'cancelled',
+      label: '已取消',
+      time: finalEv?.at ?? currentAttempt?.completed_at ?? batchCancelEv?.at ?? null,
+      detail: hasPermitEvidence ? '已终止切换' : (batchCancelEv?.reason || '未下发许可即取消'),
+      tone: 'idle',
+      solid: true,
+    })
+    return steps
+  }
+
+  // 2. 下发与下载（下载时间不沿用许可签发时间，仅依据真实主机回报证据呈现状态）
+  const installed = Boolean(installEv) || target.state === 'installed' || target.state === 'succeeded'
+  const rolledBack = target.state === 'failed' && target.reason === 'rolled_back'
+  const sourceText = sourceEv?.reason ? agentUpgradeReasonLabel(sourceEv.reason) : null
+
+  const downloadStep: HostStageStep = installed
+    ? {
+        key: 'download',
+        label: '下发与下载',
+        time: null,
+        detail: sourceText ? `${sourceText} · 已校验并进入安装` : '已校验并进入安装（未单记下载时刻）',
+        tone: 'ok',
+        solid: true,
+      }
+    : rolledBack
+      ? {
+          key: 'download',
+          label: '下发与下载',
+          time: null,
+          detail: sourceText ? `${sourceText} · 安装后已回滚` : '安装后已回滚（未单记下载时刻）',
+          tone: 'ok',
+          solid: true,
+        }
+      : target.state === 'failed' && target.reason === 'not_started'
+        ? {
+            key: 'download',
+            label: '下发与下载',
+            time: null,
+            detail: '主机回报未切换版本，无下载完成证据',
+            tone: 'idle',
+            solid: false,
+          }
+        : target.state === 'failed' && target.reason === 'rejected'
+          ? {
+              key: 'download',
+              label: '下发与下载',
+              time: null,
+              detail: '主机在切换前拒绝许可',
+              tone: 'idle',
+              solid: false,
+            }
+          : target.state === 'uncertain'
+            ? {
+                key: 'download',
+                label: '下发与下载',
+                time: null,
+                detail: sourceText ? `${sourceText} · 安装状态待对账` : '已下发许可，下载与安装结果待对账',
+                tone: 'stale',
+                solid: false,
+              }
+            : target.state === 'issued'
+              ? {
+                  key: 'download',
+                  label: '下发与下载',
+                  time: null,
+                  detail: sourceText ? `${sourceText} · 等待主机安装回报` : '已下发许可，尚未收到下载完成证据',
+                  tone: 'notice',
+                  solid: false,
+                }
+              : {
+                  key: 'download',
+                  label: '下发与下载',
+                  time: null,
+                  detail: '尚未下发',
+                  tone: 'idle',
+                  solid: false,
+                }
+
+  steps.push(downloadStep)
+
+  // 3. 已安装
+  steps.push({
+    key: 'installed',
+    label: installEv?.action === 'rollback_installed' ? '回滚镜像已安装' : '已安装',
+    time: installEv?.at ?? null,
+    detail: installed ? '二进制切换完成，等待新会话采样' : target.state === 'failed' && target.reason === 'not_started' ? '未开始安装' : '尚未完成',
+    tone: target.state === 'installed' ? 'notice' : installed ? 'ok' : 'idle',
+    solid: installed && target.state !== 'installed',
+  })
+
+  // 4. 主机确认 / 终态
+  if (target.state === 'succeeded') {
+    steps.push({
+      key: 'confirmed',
+      label: '主机确认',
+      time: target.confirmed_at ?? finalEv?.at ?? currentAttempt?.completed_at ?? null,
+      detail: target.observed_version ? `主机回报 ${target.observed_version}` : '已恢复可信采样',
+      tone: 'ok',
+      solid: true,
+    })
+  } else if (target.state === 'failed') {
+    steps.push({
+      key: 'failed',
+      label: target.reason === 'rolled_back' ? '失败并已回滚' : '升级失败',
+      time: finalEv?.at ?? currentAttempt?.completed_at ?? null,
+      detail: target.reason ? agentUpgradeReasonLabel(target.reason) : '主机回报失败',
+      tone: 'critical',
+      solid: true,
+    })
+  } else if (target.state === 'uncertain') {
+    steps.push({
+      key: 'uncertain',
+      label: '待对账',
+      time: finalEv?.at ?? null,
+      detail: target.reason ? agentUpgradeReasonLabel(target.reason) : '等待主机终态回报',
+      tone: 'stale',
+      solid: false,
+    })
+  } else {
+    steps.push({
+      key: 'pending-confirm',
+      label: '主机确认',
+      time: null,
+      detail: '等待主机恢复采样确认',
+      tone: 'idle',
+      solid: false,
+    })
+  }
+  return steps
+}
+
 export function AgentUpgradeBatchPage() {
   const { batchId = '' } = useParams()
   return <AgentUpgradeBatchView key={batchId} batchId={batchId} />
@@ -109,17 +356,23 @@ export function AgentUpgradeBatchPage() {
 function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
   const location = useLocation()
   const navigate = useNavigate()
+  const { copy, copied } = useCopyToClipboard()
   const [batch, setBatch] = useState<AgentUpgradeBatch | null>(null)
   const [readAt, setReadAt] = useState<Date | null>(null)
+  const [mountNowMs] = useState(() => Date.now())
   const [loading, setLoading] = useState(true)
   const [loadFailure, setLoadFailure] = useState<AgentUpgradeFailure | null>(null)
+  const [selectedHostId, setSelectedHostId] = useState<string | null>(null)
+  const [auditExpanded, setAuditExpanded] = useState(false)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [actionFailure, setActionFailure] = useState<AgentUpgradeFailure | null>(null)
+
   const generationRef = useRef(0)
   const submittingRef = useRef(false)
   const mountedRef = useRef(true)
+  const currentWaveRef = useRef<HTMLDivElement>(null)
 
   const load = useCallback(() => {
     const generation = ++generationRef.current
@@ -164,7 +417,6 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
 
   useEffect(() => {
     if (!followUp || pendingAction || loading) return
-    // Interval rather than timeout: a tick skipped while the tab is hidden still re-checks on the next one.
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return
       setLoading(true)
@@ -173,31 +425,41 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
     return () => window.clearInterval(timer)
   }, [followUp, pendingAction, loading, readAt, load])
 
+  useEffect(() => {
+    currentWaveRef.current?.scrollIntoView?.({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+  }, [batch?.wave])
+
+  const auditSorted = useMemo(
+    () => (batch ? [...batch.audit].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) : []),
+    [batch],
+  )
+
   const historyHref = agentUpgradeHistoryHref(location.state)
 
   if (!batch) {
-    if (loadFailure) {
-      return (
-        <div className="page agent-upgrade-page">
-          <PageState
-            kind={loadFailure.kind === 'not_found' ? 'notfound' : 'error'}
-            title={loadFailure.kind === 'unavailable' ? 'Agent 升级未启用' : '升级批次不可用'}
-            description={loadFailure.message}
-            action={(
-              <>
-                <Link className="btn md ghost" to={historyHref}>返回升级记录</Link>
-                {loadFailure.kind === 'unavailable' || loadFailure.kind === 'not_found' || loadFailure.kind === 'forbidden' ? null : (
-                  <Button variant="ghost" onClick={refresh}>重试</Button>
-                )}
-              </>
-            )}
-          />
-        </div>
-      )
-    }
     return (
-      <div className="page agent-upgrade-page">
-        <PageState kind="loading" title="正在加载升级批次…" />
+      <div className="hf-page up-page">
+        <PageHead title="Agent 升级批次" />
+        <Panel>
+          {loadFailure ? (
+            <div className="up-state-row" role="alert">
+              <div>
+                <strong>{loadFailure.kind === 'unavailable' ? 'Agent 升级未启用' : '升级批次不可用'}</strong>
+                <p className="hf-dim">{loadFailure.message}</p>
+              </div>
+              <div className="hf-row">
+                <Link className="btn sm secondary" to={historyHref}>升级记录</Link>
+                {loadFailure.kind === 'unavailable' || loadFailure.kind === 'not_found' || loadFailure.kind === 'forbidden' ? null : (
+                  <Button variant="ghost" size="sm" onClick={refresh}>重试</Button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="up-state-row" role="status">
+              <span className="hf-dim">正在加载升级批次…</span>
+            </div>
+          )}
+        </Panel>
       </div>
     )
   }
@@ -205,23 +467,49 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
   const current = batch
   const summary = countBatchTargets(current.targets)
   const waves = totalWaves(current.targets)
+  const groupedWaves = groupByWave(current.targets)
   const readOnly = READ_ONLY_PREVIEW
   const canAct = !readOnly && !loadFailure
   const allowedBatch = canAct ? batchActions(current) : []
+  const blockedBatch = canAct ? blockedActions(current, BATCH_ACTIONS) : []
+  const exceptions = releaseExceptions(current)
+  const rollbackSource = current.rollback_source_id
+  const stateCopy = agentUpgradeStateCopy('batch', current.state)
+  const bTone = batchTone(current.state)
+
+  // Unique primary action = the single step that advances the batch now.
+  const primaryBatchAction: AgentUpgradeBatchAction | null = allowedBatch.includes('release_wave')
+    ? 'release_wave'
+    : allowedBatch.includes('resume')
+      ? 'resume'
+      : null
+
+  const primaryLabel = primaryBatchAction === 'release_wave'
+    ? (exceptions.length > 0 ? `例外放行第 ${current.wave + 1} 波` : `放行第 ${current.wave + 1} 波`)
+    : primaryBatchAction === 'resume'
+      ? '继续批次'
+      : null
+
+  const names = new Map(current.targets.map((t) => [t.instance_id, t.name || t.instance_id]))
+  const selectedTarget = selectedHostId
+    ? current.targets.find((t) => t.instance_id === selectedHostId) ?? null
+    : null
   const pendingTarget = pendingAction?.instanceId
-    ? current.targets.find((target) => target.instance_id === pendingAction.instanceId)
+    ? current.targets.find((t) => t.instance_id === pendingAction.instanceId)
     : undefined
   const stale = pendingAction !== null && pendingAction.revision !== current.revision
-  const exceptions = releaseExceptions(current)
-  // Center states which actions need an operator reason at this revision.
   const reasonRequired = pendingAction
     ? (pendingTarget ?? current).action_requires_reason.includes(pendingAction.action)
     : false
-  const names = new Map(current.targets.map((target) => [target.instance_id, target.name || target.instance_id]))
 
   function openAction(action: AgentUpgradeAction, instanceId?: string) {
-    if (!canAct || submittingRef.current) return
-    setPendingAction({ action, revision: current.revision, key: crypto.randomUUID(), ...(instanceId ? { instanceId } : {}) })
+    if (!canAct || submitting) return
+    setPendingAction({
+      action,
+      revision: current.revision,
+      key: crypto.randomUUID(),
+      ...(instanceId ? { instanceId } : {}),
+    })
     setReason('')
     setActionFailure(null)
   }
@@ -242,16 +530,20 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
     setSubmitting(true)
     setActionFailure(null)
     try {
-      const result = await postAgentUpgradeAction(current.id, {
-        action: request.action,
-        revision: request.revision,
-        ...(request.instanceId ? { instance_id: request.instanceId } : {}),
-        ...(trimmed ? { reason: trimmed } : {}),
-      }, request.key)
+      const result = await postAgentUpgradeAction(
+        current.id,
+        {
+          action: request.action,
+          revision: request.revision,
+          ...(request.instanceId ? { instance_id: request.instanceId } : {}),
+          ...(trimmed ? { reason: trimmed } : {}),
+        },
+        request.key,
+      )
       if (!mountedRef.current) return
       if (result.id !== current.id) {
-        // Rollback is tracked as a new single-host batch; the original keeps its outcome.
         setPendingAction(null)
+        setSelectedHostId(null)
         navigate(agentUpgradeBatchPath(result.id), { state: location.state })
         return
       }
@@ -264,9 +556,11 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
     } catch (error) {
       if (!mountedRef.current) return
       const failure = classifyAgentUpgradeError(error)
-      setActionFailure(failure.kind === 'conflict'
-        ? { kind: 'conflict', message: '批次已在别处变化，本次请求未执行。已重新读取，请按最新状态重新确认。' }
-        : failure)
+      setActionFailure(
+        failure.kind === 'conflict'
+          ? { kind: 'conflict', message: '批次已在别处变化，本次请求未执行。已重新读取，请按最新状态重新确认。' }
+          : failure,
+      )
       if (failure.kind === 'conflict') refresh()
       if (failure.kind === 'forbidden') setLoadFailure(failure)
     } finally {
@@ -275,278 +569,337 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
     }
   }
 
-  const targetColumns: DataTableColumn<AgentUpgradeBatchTarget>[] = [
-    {
-      key: 'host',
-      label: '主机',
-      render: (row) => (
-        <Link className="agent-upgrade-host" to={`/monitoring/${encodeURIComponent(row.instance_id)}`}>
-          {row.name || row.instance_id}
-        </Link>
-      ),
-    },
-    { key: 'arch', label: '架构', width: 72, cellClassName: 'mono', render: (row) => row.arch || '—' },
-    {
-      key: 'version',
-      label: '版本',
-      render: (row) => (
-        <div className="agent-upgrade-version">
-          <span className="mono">{row.current_version || '—'} → {current.version}</span>
-          {row.observed_version ? (
-            <span className="agent-upgrade-quiet">主机回报 <span className="mono">{row.observed_version}</span></span>
-          ) : row.state === 'issued' || row.state === 'installed' || row.state === 'uncertain' ? (
-            <span className="agent-upgrade-quiet">运行版本待确认</span>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      key: 'state',
-      label: '结果',
-      render: (row) => (
-        <div className="agent-upgrade-state">
-          <AgentUpgradeStateBadge kind="target" state={row.state} />
-          {row.reason ? <span className="agent-upgrade-state__reason">{agentUpgradeReasonLabel(row.reason)}</span> : null}
-        </div>
-      ),
-    },
-    {
-      key: 'evidence',
-      label: '证据',
-      render: (row) => <TargetEvidence target={row} />,
-    },
-    {
-      key: 'actions',
-      width: 180,
-      label: <span className="visually-hidden">主机操作</span>,
-      align: 'right',
-      render: (row) => {
-        const actions = canAct ? targetActions(row) : []
-        const blocked = canAct ? blockedActions(row, TARGET_ACTIONS) : []
-        if (actions.length === 0 && blocked.length === 0) return null
-        return (
-          <div className="agent-upgrade-row-actions">
-            {actions.map((action) => (
-              <Button
-                key={action}
-                variant="ghost"
-                size="sm"
-                disabled={submitting}
-                aria-label={`${ACTION_LABELS[action]} ${row.name || row.instance_id}`}
-                onClick={() => openAction(action, row.instance_id)}
-              >
-                {action === 'rollback' && row.rollback_version ? `回滚到 ${row.rollback_version}` : ACTION_LABELS[action]}
-              </Button>
-            ))}
-            {blocked.map(({ action, reason }) => (
-              <span key={action} className="agent-upgrade-blocked">
-                {ACTION_LABELS[action]}不可用：{agentUpgradeReasonLabel(reason)}
-              </span>
-            ))}
-          </div>
-        )
-      },
-    },
+  // Menu items: non-primary allowed actions + blocked actions shown disabled with Center hint
+  const menuActionItems: MenuItem[] = []
+  const secondaryOrder: AgentUpgradeBatchAction[] = ['release_wave', 'resume', 'pause', 'cancel']
+  for (const act of secondaryOrder) {
+    if (act === primaryBatchAction) continue
+    const label = act === 'release_wave' ? `放行第 ${current.wave + 1} 波` : ACTION_LABELS[act]
+    const icon = act === 'pause' ? 'pause' : act === 'resume' ? 'play' : act === 'cancel' ? 'x' : 'arrowRight'
+    if (allowedBatch.includes(act)) {
+      menuActionItems.push({
+        label,
+        icon,
+        danger: act === 'cancel',
+        disabled: submitting,
+        onSelect: () => openAction(act),
+      })
+    } else {
+      const blocked = blockedBatch.find((b) => b.action === act)
+      if (blocked) {
+        menuActionItems.push({
+          label,
+          icon,
+          disabled: true,
+          hint: agentUpgradeReasonLabel(blocked.reason),
+        })
+      }
+    }
+  }
+
+  const navItems: MenuItem[] = [
+    { label: '升级记录列表', icon: 'history', to: historyHref },
+    ...(rollbackSource ? [{ label: `来源批次 ${shortDigest(rollbackSource)}`, icon: 'arrowLeft' as const, to: agentUpgradeBatchPath(rollbackSource), state: location.state }] : []),
   ]
 
-  const copy = pendingAction ? actionCopy(pendingAction.action, current, pendingTarget, exceptions.length) : null
-  const blockedBatch = canAct ? blockedActions(current, BATCH_ACTIONS) : []
-  const terminal = current.state === 'succeeded' || current.state === 'cancelled' || current.state === 'completed_with_exceptions'
-  const nextWaveReady = allowedBatch.includes('release_wave')
-  const audit = [...current.audit].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-  const rollbackSource = current.rollback_source_id
+  const visibleAudit = auditExpanded ? auditSorted : auditSorted.slice(0, DEFAULT_AUDIT_LIMIT)
+  const nowMs = readAt ? readAt.getTime() : mountNowMs
+  const copyModel = pendingAction ? actionCopy(pendingAction.action, current, pendingTarget, exceptions.length) : null
 
   return (
-    <div className="page agent-upgrade-page">
-      <header className="page__head agent-upgrade-page__head">
-        <div className="agent-upgrade-page__title">
-          <p className="page-panel__eyebrow">{rollbackSource ? 'Agent 回滚批次' : 'Agent 升级批次'}</p>
-          <h1 className="page__title">
-            {rollbackSource ? '回滚到' : '升级到'} <span className="mono">{current.version}</span>
-          </h1>
-        </div>
-        <div className="page__actions agent-upgrade-page__actions">
-          <Link className="btn md ghost" to={historyHref}>升级记录</Link>
-          <p className="agent-upgrade-quiet">
-            {readAt ? <>读取 <Timestamp value={readAt} mode="absolute" /></> : null}
-          </p>
-          <Button variant="ghost" disabled={loading} onClick={refresh}>{loading ? '正在刷新…' : '刷新'}</Button>
-        </div>
-      </header>
-
-      <div className="agent-upgrade-band" aria-label="批次状态">
-        <AgentUpgradeStateBadge kind="batch" state={current.state} />
-        <span>第 <MonoDigits>{current.wave}</MonoDigits> / <MonoDigits>{waves}</MonoDigits> 波</span>
-        <span>每波 <MonoDigits>{current.wave_size}</MonoDigits> 台</span>
-        <span className="agent-upgrade-band__counts">
-          成功 <MonoDigits>{summary.succeeded}</MonoDigits>
-          {' · '}进行中 <MonoDigits>{summary.unresolved - summary.uncertain}</MonoDigits>
-          {' · '}等待 <MonoDigits>{summary.pending}</MonoDigits>
-          {summary.failed ? <>{' · '}失败 <MonoDigits>{summary.failed}</MonoDigits></> : null}
-          {summary.uncertain ? <>{' · '}待对账 <MonoDigits>{summary.uncertain}</MonoDigits></> : null}
-          {summary.cancelled ? <>{' · '}已取消 <MonoDigits>{summary.cancelled}</MonoDigits></> : null}
-          {' / '}共 <MonoDigits>{summary.total}</MonoDigits> 台
-        </span>
-        <span className="agent-upgrade-quiet">修订 <MonoDigits>{current.revision}</MonoDigits></span>
-      </div>
-
-      <div className="agent-upgrade-notices">
-        {loadFailure ? (
-          <ObservabilityNotice
-            tone="alert"
-            mark="读取失败"
-            role="alert"
-            title="刷新失败，以下为上次读取结果。"
-            detail={loadFailure.message}
-            action={loadFailure.kind === 'forbidden' ? undefined : <Button variant="ghost" size="sm" onClick={refresh}>重试</Button>}
-          />
-        ) : null}
-        {!terminal && summary.failed + summary.uncertain > 0 ? (
-          <ObservabilityNotice
-            tone="critical"
-            mark="需处理"
-            role="alert"
-            title={`${summary.failed} 台失败，${summary.uncertain} 台待对账。`}
-            detail="批次不会自动继续。待对账的主机需等待主机签名终态回报；失败主机可在批次暂停后重试，核实未切换或已回滚的失败可附原因放行下一波。"
-          />
-        ) : null}
-        {current.state === 'completed_with_exceptions' ? (
-          <ObservabilityNotice
-            tone="alert"
-            mark="有例外"
-            title={`批次已结束，${summary.failed} 台保持失败结果。`}
-            detail="这些主机已核实未切换或已回滚，失败结果如实保留在审计中。"
-          />
-        ) : null}
-        {current.state === 'paused' && summary.unresolved > 0 ? (
-          <ObservabilityNotice
-            tone="maintenance"
-            mark="已暂停"
-            title={`仍有 ${summary.unresolved} 个已签发的许可在执行中。`}
-            detail="暂停只停止签发新许可，不撤回已下发的许可；这些主机的结果以回报为准。"
-          />
-        ) : null}
-        {current.state === 'cancelled' && summary.unresolved > 0 ? (
-          <ObservabilityNotice
-            tone="offline"
-            mark="已取消"
-            title={`仍有 ${summary.unresolved} 台在等待主机回报终态。`}
-            detail="取消不会伪造结果；这些主机在回报前保留原状态。"
-          />
-        ) : null}
-        {nextWaveReady ? (
-          <ObservabilityNotice
-            tone="notice"
-            mark="待放行"
-            title={exceptions.length > 0
-              ? `${waveLabel(current.wave)}已结束，${exceptions.length} 台失败，Center 允许附原因放行。`
-              : `${waveLabel(current.wave)}已全部成功。`}
-            detail={current.action_requires_reason.includes('release_wave') ? '放行下一波需要填写原因。' : '下一波需要手动放行。'}
-          />
-        ) : null}
-        {current.allowed_actions === null && !readOnly ? (
-          <ObservabilityNotice
-            tone="offline"
-            mark="无操作"
-            title="Center 未返回此批次的可用操作，暂不提供操作。"
-            detail="刷新后仍如此，说明 Center 版本与此页面不一致。"
-          />
-        ) : null}
-      </div>
-
-      {allowedBatch.length > 0 ? (
-        <div className="agent-upgrade-toolbar" role="group" aria-label="批次操作">
-          {allowedBatch.map((action) => (
+    <div className="hf-page up-page">
+      <PageHead
+        title={
+          <>
+            {rollbackSource ? '回滚到' : '升级到'}{' '}
+            <span className="mono">{current.version}</span>
+          </>
+        }
+        meta={
+          <>
+            <State tone={bTone} mark={bTone === 'stale' ? 'icon' : 'dot'}>{stateCopy.label}</State>
+            <span className="hf-dim" title={`批次 ${current.id} · 修订 ${current.revision}`}>
+              第 <MonoDigits>{current.wave}</MonoDigits> / <MonoDigits>{waves}</MonoDigits> 波 · 成功 <MonoDigits>{summary.succeeded}</MonoDigits>/<MonoDigits>{summary.total}</MonoDigits>
+              {summary.failed ? <> · 失败 <MonoDigits>{summary.failed}</MonoDigits></> : null}
+              {summary.uncertain ? <> · 待对账 <MonoDigits>{summary.uncertain}</MonoDigits></> : null}
+            </span>
+          </>
+        }
+        actions={
+          <>
+            {primaryBatchAction && primaryLabel ? (
+              <Button
+                variant="primary"
+                size="md"
+                disabled={submitting}
+                onClick={() => openAction(primaryBatchAction)}
+              >
+                {primaryLabel}
+              </Button>
+            ) : null}
+            <Menu
+              icon="more"
+              ariaLabel="批次操作"
+              variant="secondary"
+              groups={[
+                ...(menuActionItems.length ? [{ label: '批次控制', items: menuActionItems }] : []),
+                { label: '导航', items: navItems },
+              ]}
+            />
             <Button
-              key={action}
-              variant={action === 'release_wave' ? 'primary' : 'secondary'}
-              size="sm"
-              disabled={submitting}
-              onClick={() => openAction(action)}
+              variant="ghost"
+              size="md"
+              className="is-icon"
+              aria-label="刷新"
+              title={readAt ? `上次读取 ${formatFullTime(readAt.toISOString())}` : '刷新'}
+              disabled={loading}
+              onClick={refresh}
             >
-              {action === 'release_wave' ? `放行第 ${current.wave + 1} 波` : ACTION_LABELS[action]}
+              <Icon name="refresh" size={15} />
             </Button>
-          ))}
-        </div>
-      ) : null}
-      {blockedBatch.length > 0 ? (
-        <ul className="agent-upgrade-blocked-list" aria-label="暂不可用的批次操作">
-          {blockedBatch.map(({ action, reason }) => (
-            <li key={action} className="agent-upgrade-blocked">
-              {ACTION_LABELS[action]}不可用：{agentUpgradeReasonLabel(reason)}
-            </li>
-          ))}
-        </ul>
+          </>
+        }
+      />
+
+      {loadFailure ? (
+        <Notice
+          tone="alert"
+          action={loadFailure.kind === 'forbidden' ? null : <Button variant="ghost" size="sm" onClick={refresh}>重试</Button>}
+        >
+          刷新失败，仍显示上次读取结果。{loadFailure.message}
+        </Notice>
       ) : null}
 
-      <div className="agent-upgrade-waves">
-        {groupByWave(current.targets).map(({ wave, targets }) => {
-          const waveCounts = countBatchTargets(targets)
-          return (
-            <section key={wave} className="agent-upgrade-wave" aria-labelledby={`agent-upgrade-wave-${wave}`}>
-              <header className="agent-upgrade-wave__head">
-                <h2 id={`agent-upgrade-wave-${wave}`} className="agent-upgrade-wave__title">{waveLabel(wave)}</h2>
-                <span className="agent-upgrade-quiet">
-                  {wave > current.wave ? '未放行 · ' : wave === current.wave ? '当前波次 · ' : ''}
-                  成功 {waveCounts.succeeded} / {waveCounts.total}
-                </span>
-              </header>
-              <div className="agent-upgrade-table agent-upgrade-table--wave" role="region" aria-label={`${waveLabel(wave)}主机结果`} tabIndex={0}>
-                <DataTable columns={targetColumns} rows={targets} rowKey={(row) => row.instance_id} />
-              </div>
-            </section>
-          )
-        })}
-      </div>
+      {readOnly ? (
+        <Notice tone="idle">只读预览模式，批次和主机操作不可提交。</Notice>
+      ) : null}
 
-      <section className="agent-upgrade-audit" aria-labelledby="agent-upgrade-audit-title">
-        <h2 id="agent-upgrade-audit-title" className="agent-upgrade-wave__title">审计</h2>
-        {audit.length === 0 ? (
-          <p className="agent-upgrade-quiet">暂无审计记录。</p>
-        ) : (
-          <ol className="agent-upgrade-audit__list">
-            {audit.map((entry, index) => (
-              <li key={`${entry.at}-${entry.action}-${entry.instance_id ?? ''}-${index}`} className="agent-upgrade-audit__item">
-                <Timestamp value={entry.at} mode="absolute" className="agent-upgrade-audit__time" />
-                <span className="agent-upgrade-audit__action">{auditActionLabel(entry.action)}</span>
-                {entry.instance_id ? <span>{names.get(entry.instance_id) ?? entry.instance_id}</span> : null}
-                {entry.attempt_id ? <code className="mono" title={entry.attempt_id}>{shortDigest(entry.attempt_id)}</code> : null}
-                <span className="agent-upgrade-quiet">{entry.actor === 'system' || !entry.actor ? 'Center' : entry.actor}</span>
-                {entry.reason && entry.action === 'rollback_created' ? (
-                  // A rollback batch records the batch it was created from.
-                  <span className="agent-upgrade-audit__reason">
-                    来源批次 <Link className="agent-upgrade-host mono" to={agentUpgradeBatchPath(entry.reason)} state={location.state}>{shortDigest(entry.reason)}</Link>
-                  </span>
-                ) : entry.reason ? (
-                  <span className="agent-upgrade-audit__reason">
-                    {/* System events carry Center reason codes; operator reasons are free text. */}
-                    {entry.actor === 'system' || entry.action === 'source_observed' ? agentUpgradeReasonLabel(entry.reason) : entry.reason}
-                  </span>
+      {!readOnly && !loadFailure && current.allowed_actions === null ? (
+        <Notice tone="stale">Center 未返回此批次的可用操作，暂不提供操作。</Notice>
+      ) : null}
+
+      {current.state === 'paused' && summary.unresolved > 0 ? (
+        <Notice tone="alert">
+          仍有 {summary.unresolved} 个已签发的许可在执行中。
+        </Notice>
+      ) : null}
+
+      {exceptions.length > 0 && allowedBatch.includes('release_wave') ? (
+        <Notice tone="alert">
+          第 {current.wave} 波已结束，{exceptions.length} 台失败，Center 允许附原因放行。
+        </Notice>
+      ) : null}
+
+      {/* Horizontal Wave Track Instrument */}
+      <Panel flush className="up-track-panel" aria-label="波次轨道">
+        <div className="up-track-scroll">
+          {groupedWaves.map(({ wave, targets: waveTargets }, idx) => {
+            const doneCount = waveTargets.filter((t) => t.state === 'succeeded').length
+            const isCurrent = wave === current.wave
+            const hasNext = idx < groupedWaves.length - 1
+            const gateReleased = wave < current.wave
+            const gateIsActive = wave === current.wave
+            const gateReady = gateIsActive && allowedBatch.includes('release_wave')
+            const releaseBlocked = current.action_reasons.release_wave
+            const gateBlocked = gateIsActive && !gateReady && Boolean(releaseBlocked) && releaseBlocked !== 'no_pending_wave'
+
+            return (
+              <Fragment key={wave}>
+                <div
+                  ref={isCurrent ? currentWaveRef : undefined}
+                  className={cx('up-wave-col', isCurrent && 'is-current')}
+                  aria-label={waveLabel(wave)}
+                >
+                  <header className="up-wave-col__head">
+                    <span>{wave === 1 ? '第 1 波 金丝雀' : `第 ${wave} 波`}</span>
+                    <span className="up-wave-col__ratio mono">{doneCount}/{waveTargets.length}</span>
+                  </header>
+                  <div className="up-wave-col__nodes">
+                    {waveTargets.map((target) => {
+                      const tTone = targetTone(target.state)
+                      const selected = selectedHostId === target.instance_id
+                      return (
+                        <button
+                          key={target.instance_id}
+                          type="button"
+                          className={cx('up-node', hostNodeClass(target.state), selected && 'is-selected')}
+                          aria-pressed={selected}
+                          onClick={() => setSelectedHostId(target.instance_id)}
+                        >
+                          <span className="up-node__mark">
+                            {target.state === 'failed' ? (
+                              <span {...visualAttrs({ color: 'var(--t-critical)', display: 'grid' })}><Icon name="critical" size={14} /></span>
+                            ) : target.state === 'uncertain' ? (
+                              <span {...visualAttrs({ color: 'var(--t-stale)', display: 'grid' })}><Icon name="clock" size={14} /></span>
+                            ) : target.state === 'cancelled' ? (
+                              <span className="hf-dim" {...visualAttrs({ display: 'grid' })}><Icon name="x" size={13} /></span>
+                            ) : (
+                              <i
+                                className={cx(
+                                  'up-node__dot',
+                                  target.state === 'pending' && 'is-pending',
+                                  (target.state === 'authorized' || target.state === 'issued' || target.state === 'installed') && 'is-progress',
+                                )}
+                              />
+                            )}
+                          </span>
+                          <span
+                            className="up-node__name hf-clip"
+                            {...visualAttrs(tTone === 'critical' || tTone === 'stale' ? { color: `var(--t-${tTone})` } : undefined)}
+                          >
+                            {target.name || target.instance_id}
+                          </span>
+                          <span className="up-node__stage">{hostNodeStageText(target)}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {hasNext ? (
+                  <div
+                    className={cx(
+                      'up-gate',
+                      gateReleased && 'is-open',
+                      gateReady && 'is-ready',
+                      gateBlocked && 'is-blocked',
+                    )}
+                    aria-label={`第 ${wave} 波与第 ${wave + 1} 波之间的闸门`}
+                  >
+                    {gateReady ? (
+                      <button
+                        type="button"
+                        className="up-gate__badge"
+                        disabled={submitting}
+                        onClick={() => openAction('release_wave')}
+                        title={exceptions.length > 0 ? `接受例外并放行第 ${wave + 1} 波` : `放行第 ${wave + 1} 波`}
+                      >
+                        <Icon name="lock" size={13} />
+                        <span>等你放行</span>
+                      </button>
+                    ) : (
+                      <span
+                        className="up-gate__badge"
+                        title={gateBlocked && releaseBlocked ? agentUpgradeReasonLabel(releaseBlocked) : gateReleased ? '已放行' : '待前一波完成'}
+                      >
+                        <Icon name={gateReleased ? 'check' : 'lock'} size={13} />
+                        <span>{gateReleased ? '已放行' : gateBlocked ? gateShortReason(releaseBlocked) : '未放行'}</span>
+                      </span>
+                    )}
+                  </div>
                 ) : null}
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
+              </Fragment>
+            )
+          })}
+        </div>
+      </Panel>
 
-      {pendingAction && copy ? (
+      {/* Audit Spine Panel */}
+      <Panel flush title="批次审计" count={auditSorted.length} aria-label="批次审计">
+        {auditSorted.length === 0 ? (
+          <p className="up-audit-empty">暂无审计记录。</p>
+        ) : (
+          <>
+            <Spine className="up-spine">
+              {visibleAudit.map((entry, idx) => {
+                const isFail = entry.action === 'failed'
+                const isWarn = entry.action === 'uncertain' || entry.action === 'cancel'
+                const isOk = entry.action === 'succeeded'
+                const tone: Tone = isFail ? 'critical' : isWarn ? 'alert' : isOk ? 'ok' : 'idle'
+                const hostLabel = entry.instance_id ? (names.get(entry.instance_id) ?? entry.instance_id) : null
+                const actorLabel = entry.actor === 'system' || !entry.actor ? 'Center' : entry.actor
+                const reasonText = entry.reason && entry.action !== 'rollback_created'
+                  ? (entry.actor === 'system' || entry.action === 'source_observed'
+                    ? agentUpgradeReasonLabel(entry.reason)
+                    : entry.reason)
+                  : null
+                return (
+                  <SpineItem
+                    key={`${entry.at}-${entry.action}-${entry.instance_id ?? ''}-${idx}`}
+                    time={<span title={formatFullTime(entry.at)}>{formatShortTime(entry.at, nowMs)}</span>}
+                    tone={tone}
+                    solid={isOk || isFail}
+                    trail={<span className="hf-dim">{actorLabel}</span>}
+                  >
+                    <div className="up-audit-item" title={entry.attempt_id ? `尝试 ${entry.attempt_id}` : undefined}>
+                      <span className="up-audit-item__act">{auditActionLabel(entry.action)}</span>
+                      {hostLabel ? <span className="hf-sub">{hostLabel}</span> : null}
+                      {entry.reason && entry.action === 'rollback_created' ? (
+                        <span className="up-audit-item__reason">
+                          来源批次{' '}
+                          <Link className="text-link mono" to={agentUpgradeBatchPath(entry.reason)} state={location.state}>
+                            {shortDigest(entry.reason)}
+                          </Link>
+                        </span>
+                      ) : reasonText ? (
+                        <span className="up-audit-item__reason">{reasonText}</span>
+                      ) : null}
+                    </div>
+                  </SpineItem>
+                )
+              })}
+            </Spine>
+            {auditSorted.length > DEFAULT_AUDIT_LIMIT ? (
+              <div className="up-audit-more">
+                <Button variant="ghost" size="sm" onClick={() => setAuditExpanded((v) => !v)}>
+                  {auditExpanded ? '收起审计记录' : `展开全部 ${auditSorted.length} 条`}
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </Panel>
+
+      {/* Host Detail Drawer (hf-sheet) */}
+      <Modal
+        open={selectedTarget !== null}
+        onClose={() => setSelectedHostId(null)}
+        title={selectedTarget ? (selectedTarget.name || selectedTarget.instance_id) : ''}
+        contentClassName="hf-sheet"
+        size="md"
+        footer={
+          selectedTarget ? (
+            <HostDrawerFooter
+              target={selectedTarget}
+              canAct={canAct}
+              submitting={submitting}
+              onAction={(action) => openAction(action, selectedTarget.instance_id)}
+            />
+          ) : undefined
+        }
+      >
+        {selectedTarget ? (
+          <HostDetailSheetBody
+            batch={current}
+            target={selectedTarget}
+            nowMs={nowMs}
+            copied={copied}
+            onCopy={(text) => void copy(text)}
+          />
+        ) : null}
+      </Modal>
+
+      {/* Action Confirmation Modal */}
+      {pendingAction && copyModel ? (
         <ActionConfirmationModal
           open
           title={`${pendingAction.action === 'release_wave' ? `放行第 ${current.wave + 1} 波` : ACTION_LABELS[pendingAction.action]}${pendingTarget ? ` · ${pendingTarget.name || pendingTarget.instance_id}` : ''}`}
-          current={copy.current}
-          result={copy.result}
-          impact={copy.impact}
-          unchanged={copy.unchanged}
+          current={copyModel.current}
+          result={copyModel.result}
+          impact={copyModel.impact}
+          unchanged={copyModel.unchanged}
           confirmLabel={actionFailure?.kind === 'network' ? '重试' : '确认'}
           disabled={!canAct || submitting || stale || (reasonRequired && !reason.trim())}
           cancelDisabled={submitting}
-          error={stale
-            ? `批次已更新（修订 ${pendingAction.revision} → ${current.revision}），请关闭后按最新状态重新确认。`
-            : actionFailure?.message ?? null}
+          error={
+            stale
+              ? `批次已更新（修订 ${pendingAction.revision} → ${current.revision}），请关闭后按最新状态重新确认。`
+              : actionFailure?.message ?? null
+          }
           onCancel={closeAction}
           onConfirm={() => void confirmAction()}
         >
-          <p className="agent-upgrade-quiet">
+          <p className="hf-note">
             批次 <code className="mono" title={current.id}>{shortDigest(current.id)}</code> · 修订 <MonoDigits>{pendingAction.revision}</MonoDigits>
           </p>
           <Input
@@ -563,36 +916,225 @@ function AgentUpgradeBatchView({ batchId }: { batchId: string }) {
   )
 }
 
-function TargetEvidence({ target }: { target: AgentUpgradeBatchTarget }) {
-  const history = target.attempts.filter((attempt) => attempt.id !== target.attempt_id)
+function HostDetailSheetBody({
+  batch,
+  target,
+  nowMs,
+  copied,
+  onCopy,
+}: {
+  batch: AgentUpgradeBatch
+  target: AgentUpgradeBatchTarget
+  nowMs: number
+  copied: boolean
+  onCopy: (text: string) => void
+}) {
+  const tTone = targetTone(target.state)
+  const stateLabel = agentUpgradeStateCopy('target', target.state).label
+  const stages = useMemo(() => buildHostStages(target, batch.audit), [target, batch.audit])
+  const historyAttempts = target.attempts.filter((a) => a.id !== target.attempt_id)
+
   return (
-    <>
-      <dl className="agent-upgrade-evidence">
-        <div><dt>尝试</dt><dd className="mono" title={target.attempt_id || undefined}>{target.attempt_id ? shortDigest(target.attempt_id) : '—'}</dd></div>
-        {target.attempt_id && (target.live_sequence !== null || target.batch_sequence !== null) ? (
-          <div><dt>序列</dt><dd><MonoDigits>{target.live_sequence ?? '—'}</MonoDigits> / <MonoDigits>{target.batch_sequence ?? '—'}</MonoDigits></dd></div>
-        ) : null}
-        <div><dt>确认</dt><dd>{target.confirmed_at ? <Timestamp value={target.confirmed_at} mode="absolute" /> : '未确认'}</dd></div>
-      </dl>
-      {history.length > 0 ? (
-        <details className="agent-upgrade-attempts">
-          <summary>历史尝试（{history.length}）</summary>
-          <ol>
-            {history.map((attempt) => (
+    <div className="up-host-sheet">
+      <div className="up-host-top">
+        <div className="up-host-ver">
+          <div className="up-host-ver__line mono">
+            {target.current_version || '—'} → {batch.version}
+          </div>
+          <div className="up-host-ver__sub">
+            {waveLabel(target.wave)}
+            {target.arch ? <> · <span className="mono">{target.arch}</span></> : null}
+            {target.observed_version
+              ? <> · 主机回报 <span className="mono">{target.observed_version}</span></>
+              : target.state === 'issued' || target.state === 'installed' || target.state === 'uncertain'
+                ? ' · 运行版本待确认'
+                : null}
+          </div>
+        </div>
+        <State tone={tTone} mark={tTone === 'stale' ? 'icon' : 'dot'}>{stateLabel}</State>
+      </div>
+
+      {target.reason ? (
+        <div className="up-reason-box" role="status">
+          <div className="up-reason-box__copy">
+            <strong>{agentUpgradeReasonLabel(target.reason)}</strong>
+            <code className="mono up-reason-box__code">{target.reason}</code>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="复制错误原文"
+            onClick={() => onCopy(`${agentUpgradeReasonLabel(target.reason)} (${target.reason})`)}
+          >
+            <Icon name={copied ? 'check' : 'copy'} size={13} />
+            复制
+          </Button>
+        </div>
+      ) : null}
+
+      <div>
+        <h3 className="up-section-label">执行阶段</h3>
+        <Panel flush>
+          <Spine className="up-spine">
+            {stages.map((step) => (
+              <SpineItem
+                key={step.key}
+                time={step.time ? <span title={formatFullTime(step.time)}>{formatShortTime(step.time, nowMs)}</span> : '—'}
+                tone={step.tone}
+                solid={step.solid}
+              >
+                <div className="up-audit-item">
+                  <span className="up-audit-item__act">{step.label}</span>
+                  {step.detail ? <span className="hf-dim">{step.detail}</span> : null}
+                </div>
+              </SpineItem>
+            ))}
+          </Spine>
+        </Panel>
+      </div>
+
+      <div>
+        <h3 className="up-section-label">尝试与证据</h3>
+        <Facts
+          columns={2}
+          items={[
+            {
+              label: '主机详情',
+              value: (
+                <Link className="text-link" to={`/monitoring/${encodeURIComponent(target.instance_id)}`}>
+                  打开主机监控
+                </Link>
+              ),
+            },
+            {
+              label: '实例 ID',
+              value: (
+                <span className="up-copy-inline mono">
+                  {target.instance_id}
+                  <Button variant="ghost" size="sm" aria-label="复制实例 ID" onClick={() => onCopy(target.instance_id)}>
+                    <Icon name="copy" size={12} />
+                  </Button>
+                </span>
+              ),
+            },
+            {
+              label: '当前尝试 ID',
+              value: target.attempt_id ? (
+                <span className="up-copy-inline mono" title={target.attempt_id}>
+                  {shortDigest(target.attempt_id)}
+                  <Button variant="ghost" size="sm" aria-label="复制尝试 ID" onClick={() => onCopy(target.attempt_id)}>
+                    <Icon name="copy" size={12} />
+                  </Button>
+                </span>
+              ) : '—',
+            },
+            {
+              label: '尝试序列',
+              value: target.attempt_id && (target.live_sequence !== null || target.batch_sequence !== null)
+                ? <span className="mono"><MonoDigits>{target.live_sequence ?? '—'}</MonoDigits> / <MonoDigits>{target.batch_sequence ?? '—'}</MonoDigits></span>
+                : '—',
+            },
+            {
+              label: '确认时间',
+              value: target.confirmed_at ? (
+                <span className="mono" title={formatFullTime(target.confirmed_at)}>{formatShortTime(target.confirmed_at, nowMs)}</span>
+              ) : '未确认',
+            },
+            {
+              label: '可回滚版本',
+              value: target.rollback_version ? <span className="mono">{target.rollback_version}</span> : '—',
+            },
+            target.target_digest && {
+              label: '目标摘要',
+              wide: true,
+              value: (
+                <span className="up-copy-inline mono" title={target.target_digest}>
+                  {shortDigest(target.target_digest)}
+                  <Button variant="ghost" size="sm" aria-label="复制摘要" onClick={() => onCopy(target.target_digest)}>
+                    <Icon name="copy" size={12} />
+                  </Button>
+                </span>
+              ),
+            },
+          ]}
+        />
+      </div>
+
+      {historyAttempts.length > 0 ? (
+        <div>
+          <h3 className="up-section-label">历史尝试（{historyAttempts.length}）</h3>
+          <ol className="up-host-attempts">
+            {historyAttempts.map((attempt) => (
               <li key={attempt.id}>
                 <code className="mono" title={attempt.id}>{shortDigest(attempt.id)}</code>
-                {' · '}{attempt.outcome && attempt.outcome !== attempt.state
-                  ? agentUpgradeReasonLabel(attempt.outcome)
-                  : agentUpgradeStateCopy('target', attempt.state).label}
-                {' · '}<Timestamp value={attempt.completed_at ?? attempt.created_at} mode="absolute" />
-                {attempt.sampled_version ? <> · 采样 {attempt.sampled_version}</> : attempt.reported_version ? <> · 回报 {attempt.reported_version}</> : null}
-                {attempt.live_sequence !== null && attempt.batch_sequence !== null ? <> · 序列 {attempt.live_sequence} / {attempt.batch_sequence}</> : null}
+                <span>
+                  {attempt.outcome && attempt.outcome !== attempt.state
+                    ? agentUpgradeReasonLabel(attempt.outcome)
+                    : agentUpgradeStateCopy('target', attempt.state).label}
+                </span>
+                <span className="mono hf-dim" title={formatFullTime(attempt.completed_at ?? attempt.created_at)}>
+                  {formatShortTime(attempt.completed_at ?? attempt.created_at, nowMs)}
+                </span>
+                {attempt.sampled_version ? <span>采样 {attempt.sampled_version}</span> : attempt.reported_version ? <span>回报 {attempt.reported_version}</span> : null}
+                {attempt.live_sequence !== null && attempt.batch_sequence !== null ? (
+                  <span className="mono">序列 {attempt.live_sequence}/{attempt.batch_sequence}</span>
+                ) : null}
               </li>
             ))}
           </ol>
-          {target.attempts_truncated ? <p>更早的尝试见批次审计。</p> : null}
-        </details>
+          {target.attempts_truncated ? <p className="hf-note">更早的尝试见批次审计。</p> : null}
+        </div>
       ) : null}
-    </>
+    </div>
+  )
+}
+
+function HostDrawerFooter({
+  target,
+  canAct,
+  submitting,
+  onAction,
+}: {
+  target: AgentUpgradeBatchTarget
+  canAct: boolean
+  submitting: boolean
+  onAction: (action: 'retry' | 'rollback') => void
+}) {
+  const allowed = canAct ? targetActions(target) : []
+  const blocked = canAct ? blockedActions(target, TARGET_ACTIONS) : []
+  const retryAllowed = allowed.includes('retry')
+  const rollbackAllowed = allowed.includes('rollback')
+  const retryBlocked = blocked.find((b) => b.action === 'retry')
+  const rollbackBlocked = blocked.find((b) => b.action === 'rollback')
+
+  return (
+    <div className="up-host-actions">
+      <div className="up-host-actions__btns">
+        <Button
+          variant={retryAllowed ? 'primary' : 'secondary'}
+          size="md"
+          disabled={!retryAllowed || submitting}
+          aria-label={`重试 ${target.name || target.instance_id}`}
+          onClick={() => onAction('retry')}
+        >
+          重试
+        </Button>
+        <Button
+          variant={rollbackAllowed && !retryAllowed ? 'primary' : 'secondary'}
+          size="md"
+          disabled={!rollbackAllowed || submitting}
+          aria-label={`回滚 ${target.name || target.instance_id}`}
+          onClick={() => onAction('rollback')}
+        >
+          {target.rollback_version ? `回滚到 ${target.rollback_version}` : '回滚'}
+        </Button>
+      </div>
+      {retryBlocked || rollbackBlocked ? (
+        <div className="up-host-actions__reasons">
+          {retryBlocked ? <span>重试不可用：{agentUpgradeReasonLabel(retryBlocked.reason)}</span> : null}
+          {rollbackBlocked ? <span>回滚不可用：{agentUpgradeReasonLabel(rollbackBlocked.reason)}</span> : null}
+        </div>
+      ) : null}
+    </div>
   )
 }

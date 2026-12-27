@@ -1,679 +1,1207 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-
-import { MetricChart, type MetricChartThreshold } from '../../components/atoms/MetricChart'
-import { MonoDigits, Timestamp } from '../../components/atoms/Mono'
-import { Button } from '../../components/atoms/Button'
-import type { MetricThreshold, MetricThresholds } from '../../config/thresholds'
-import {
-  formatBytes,
-  formatBytesPerSecond,
-  formatNumber,
-  formatPercent,
-} from '../../lib/format'
-import type { HostSample, MonitoringRuntimeWindow, NetworkRateScope, TelemetryWindow } from '../../lib/types'
+import { visualAttrs } from '../../ui/visualAttrs'
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
+import { useInRouterContext, useLocation } from 'react-router-dom'
+import { Button, Modal, SegmentedControl, Timestamp } from '../../components/atoms'
+import { formatCompactRateAxis, thresholdLevelsText, timeWindowLabel, toAscending, type HostMetricSeriesPoint } from '../../components/monitoring-detail/metricSeries'
+import type { MetricThresholds } from '../../config/thresholds'
+import { getMonitoringInstanceRuntimeFacts } from '../../lib/api'
+import { capabilityFlagsForSession } from '../../lib/auth-client'
+import { useAuth } from '../../lib/auth-context'
+import { formatBytes } from '../../lib/format'
+import type { HostSample, MonitoringRuntimeWindow, StateChangeEventRecord, TelemetryWindow } from '../../lib/types'
+import { cx, Icon, Menu, MoreLink, Readout, toneOf, toneStyle, toneVar, type Tone } from '../../ui'
+import { formatSampledUptime } from '../monitoring/monitoringHelpers'
+import type { HeartbeatFreshness } from '../monitoring/types'
 import { HeartbeatHistory } from './HeartbeatHistory'
 import { HostHistorySummary } from './HostHistorySummary'
-import { archiveStats, historyAxis, hostChartReadout } from './metricHistory'
-import {
-  formatCapacityBytes,
-  formatCompactRateAxis,
-  hostPointAt,
-  isPresentValue,
-  lastHostSamplePoint,
-  networkRateScope,
-  networkRateScopeChanged,
-  seriesMax,
-  seriesValueAt,
-  thresholdLevelsText,
-  timeWindowLabel,
-  toAscending,
-  toSeries,
-  type HostMetricSeriesPoint,
-} from '../../components/monitoring-detail/metricSeries'
-import {
-  niceMax,
-  OBSERVATION_CHART_HEIGHT,
-  type ObservationLayout,
-} from './monitoringDetailScale'
+import { archiveStats, displayBucketSeconds, durationLabel, heartbeatStats, hostChartReadout } from './metricHistory'
+import { withReturnVPSQuery } from './monitoringDetailHelpers'
 import { hostCPURate, hostNetworkRate, hostSampleNetworkRateScope } from './runtimeObservation'
-import type { TimeWindow } from './types'
+import {
+  baselineAt,
+  breach,
+  breachSpan,
+  cadence,
+  clock,
+  compactDuration,
+  deltaAt,
+  domainOf,
+  isCoarse,
+  known,
+  LANES,
+  linePath,
+  lookbackLabel,
+  nearest,
+  readings,
+  shortStamp,
+  spell,
+  spellDelta,
+  stamp,
+  tick,
+  toneAt,
+  type LaneSpec,
+  type Point,
+} from './trendModel'
+import type { OnlineEvidenceStatus, TimeWindow } from './types'
+import './trends.css'
 
-type Layout = ObservationLayout
-type TileTone = 'primary' | 'notice' | 'alert' | 'critical'
-
-const NARROW_CONTAINER_PX = 640 // 40rem
-/** Four columns need ~270px cells after padding; below this, drop to 2×4. */
-const WIDE_CONTAINER_PX = 1100
-const NARROW_VIEWPORT_QUERY = '(max-width: 760px)'
-/** Same left gutter on every tile so plot origins line up. Keep it tight:
- *  axis ticks use compact labels (100%, 2.0, 3.2M), not "3.2 MB/s". */
-const PLOT_GUTTER = 34
-
-type ObservationsProps = {
-  /** Page-level window control, rendered in this section's head so it never owns an empty row. */
+type Props = {
+  instanceId: string
   timeRangeControl?: ReactNode
   sample: HostSample | null
-  /** Window-scoped latest sample for network and mixed-history readouts. */
   networkSample: HostSample | null
   metricPoints: HostMetricSeriesPoint[]
   historyWindows?: TelemetryWindow[] | undefined
   heartbeatHistory?: TelemetryWindow[] | undefined
+  events?: StateChangeEventRecord[]
   timeWindow: TimeWindow
   window?: MonitoringRuntimeWindow
-  isMaintenance?: boolean
   thresholds: MetricThresholds | null
   loading: boolean
   error: string | null
   onRetryThresholds: () => void
+  onOpenEvents?: (() => void) | undefined
+  heartbeatFreshness?: HeartbeatFreshness | undefined
+  waitingForHeartbeat?: boolean | undefined
+  onlineEvidenceStatus?: OnlineEvidenceStatus | undefined
+  snapshotReadAt?: Date | null | undefined
+  subjectBase?: string | undefined
+  returnVPSId?: string | null | undefined
 }
 
-function Plot({
-  variant,
-  title,
-  hint,
-  tone = 'primary',
-  legend,
-  current,
-  children,
-  notes,
-  notesTitle,
-}: {
-  variant: string
-  title: string
-  hint: string
-  tone?: TileTone
-  legend?: ReactNode
-  current: ReactNode
-  children: ReactNode
-  notes?: ReactNode
-  notesTitle?: string
-}) {
+const dated = (points: readonly HostMetricSeriesPoint[]): Point[] =>
+  toAscending([...points])
+    .map(p => {
+      const point = { ...p, t: Date.parse(p.observed_at) }
+      // Empty buckets carry the time axis only, even if optional counters default to zero.
+      if (p.sample_count === 0) {
+        for (const lane of LANES) for (const series of lane.series) point[series.field] = null
+      }
+      return point
+    })
+    .filter(p => Number.isFinite(p.t))
+
+function formatAxisTop(high: number, unit: LaneSpec['unit']): string {
+  if (unit === 'rate') return formatCompactRateAxis(high)
+  if (unit === '%') return `${Number(high.toFixed(high < 10 ? 1 : 0))}%`
+  return String(Number(high.toFixed(high < 10 ? 1 : 0)))
+}
+
+/** Matches Date local wall clock used by clock/shortStamp/stamp/tick in any browser timezone. */
+function tzOffsetLabel(t: number): string {
+  const offsetMin = -new Date(t).getTimezoneOffset()
+  if (offsetMin === 0) return 'UTC'
+  const sign = offsetMin > 0 ? '+' : '−'
+  const abs = Math.abs(offsetMin)
+  const h = Math.floor(abs / 60)
+  const m = abs % 60
+  return m === 0 ? `UTC${sign}${h}` : `UTC${sign}${h}:${String(m).padStart(2, '0')}`
+}
+
+function heartbeatFooterLabel(
+  freshness: HeartbeatFreshness | undefined,
+  snapshotReadAt: Date | null | undefined,
+  waiting: boolean | undefined,
+  onlineEvidenceStatus: OnlineEvidenceStatus | undefined,
+) {
+  if (!freshness) return null
+  if (freshness.kind === 'missing') {
+    return <span className="tb-beat">{waiting ? '等待心跳' : '未收到心跳'}</span>
+  }
+  if (freshness.kind === 'invalid') {
+    return <span className="tb-beat is-stale">心跳时间无效</span>
+  }
+  const stale = !waiting && freshness.kind === 'stale'
   return (
-    <section
-      className={`monitoring-detail-chart monitoring-detail-chart--${variant} monitoring-detail-chart--${tone}`}
-      aria-label={title}
-    >
-      <header className="monitoring-detail-chart__head">
-        <h3 className="monitoring-detail-chart__title" title={hint} aria-label={`${title}。${hint}`}>
-          {title}
-        </h3>
-        {legend ? <span className="monitoring-detail-chart__legend">{legend}</span> : null}
-        <span className="monitoring-detail-chart__current">{current}</span>
-      </header>
-      {children}
-      <dl className="monitoring-detail-chart__notes" title={notesTitle}>{notes}</dl>
-    </section>
+    <span className={cx('tb-beat', stale && 'is-stale')}>
+      <Icon name="activity" size={12} />
+      <span>{waiting ? '上次心跳' : '心跳'}</span>
+      {snapshotReadAt ? (
+        <Timestamp value={freshness.at} mode="relative" now={snapshotReadAt} />
+      ) : (
+        <Timestamp value={freshness.at} mode="absolute" />
+      )}
+      {freshness.kind === 'policy-unavailable' ? ' · 策略不可用' : null}
+      {onlineEvidenceStatus && onlineEvidenceStatus !== 'current' ? ' · 待确认' : null}
+    </span>
   )
 }
 
-function Note({ label, children }: { label: string; children: ReactNode }) {
+/** 八条曲线共用一条时间轴：同一时刻的读数永远竖着对齐，不用在图之间来回找。 */
+function ActivityMoreLink({ subjectBase, returnVPSId }: { subjectBase: string; returnVPSId: string | null | undefined }) {
+  const location = useLocation()
   return (
-    <div className="monitoring-detail-chart__note">
-      <dt>{label}</dt>
-      <dd><MonoDigits>{children}</MonoDigits></dd>
+    <div className="tb-read__foot">
+      <MoreLink to={withReturnVPSQuery(`${subjectBase}/activity`, returnVPSId)} state={location.state}>
+        查看关联活动
+      </MoreLink>
     </div>
   )
 }
 
-function toneFor(value: number | null, thresholds: MetricThreshold | undefined): TileTone {
-  if (value == null || !Number.isFinite(value) || !thresholds) return 'primary'
-  if (value >= thresholds.critical) return 'critical'
-  if (value >= thresholds.alert) return 'alert'
-  if (value >= thresholds.warning) return 'notice'
-  return 'primary'
-}
-
-function scaledThresholdLines(thresholds: MetricThreshold, yMax: number): MetricChartThreshold[] {
-  const candidates = ([
-    { value: thresholds.warning, tone: 'notice' as const },
-    { value: thresholds.alert, tone: 'alert' as const },
-    { value: thresholds.critical, tone: 'critical' as const },
-  ]).filter((candidate) => candidate.value < yMax * 0.98)
-  return candidates.map((candidate, index) => ({
-    ...candidate,
-    // Only the highest visible line carries text; the rest are bare 1px lines.
-    // A line on the axis cap is already the top tick — don't also stamp 告警.
-    label: index === candidates.length - 1 ? `告警 ${candidate.value}` : '',
-  }))
-}
-
-function availabilityLine(timeWindow: TimeWindow, window?: MonitoringRuntimeWindow): string {
-  if (timeWindow === 'realtime') return '实时'
-  const prefix = timeWindowLabel(timeWindow)
-  if (!window) return `${prefix} · 窗口样本数未知`
-  return `${prefix} · ${window.sample_count} 个统计样本`
-}
-
-function pointHasFiniteMetric(point: HostMetricSeriesPoint): boolean {
-  return [
-    point.cpu_usage_pct,
-    point.mem_used_pct,
-    point.disk_used_pct,
-    point.inode_used_pct,
-    point.load_5,
-    point.load_1,
-    point.load_15,
-    point.swap_used_pct,
-    point.cpu_iowait_pct,
-    point.disk_busy_pct,
-    point.net_in_bytes_per_sec,
-    point.net_out_bytes_per_sec,
-    point.disk_read_bytes_per_sec,
-    point.disk_write_bytes_per_sec,
-  ].some((value) => value != null && Number.isFinite(value))
-}
-
-function windowRange(runtimeWindow: MonitoringRuntimeWindow | undefined, points: HostMetricSeriesPoint[]): {
-  start: string | null
-  end: string | null
-} {
-  const availableStart = runtimeWindow?.available_started_at ?? null
-  const availableEnd = runtimeWindow?.available_ended_at ?? null
-  if (availableStart && availableEnd) return { start: availableStart, end: availableEnd }
-  const present = points.filter(pointHasFiniteMetric)
-  return {
-    start: present.at(0)?.observed_at ?? null,
-    end: present.at(-1)?.observed_at ?? null,
-  }
-}
-
-
-const NETWORK_SCOPE_LABEL: Record<NetworkRateScope, string> = {
-  uplink: '出口网卡',
-  legacy: '旧版汇总',
-}
-
-const NETWORK_SCOPE_DETAIL: Record<NetworkRateScope, string> = {
-  uplink: '统计 Agent 选定的一个上联接口。',
-  legacy: '旧版 Agent 汇总所有非回环接口，包括容器接口。',
-}
-
-/** Scope note for the value being read: a known scope, 未知 for a rate without one, — when there is no rate and no scope. */
-function networkScopeNote(scope: NetworkRateScope | null, hasRate: boolean): { text: string; title: string } {
-  if (scope) return { text: NETWORK_SCOPE_LABEL[scope], title: `统计口径：${NETWORK_SCOPE_DETAIL[scope]}` }
-  return hasRate
-    ? { text: '未知', title: '统计口径：该数据未标注口径。' }
-    : { text: '—', title: '统计口径：该时刻没有可用的网络速率。' }
-}
-
 export function MonitoringDetailObservations({
+  instanceId,
   timeRangeControl,
   sample,
   networkSample,
   metricPoints,
   historyWindows,
   heartbeatHistory,
+  events = [],
   timeWindow,
-  window: runtimeWindow,
-  isMaintenance = false,
+  window: range,
   thresholds,
   loading,
   error,
   onRetryThresholds,
-}: ObservationsProps) {
-  const gridRef = useRef<HTMLDivElement>(null)
-  const [layout, setLayout] = useState<Layout>('wide')
-  const [hoveredAt, setHoveredAt] = useState<string | null>(null)
-  const [previousWindow, setPreviousWindow] = useState(timeWindow)
-  if (timeWindow !== previousWindow) {
-    setPreviousWindow(timeWindow)
-    setHoveredAt(null)
-  }
+  onOpenEvents,
+  heartbeatFreshness,
+  waitingForHeartbeat,
+  onlineEvidenceStatus,
+  snapshotReadAt,
+  subjectBase,
+  returnVPSId,
+}: Props) {
+  const inRouter = useInRouterContext()
+  const auth = useAuth()
+  const { records } = capabilityFlagsForSession(auth)
 
-  useEffect(() => {
-    const element = gridRef.current
-    if (!element) return
-
-    const measure = () => {
-      const width = element.getBoundingClientRect().width
-      const viewportNarrow =
-        typeof globalThis.matchMedia === 'function' &&
-        globalThis.matchMedia(NARROW_VIEWPORT_QUERY).matches
-      if (viewportNarrow || (width > 0 && width < NARROW_CONTAINER_PX)) setLayout('narrow')
-      else if (width > 0 && width < WIDE_CONTAINER_PX) setLayout('medium')
-      else setLayout('wide')
-    }
-
-    measure()
-
-    let observer: ResizeObserver | undefined
-    if (typeof globalThis.ResizeObserver !== 'undefined') {
-      observer = new globalThis.ResizeObserver(measure)
-      observer.observe(element)
-    }
-    const mediaQuery =
-      typeof globalThis.matchMedia === 'function'
-        ? globalThis.matchMedia(NARROW_VIEWPORT_QUERY)
-        : null
-    mediaQuery?.addEventListener?.('change', measure)
-
-    return () => {
-      observer?.disconnect()
-      mediaQuery?.removeEventListener?.('change', measure)
-    }
-  }, [])
-
-  const ascending = useMemo(() => toAscending(metricPoints), [metricPoints])
+  const points = useMemo(() => dated(metricPoints), [metricPoints])
   const summary = useMemo(() => archiveStats(historyWindows), [historyWindows])
-  const axis = useMemo(() => historyAxis(timeWindow, runtimeWindow, ascending), [timeWindow, runtimeWindow, ascending])
-  const cpuSeries = useMemo(() => toSeries(ascending, (s) => s.cpu_usage_pct), [ascending])
-  const memSeries = useMemo(() => toSeries(ascending, (s) => s.mem_used_pct), [ascending])
-  const swapSeries = useMemo(() => toSeries(ascending, (s) => s.swap_used_pct ?? null), [ascending])
-  const diskSeries = useMemo(() => toSeries(ascending, (s) => s.disk_used_pct), [ascending])
-  const inodeSeries = useMemo(() => toSeries(ascending, (s) => s.inode_used_pct), [ascending])
-  const load1Series = useMemo(() => toSeries(ascending, (s) => s.load_1 ?? null), [ascending])
-  const loadSeries = useMemo(() => toSeries(ascending, (s) => s.load_5), [ascending])
-  const load15Series = useMemo(() => toSeries(ascending, (s) => s.load_15 ?? null), [ascending])
-  const iowaitSeries = useMemo(() => toSeries(ascending, (s) => s.cpu_iowait_pct), [ascending])
-  const diskBusySeries = useMemo(() => toSeries(ascending, (s) => s.disk_busy_pct ?? null), [ascending])
-  const netInSeries = useMemo(() => toSeries(ascending, (s) => s.net_in_bytes_per_sec, networkRateScopeChanged), [ascending])
-  const netOutSeries = useMemo(() => toSeries(ascending, (s) => s.net_out_bytes_per_sec, networkRateScopeChanged), [ascending])
-  const diskReadSeries = useMemo(() => toSeries(ascending, (s) => s.disk_read_bytes_per_sec ?? null), [ascending])
-  const diskWriteSeries = useMemo(() => toSeries(ascending, (s) => s.disk_write_bytes_per_sec ?? null), [ascending])
+  const beats = useMemo(() => (heartbeatHistory?.length ? heartbeatStats(heartbeatHistory, range) : null), [heartbeatHistory, range])
+  const [hover, setHover] = useState<number | null>(null)
+  const [pinned, setPinned] = useState<number | null>(null)
+  const [focus, setFocus] = useState<string | null>(null)
+  const [tall, setTall] = useState(false)
+  const [baseline, setBaseline] = useState(false)
+  const [baselineFetch, setBaselineFetch] = useState<{ instanceId: string; status: 'idle' | 'loading' | 'loaded' | 'error'; points: Point[] }>({
+    instanceId,
+    status: 'idle',
+    points: [],
+  })
+  const [baselineRetryKey, setBaselineRetryKey] = useState(0)
+  const [dialog, setDialog] = useState<'stats' | 'read' | LaneSpec | null>(null)
+  const [previous, setPrevious] = useState({ instanceId, timeWindow })
 
-  const pointCount = ascending.length
-  const lastPoint = ascending.at(-1) ?? null
-  const lastFinitePoint = ascending.findLast(pointHasFiniteMetric) ?? null
-  const range = useMemo(() => windowRange(runtimeWindow, ascending), [runtimeWindow, ascending])
-  const hoverAt = hoveredAt
-  const liveAt = timeWindow === 'realtime' ? lastPoint?.observed_at ?? lastFinitePoint?.observed_at ?? null : null
-
-  const netYMaxRaw = seriesMax([...netInSeries, ...netOutSeries])
-  const netYMax = netYMaxRaw === undefined ? 1 : Math.max(netYMaxRaw * 1.1, 1)
-  const diskIOYMaxRaw = seriesMax([...diskReadSeries, ...diskWriteSeries])
-  const diskIOYMax = diskIOYMaxRaw === undefined ? 1 : Math.max(diskIOYMaxRaw * 1.1, 1)
-
-  const loadDataMax = seriesMax([...load1Series, ...loadSeries, ...load15Series])
-  const loadYMax = loadDataMax === undefined ? undefined : niceMax(loadDataMax * 1.15)
-  const iowaitDataMax = seriesMax([...iowaitSeries, ...diskBusySeries])
-  const iowaitYMax = iowaitDataMax === undefined ? undefined : niceMax(iowaitDataMax * 1.15)
-
-  const primaryTone = isMaintenance ? 'maintenance' : 'accent'
-  const outboundTone = isMaintenance ? 'maintenance' : 'accent-2'
-
-  const shared = {
-    ...axis,
-    hoveredAt,
-    onHoverAtChange: setHoveredAt,
-    allowSinglePoint: true,
+  if (previous.timeWindow !== timeWindow || previous.instanceId !== instanceId) {
+    setPrevious({ instanceId, timeWindow })
+    setHover(null)
+    setPinned(null)
   }
 
-  const chartHint = (levels: string, extra = '') =>
-    thresholds ? `${levels}。${extra}`.trim() : `阈值策略不可用。${extra}`.trim()
+  const reusesCurrentWindowForBaseline = timeWindow === '30d'
+  const baselineForInstance = baselineFetch.instanceId === instanceId ? baselineFetch : null
+  const baselineStatus = reusesCurrentWindowForBaseline
+    ? 'loaded'
+    : (baselineForInstance?.status ?? 'idle')
+  const history = reusesCurrentWindowForBaseline
+    ? points
+    : (baselineForInstance?.status === 'loaded' ? baselineForInstance.points : null)
 
-  const cpuHint = chartHint(
-    thresholds ? thresholdLevelsText(thresholds.cpu, '%') : '',
-    'CPU 使用率可能包含也可能不包含 I/O 等待时间，两者分开显示。',
-  )
-  const memHint = chartHint(
-    thresholds ? thresholdLevelsText(thresholds.mem, '%') : '',
-    '内存占用和交换都是 0–100%，共用一张图。警告线用内存的阈值。',
-  )
-  const diskHint = chartHint(
-    thresholds ? thresholdLevelsText(thresholds.disk, '%') : '',
-    '磁盘占用，不是 Inode，也不是磁盘繁忙。',
-  )
-  const inodeHint = chartHint(
-    thresholds ? thresholdLevelsText(thresholds.inode, '%') : '',
-    'Inode 耗尽和磁盘容量不是同一件事。',
-  )
-  const loadHint = thresholds
-    ? `三条线是 1 / 5 / 15 分钟负载。阈值看 5 分钟：关注 ≥ ${thresholds.load5.warning}，告警 ≥ ${thresholds.load5.alert}，严重 ≥ ${thresholds.load5.critical}。无核数，不能按核归一。`
-    : '三条线是 1 / 5 / 15 分钟负载。阈值策略不可用。无核数，不能按核归一。'
-  const iowaitHint = chartHint(
-    thresholds ? thresholdLevelsText(thresholds.iowait, '%') : '',
-    'I/O 等待是 CPU 在等 I/O；磁盘繁忙是盘本身的利用率。共用按数据缩放的纵轴：繁忙远大于等待时，等待线会贴近底轴，读右上角和图例。',
-  )
-  const netHint = '下行与上行共用纵轴，单位为 B/s。新版按选定上联接口计数，旧版汇总所有非回环接口。口径变化或速率缺测时曲线断开，同一时间桶有两种口径时留空。'
-  const diskIOHint = '磁盘读与写速率（B/s），两条都为正、共用纵轴。'
-
-  const readout = hostChartReadout(ascending, networkSample, hoveredAt)
-  const noteSample = readout.hasArchive ? networkSample : sample
-  const cpuReadout = readout.value('cpu_usage_pct', cpuSeries)
-  const memReadout = readout.value('mem_used_pct', memSeries)
-  const swapReadout = readout.value('swap_used_pct', swapSeries)
-  const diskReadout = readout.value('disk_used_pct', diskSeries)
-  const inodeReadout = readout.value('inode_used_pct', inodeSeries)
-  const loadReadout = readout.value('load_5', loadSeries)
-  const iowaitReadout = readout.value('cpu_iowait_pct', iowaitSeries)
-  const cpuUnavailable = hoveredAt == null && readout.hasCurrent && cpuReadout == null
-  const iowaitUnavailable = hoveredAt == null && readout.hasCurrent && iowaitReadout == null
-  const diskBusyReadout = readout.value('disk_busy_pct', diskBusySeries)
-  // Unhovered network reads the displayed snapshot's raw latest sample (validity flag, agent_version scope), never a
-  // bucket average: an older valid row sharing the latest bucket is history. Hover keeps reading the bucket lines.
-  const netInReadout = hoveredAt ? seriesValueAt(netInSeries, hoveredAt) : networkSample ? hostNetworkRate(networkSample, 'in') : null
-  const netOutReadout = hoveredAt ? seriesValueAt(netOutSeries, hoveredAt) : networkSample ? hostNetworkRate(networkSample, 'out') : null
-  const hoveredNetPoint = hoveredAt ? hostPointAt(ascending, hoveredAt) : null
-  const selectedValues = hoveredNetPoint?.precision_seconds ? summary.snapshots.get(hoveredNetPoint.observed_at)?.Values : undefined
-  const netScope = hoveredAt
-    ? hoveredNetPoint ? networkRateScope(hoveredNetPoint) : null
-    : networkSample ? hostSampleNetworkRateScope(networkSample) ?? null : null
-  const netScopeNote = networkScopeNote(netScope, isPresentValue(netInReadout) || isPresentValue(netOutReadout))
-  const diskReadReadout = readout.value('disk_read_bytes_per_sec', diskReadSeries)
-  const diskWriteReadout = readout.value('disk_write_bytes_per_sec', diskWriteSeries)
-
-  const realtimeWaiting = timeWindow === 'realtime' && pointCount === 0
-  // A window can hold buckets that are all gaps: no samples is still "no samples".
-  const historyHasNoSamples =
-    timeWindow !== 'realtime' &&
-    (runtimeWindow !== undefined ? runtimeWindow.sample_count === 0 && !lastHostSamplePoint(ascending) : pointCount === 0)
-  const showEmptyLine = !realtimeWaiting && (pointCount === 0 || (!loading && historyHasNoSamples))
-
-  const placeholder = realtimeWaiting ? (
-    <p className="monitoring-detail-chart__waiting" role="status">等待实时样本</p>
-  ) : null
-
-  const seriesLegend = (...items: Array<{ label: string; swatch: 'down' | 'up' | 'tertiary' }>) => (
-    <>
-      {items.map((item) => (
-        <span key={item.label} className="monitoring-detail-chart__legend-item">
-          <i
-            className={[
-              'monitoring-detail-chart__legend-swatch',
-              `monitoring-detail-chart__legend-swatch--${item.swatch}`,
-              isMaintenance && item.swatch !== 'tertiary' && 'monitoring-detail-chart__legend-swatch--maintenance',
-            ].filter(Boolean).join(' ')}
-            aria-hidden
-          />
-          {item.label}
-        </span>
-      ))}
-    </>
-  )
-
-  const percentChart = (
-    samples: typeof cpuSeries,
-    alertFrom: number | undefined,
-    ariaLabel: string,
-  ) =>
-    placeholder ?? (
-      <MetricChart
-        samples={samples}
-        {...shared}
-        tone={primaryTone}
-        height={OBSERVATION_CHART_HEIGHT}
-        paddingLeft={PLOT_GUTTER}
-        yMin={0}
-        yMax={100}
-        {...(alertFrom !== undefined ? { alertBandFrom: alertFrom } : {})}
-        formatValue={(v) => formatPercent(v)}
-        formatAxisValue={(v) => formatPercent(v, 0)}
-        ariaLabel={ariaLabel}
-      />
+  // Fetch 30d baseline strictly on demand when baseline is explicitly enabled and not already viewing 30d.
+  const needsBaselineFetch = baseline && !reusesCurrentWindowForBaseline && Boolean(instanceId) && baselineStatus !== 'loaded'
+  useEffect(() => {
+    if (!needsBaselineFetch) return
+    let live = true
+    getMonitoringInstanceRuntimeFacts(instanceId, '30d').then(
+      facts => {
+        if (live) setBaselineFetch({ instanceId, status: 'loaded', points: dated(facts.host_metric_points ?? []) })
+      },
+      () => {
+        if (live) setBaselineFetch({ instanceId, status: 'error', points: [] })
+      },
     )
+    return () => { live = false }
+  }, [needsBaselineFetch, instanceId, baselineRetryKey])
+
+  const historyPeriod = useMemo(() => (history?.length ? cadence(history) : undefined), [history])
+  const readAt = snapshotReadAt?.getTime()
+
+  const axis = useMemo(() => {
+    const first = points[0]?.t ?? 0
+    const last = points.at(-1)?.t ?? 0
+    const start = range && timeWindow !== 'realtime' ? Date.parse(range.available_started_at ?? range.started_at) : first
+    // The axis always runs to the moment of reading, so a silent host shows its silence.
+    const end = timeWindow === 'realtime' ? readAt ?? last : range ? Date.parse(range.ended_at) : last
+    const resolvedStart = Number.isFinite(start) ? Math.min(start, first || start) : first
+    const resolvedEnd = Math.max(Number.isFinite(end) ? end : last, last)
+    return { start: resolvedStart, end: resolvedEnd, period: cadence(points) }
+  }, [points, range, timeWindow, readAt])
+
+  const span = axis.end - axis.start || 1
+  const x = (t: number) => Math.max(0, Math.min(100, ((t - axis.start) / span) * 100))
+
+  const at = pinned != null && points.length ? nearest(points, pinned) : hover
+  const row = at != null ? points[at] ?? null : null
+  const selected = row?.observed_at ?? null
+  const readout = useMemo(() => hostChartReadout(points, networkSample, null), [points, networkSample])
+  const lost = !waitingForHeartbeat && heartbeatFreshness?.kind === 'stale'
+  const latest = useMemo(() => {
+    for (let i = points.length - 1; i >= 0; i--) {
+      const p = points[i]!
+      if (p.sample_count > 0) return p
+    }
+    return null
+  }, [points])
+  const silence = latest ? axis.end - latest.t : 0
+  // One missed 5 s sample is jitter, not a gap worth drawing.
+  const trailing = latest && Number.isFinite(axis.period) && silence > Math.max(axis.period * 1.8, 60_000) ? x(latest.t) : null
+  // A breach is only "still running" while readings still arrive.
+  const alert = useMemo(() => (lost ? null : breach(points, thresholds)), [points, thresholds, lost])
+  const coarse = isCoarse(axis.period)
+  const moment = (t: number) => (span <= 86_400_000 * 1.5 ? clock(t) : shortStamp(t))
+  const hasRaw = points.some(p => p.sample_count > 0 && !p.precision_seconds)
+  const isBucketedSeries = timeWindow !== 'realtime' && hasRaw
+  const lastAt = networkSample ? Date.parse(networkSample.observed_at) : latest?.t ?? null
+  const noteSample = readout.hasArchive ? networkSample : sample
+
+  const now = (field: LaneSpec['series'][number]['field']): number | null => {
+    if (field === 'net_in_bytes_per_sec') return networkSample ? hostNetworkRate(networkSample, 'in') : null
+    if (field === 'net_out_bytes_per_sec') return networkSample ? hostNetworkRate(networkSample, 'out') : null
+    if (field === 'cpu_usage_pct' || field === 'cpu_iowait_pct') return readout.value(field, [])
+    const own = networkSample?.[field as keyof HostSample]
+    return readout.hasArchive
+      ? known(own as number) ? (own as number) : null
+      : (latest?.[field] as number | null) ?? null
+  }
+  const value = (field: LaneSpec['series'][number]['field']) => (row ? row[field] ?? null : now(field))
+  const selectedSnapshot = row?.precision_seconds ? summary.snapshots.get(row.observed_at) : undefined
+  const extra = selectedSnapshot?.Values
+  const pick = <K extends keyof HostSample>(key: K) => (row ? extra?.[key as string] : (noteSample?.[key] as number | undefined)) ?? null
+  const cpuUnavailable = !row && readout.hasCurrent && now('cpu_usage_pct') == null
+  const iowaitUnavailable = !row && readout.hasCurrent && now('cpu_iowait_pct') == null
+  // Show steal only from genuine sampled observations (archived real snapshots or the window's own raw host sample).
+  const archivedSteal = known(extra?.cpu_steal_pct) && extra.cpu_steal_pct >= 0 && extra.cpu_steal_pct <= 100
+    ? extra.cpu_steal_pct
+    : null
+  const steal = row
+    ? archivedSteal
+    : cpuUnavailable
+      ? null
+      : hostCPURate(networkSample, 'cpu_steal_pct')
+  const scope = row ? row.network_rate_scope ?? null : networkSample ? hostSampleNetworkRateScope(networkSample) ?? null : null
+  const hasNetRate = known(value('net_in_bytes_per_sec')) || known(value('net_out_bytes_per_sec'))
+  const netScopeText = scope === 'uplink'
+    ? '出口网卡'
+    : scope === 'legacy'
+      ? '旧版汇总'
+      : hasNetRate
+        ? '未知'
+        : null
+  const capacity = pick('disk_total_bytes')
+  const diskTotal = known(capacity) && capacity > 0 ? capacity : null
+  const diskPct = value('disk_used_pct')
+  const diskAvail = known(diskTotal) && known(diskPct) ? Math.max(0, diskTotal * (1 - diskPct / 100)) : null
+
+  const notes: Record<string, string | null> = {
+    cpu: cpuUnavailable ? 'CPU 采样不可用' : known(steal) ? `窃取 ${steal.toFixed(1)}%` : null,
+    mem: known(pick('mem_available_bytes')) ? `可用 ${formatBytes(pick('mem_available_bytes'))}` : null,
+    disk: known(diskAvail) && known(diskTotal) ? `可用 ${formatBytes(diskAvail)} / ${formatBytes(diskTotal)}` : known(diskTotal) ? `共 ${formatBytes(diskTotal)}` : null,
+    inode: '根分区 /',
+    iowait: iowaitUnavailable ? 'CPU 采样不可用' : null,
+  }
+
+  const pin = (index: number) => {
+    const p = points[Math.max(0, Math.min(points.length - 1, index))]
+    if (p) {
+      setPinned(p.t)
+      setHover(null)
+    }
+  }
+  const release = () => {
+    setPinned(null)
+    setHover(null)
+  }
+
+  const box = useRef<HTMLDivElement>(null)
+  const timeAt = (clientX: number): number | null => {
+    const el = box.current?.querySelector('.tb-plot')
+    if (!el || !points.length) return null
+    const r = el.getBoundingClientRect()
+    const share = Math.max(0, Math.min(1, (clientX - r.left) / (r.width || 1)))
+    // Nothing to read inside the trailing gap.
+    if (trailing != null && share * 100 > trailing + 1) return null
+    return nearest(points, axis.start + share * span)
+  }
+  const move = (event: PointerEvent) => {
+    if (pinned == null && event.pointerType === 'mouse' && points.length && (event.target as Element).closest('.tb-plot')) {
+      setHover(timeAt(event.clientX))
+    }
+  }
+  const keys = (event: KeyboardEvent) => {
+    if (!points.length) return
+    const from = at ?? points.length - 1
+    const step = Math.max(1, Math.round(points.length / 20))
+    const next = {
+      ArrowLeft: from - 1,
+      ArrowRight: from + 1,
+      PageDown: from - step,
+      PageUp: from + step,
+      Home: 0,
+      End: points.length - 1,
+    }[event.key]
+    if (event.key === 'Escape' && pinned != null) {
+      event.preventDefault()
+      return release()
+    }
+    if (next === undefined) return
+    event.preventDefault()
+    pin(next)
+  }
+
+  const ticks = Array.from({ length: 7 }, (_, i) => axis.start + (span * i) / 6)
+  const marks = useMemo(
+    () => events.map(e => ({ ...e, t: Date.parse(e.created_at) })).filter(e => Number.isFinite(e.t) && e.t >= axis.start && e.t <= axis.end),
+    [events, axis.start, axis.end],
+  )
+  const empty = latest === null
+  const bucket = displayBucketSeconds(range)
+  const archive = [...new Set([...summary.spans, ...points.map(p => p.precision_seconds ?? 0).filter(Boolean)])].sort((a, b) => a - b)
+  const rowSourceTag = row
+    ? !row.sample_count
+      ? '缺测'
+      : row.precision_seconds
+        ? [
+            `实采 · ${durationLabel(row.precision_seconds)}归档`,
+            selectedSnapshot && summary.eventTimes.has(selectedSnapshot.At) ? '事件' : null,
+            selectedSnapshot?.Backfilled ? '回填' : null,
+            selectedSnapshot?.Maintenance ? '维护' : null,
+          ].filter(Boolean).join(' · ')
+        : timeWindow !== 'realtime'
+          ? '桶均值'
+          : '实采'
+    : null
+  const restingLabel = isBucketedSeries && !readout.hasArchive
+    ? (lost ? '末桶均值' : '最近桶均值')
+    : (lost ? '末次采样' : '最新')
+  const peakWord = isBucketedSeries ? '最高桶均值' : '峰值'
+
+  const alertTone = alert && thresholds ? toneAt(points.at(-1)![alert.lane.series[0]!.field], thresholds[alert.lane.threshold!]) : 'alert'
+  const board: Board = {
+    points,
+    axis,
+    thresholds,
+    trailing,
+    alertFrom: alert ? points[alert.from]!.t : null,
+    alertLaneKey: alert?.lane.key ?? null,
+    alertTone,
+    baseline: baseline ? history : null,
+    historyPeriod,
+  }
+
+  const activeTime = row?.t ?? latest?.t ?? 0
+  const showShortAxisTime = span <= 86_400_000 * 1.5
+  const sameDayRange =
+    new Date(axis.start).toDateString() === new Date(axis.end).toDateString()
+  const startTz = tzOffsetLabel(axis.start)
+  const endTz = tzOffsetLabel(axis.end)
+  const rangeLabel = startTz !== endTz
+    ? `${shortStamp(axis.start)} ${startTz} – ${shortStamp(axis.end)} ${endTz}`
+    : sameDayRange
+      ? `${shortStamp(axis.start)} – ${clock(axis.end)} ${endTz}`
+      : `${shortStamp(axis.start)} – ${shortStamp(axis.end)} ${endTz}`
+  const cursorX = row ? x(row.t) : null
 
   return (
-    <section className="monitoring-detail-section monitoring-detail-observations" aria-label="资源趋势">
-      <header className="monitoring-detail-section__head monitoring-detail-observations__head">
+    <section className={cx('hf-panel is-flush tb', lost && 'is-lost')} aria-label="资源趋势">
+      <header className="tb-head">
         <h2>资源趋势</h2>
-        <div className="monitoring-detail-observations__toolbar">
-          {thresholds ? null : (
-            <span className="monitoring-detail-observations__readout">
-              阈值策略不可用{' '}
-              <Button variant="ghost" size="sm" onClick={onRetryThresholds}>重试策略</Button>
-            </span>
-          )}
-          {timeRangeControl}
-        </div>
+        <button
+          type="button"
+          className={cx('tb-stamp', pinned != null && 'is-pinned', row && pinned == null && 'is-hover', !row && lost && 'is-lost')}
+          disabled={pinned == null}
+          onClick={release}
+          title={pinned == null ? '移动指针同步读数，点按锁定时刻' : '取消锁定，回到最新'}
+        >
+          {row
+            ? `${pinned != null ? '已锁定 ' : ''}${moment(row.t)}${rowSourceTag ? ` · ${rowSourceTag}` : ''}`
+            : lastAt != null
+              ? `${restingLabel} ${moment(lastAt)}`
+              : '等待数据'}
+          {pinned != null ? <Icon name="x" size={11} /> : null}
+        </button>
+
+        {alert && pinned == null ? (
+          <span className="tb-breach" data-tone={alertTone}>
+            <button
+              type="button"
+              onClick={() => pin(alert.from)}
+              title={`定位起点 ${stamp(points[alert.from]!.t)}（${alert.lane.title} 超过 ${alert.limit}${alert.lane.unit}）`}
+            >
+              {alert.whole ? '整个窗口超限' : `${alert.count > 1 && axis.period < 60_000 ? `${moment(points[alert.from]!.t)} 起` : ''}${breachSpan(alert.count, alert.durationMs, axis.period)}`}
+            </button>
+            <button
+              type="button"
+              onClick={() => pin(alert.peak)}
+              title={`定位${peakWord} ${stamp(points[alert.peak]!.t)}`}
+            >
+              {peakWord} {spell(points[alert.peak]![alert.lane.series[0]!.field], alert.lane.unit)}
+            </button>
+          </span>
+        ) : null}
+
+        <span className="hf-spring" />
+
+        {thresholds ? null : (
+          <span className="hf-note tb-thresh-warn">
+            阈值不可用 <Button variant="ghost" size="sm" onClick={onRetryThresholds}>重试策略</Button>
+          </span>
+        )}
+
+        {timeRangeControl}
+
+        <button
+          type="button"
+          className="tb-toggle"
+          aria-pressed={baseline}
+          onClick={() => setBaseline(v => !v)}
+          title="叠加前七天同一时刻中位数虚线"
+        >
+          七日基线
+        </button>
+
+        <Menu
+          ariaLabel="趋势选项"
+          icon="more"
+          variant="ghost"
+          size="sm"
+          caret={false}
+          groups={[
+            {
+              items: [
+                { label: '对照七日同期', checked: baseline, onSelect: () => setBaseline(v => !v) },
+                { label: '全部加高', checked: tall, onSelect: () => setTall(v => !v) },
+              ],
+            },
+            {
+              items: [
+                { label: '解读选中时刻', icon: 'list', onSelect: () => setDialog('read') },
+                timeWindow !== 'realtime' && { label: '归档与心跳统计', icon: 'history', onSelect: () => setDialog('stats') },
+              ],
+            },
+          ]}
+        />
       </header>
-      {timeWindow !== 'realtime' ? (
-        <HostHistorySummary points={ascending} summary={summary} window={runtimeWindow}
-          hoveredAt={hoveredAt} onSelect={setHoveredAt} />
+
+      {empty ? (
+        <div className="tb-empty" role="status">
+          <div>
+            <span>{timeWindow === 'realtime' ? '等待实时样本' : loading ? '正在加载运行指标…' : error ? '运行指标不可用' : '该窗口没有样本'}</span>
+            {timeWindow !== 'realtime' && networkSample ? (
+              <div className="hf-note">
+                最新网络 · <time dateTime={networkSample.observed_at}>{stamp(Date.parse(networkSample.observed_at))}</time> · 下行 {spell(now('net_in_bytes_per_sec'), 'rate')} · 上行 {spell(now('net_out_bytes_per_sec'), 'rate')}
+                {netScopeText ? ` · 口径 ${netScopeText}` : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div
+          className={cx('tb-board', beats && 'has-beats', tall && 'is-tall', focus && 'has-focus', loading && 'is-loading')}
+          ref={box}
+          onPointerMove={move}
+          onPointerLeave={() => setHover(null)}
+        >
+          <div className="tb-axis">
+            <div className="tb-axis__tools">
+              <button
+                type="button"
+                className="tb-axis__btn"
+                aria-pressed={tall}
+                onClick={() => setTall(v => !v)}
+                title={tall ? '恢复首屏完整显示八图' : '展开全部八条曲线以便细看波动'}
+              >
+                <Icon name="expand" size={11} />
+                {tall ? '适应窗口' : '全部加高'}
+              </button>
+              <button
+                type="button"
+                className="tb-axis__btn"
+                onClick={() => setDialog('read')}
+                title="对照近期变化、窗口峰值与七日同期中位数"
+              >
+                趋势解读
+              </button>
+            </div>
+            <span />
+            <div className="tb-axis__track">
+              {ticks.map((t, i) => {
+                const pos = (i * 100) / 6
+                const dimmed = cursorX != null ? Math.abs(pos - cursorX) < 7 : trailing != null && trailing < 90 && pos > trailing - 4 && pos < 100
+                return (
+                  <time key={i} className={dimmed ? 'is-dim' : undefined} {...visualAttrs({ left: `${pos}%` })}>
+                    {tick(t, span)}
+                  </time>
+                )
+              })}
+              {marks.map((e, i) => (
+                <button
+                  key={e.event_id ?? i}
+                  type="button"
+                  className="tb-mark"
+                  {...visualAttrs(toneStyle(e.event_type === 'incident_recovered' ? 'ok' : e.severity ? toneOf(e.severity) : 'maintenance', { left: `${x(e.t)}%` }))}
+                  title={`${stamp(e.t)}，${e.summary}`}
+                  aria-label={`定位 ${stamp(e.t)}，${e.summary}`}
+                  onClick={() => pin(nearest(points, e.t))}
+                />
+              ))}
+              {trailing != null && trailing < 90 && !row ? (
+                <span className="tb-silence" {...visualAttrs({ left: `${trailing}%` })} title={`${stamp(latest!.t)} 之后没有样本`}>
+                  <span>{compactDuration(silence)}无样本</span>
+                </span>
+              ) : null}
+              {row && cursorX != null ? (
+                <b {...visualAttrs({ left: `${Math.max(3, Math.min(97, cursorX))}%` })}>
+                  {showShortAxisTime ? clock(row.t) : shortStamp(row.t)}
+                </b>
+              ) : null}
+            </div>
+          </div>
+
+          {LANES.map(lane => {
+            const leadField = lane.series[0]!.field
+            const lead = value(leadField)
+            const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
+            const tone = toneAt(lead, t)
+            const [n, unit] = readings(lead, lane.unit)
+            const [low, high] = domainOf(points, lane)
+            const rangeY = high - low || 1
+            const isFocused = focus === lane.key
+            const isBreachedLane = alert?.lane.key === lane.key
+
+            const cy = known(lead) && row ? Math.max(0, Math.min(100, 100 - ((lead - low) / rangeY) * 100)) : null
+            const latestVal = latest ? latest[leadField] : null
+            const endY = !row && latest && known(latestVal) ? Math.max(0, Math.min(100, 100 - ((latestVal - low) / rangeY) * 100)) : null
+            const endX = !row && latest ? x(latest.t) : null
+            const endTone = toneAt(latestVal, t)
+
+            const onsetPoint = isBreachedLane && alert ? points[alert.from] : null
+            const onsetVal = onsetPoint ? onsetPoint[leadField] : null
+            const rawOnsetX = onsetPoint ? x(onsetPoint.t) : null
+            const hasNearbyEventMark = rawOnsetX != null && marks.some(m => Math.abs(x(m.t) - rawOnsetX) < 3)
+            const onsetX = rawOnsetX != null && !hasNearbyEventMark ? rawOnsetX : null
+            const onsetY = onsetPoint && known(onsetVal) ? Math.max(0, Math.min(100, 100 - ((onsetVal - low) / rangeY) * 100)) : null
+
+            const side = [
+              ...lane.series.slice(1).map((s, i) => ({ text: `${s.label} ${spell(value(s.field), lane.unit)}`, dash: i + 1 })),
+              ...(notes[lane.key] ? [{ text: notes[lane.key]!, dash: 0 }] : []),
+              ...(lane.key === 'net' && netScopeText ? [{ text: `口径 ${netScopeText}`, dash: 0 }] : []),
+            ]
+
+            return (
+              <div
+                key={lane.key}
+                className={cx('tb-lane', isFocused && 'is-focus', isBreachedLane && 'is-hot')}
+                {...visualAttrs({ '--ink': lane.color } as CSSProperties)}
+                data-lane={lane.key}
+              >
+                <div className="tb-key">
+                  <button
+                    type="button"
+                    className="tb-name"
+                    aria-pressed={isFocused}
+                    title={isFocused ? '恢复默认高度' : '单行聚焦展开'}
+                    onClick={() => setFocus(isFocused ? null : lane.key)}
+                  >
+                    {lane.title}
+                  </button>
+                  <button
+                    type="button"
+                    className="tb-zoom"
+                    aria-label={`放大 ${lane.title}`}
+                    title={`放大 ${lane.title}（完整 / 局部刻度）`}
+                    onClick={() => setDialog(lane)}
+                  >
+                    <Icon name="expand" size={12} />
+                  </button>
+                  <Readout size="s" value={n} unit={unit} tone={tone === 'ok' || (lost && !row) ? undefined : tone} />
+                  <small
+                    title={
+                      lane.key === 'net' && scope
+                        ? scope === 'uplink'
+                          ? '统计 Agent 选定的一个上联接口'
+                          : '旧版 Agent 汇总所有非回环接口，包括容器接口'
+                        : undefined
+                    }
+                  >
+                    {side.map(s => (
+                      <span key={s.text}>
+                        {s.dash ? <i className={`is-${s.dash}`} /> : null}
+                        {s.text}
+                      </span>
+                    ))}
+                  </small>
+                </div>
+
+                <div className="tb-scale" aria-hidden="true">
+                  <span>{formatAxisTop(high, lane.unit)}</span>
+                  {isFocused ? <span className="tb-scale__mid">{formatAxisTop((high + low) / 2, lane.unit)}</span> : null}
+                  <span>0</span>
+                </div>
+
+                {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
+                <div
+                  className="tb-plot"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label={lane.title}
+                  aria-valuemin={0}
+                  aria-valuemax={Math.max(0, points.length - 1)}
+                  aria-valuenow={at ?? Math.max(0, points.length - 1)}
+                  aria-valuetext={`${row ? stamp(row.t) : restingLabel}，${lane.series.map(s => `${s.label} ${spell(value(s.field), lane.unit)}`).join('，')}`}
+                  onKeyDown={keys}
+                  onClick={event => {
+                    if (!points.length) return
+                    const i = timeAt(event.clientX)
+                    if (i == null) return release()
+                    if (pinned != null && points[i]!.t === pinned) release()
+                    else pin(i)
+                  }}
+                >
+                  <LanePlot lane={lane} {...board} />
+                  {onsetX != null && onsetY != null ? (
+                    <span
+                      className="tb-onset-dot"
+                      {...visualAttrs({ left: `${onsetX}%`, top: `${onsetY}%`, ...toneStyle(alertTone) })}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  {endX != null && endY != null ? (
+                    <span
+                      className="tb-end-dot"
+                      {...visualAttrs({
+                        left: `${endX}%`,
+                        top: `${endY}%`,
+                        ...(lost ? {} : { background: endTone === 'ok' ? 'var(--ink)' : toneVar(endTone) }),
+                      })}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  {row ? (
+                    <i className="tb-cursor" {...visualAttrs({ left: `${x(row.t)}%` })}>
+                      {cy != null ? (
+                        <em {...visualAttrs({ top: `${cy}%`, background: tone === 'ok' ? 'var(--ink)' : toneVar(tone) })} />
+                      ) : null}
+                    </i>
+                  ) : null}
+                </div>
+              </div>
+            )
+          })}
+
+          {beats ? (
+            <div className="tb-lane tb-beats">
+              <div className="tb-key">
+                <button type="button" className="tb-name" onClick={() => setDialog('stats')}>心跳</button>
+                <small>
+                  <span>{beats.gaps ? `缺口 ${beats.gaps} 次，最长 ${durationLabel(Math.round(beats.maxGap / 1000))}` : `连续，共 ${beats.live} 次`}</span>
+                </small>
+              </div>
+              <div className="tb-scale" />
+              <div className="tb-pulse" role="img" aria-label={`心跳：实时 ${beats.live} 次，缺口 ${beats.gaps} 次`}>
+                <Pulse windows={heartbeatHistory!} x={x} />
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      <footer className="tb-foot">
+        {heartbeatFooterLabel(heartbeatFreshness, snapshotReadAt, waitingForHeartbeat, onlineEvidenceStatus)}
+        {sample ? (
+          <span>已运行 {formatSampledUptime(sample.uptime_seconds)}</span>
+        ) : null}
+        <span className="hf-spring" />
+        <span>
+          {timeWindowLabel(timeWindow)}
+          {!empty ? ` · ${rangeLabel}` : ''}
+        </span>
+        {hasRaw && bucket > 0 && timeWindow !== 'realtime' ? <span>每点 {durationLabel(bucket)} 均值</span> : null}
+        {archive.length ? <span>含 {archive.map(durationLabel).join(' / ')} 归档</span> : null}
+        {summary.partial || beats?.partial ? <span {...visualAttrs({ color: toneVar('alert') })}>覆盖不完整</span> : null}
+        {summary.approximate ? <span>归档时间近似</span> : null}
+        {baseline ? (
+          <span>
+            {baselineStatus === 'error' ? (
+              <>
+                七日基线读取失败{' '}
+                <button
+                  type="button"
+                  className="btn-text tb-foot__link"
+                  onClick={() => {
+                    setBaselineFetch({ instanceId, status: 'loading', points: [] })
+                    setBaselineRetryKey(k => k + 1)
+                  }}
+                >
+                  重试
+                </button>
+              </>
+            ) : history ? (history.length ? '虚线为前七天同期中位数，少于四天不绘制' : '无七日基线数据') : '读取基线…'}
+          </span>
+        ) : null}
+        {timeWindow !== 'realtime' ? (
+          <button type="button" className="btn-text tb-foot__link" onClick={() => setDialog('stats')}>归档与心跳</button>
+        ) : null}
+        {marks.length && onOpenEvents ? (
+          <button type="button" className="hf-more" onClick={onOpenEvents}>
+            窗口内 {marks.length} 个事件
+            <Icon name="arrowRight" size={12} />
+          </button>
+        ) : null}
+      </footer>
+
+      {dialog && typeof dialog === 'object' ? (
+        <LaneDialog
+          lane={dialog}
+          board={board}
+          at={at}
+          isBucketed={isBucketedSeries}
+          baselineOn={baseline}
+          onToggleBaseline={() => setBaseline(v => !v)}
+          onPin={pin}
+          onClose={() => setDialog(null)}
+        />
       ) : null}
-      {showEmptyLine ? (
-        <p className="monitoring-detail-observations__empty" role="status">
-          {loading ? '正在加载运行指标…' : error ? '运行指标不可用。' : '该窗口没有样本'}
+
+      <Modal open={dialog === 'read'} onClose={() => setDialog(null)} title="趋势解读 · 选中时刻对照" size="lg" contentClassName="tb-modal-lg">
+        {alert ? (
+          <div className="tb-read__breach" data-tone={alertTone}>
+            <span>
+              <strong>{alert.lane.title}</strong>
+              {' · '}
+              {alert.whole ? `整个窗口超过 ${alert.limit}${alert.lane.unit}` : `阈值 ${alert.limit}${alert.lane.unit}，${breachSpan(alert.count, alert.durationMs, axis.period)}`}
+              {` · ${peakWord} `}
+              {spell(points[alert.peak]![alert.lane.series[0]!.field], alert.lane.unit)}
+            </span>
+            <span className="tb-read__jumps">
+              {alert.from === alert.peak ? null : (
+                <button type="button" className="btn sm ghost" onClick={() => { pin(alert.from); setDialog(null) }}>
+                  定位起点 {moment(points[alert.from]!.t)}
+                </button>
+              )}
+              <button type="button" className="btn sm ghost" onClick={() => { pin(alert.peak); setDialog(null) }}>
+                定位{peakWord} {moment(points[alert.peak]!.t)}
+              </button>
+            </span>
+          </div>
+        ) : null}
+        <p className="tb-lead">
+          {row ? `${stamp(row.t)}${rowSourceTag ? `（${rowSourceTag}）` : ''}` : lastAt != null ? `${restingLabel}，${stamp(lastAt)}` : '暂无读数'}
+          {coarse ? `。这个窗口每点间隔 ${compactDuration(axis.period)}，看不出 15 分钟内的变化，改为与上一点相比` : ''}
         </p>
-      ) : null}
-      <div
-        className="monitoring-detail-charts"
-        data-layout={layout}
-        ref={gridRef}
-        role="group"
-        aria-label="资源趋势"
-      >
-        <Plot
-          variant="cpu"
-          title="CPU 使用率"
-          hint={cpuHint}
-          tone={toneFor(cpuReadout, thresholds?.cpu)}
-          current={
-            <span className={`monitoring-detail-chart__value monitoring-detail-chart__value--${toneFor(cpuReadout, thresholds?.cpu)}`}>
-              <MonoDigits>{formatPercent(cpuReadout)}</MonoDigits>
-              {cpuUnavailable ? <span className="monitoring-detail-chart__cpu-unavailable">CPU 采样不可用</span> : null}
-            </span>
-          }
-          notes={<Note label="被窃取">{formatPercent(hoveredAt ? selectedValues?.cpu_steal_pct : hostCPURate(noteSample, 'cpu_steal_pct'))}</Note>}
-        >
-          {percentChart(cpuSeries, thresholds?.cpu.warning, `CPU 使用率${availabilityLine(timeWindow, runtimeWindow)}趋势`)}
-        </Plot>
-
-        <Plot
-          variant="mem"
-          title="内存使用率"
-          hint={memHint}
-          tone={toneFor(memReadout, thresholds?.mem)}
-          legend={seriesLegend({ label: '使用率', swatch: 'down' }, { label: '交换', swatch: 'up' })}
-          current={
-            <span className={`monitoring-detail-chart__value monitoring-detail-chart__value--${toneFor(memReadout, thresholds?.mem)}`}>
-              <MonoDigits>{formatPercent(memReadout)} · {formatPercent(swapReadout)}</MonoDigits>
-            </span>
-          }
-          notes={
-            <>
-              <Note label="可用">{formatBytes(hoveredAt ? selectedValues?.mem_available_bytes : noteSample?.mem_available_bytes)}</Note>
-              <Note label="容量">{formatCapacityBytes(hoveredAt ? selectedValues?.mem_total_bytes : noteSample?.mem_total_bytes)}</Note>
-            </>
-          }
-        >
-          {placeholder ?? (
-            <MetricChart
-              samples={memSeries}
-              secondarySamples={swapSeries}
-              secondaryTone={outboundTone}
-              {...shared}
-              tone={primaryTone}
-              height={OBSERVATION_CHART_HEIGHT}
-              paddingLeft={PLOT_GUTTER}
-              yMin={0}
-              yMax={100}
-              {...(thresholds ? { alertBandFrom: thresholds.mem.warning } : {})}
-              formatValue={(v) => formatPercent(v)}
-              formatAxisValue={(v) => formatPercent(v, 0)}
-              ariaLabel={`内存使用率与交换${availabilityLine(timeWindow, runtimeWindow)}趋势`}
-            />
-          )}
-        </Plot>
-
-        <Plot
-          variant="disk"
-          title="磁盘使用率"
-          hint={diskHint}
-          tone={toneFor(diskReadout, thresholds?.disk)}
-          current={
-            <span className={`monitoring-detail-chart__value monitoring-detail-chart__value--${toneFor(diskReadout, thresholds?.disk)}`}>
-              <MonoDigits>{formatPercent(diskReadout)}</MonoDigits>
-            </span>
-          }
-          notes={<Note label="容量">{formatCapacityBytes(hoveredAt ? selectedValues?.disk_total_bytes : noteSample?.disk_total_bytes)}</Note>}
-        >
-          {percentChart(diskSeries, thresholds?.disk.warning, `磁盘使用率${availabilityLine(timeWindow, runtimeWindow)}趋势`)}
-        </Plot>
-
-        <Plot
-          variant="inode"
-          title="Inode 使用率"
-          hint={inodeHint}
-          tone={toneFor(inodeReadout, thresholds?.inode)}
-          current={
-            <span className={`monitoring-detail-chart__value monitoring-detail-chart__value--${toneFor(inodeReadout, thresholds?.inode)}`}>
-              <MonoDigits>{formatPercent(inodeReadout)}</MonoDigits>
-            </span>
-          }
-        >
-          {percentChart(inodeSeries, thresholds?.inode.warning, `Inode 使用率${availabilityLine(timeWindow, runtimeWindow)}趋势`)}
-        </Plot>
-
-        <Plot
-          variant="load"
-          title="负载"
-          hint={loadHint}
-          tone={toneFor(loadReadout, thresholds?.load5)}
-          legend={seriesLegend(
-            { label: '5 分钟', swatch: 'down' },
-            { label: '1 分钟', swatch: 'up' },
-            { label: '15 分钟', swatch: 'tertiary' },
-          )}
-          current={
-            <span className={`monitoring-detail-chart__value monitoring-detail-chart__value--${toneFor(loadReadout, thresholds?.load5)}`}>
-              <MonoDigits>{formatNumber(loadReadout)}</MonoDigits>
-            </span>
-          }
-        >
-          {placeholder ?? (
-            <MetricChart
-              samples={loadSeries}
-              secondarySamples={load1Series}
-              secondaryTone={outboundTone}
-              tertiarySamples={load15Series}
-              tertiaryTone="muted"
-              {...shared}
-              tone={primaryTone}
-              height={OBSERVATION_CHART_HEIGHT}
-              paddingLeft={PLOT_GUTTER}
-              yMin={0}
-              {...(loadYMax === undefined ? {} : { yMax: loadYMax })}
-              {...(thresholds && loadYMax !== undefined
-                ? { thresholds: scaledThresholdLines(thresholds.load5, loadYMax) }
-                : {})}
-              formatValue={(v) => formatNumber(v)}
-              formatAxisValue={(v) => formatNumber(v)}
-              ariaLabel={`1 / 5 / 15 分钟负载${availabilityLine(timeWindow, runtimeWindow)}趋势`}
-            />
-          )}
-        </Plot>
-
-        <Plot
-          variant="iowait"
-          title="I/O 等待"
-          hint={iowaitHint}
-          tone={toneFor(iowaitReadout, thresholds?.iowait)}
-          legend={seriesLegend({ label: '等待', swatch: 'down' }, { label: '繁忙', swatch: 'up' })}
-          current={
-            <span className={`monitoring-detail-chart__value monitoring-detail-chart__value--${toneFor(iowaitReadout, thresholds?.iowait)}`}>
-              <MonoDigits>{formatPercent(iowaitReadout)} · {formatPercent(diskBusyReadout)}</MonoDigits>
-              {iowaitUnavailable ? <span className="monitoring-detail-chart__cpu-unavailable">CPU 采样不可用</span> : null}
-            </span>
-          }
-        >
-          {placeholder ?? (
-            <MetricChart
-              samples={iowaitSeries}
-              secondarySamples={diskBusySeries}
-              secondaryTone={outboundTone}
-              {...shared}
-              tone={primaryTone}
-              height={OBSERVATION_CHART_HEIGHT}
-              paddingLeft={PLOT_GUTTER}
-              yMin={0}
-              {...(iowaitYMax === undefined ? {} : { yMax: iowaitYMax })}
-              {...(thresholds && iowaitYMax !== undefined
-                ? { thresholds: scaledThresholdLines(thresholds.iowait, iowaitYMax) }
-                : {})}
-              formatValue={(v) => formatPercent(v)}
-              formatAxisValue={(v) => formatPercent(v, iowaitYMax !== undefined && iowaitYMax < 5 ? 1 : 0)}
-              ariaLabel={`CPU I/O 等待与磁盘繁忙${availabilityLine(timeWindow, runtimeWindow)}趋势`}
-            />
-          )}
-        </Plot>
-
-        <Plot
-          variant="network"
-          title="网络"
-          hint={netHint}
-          legend={seriesLegend({ label: '下行', swatch: 'down' }, { label: '上行', swatch: 'up' })}
-          current={
-            <span className="monitoring-detail-chart__value monitoring-detail-chart__value--primary">
-              <MonoDigits>↓ {formatBytesPerSecond(netInReadout)} ↑ {formatBytesPerSecond(netOutReadout)}</MonoDigits>
-            </span>
-          }
-          notes={<Note label="口径">{netScopeNote.text}</Note>}
-          notesTitle={netScopeNote.title}
-        >
-          {placeholder ?? (
-            <MetricChart
-              samples={netInSeries}
-              secondarySamples={netOutSeries}
-              secondaryTone={outboundTone}
-              {...shared}
-              tone={primaryTone}
-              height={OBSERVATION_CHART_HEIGHT}
-              paddingLeft={PLOT_GUTTER}
-              yMin={0}
-              yMax={netYMax}
-              formatValue={(v) => formatBytesPerSecond(v)}
-              formatAxisValue={formatCompactRateAxis}
-              ariaLabel={`网络下行与上行${availabilityLine(timeWindow, runtimeWindow)}趋势`}
-            />
-          )}
-        </Plot>
-
-        <Plot
-          variant="disk-io"
-          title="磁盘读写"
-          hint={diskIOHint}
-          legend={seriesLegend({ label: '读', swatch: 'down' }, { label: '写', swatch: 'up' })}
-          current={
-            <span className="monitoring-detail-chart__value monitoring-detail-chart__value--primary">
-              <MonoDigits>↓ {formatBytesPerSecond(diskReadReadout)} ↑ {formatBytesPerSecond(diskWriteReadout)}</MonoDigits>
-            </span>
-          }
-        >
-          {placeholder ?? (
-            <MetricChart
-              samples={diskReadSeries}
-              secondarySamples={diskWriteSeries}
-              secondaryTone={outboundTone}
-              {...shared}
-              tone={primaryTone}
-              height={OBSERVATION_CHART_HEIGHT}
-              paddingLeft={PLOT_GUTTER}
-              yMin={0}
-              yMax={diskIOYMax}
-              formatValue={(v) => formatBytesPerSecond(v)}
-              formatAxisValue={formatCompactRateAxis}
-              ariaLabel={`磁盘读与写${availabilityLine(timeWindow, runtimeWindow)}趋势`}
-            />
-          )}
-        </Plot>
-      </div>
-      <p className="monitoring-detail-observations__footer">
-        {timeWindowLabel(timeWindow)}
-        {timeWindow !== 'realtime' && range.start && range.end ? (
-          <>
-            {' · '}
-            <Timestamp value={range.start} mode="absolute" />
-            {' – '}
-            <Timestamp value={range.end} mode="absolute" />
-          </>
-        ) : timeWindow !== 'realtime' && !showEmptyLine ? (
-          ' · 窗口区间未知'
+        <table className="table tb-read">
+          <thead>
+            <tr>
+              <th>指标</th>
+              <th>{row ? '选中时刻' : restingLabel}</th>
+              <th>{lookbackLabel(axis.period)}</th>
+              <th>{isBucketedSeries ? '窗口最高桶均值' : '窗口峰值'}</th>
+              <th>
+                七日同期中位数
+                {!baseline && !history ? (
+                  <>
+                    {' '}
+                    <button type="button" className="btn-text" onClick={() => setBaseline(true)}>
+                      按需加载
+                    </button>
+                  </>
+                ) : null}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {LANES.map(lane => {
+              const field = lane.series[0]!.field
+              const v = value(field)
+              const change = deltaAt(points, activeTime, v, field, axis.period)
+              const base = history?.length ? baselineAt(history, activeTime, field, historyPeriod) : null
+              const tone = toneAt(v, lane.threshold ? thresholds?.[lane.threshold] : undefined)
+              let peakIdx: number | null = null
+              for (let i = 0; i < points.length; i++) {
+                const pv = points[i]![field]
+                if (!known(pv)) continue
+                if (peakIdx == null || pv > points[peakIdx]![field]!) peakIdx = i
+              }
+              return (
+                <tr key={lane.key}>
+                  <td>
+                    <button type="button" className="tb-read__name" onClick={() => { setFocus(lane.key); setDialog(null) }}>
+                      {lane.title}
+                    </button>
+                  </td>
+                  <td className="mono" {...visualAttrs(tone === 'ok' ? undefined : { color: toneVar(tone) })}>
+                    {spell(v, lane.unit)}
+                  </td>
+                  <td className="mono">{spellDelta(change, lane.unit)}</td>
+                  <td className="mono">
+                    {peakIdx != null ? (
+                      <button
+                        type="button"
+                        className="btn-text mono"
+                        title={`定位${peakWord} ${stamp(points[peakIdx]!.t)}`}
+                        onClick={() => { pin(peakIdx!); setDialog(null) }}
+                      >
+                        {spell(points[peakIdx]![field], lane.unit)}
+                      </button>
+                    ) : '—'}
+                  </td>
+                  <td className="mono">
+                    {history
+                      ? spell(base, lane.unit)
+                      : baselineStatus === 'error'
+                        ? '读取失败'
+                        : baseline
+                          ? '读取中…'
+                          : '未加载'}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        {inRouter && records && subjectBase ? (
+          <ActivityMoreLink subjectBase={subjectBase} returnVPSId={returnVPSId} />
         ) : null}
-        {hoverAt ? (
-          <>
-            {' · 选中 '}
-            <Timestamp value={hoverAt} mode="absolute" />
-          </>
-        ) : liveAt ? (
-          <>
-            {' · 实时点 '}
-            <Timestamp value={liveAt} mode="absolute" />
-          </>
-        ) : null}
-      </p>
-      {timeWindow !== 'realtime' && heartbeatHistory ? (
-        <HeartbeatHistory windows={heartbeatHistory} window={runtimeWindow} timeWindow={timeWindow} />
-      ) : null}
+      </Modal>
+
+      <Modal open={dialog === 'stats'} onClose={() => setDialog(null)} title="归档与心跳统计" size="xl" contentClassName="tb-modal-xl">
+        <div className="tb-stats">
+          {summary.metrics.size || archive.length || points.length ? (
+            <HostHistorySummary
+              points={points}
+              summary={summary}
+              window={range}
+              hoveredAt={selected}
+              onSelect={iso => {
+                if (iso) setPinned(Date.parse(iso))
+                else release()
+              }}
+            />
+          ) : null}
+          {heartbeatHistory ? (
+            <HeartbeatHistory windows={heartbeatHistory} window={range} timeWindow={timeWindow} />
+          ) : null}
+        </div>
+      </Modal>
     </section>
+  )
+}
+
+type Board = {
+  points: Point[]
+  axis: { start: number; end: number; period: number }
+  thresholds: MetricThresholds | null
+  trailing: number | null
+  alertFrom: number | null
+  alertLaneKey: string | null
+  alertTone: Tone
+  baseline: Point[] | null
+  historyPeriod: number | undefined
+}
+
+/** Static layer of one lane. The cursor lives outside, so moving it never redraws paths. */
+const LanePlot = memo(function LanePlot({
+  lane,
+  points,
+  axis,
+  thresholds,
+  trailing,
+  alertFrom,
+  alertLaneKey,
+  alertTone,
+  baseline,
+  historyPeriod,
+  local = false,
+}: Board & { lane: LaneSpec; local?: boolean }) {
+  const uid = useId()
+  const drawn = useMemo(() => {
+    const [low, high] = domainOf(points, lane, local)
+    const span = axis.end - axis.start || 1
+    const rangeY = high - low || 1
+    const x = (t: number) => ((t - axis.start) / span) * 1000
+    const y = (v: number) => 100 - ((v - low) / rangeY) * 100
+    const paths = lane.series.map(s => linePath(points, s.field, x, y, axis.period, lane.key === 'net'))
+    const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
+    const lead = points.map(p => p[lane.series[0]!.field]).filter(known)
+    const top = lead.length ? Math.max(...lead) : 0
+    const limit = t && top >= t.warning ? (top >= t.alert ? t.alert : t.warning) : null
+    const tone = toneAt(top, t)
+    const base = baseline?.length
+      ? linePath(
+          points.map(p => ({ ...p, [lane.series[0]!.field]: baselineAt(baseline, p.t, lane.series[0]!.field, historyPeriod) })),
+          lane.series[0]!.field,
+          x,
+          y,
+          axis.period,
+        )
+      : null
+    const fromX = alertFrom != null ? x(alertFrom) : null
+    return {
+      paths,
+      limit,
+      tone,
+      edge: limit != null && limit >= low && limit <= high ? y(limit) : null,
+      base,
+      from: fromX,
+    }
+  }, [lane, points, axis, thresholds, baseline, historyPeriod, alertFrom, local])
+
+  const gradFill = `${uid}-f`
+  const gradStroke = `${uid}-s`
+  const { edge } = drawn
+  const isHotLane = alertLaneKey === lane.key
+
+  return (
+    <>
+      <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true" data-tone={drawn.tone}>
+        <defs>
+          <linearGradient id={gradFill} x1="0" y1="0" x2="0" y2="1">
+            <stop stopColor="var(--ink)" stopOpacity=".16" />
+            <stop offset="1" stopColor="var(--ink)" stopOpacity=".01" />
+          </linearGradient>
+          {edge != null ? (
+            <linearGradient id={gradStroke} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100">
+              <stop offset={`${edge}%`} stopColor="var(--tone)" />
+              <stop offset={`${edge}%`} stopColor="var(--ink)" />
+            </linearGradient>
+          ) : null}
+        </defs>
+        {drawn.from != null ? (
+          <>
+            {isHotLane ? (
+              <rect className="tb-since" x={drawn.from} y="0" width={Math.max(0, 1000 - drawn.from)} height="100" data-tone={alertTone} />
+            ) : null}
+            <line className="tb-onset-line" x1={drawn.from} y1="0" x2={drawn.from} y2="100" data-tone={alertTone} />
+          </>
+        ) : null}
+        <path d={drawn.paths[0]!.area} fill={`url(#${gradFill})`} />
+        {edge != null ? <path className="tb-limit" d={`M0 ${edge}H1000`} /> : null}
+        {drawn.base ? <path className="tb-base" d={drawn.base.line} /> : null}
+        {drawn.paths.slice(1).map((p, i) => (
+          <path key={i} className={`tb-side is-${i + 1}`} d={p.line} />
+        ))}
+        <path className="tb-main" d={drawn.paths[0]!.line} stroke={edge != null ? `url(#${gradStroke})` : 'var(--ink)'} />
+      </svg>
+      {trailing != null ? <u className="tb-void" {...visualAttrs({ left: `${trailing}%` })} /> : null}
+    </>
+  )
+})
+
+const Pulse = memo(function Pulse({ windows, x }: { windows: TelemetryWindow[]; x: (t: number) => number }) {
+  const full = Math.max(1, ...windows.map(w => Math.max(0, w.payload.N - w.payload.Backfilled)))
+  return (
+    <>
+      {windows.map(w => {
+        const t = Date.parse(w.bucket_at)
+        const left = Math.max(0, x(t))
+        const right = Math.min(100, x(t + w.span_seconds * 1000))
+        const live = Math.max(0, w.payload.N - w.payload.Backfilled)
+        return right > left ? (
+          <i
+            key={w.bucket_at}
+            title={`${stamp(t)}，心跳 ${live} 次${w.payload.Gaps ? `，缺口 ${w.payload.Gaps} 次` : ''}${w.payload.Backfilled ? `，回填 ${w.payload.Backfilled} 次` : ''}`}
+            {...visualAttrs({
+              left: `${left}%`,
+              width: `calc(${right - left}% - 1px)`,
+              ...toneStyle(live === 0 || w.payload.Gaps ? 'stale' : 'ok'),
+              opacity: live ? 0.35 + (0.45 * live) / full : 1,
+            })}
+            className={live ? undefined : 'is-void'}
+          />
+        ) : null
+      })}
+    </>
+  )
+})
+
+function LaneDialog({
+  lane,
+  board,
+  at,
+  isBucketed,
+  baselineOn,
+  onToggleBaseline,
+  onPin,
+  onClose,
+}: {
+  lane: LaneSpec
+  board: Board
+  at: number | null
+  isBucketed: boolean
+  baselineOn: boolean
+  onToggleBaseline: () => void
+  onPin: (index: number) => void
+  onClose: () => void
+}) {
+  const [local, setLocal] = useState<'full' | 'local'>('full')
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const { points, axis, thresholds } = board
+  const field = lane.series[0]!.field
+  const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
+
+  const valid = useMemo(() => points.map((_, i) => i).filter(i => points[i]!.sample_count > 0 && known(points[i]![field])), [points, field])
+  const by = (better: (a: number, b: number) => boolean) =>
+    valid.length ? valid.reduce((a, b) => (better(points[b]![field]!, points[a]![field]!) ? b : a)) : null
+  const minIdx = by((a, b) => a < b)
+  const maxIdx = by((a, b) => a > b)
+  const lastIdx = valid.at(-1) ?? null
+  const facts = isBucketed
+    ? ([['最低桶均值', minIdx], ['最高桶均值', maxIdx], ['最近桶均值', lastIdx]] as const)
+    : ([['最低', minIdx], ['最高', maxIdx], ['末次', lastIdx]] as const)
+  const mean = valid.length ? valid.reduce((sum, i) => sum + points[i]![field]!, 0) / valid.length : null
+
+  const activeIdx = hoverIdx ?? at ?? lastIdx
+  const row = activeIdx != null ? points[activeIdx] ?? null : null
+  const activeVal = row ? row[field] ?? null : null
+  const activeDelta = row ? deltaAt(points, row.t, activeVal, field, axis.period) : null
+  const [low, high] = domainOf(points, lane, local === 'local')
+  const rangeY = high - low || 1
+  const span = axis.end - axis.start || 1
+
+  const pickFromPointer = (event: MouseEvent<HTMLDivElement>) => {
+    if (!points.length) return 0
+    const r = event.currentTarget.getBoundingClientRect()
+    return nearest(points, axis.start + Math.max(0, Math.min(1, (event.clientX - r.left) / (r.width || 1))) * span)
+  }
+
+  const handleDialogPlotKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!points.length) return
+    const from = activeIdx ?? points.length - 1
+    const step = Math.max(1, Math.round(points.length / 20))
+    const next = {
+      ArrowLeft: from - 1,
+      ArrowRight: from + 1,
+      PageDown: from - step,
+      PageUp: from + step,
+      Home: 0,
+      End: points.length - 1,
+    }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    setHoverIdx(null)
+    onPin(Math.max(0, Math.min(points.length - 1, next)))
+  }
+
+  const deltaParts: [string, string] =
+    activeDelta == null || !Number.isFinite(activeDelta)
+      ? ['—', '']
+      : lane.unit === '%'
+        ? [`${activeDelta > 0 ? '+' : activeDelta < 0 ? '−' : ''}${Math.abs(activeDelta).toFixed(1)}`, '个百分点']
+        : (() => {
+            const [num, unit] = readings(Math.abs(activeDelta), lane.unit)
+            return [`${activeDelta > 0 ? '+' : activeDelta < 0 ? '−' : ''}${num}`, unit]
+          })()
+
+  return (
+    <Modal open onClose={onClose} title={lane.title} size="xl" contentClassName="tb-modal-xl">
+      <div className="tb-dialog" {...visualAttrs({ '--ink': lane.color } as CSSProperties)}>
+        <div className="tb-dialog__bar">
+          <div className="tb-dialog__facts">
+            {facts.map(([name, i]) => (
+              <button
+                key={name}
+                type="button"
+                disabled={i == null}
+                onClick={() => i != null && onPin(i)}
+              >
+                <span>{name}</span>
+                <Readout size="s" value={i == null ? '—' : spell(points[i]![field], lane.unit)} />
+                {i == null ? null : <small>{shortStamp(points[i]!.t)}</small>}
+              </button>
+            ))}
+            <div>
+              <span>均值</span>
+              <Readout size="s" value={spell(mean, lane.unit)} />
+              <small>{valid.length} {isBucketed ? '个时间桶' : '个采样点'}</small>
+            </div>
+            <div>
+              <span>{lookbackLabel(axis.period)}</span>
+              <Readout size="s" value={deltaParts[0]} unit={deltaParts[1]} />
+              <small>{row ? shortStamp(row.t) : '—'}</small>
+            </div>
+          </div>
+
+          <div className="tb-dialog__controls">
+            <button
+              type="button"
+              className="tb-toggle"
+              aria-pressed={baselineOn}
+              onClick={onToggleBaseline}
+            >
+              七日基线
+            </button>
+            <SegmentedControl
+              label="纵轴范围"
+              value={local}
+              onChange={setLocal}
+              items={[
+                { value: 'full', label: '完整刻度' },
+                { value: 'local', label: '局部刻度' },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="tb-dialog__plot">
+          <div className="tb-dialog__scale">
+            {[1, 0.75, 0.5, 0.25, 0].map(f => (
+              <span key={f}>{spell(low + (high - low) * f, lane.unit)}</span>
+            ))}
+          </div>
+          {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
+          <div
+            className="tb-plot"
+            role="slider"
+            tabIndex={0}
+            aria-label={`${lane.title} 放大曲线`}
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, points.length - 1)}
+            aria-valuenow={activeIdx ?? Math.max(0, points.length - 1)}
+            aria-valuetext={row ? `${stamp(row.t)}，${lane.series.map(s => `${s.label} ${spell(row[s.field], lane.unit)}`).join('，')}` : '暂无读数'}
+            onPointerMove={e => { if (e.pointerType === 'mouse' && points.length) setHoverIdx(pickFromPointer(e)) }}
+            onPointerLeave={() => setHoverIdx(null)}
+            onClick={e => { if (points.length) onPin(pickFromPointer(e)) }}
+            onKeyDown={handleDialogPlotKeyDown}
+          >
+            <LanePlot lane={lane} {...board} local={local === 'local'} />
+            {row ? (
+              <i className="tb-cursor" {...visualAttrs({ left: `${Math.max(0, Math.min(100, ((row.t - axis.start) / span) * 100))}%` })}>
+                {known(activeVal) ? (
+                  <em
+                    {...visualAttrs({
+                      top: `${Math.max(0, Math.min(100, 100 - ((activeVal - low) / rangeY) * 100))}%`,
+                      background: toneAt(activeVal, t) === 'ok' ? 'var(--ink)' : toneVar(toneAt(activeVal, t)),
+                    })}
+                  />
+                ) : null}
+              </i>
+            ) : null}
+          </div>
+          <div className="tb-dialog__ticks">
+            {Array.from({ length: 7 }, (_, i) => (
+              <time key={i}>{tick(axis.start + (span * i) / 6, span)}</time>
+            ))}
+          </div>
+        </div>
+
+        {row ? (
+          <div className="tb-dialog__active">
+            <span className="mono">{stamp(row.t)} {tzOffsetLabel(row.t)}</span>
+            {lane.series.map((s, i) => (
+              <span key={s.field} className="tb-dialog__series">
+                <i className={i === 0 ? 'is-0' : `is-${i}`} />
+                {s.label} <strong className="mono">{spell(row[s.field], lane.unit)}</strong>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        <p className="hf-note">
+          {lane.series.length > 1 ? `实线为${lane.series[0]!.label}，虚线为${lane.series.slice(1).map(s => s.label).join('、')}。` : ''}
+          {lane.hint}
+          {lane.threshold ? (t ? `${thresholdLevelsText(t, lane.unit)}。` : '阈值策略不可用。') : ''}
+        </p>
+      </div>
+    </Modal>
   )
 }

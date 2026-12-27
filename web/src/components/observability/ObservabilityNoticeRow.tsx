@@ -1,8 +1,16 @@
 import type { ReactNode } from 'react'
-
+import type { Tone } from '../../ui'
 import { Timestamp } from '../atoms'
-import '../../pages/monitoring-detail/MonitoringDetailWorkspace.css'
 import type { ObservabilityTone } from './ObservabilityNotice'
+import './observability.css'
+
+const TONE_MAP: Record<ObservabilityTone, Tone> = {
+  critical: 'critical',
+  alert: 'alert',
+  notice: 'notice',
+  maintenance: 'maintenance',
+  offline: 'idle',
+}
 
 type ObservabilityNoticeRowProps = {
   tone: ObservabilityTone
@@ -27,15 +35,13 @@ export function ObservabilityNoticeRow({
   return (
     <li
       className={`observability-notice-row observability-notice-row--${tone}`}
+      data-tone={TONE_MAP[tone]}
     >
       <div className="observability-notice-row__copy">
+        <span className="observability-notice-row__dot" aria-hidden="true" />
         <span className="observability-notice-row__mark">{mark}</span>
         <span className="observability-notice-row__title">{title}</span>
-        {detail ? (
-          <span className="observability-notice-row__detail">
-            {detail}
-          </span>
-        ) : null}
+        {detail ? <span className="observability-notice-row__detail">{detail}</span> : null}
       </div>
       {showMeta ? (
         <p className="observability-notice-row__meta">

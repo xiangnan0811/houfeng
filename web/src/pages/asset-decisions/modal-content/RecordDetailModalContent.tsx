@@ -1,5 +1,6 @@
-import { Modal, TabPanel, Tabs, Badge, DataTable } from '../../../components/atoms'
-import { PageState as PageStateView } from '../../../components/PageState'
+import { useMemo } from 'react'
+
+import { Button, DataTable, Modal, TabPanel, Tabs } from '../../../components/atoms'
 import type {
   AssetDecisionEvidenceAssessment,
   AssetDecisionFollowupStatus,
@@ -8,26 +9,24 @@ import type {
   AssetDecisionRecordStatus,
 } from '../../../lib/types'
 import {
-  ASSET_DECISION_DETAIL_PREVIEW_LIMIT,
+  ACTION_LABELS,
   READBACK_STATUS_LABELS,
+  RECORD_STATUS_LABELS,
   RECORD_STATUS_OPTIONS,
+  ROLE_LABELS,
 } from '../constants'
-import {
-  readbackStatusTone,
-  recordCoverSummary,
-  recordCoverMeta,
-  recordSourceLabel,
-  recordSourceDetail,
-} from '../formatters'
+import { recordSourceDetail, recordSourceLabel } from '../formatters'
 import { parseComparisonInsight } from '../utils'
-import {
-  renderDetailCommand,
-  renderDetailPanel,
-} from '../renderHelpers'
-import type { RecordDetailPanel, RecordFollowupDraft } from '../types'
+import { isRetiringAction } from '../costModel'
 import { RecordExecutionBoard } from '../components/RecordExecutionBoard'
 import { RecordFollowupRows } from '../components/RecordFollowupRows'
 import { createRecordMemberColumns } from '../tableColumns'
+import type { RecordDetailPanel, RecordFollowupDraft } from '../types'
+import {
+  BeforeAfterCostRuler,
+  SheetInlineFollowupList,
+} from '../components/DecisionSheetParts'
+import { Facts, Notice, State, type Tone } from '../../../ui'
 
 type RecordDetailState = {
   loading: boolean
@@ -37,9 +36,7 @@ type RecordDetailState = {
 
 type RecordDetailModalProps = {
   open: boolean
-  /** 页面级写入反馈（保存、状态、跟进）；在记录弹窗打开时保持可见。 */
   decisionNotice?: string | null
-  /** 只属于当前 `record_id` 的指引（复核成员、来源快照）；由页面按记录 ID 筛选后传入。 */
   recordNotice?: string | null
   recordDetailState: RecordDetailState
   recordDetailPanel: RecordDetailPanel
@@ -59,6 +56,14 @@ type RecordDetailModalProps = {
   onEditFollowupMember: (vpsID: string | null) => void
   onSaveFollowup: (member: AssetDecisionRecordMember, nextStatus?: AssetDecisionFollowupStatus) => void
   onReviewRecord: (member: AssetDecisionRecordMember) => void
+}
+
+function readbackTone(status?: string): Tone {
+  if (status === 'drift' || status === 'blocked') return 'critical'
+  if (status === 'needs_evidence') return 'alert'
+  if (status === 'aligned') return 'ok'
+  if (status === 'open') return 'notice'
+  return 'idle'
 }
 
 export function RecordDetailModal({
@@ -84,165 +89,258 @@ export function RecordDetailModal({
   onSaveFollowup,
   onReviewRecord,
 }: RecordDetailModalProps) {
-  const recordMemberColumns = createRecordMemberColumns({
-    onRenderFollowupForm: (member) => (
-      <RecordFollowupRows
-        surface="cell"
-        members={[member]}
-        drafts={followupDrafts}
-        saving={followupSaving}
-        editingMemberID={followupEditingMemberID}
-        onUpdateDraft={onUpdateFollowupDraft}
-        onEditMember={onEditFollowupMember}
-        onSave={onSaveFollowup}
-        onShowRaw={() => onSetRecordDetailPanel('raw')}
-      />
-    ),
-  })
+  const detail = recordDetailState.detail
+  const comparisonSummary = detail ? parseComparisonInsight(detail.evidence_snapshot)?.summary : undefined
+
+  const costStats = useMemo(() => {
+    if (!detail) return null
+    let currentMonthly = 0
+    let afterMonthly = 0
+    let hasAnyCost = false
+    let missingRateCount = 0
+    let afterCount = detail.members.length
+    let currency = 'CNY'
+
+    for (const m of detail.members) {
+      const retiring = isRetiringAction(m.decided_action)
+      if (retiring) afterCount -= 1
+      const snap = m.evidence_snapshot as { primary_subscription?: { monthly_price_base?: number; base_currency?: string } } | undefined
+      const base = snap?.primary_subscription?.monthly_price_base
+      if (typeof base === 'number' && Number.isFinite(base)) {
+        hasAnyCost = true
+        currentMonthly += base
+        if (!retiring) afterMonthly += base
+        if (snap?.primary_subscription?.base_currency) currency = snap.primary_subscription.base_currency
+      } else {
+        missingRateCount += 1
+      }
+    }
+    return {
+      currentMonthly: hasAnyCost ? currentMonthly : null,
+      afterMonthly: hasAnyCost ? afterMonthly : null,
+      currentCount: detail.members.length,
+      afterCount,
+      currency,
+      missingRateCount,
+    }
+  }, [detail])
+
+  const recordMemberColumns = useMemo(
+    () =>
+      createRecordMemberColumns({
+        onRenderFollowupForm: (member) => (
+          <RecordFollowupRows
+            surface="cell"
+            members={[member]}
+            drafts={followupDrafts}
+            saving={followupSaving}
+            editingMemberID={followupEditingMemberID}
+            onUpdateDraft={onUpdateFollowupDraft}
+            onEditMember={onEditFollowupMember}
+            onSave={onSaveFollowup}
+            onShowRaw={() => onSetRecordDetailPanel('raw')}
+          />
+        ),
+      }),
+    [followupDrafts, followupSaving, followupEditingMemberID, onUpdateFollowupDraft, onEditFollowupMember, onSaveFollowup, onSetRecordDetailPanel],
+  )
+
+  const statusChanged = detail != null && recordPatchStatus !== detail.status
+
+  const footer = detail ? (
+    <div className="ad-sheet-footer">
+      <div className="ad-sheet-status-ctrl">
+        <label className="ad-sheet-status-label" htmlFor="ad-record-status-select">推进状态</label>
+        <select
+          id="ad-record-status-select"
+          aria-label="推进状态"
+          className="input ad-sheet-status-select"
+          value={recordPatchStatus}
+          onChange={(e) => onSetRecordPatchStatus(e.target.value as AssetDecisionRecordStatus)}
+        >
+          {RECORD_STATUS_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
+      </div>
+      <div className="ad-sheet-footer__btns">
+        <Button variant="secondary" size="md" onClick={() => onOpenRecordSource(detail)}>
+          复核来源
+        </Button>
+        <Button
+          variant="primary"
+          size="md"
+          disabled={recordPatching || !statusChanged}
+          onClick={onPatchRecordStatus}
+        >
+          {recordPatching ? '保存中…' : '保存状态'}
+        </Button>
+      </div>
+    </div>
+  ) : undefined
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={recordDetailState.detail?.title ?? '组合决策记录'}
-      ariaLabel={recordDetailState.detail?.title ?? '组合决策记录'}
+      title={detail?.title ?? '组合决策记录'}
+      ariaLabel={detail?.title ?? '组合决策记录'}
       size="xl"
-      contentClassName="asset-decision-record-modal"
+      contentClassName="hf-sheet ad-sheet"
+      footer={footer}
     >
-      {decisionNotice && <div className="inline-alert ok" role="status">{decisionNotice}</div>}
-      {recordNotice && <div className="inline-alert info" role="status">{recordNotice}</div>}
       {recordDetailState.loading ? (
-        <PageStateView kind="loading" title="正在加载决策记录…" surface="empty" compact />
+        <div className="ad-sheet-state" role="status">正在加载决策记录…</div>
       ) : recordDetailState.error ? (
-        <PageStateView
-          kind="error"
-          title="决策记录不可用"
-          surface="empty"
-          compact
-        />
-      ) : recordDetailState.detail ? (
-        <div className="asset-decision-detail asset-decision-record-detail">
+        <div className="ad-sheet-state" role="alert">决策记录不可用：{recordDetailState.error}</div>
+      ) : detail ? (
+        <div className="ad-sheet-body">
+          {decisionNotice ? <Notice tone="ok">{decisionNotice}</Notice> : null}
+          {recordNotice ? <Notice tone="notice">{recordNotice}</Notice> : null}
+          {recordPatchError ? <Notice tone="critical">{recordPatchError}</Notice> : null}
+
+          {costStats ? (
+            <BeforeAfterCostRuler
+              currentMonthly={costStats.currentMonthly}
+              afterMonthly={costStats.afterMonthly}
+              currentCount={costStats.currentCount}
+              afterCount={costStats.afterCount}
+              currency={costStats.currency}
+              missingRateCount={costStats.missingRateCount}
+            />
+          ) : null}
+
           <Tabs
             label="决策记录详情分区"
             idBase="asset-record-detail"
             items={[
               { value: 'overview', label: '概览' },
-              { value: recordDetailPanel === 'source' ? 'source' : 'execution', label: recordDetailPanel === 'source' ? '来源' : '执行', count: recordDetailState.detail.execution_plan?.actionable_count ?? 0 },
-              { value: recordDetailPanel === 'raw' ? 'raw' : 'members', label: recordDetailPanel === 'raw' ? '完整明细' : '成员', count: recordDetailState.detail.members.length },
+              { value: 'execution', label: '执行跟进', count: detail.execution_plan?.actionable_count ?? 0 },
+              { value: 'members', label: '成员', count: detail.members.length },
+              { value: 'source', label: '来源' },
+              { value: 'raw', label: '完整明细' },
             ]}
             value={recordDetailPanel}
             onChange={(value) => onSetRecordDetailPanel(value as RecordDetailPanel)}
           />
-          <TabPanel
-            idBase="asset-record-detail"
-            value={recordDetailPanel}
-            className="asset-decision-tab-panel"
-          >
-          {recordDetailPanel === 'overview' && renderDetailCommand({
-            ariaLabel: '已保存决定的当前判断',
-            title: '当前记录',
-            summary: recordCoverSummary(recordDetailState.detail),
-            footer: <span className="asset-decision-detail-command__context">{recordCoverMeta(recordDetailState.detail)}</span>,
-            assessment: selectedRecordAssessment,
-            insight: parseComparisonInsight(recordDetailState.detail.evidence_snapshot),
-            chips: [],
-            actions: (
-              <button className="btn md secondary" type="button" onClick={() => onSetRecordDetailPanel('source')}>
-                复核来源
-              </button>
-            ),
-          })}
-          {recordPatchError && <div className="inline-alert danger">{recordPatchError}</div>}
-          {recordDetailPanel === 'execution' && renderDetailPanel('执行跟进',
-            <>
-              <form
-                className="asset-decision-record-status-form"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  onPatchRecordStatus()
-                }}
-              >
-                <label className="input-field">
-                  <span>推进状态</span>
-                  <select
-                    aria-label="推进状态"
-                    className="input"
-                    value={recordPatchStatus}
-                    onChange={(event) => onSetRecordPatchStatus(event.target.value as AssetDecisionRecordStatus)}
-                  >
-                    {RECORD_STATUS_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </label>
-                <button className="btn sm primary" type="submit" disabled={recordPatching || recordPatchStatus === recordDetailState.detail.status}>
-                  {recordPatching ? '保存中…' : '更新状态'}
-                </button>
-              </form>
-              <RecordExecutionBoard
-                detail={recordDetailState.detail}
-                followupSaving={followupSaving}
-                onSaveFollowup={onSaveFollowup}
-                onReviewRecord={onReviewRecord}
-              />
-              {recordDetailState.detail.members.length > ASSET_DECISION_DETAIL_PREVIEW_LIMIT && (
-                <button className="btn-text sm secondary" type="button" onClick={() => onSetRecordDetailPanel('raw')}>
-                  查看完整明细
-                </button>
-              )}
-            </>,
-          )}
-          {recordDetailPanel === 'source' && renderDetailPanel('来源复核',
-            <section className="asset-decision-record-continuity" aria-label="决策记录来源连续性">
-              <div>
-                <strong>{recordSourceLabel(recordDetailState.detail)}</strong>
-                <span>{recordSourceDetail(recordDetailState.detail)}</span>
-              </div>
-              <div className="asset-decision-record-continuity__state">
-                <Badge variant="state" tone={readbackStatusTone(recordDetailState.detail.execution_readback?.status)}>
-                  {recordDetailState.detail.execution_readback?.status ? READBACK_STATUS_LABELS[recordDetailState.detail.execution_readback.status] : '等待核对结果'}
-                </Badge>
-                <Badge variant="count" tone={recordDetailState.detail.execution_plan?.actionable_count > 0 ? 'maintenance' : 'normal'}>
-                  可推进 {recordDetailState.detail.execution_plan?.actionable_count ?? 0}
-                </Badge>
-                <button className="btn sm secondary" type="button" onClick={() => onOpenRecordSource(recordDetailState.detail!)}>
-                  复核来源
-                </button>
-              </div>
-            </section>,
-          )}
-          {recordDetailPanel === 'members' && renderDetailPanel('成员跟进',
-            <>
-              <RecordFollowupRows
-                members={recordDetailState.detail.members}
-                drafts={followupDrafts}
-                saving={followupSaving}
-                editingMemberID={followupEditingMemberID}
-                onUpdateDraft={onUpdateFollowupDraft}
-                onEditMember={onEditFollowupMember}
-                onSave={onSaveFollowup}
-                onShowRaw={() => onSetRecordDetailPanel('raw')}
-              />
-              {recordDetailState.detail.members.length <= ASSET_DECISION_DETAIL_PREVIEW_LIMIT && (
-                <div className="asset-operation-actions">
-                  <button className="btn-text sm secondary" type="button" onClick={() => onSetRecordDetailPanel('raw')}>
-                    查看完整明细
-                  </button>
+
+          <TabPanel idBase="asset-record-detail" value={recordDetailPanel} className="ad-sheet-panel">
+            {recordDetailPanel === 'overview' ? (
+              <div className="ad-overview-block">
+                <div className="ad-overview-lead">
+                  <strong>{detail.goal || '组合决策记录'}</strong>
+                  <span className="ad-overview-states">
+                    <State tone={detail.status === 'completed' ? 'ok' : 'notice'}>
+                      {RECORD_STATUS_LABELS[detail.status] ?? detail.status}
+                    </State>
+                    {detail.execution_readback?.status ? (
+                      <State tone={readbackTone(detail.execution_readback.status)}>
+                        {READBACK_STATUS_LABELS[detail.execution_readback.status]} · {detail.execution_readback.summary}
+                      </State>
+                    ) : null}
+                  </span>
                 </div>
-              )}
-            </>,
-          )}
-          {recordDetailPanel === 'raw' && renderDetailPanel('完整明细',
-            <div className="asset-table-scroll" role="region" aria-label="决策记录成员" tabIndex={0}>
-              <DataTable
-                className="asset-table asset-decision-record-members-table"
-                columns={recordMemberColumns}
-                rows={recordDetailState.detail.members}
-                rowKey={(member) => member.vps_id}
-              />
-            </div>,
-            true,
-          )}
+                {selectedRecordAssessment?.summary ? (
+                  <p className="ad-overview-sub">{selectedRecordAssessment.summary}</p>
+                ) : null}
+                <details>
+                  <summary>保存时判断依据</summary>
+                  <p>{comparisonSummary || '保存时未记录对比洞察'}</p>
+                </details>
+                <SheetInlineFollowupList
+                  members={detail.members}
+                  drafts={followupDrafts}
+                  saving={followupSaving}
+                  onUpdateDraft={onUpdateFollowupDraft}
+                  onSave={onSaveFollowup}
+                />
+              </div>
+            ) : null}
+
+            {recordDetailPanel === 'execution' ? (
+              <div className="ad-overview-block">
+                <SheetInlineFollowupList
+                  members={detail.members}
+                  drafts={followupDrafts}
+                  saving={followupSaving}
+                  onUpdateDraft={onUpdateFollowupDraft}
+                  onSave={onSaveFollowup}
+                />
+                <div className="ad-exec-board-wrap">
+                  <RecordExecutionBoard
+                    detail={detail}
+                    followupSaving={followupSaving}
+                    onSaveFollowup={onSaveFollowup}
+                    onReviewRecord={onReviewRecord}
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {recordDetailPanel === 'members' ? (
+              <div className="ad-overview-block">
+                <div className="ad-overview-rows">
+                  {detail.members.map((m) => (
+                    <div key={m.vps_id} className="ad-member-row ad-member-row--rec">
+                      <div className="ad-member-row__id">
+                        <strong className="hf-clip">{m.display_name || m.vps_id}</strong>
+                        <span className="hf-dim hf-clip">{m.reason || m.followup_note || '未填写理由'}</span>
+                      </div>
+                      <State tone={isRetiringAction(m.decided_action) ? 'critical' : m.decided_action === 'keep' ? 'ok' : 'alert'}>
+                        {ROLE_LABELS[m.decided_role]} · {ACTION_LABELS[m.decided_action]}
+                      </State>
+                      <State tone={readbackTone(m.execution_readback?.status)}>
+                        <span>{m.execution_readback?.status ? READBACK_STATUS_LABELS[m.execution_readback.status] : '待核对'}</span>
+                        {m.execution_readback?.summary ? ` · ${m.execution_readback.summary}` : null}
+                      </State>
+                    </div>
+                  ))}
+                </div>
+                <SheetInlineFollowupList
+                  members={detail.members}
+                  drafts={followupDrafts}
+                  saving={followupSaving}
+                  onUpdateDraft={onUpdateFollowupDraft}
+                  onSave={onSaveFollowup}
+                />
+              </div>
+            ) : null}
+
+            {recordDetailPanel === 'source' ? (
+              <div className="ad-overview-block">
+                <Facts
+                  columns={2}
+                  items={[
+                    { label: '来源类型', value: recordSourceLabel(detail) },
+                    { label: '来源说明', value: recordSourceDetail(detail) },
+                    {
+                      label: '执行回读',
+                      value: (
+                        <State tone={readbackTone(detail.execution_readback?.status)}>
+                          {detail.execution_readback?.status ? READBACK_STATUS_LABELS[detail.execution_readback.status] : '待核对结果'}
+                        </State>
+                      ),
+                    },
+                    { label: '可推进步骤', value: `${detail.execution_plan?.actionable_count ?? 0} 项` },
+                  ]}
+                />
+                <div>
+                  <Button variant="secondary" size="sm" onClick={() => onOpenRecordSource(detail)}>
+                    打开来源组合
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {recordDetailPanel === 'raw' ? (
+              <div className="ad-raw-table" role="region" aria-label="决策记录成员" tabIndex={0}>
+                <DataTable
+                  columns={recordMemberColumns}
+                  rows={detail.members}
+                  rowKey={(member) => member.vps_id}
+                />
+              </div>
+            ) : null}
           </TabPanel>
         </div>
       ) : null}

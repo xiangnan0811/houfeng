@@ -33,10 +33,43 @@ function deferredResponse() {
   return { promise, resolve, reject }
 }
 
+function targetHeader() {
+  return screen.getByRole('heading', { level: 1 }).closest('header') as HTMLElement
+}
+
+function profileFact(label: string) {
+  return within(screen.getByRole('region', { name: '入口资料' })).getByText(label, { selector: 'dt' }).nextElementSibling as HTMLElement
+}
+
+function managementTrigger() {
+  return screen.getByRole('button', { name: '运行控制操作' })
+}
+
+function openManagement() {
+  const trigger = managementTrigger()
+  if (!trigger.hasAttribute('disabled') && trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
+  return trigger
+}
+
+function managementAction(action: string) {
+  const trigger = openManagement()
+  if (trigger.hasAttribute('disabled')) return trigger
+  return within(screen.getByRole('menu', { name: '运行控制操作' })).getByRole('menuitem', { name: new RegExp(`^${action}`) })
+}
+
+function formChoice(group: string, label: string) {
+  return within(screen.getByRole('group', { name: group })).getByRole('button', { name: label })
+}
+
+function probeTrigger(probeItemId = 'pb_001') {
+  return screen.getByRole('button', { name: new RegExp(`^操作 探测项 ${probeItemId}\\b`) })
+}
+
 function probeActionButton(action: string, probeItemId = 'pb_001') {
-  return screen.getByRole('button', {
-    name: new RegExp(`^${action} 探测项 ${probeItemId}\\b`),
-  })
+  const trigger = probeTrigger(probeItemId)
+  if (trigger.hasAttribute('disabled')) return trigger
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger)
+  return screen.getByRole('menuitem', { name: action })
 }
 
 function TargetDetailTestHarness() {
@@ -57,6 +90,7 @@ function TargetDetailTestHarness() {
 describe('TargetDetailPage', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('renders probe items with latest runtime observations', async () => {
@@ -166,19 +200,19 @@ describe('TargetDetailPage', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument(),
     )
-    const header = screen.getByRole('banner', { name: '目标身份与操作' })
+    const header = targetHeader()
     expect(header).not.toHaveTextContent('正常')
-    expect(screen.queryByText('最近成功')).not.toBeInTheDocument()
+    expect(profileFact('最近成功')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '目标判断摘要' })).not.toBeInTheDocument()
     expect(screen.queryByText('保持观察')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '近期延迟' }).closest('section')).toHaveClass('monitoring-detail-section')
-    expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '探测项' }).closest('section')).toHaveClass('monitoring-detail-section')
+    expect(screen.getByRole('region', { name: '探测' })).toBeInTheDocument()
+    expect(managementTrigger()).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '当前异常' })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '近期事件' }).closest('section')).toHaveClass('monitoring-detail-section')
-    expect(screen.getByText('HTTP')).toBeInTheDocument()
-    expect(screen.getByText('83 ms')).toBeInTheDocument()
-    expect(screen.getByText('200')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: /^近期事件/ })).toBeInTheDocument()
+    const probe = screen.getByRole('region', { name: /^探测项 pb_001/ })
+    expect(within(probe).getByText('HTTP', { selector: 'b' })).toBeInTheDocument()
+    expect(probe.querySelector('.td-lane__read')).toHaveTextContent('83ms')
+    expect(probe.querySelector('.td-lane__read')).toHaveTextContent('HTTP 200')
     expect(screen.queryByText('目标尚未配置探测项')).not.toBeInTheDocument()
     expect(screen.queryByText('事件与 incident 仍由后续切片接入，这里先保留版位。')).not.toBeInTheDocument()
     expect(document.querySelector('.watchtower-danger')).toBeNull()
@@ -279,7 +313,7 @@ describe('TargetDetailPage', () => {
                 http_status: 200,
                 tls_expiry_days: null,
                 maintenance_context: false,
-                is_backfilled: false,
+                is_backfilled: true,
                 sync_batch_id: 'sync-001',
               },
               {
@@ -337,18 +371,17 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Trend Target' })).toBeInTheDocument(),
     )
 
-    // watchtower metric-card heading shows kind label "HTTP · <config summary>"
-    const trendCardHeading = screen
-      .getAllByRole('heading')
-      .find((heading) => /^HTTP · /.test(heading.textContent ?? ''))
-    expect(trendCardHeading).toBeDefined()
-    // latest latency 120 ms appears in metric-card head; mean 100 ms appears in stats
-    expect(screen.getAllByText('120 ms').length).toBeGreaterThan(0)
-    expect(screen.getByText('100 ms')).toBeInTheDocument()
-    expect(screen.getByText('平均')).toBeInTheDocument()
-    expect(screen.getByText('最大')).toBeInTheDocument()
-    expect(screen.getByText('样本数')).toBeInTheDocument()
-    expect(screen.getByText('覆盖监控实例')).toBeInTheDocument()
+    const lane = screen.getByRole('region', { name: /^探测项 pb_http/ })
+    const meta = within(screen.getByRole('region', { name: '探测' })).getByText(/最近返回 3 条观测，1 条为回填/)
+    const localStamp = (value: string) => {
+      const date = new Date(value)
+      const pad = (part: number) => String(part).padStart(2, '0')
+      return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+    expect(meta).toHaveAttribute('title', `${localStamp('2026-04-24T09:05:00Z')} – ${localStamp('2026-04-24T09:11:00Z')}`)
+    fireEvent.click(within(lane).getByRole('button', { name: /^查看明细/ }))
+    expect(within(lane).getByText('返回样本延迟').nextElementSibling).toHaveTextContent('平均 100，最高 120 ms')
+    expect(within(lane).getByText('返回样本数量').nextElementSibling).toHaveTextContent('3 次，来自 2 台实例')
   })
 
   it('renders an empty state when no recent latency samples are available', async () => {
@@ -400,12 +433,8 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Empty Trend Target' })).toBeInTheDocument(),
     )
 
-    expect(
-      screen.getByRole('heading', { name: '近 24h 尚未配置探测' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('添加至少一种探测项后才会产生延迟样本。'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('目标尚未配置探测项')).toBeInTheDocument()
+    expect(screen.getByText('请为该入口添加至少一种观测方式。')).toBeInTheDocument()
   })
 
   it('renders probe, incident, and event empty states when the target has no related records', async () => {
@@ -463,29 +492,26 @@ describe('TargetDetailPage', () => {
   })
 
   it('creates an HTTP 探测项 from the empty state and appends it to the list', async () => {
+    const observe = vi.fn()
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    vi.stubGlobal('ResizeObserver', class { observe = observe; disconnect() {} })
+    const baseTarget = {
+      target_id: 'tg_002', name: 'Cache', target_type: 'service', host: 'cache.example.com', base_port: 443,
+      execution_monitoring_instance_labels: ['edge'], enabled_probe_count: 1, matching_executor_count: 1,
+      run_status: '启用', labels: [], note: '', current_health_status: '正常',
+      observation_freshness: { state: 'fresh', evaluated_at: '2026-04-24T09:05:00Z', enabled_probe_count: 1, fresh_probe_count: 1, pending_probe_count: 0, stale_probe_count: 0, probes: [] },
+      current_active_incident_count: 0, current_primary_issue_summary: '',
+      created_at: '2026-04-20T00:00:00Z', updated_at: '2026-04-24T09:05:00Z',
+    }
+    const sample = {
+      monitoring_instance_id: 'mi_001', target_id: 'tg_002', probe_item_id: 'pb_new', probe_kind: 'http',
+      observed_at: '2026-04-24T09:00:00Z', received_at: '2026-04-24T09:00:01Z', agent_version: 'dev',
+      fingerprint: 'fp', result_kind: 'success', latency_ms: 42, http_status: 200, tls_expiry_days: null,
+      maintenance_context: false, is_backfilled: false, sync_batch_id: 'sync',
+    }
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(
-        mockJSONResponse({
-          target_id: 'tg_002',
-          name: 'Cache',
-          target_type: 'service',
-          host: 'cache.example.com',
-          base_port: 443,
-          execution_monitoring_instance_labels: ['edge'],
-          enabled_probe_count: 1,
-          matching_executor_count: 1,
-          run_status: '启用',
-          labels: [],
-          note: '',
-          current_health_status: '正常',
-          observation_freshness: { state: 'fresh', evaluated_at: '2026-04-24T09:05:00Z', enabled_probe_count: 1, fresh_probe_count: 1, pending_probe_count: 0, stale_probe_count: 0, probes: [] },
-          current_active_incident_count: 0,
-          current_primary_issue_summary: '',
-          created_at: '2026-04-20T00:00:00Z',
-          updated_at: '2026-04-24T09:05:00Z',
-        }),
-      )
+      .mockResolvedValueOnce(mockJSONResponse(baseTarget))
       .mockResolvedValueOnce(mockJSONResponse([]))
       .mockResolvedValueOnce(
         mockJSONResponse({ target_id: 'tg_002', latest_probe_observations: [] }),
@@ -513,6 +539,11 @@ describe('TargetDetailPage', () => {
           201,
         ),
       )
+      .mockImplementation((input: RequestInfo | URL) => Promise.resolve(mockJSONResponse(
+        String(input).includes('/runtime-facts?window=7d')
+          ? { target_id: 'tg_002', latest_probe_observations: [sample], recent_probe_observations: [sample] }
+          : baseTarget,
+      )))
     vi.stubGlobal('fetch', fetchMock)
 
     render(
@@ -535,18 +566,12 @@ describe('TargetDetailPage', () => {
     fireEvent.click(screen.getAllByRole('button', { name: '添加探测项' })[0]!)
     expect(screen.getByRole('dialog', { name: '探测项表单' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '创建探测项' })).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'http' },
-    })
-    fireEvent.change(screen.getByLabelText('HTTP 协议'), {
-      target: { value: 'https' },
-    })
+    fireEvent.click(formChoice('探测项类型', 'HTTP'))
+    fireEvent.click(formChoice('HTTP 协议', 'https'))
     fireEvent.change(screen.getByLabelText('HTTP 路径'), {
       target: { value: '/healthz' },
     })
-    fireEvent.change(screen.getByLabelText('HTTP 方法'), {
-      target: { value: 'GET' },
-    })
+    fireEvent.click(formChoice('HTTP 方法', 'GET'))
     fireEvent.change(screen.getByLabelText('期望状态码起点'), {
       target: { value: '200' },
     })
@@ -556,9 +581,7 @@ describe('TargetDetailPage', () => {
     fireEvent.change(screen.getByLabelText('超时秒数'), {
       target: { value: '5' },
     })
-    fireEvent.change(screen.getByLabelText('频率档位'), {
-      target: { value: '1m' },
-    })
+    fireEvent.click(formChoice('频率档位', '1 分钟'))
     fireEvent.click(screen.getByRole('button', { name: '创建探测项' }))
 
     await waitFor(() => expect(screen.getByText('HTTP')).toBeInTheDocument())
@@ -584,6 +607,15 @@ describe('TargetDetailPage', () => {
         },
       }),
     })
+
+    const axis = document.querySelector('.td-axis > div')
+    expect(axis).not.toBeNull()
+    expect(observe).toHaveBeenCalledWith(axis)
+    fireEvent.click(screen.getByRole('button', { name: '7d' }))
+    const plot = await screen.findByRole('img', { name: /HTTP 延迟趋势，返回 1 条观测/ })
+    expect(plot).toHaveAttribute('width', '600')
+    expect(plot.querySelector('.td-dot')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith('/api/targets/tg_002/runtime-facts?window=7d', expect.anything())
   })
 
   it('defaults a created TLS 探测项 frequency to 6h after switching the probe kind', async () => {
@@ -650,10 +682,8 @@ describe('TargetDetailPage', () => {
     )
 
     fireEvent.click(screen.getAllByRole('button', { name: '添加探测项' })[0]!)
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'tls' },
-    })
-    expect(screen.getByLabelText('频率档位')).toHaveValue('6h')
+    fireEvent.click(formChoice('探测项类型', 'TLS'))
+    expect(formChoice('频率档位', '6 小时')).toHaveAttribute('aria-pressed', 'true')
     fireEvent.change(screen.getByLabelText('端口'), {
       target: { value: '443' },
     })
@@ -734,22 +764,16 @@ describe('TargetDetailPage', () => {
     )
 
     fireEvent.click(screen.getAllByRole('button', { name: '添加探测项' })[0]!)
-    expect(screen.getByLabelText('频率档位')).toHaveValue('5s')
+    expect(formChoice('频率档位', '5 秒')).toHaveAttribute('aria-pressed', 'true')
 
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'tls' },
-    })
-    expect(screen.getByLabelText('频率档位')).toHaveValue('6h')
+    fireEvent.click(formChoice('探测项类型', 'TLS'))
+    expect(formChoice('频率档位', '6 小时')).toHaveAttribute('aria-pressed', 'true')
 
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'http' },
-    })
-    expect(screen.getByLabelText('频率档位')).toHaveValue('5s')
+    fireEvent.click(formChoice('探测项类型', 'HTTP'))
+    expect(formChoice('频率档位', '5 秒')).toHaveAttribute('aria-pressed', 'true')
 
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'tcp' },
-    })
-    expect(screen.getByLabelText('频率档位')).toHaveValue('5s')
+    fireEvent.click(formChoice('探测项类型', 'TCP'))
+    expect(formChoice('频率档位', '5 秒')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('resets 探测项 drawer drafts and validation errors when cancelled', async () => {
@@ -811,7 +835,7 @@ describe('TargetDetailPage', () => {
     expect(screen.getByRole('dialog', { name: '探测项表单' })).toBeInTheDocument()
     expect(screen.queryByText('端口必须为正整数。')).not.toBeInTheDocument()
     expect(screen.getByLabelText('端口')).toHaveValue('443')
-    expect(screen.getByLabelText('探测项类型')).toHaveValue('tcp')
+    expect(formChoice('探测项类型', 'TCP')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('keeps 探测项 creation validation errors inside the probe drawer', async () => {
@@ -951,21 +975,21 @@ describe('TargetDetailPage', () => {
     fireEvent.click(probeActionButton('编辑'))
     const drawer = screen.getByRole('dialog', { name: '探测项表单' })
     expect(drawer).toBeInTheDocument()
-    expect(within(drawer).getByText('探测项编辑')).toBeInTheDocument()
+    expect(drawer).toHaveAccessibleName('探测项表单')
     expect(within(drawer).getByRole('heading', { name: /编辑探测项/ })).toBeInTheDocument()
     expect(screen.getByLabelText('HTTP 路径')).toHaveValue('/healthz')
 
     fireEvent.change(screen.getByLabelText('HTTP 路径'), { target: { value: '/ready' } })
-    fireEvent.change(screen.getByLabelText('HTTP 方法'), { target: { value: 'HEAD' } })
+    fireEvent.click(formChoice('HTTP 方法', 'HEAD'))
     fireEvent.change(screen.getByLabelText('期望状态码终点'), { target: { value: '204' } })
     fireEvent.change(screen.getByLabelText('超时秒数'), { target: { value: '8' } })
-    fireEvent.change(screen.getByLabelText('频率档位'), { target: { value: '5m' } })
+    fireEvent.click(formChoice('频率档位', '5 分钟'))
     fireEvent.click(screen.getByRole('button', { name: '保存探测项' }))
 
     await waitFor(() =>
       expect(screen.queryByRole('heading', { name: /编辑探测项/ })).not.toBeInTheDocument(),
     )
-    expect(screen.getAllByText(/path: \/ready/).length).toBeGreaterThan(0)
+    expect(screen.getByRole('region', { name: /^探测项 pb_001/ })).toHaveTextContent('HEAD /ready')
     expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/targets/tg_001/probe-items/pb_001', {
       method: 'PUT',
       headers: {
@@ -1146,17 +1170,13 @@ describe('TargetDetailPage', () => {
 
     fireEvent.click(probeActionButton('编辑'))
     expect(screen.getByRole('heading', { name: /编辑探测项/ })).toBeInTheDocument()
-    expect(screen.getByLabelText('频率档位')).toHaveValue('15m')
+    expect(formChoice('频率档位', '15 分钟')).toHaveAttribute('aria-pressed', 'true')
 
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'tls' },
-    })
-    expect(screen.getByLabelText('频率档位')).toHaveValue('15m')
+    fireEvent.click(formChoice('探测项类型', 'TLS'))
+    expect(formChoice('频率档位', '15 分钟')).toHaveAttribute('aria-pressed', 'true')
 
-    fireEvent.change(screen.getByLabelText('探测项类型'), {
-      target: { value: 'tcp' },
-    })
-    expect(screen.getByLabelText('频率档位')).toHaveValue('15m')
+    fireEvent.click(formChoice('探测项类型', 'TCP'))
+    expect(formChoice('频率档位', '15 分钟')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('blocks edit when an existing 探测项 contains unsupported config fields', async () => {
@@ -1619,9 +1639,9 @@ describe('TargetDetailPage', () => {
 
     const confirmation = screen.getByRole('alertdialog', { name: '确认删除探测项' })
     expect(confirmation).toBeInTheDocument()
-    expect(within(confirmation).getByText('port: 443')).toBeInTheDocument()
+    expect(confirmation).toHaveTextContent('TCP · port: 443')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    await waitFor(() => expect(probeActionButton('删除')).toHaveFocus())
+    await waitFor(() => expect(probeTrigger()).toHaveFocus())
     expect(fetchMock).toHaveBeenCalledTimes(5)
 
     fireEvent.click(probeActionButton('删除'))
@@ -1721,10 +1741,10 @@ describe('TargetDetailPage', () => {
 
     expect(confirmSpy).not.toHaveBeenCalled()
     await waitFor(() => expect(targetReads).toBeGreaterThan(readsBeforeDelete))
-    await waitFor(() => expect(screen.getByText('delete failed')).toBeInTheDocument())
+    await waitFor(() => expect(within(screen.getByRole('alertdialog', { name: '确认删除探测项' })).getByText('delete failed')).toBeInTheDocument())
     expect(screen.getByRole('alertdialog', { name: '确认删除探测项' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '探测项' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '探测' })).toBeInTheDocument()
   })
 
   it('prevents opening a 探测项 delete confirmation while a runtime confirmation is active', async () => {
@@ -1785,7 +1805,7 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(screen.getByText('TCP')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
 
     expect(screen.getByRole('alertdialog', { name: '确认暂停目标监控' })).toBeInTheDocument()
     expect(probeActionButton('删除')).toBeDisabled()
@@ -1854,10 +1874,10 @@ describe('TargetDetailPage', () => {
     fireEvent.click(probeActionButton('删除'))
 
     expect(screen.getByRole('alertdialog', { name: '确认删除探测项' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '暂停' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    expect(screen.getByRole('button', { name: '退役' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    expect(managementAction('暂停')).toBeDisabled()
+    openManagement()
+    expect(managementAction('退役')).toBeDisabled()
+    fireEvent.click(managementAction('暂停'))
     expect(screen.queryByRole('alertdialog', { name: '确认暂停目标监控' })).not.toBeInTheDocument()
   })
 
@@ -2115,10 +2135,11 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Payments' })).toBeInTheDocument(),
     )
 
-    expect(screen.getByRole('heading', { name: '探测项' })).toBeInTheDocument()
-    expect(screen.getByText('origin timeout')).toBeInTheDocument()
-    expect(screen.getByText('活跃异常暂不可用')).toBeInTheDocument()
-    expect(screen.getByText('incidents unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '探测' })).toBeInTheDocument()
+    const lane = screen.getByRole('region', { name: /^探测项 pb_003/ })
+    fireEvent.click(within(lane).getByRole('button', { name: /^查看明细/ }))
+    expect(within(lane).getByText(/origin timeout/)).toBeInTheDocument()
+    expect(screen.getByText(/活跃异常暂不可用/)).toHaveTextContent('incidents unavailable')
     expect(screen.getByRole('heading', { name: '相关事件暂不可用' })).toBeInTheDocument()
     expect(screen.getAllByText('events unavailable')[0]).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试加载活跃异常' })).toBeEnabled()
@@ -2233,7 +2254,7 @@ describe('TargetDetailPage', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument(),
     )
-    expect(screen.getByRole('heading', { name: '探测项' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '探测' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Blog' })).not.toBeInTheDocument()
 
     tg001Target.resolve(
@@ -2417,11 +2438,11 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Legacy API' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '恢复到暂停' }))
+    openManagement()
+    fireEvent.click(managementAction('恢复到暂停'))
 
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: '恢复' })).toBeInTheDocument(),
+      expect(managementAction('恢复')).toBeInTheDocument(),
     )
     expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/targets/tg_archived/runtime/restore-to-paused', {
       method: 'POST',
@@ -2504,26 +2525,26 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
 
     expect(screen.getByRole('alertdialog', { name: '确认暂停目标监控' })).toBeInTheDocument()
     expect(screen.getByText('当前：目标运行状态为启用。')).toBeInTheDocument()
-    expect(screen.getByText('操作后：目标运行状态变为暂停。')).toBeInTheDocument()
+    expect(screen.getByText('目标运行状态变为暂停。')).toBeInTheDocument()
     expect(
       screen.getByText('会停止该目标下所有探测项的执行，不再产生新的入口探测记录。'),
     ).toBeInTheDocument()
     expect(screen.getByText('不会删除历史事件、观测记录或探测项配置。')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '暂停' })).toHaveFocus())
+    await waitFor(() => expect(managementTrigger()).toHaveFocus())
     expect(fetchMock).toHaveBeenCalledTimes(5)
 
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
     await waitFor(() => expect(screen.getByRole('button', { name: '确认暂停目标' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '确认暂停目标' }))
 
     expect(confirmMock).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByRole('button', { name: '恢复' })).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByRole('button', { name: '恢复' })).toHaveFocus())
+    await waitFor(() => expect(managementAction('恢复')).toBeInTheDocument())
+    await waitFor(() => expect(managementTrigger()).toHaveFocus())
     expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/targets/tg_pause/runtime/pause', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -2577,7 +2598,7 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
     await waitFor(() => expect(screen.getByRole('button', { name: '确认暂停目标' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '确认暂停目标' }))
 
@@ -2672,29 +2693,29 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    openManagement()
+    fireEvent.click(managementAction('退役'))
 
     expect(screen.getByRole('alertdialog', { name: '确认退役目标' })).toBeInTheDocument()
     expect(screen.getByText('当前：目标仍在当前工作集中。')).toBeInTheDocument()
-    expect(screen.getByText('操作后：目标退出当前工作集，生命周期变为已退役，运行控制保持暂停。')).toBeInTheDocument()
+    expect(screen.getByText('目标退出当前工作集，生命周期变为已退役，运行控制保持暂停。')).toBeInTheDocument()
     expect(screen.getByText('退役后不会继续作为活跃目标参与观测、异常判定或通知。')).toBeInTheDocument()
     expect(
       screen.getByText('不会删除历史事件、观测记录或探测项配置。后续可恢复到暂停。'),
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '退役' })).toHaveFocus())
+    await waitFor(() => expect(managementTrigger()).toHaveFocus())
     expect(fetchMock).toHaveBeenCalledTimes(5)
 
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    fireEvent.click(managementAction('退役'))
     await waitFor(() => expect(screen.getByRole('button', { name: '确认退役' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '确认退役' }))
 
     expect(confirmMock).not.toHaveBeenCalled()
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: '恢复到暂停' })).toBeInTheDocument(),
+      expect(managementAction('恢复到暂停')).toBeInTheDocument(),
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: '恢复到暂停' })).toHaveFocus())
+    await waitFor(() => expect(managementTrigger()).toHaveFocus())
     expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/targets/tg_archive/runtime/archive', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -2748,8 +2769,8 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    openManagement()
+    fireEvent.click(managementAction('退役'))
     await waitFor(() => expect(screen.getByRole('button', { name: '确认退役' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '确认退役' }))
 
@@ -2846,7 +2867,7 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
     fireEvent.click(screen.getByRole('button', { name: '确认暂停目标' }))
     fireEvent.click(screen.getByRole('button', { name: 'switch target' }))
 
@@ -2857,9 +2878,9 @@ describe('TargetDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument())
     expect(screen.queryByText('pause failed')).not.toBeInTheDocument()
     expect(screen.queryByRole('alertdialog', { name: '确认暂停目标监控' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '恢复' })).not.toHaveFocus()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    expect(screen.getByRole('button', { name: '退役' })).not.toHaveFocus()
+    expect(managementTrigger()).not.toHaveFocus()
+    openManagement()
+    expect(managementTrigger()).not.toHaveFocus()
   })
 
   it('ignores a stale confirmed archive action after switching to a different target route', async () => {
@@ -2943,8 +2964,8 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    openManagement()
+    fireEvent.click(managementAction('退役'))
     fireEvent.click(screen.getByRole('button', { name: '确认退役' }))
     fireEvent.click(screen.getByRole('button', { name: 'switch target' }))
 
@@ -2955,9 +2976,9 @@ describe('TargetDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument())
     expect(screen.queryByText('archive failed')).not.toBeInTheDocument()
     expect(screen.queryByRole('alertdialog', { name: '确认退役目标' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '恢复' })).not.toHaveFocus()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    expect(screen.getByRole('button', { name: '退役' })).not.toHaveFocus()
+    expect(managementTrigger()).not.toHaveFocus()
+    openManagement()
+    expect(managementTrigger()).not.toHaveFocus()
   })
 
   it('ignores a stale confirmed 探测项 delete after switching to a different target route', async () => {
@@ -3056,9 +3077,9 @@ describe('TargetDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument())
     expect(screen.queryByText('delete failed')).not.toBeInTheDocument()
     expect(screen.queryByRole('alertdialog', { name: '确认删除探测项' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '恢复' })).not.toHaveFocus()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    expect(screen.getByRole('button', { name: '退役' })).not.toHaveFocus()
+    expect(managementTrigger()).not.toHaveFocus()
+    openManagement()
+    expect(managementTrigger()).not.toHaveFocus()
     expect(screen.getAllByRole('button', { name: '添加探测项' })[0]!).not.toHaveFocus()
   })
 
@@ -3145,13 +3166,13 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+    fireEvent.click(managementAction('进入维护'))
     fireEvent.click(screen.getByRole('button', { name: 'switch target' }))
 
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument(),
     )
-    expect(screen.getByRole('button', { name: '恢复' })).toBeEnabled()
+    expect(managementAction('恢复')).toBeEnabled()
 
     runtimeAction.resolve(mockJSONResponse({ error: 'runtime action failed' }, 409))
 
@@ -3159,7 +3180,7 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument(),
     )
     expect(screen.queryByText('runtime action failed')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '恢复' })).toBeEnabled()
+    expect(managementAction('恢复')).toBeEnabled()
   })
 
 
@@ -3212,16 +3233,11 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument(),
+      expect(managementTrigger()).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-
-    await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '标签与备注' })).toBeInTheDocument(),
-    )
-
-    expect(screen.getByText('备注：暂无备注')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '入口资料' })).toBeInTheDocument()
+    expect(profileFact('备注')).toHaveTextContent('—')
   })
 
   it('edits target labels, group, and note from the detail page', async () => {
@@ -3296,15 +3312,12 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Blog' })).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
+    expect(profileFact('分组')).toHaveTextContent('prod')
+    expect(profileFact('标签')).toHaveTextContent('公开')
+    expect(profileFact('备注')).toHaveTextContent('现网入口')
 
-    expect(screen.getByRole('heading', { name: '标签与备注' })).toBeInTheDocument()
-    expect(screen.getByText('Group：prod')).toBeInTheDocument()
-    expect(screen.getByText('公开')).toBeInTheDocument()
-    expect(screen.getByText('备注：现网入口')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
-    fireEvent.change(screen.getByLabelText('Group'), {
+    fireEvent.click(managementAction('编辑标签与备注'))
+    fireEvent.change(screen.getByLabelText('分组'), {
       target: { value: ' core ' },
     })
     fireEvent.change(screen.getByLabelText('标签'), {
@@ -3315,9 +3328,9 @@ describe('TargetDetailPage', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '保存标签与备注' }))
 
-    await waitFor(() => expect(screen.getByText('Group：core')).toBeInTheDocument())
-    expect(screen.getByText('alpha · beta')).toBeInTheDocument()
-    expect(screen.getByText('备注：新的备注')).toBeInTheDocument()
+    await waitFor(() => expect(profileFact('分组')).toHaveTextContent('core'))
+    expect(profileFact('标签')).toHaveTextContent('alpha，beta')
+    expect(profileFact('备注')).toHaveTextContent('新的备注')
     expect(fetchMock).toHaveBeenNthCalledWith(6, '/api/targets/tg_001', {
       method: 'PATCH',
       headers: {
@@ -3381,12 +3394,12 @@ describe('TargetDetailPage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument())
+    await waitFor(() => expect(managementTrigger()).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '编辑标签与备注' })).toBeInTheDocument())
+    openManagement()
+    await waitFor(() => expect(managementAction('编辑标签与备注')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('标签'), {
       target: { value: 'alpha, beta' },
     })
@@ -3451,12 +3464,12 @@ describe('TargetDetailPage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument())
+    await waitFor(() => expect(managementTrigger()).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '编辑标签与备注' })).toBeInTheDocument())
+    openManagement()
+    await waitFor(() => expect(managementAction('编辑标签与备注')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('标签'), {
       target: { value: 'alpha, beta' },
     })
@@ -3512,9 +3525,8 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Cache' })).toBeInTheDocument())
-    expect(screen.queryByText('备注：新的备注')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    expect(screen.getByText('备注：缓存入口')).toBeInTheDocument()
+    expect(profileFact('备注')).not.toHaveTextContent('新的备注')
+    expect(profileFact('备注')).toHaveTextContent('缓存入口')
   })
 
   it('preserves a successful metadata save across an unrelated target refresh', async () => {
@@ -3566,12 +3578,12 @@ describe('TargetDetailPage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument())
+    await waitFor(() => expect(managementTrigger()).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '编辑标签与备注' })).toBeInTheDocument())
+    openManagement()
+    await waitFor(() => expect(managementAction('编辑标签与备注')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('标签'), {
       target: { value: 'alpha, beta' },
     })
@@ -3582,7 +3594,7 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(6))
 
-    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+    fireEvent.click(managementAction('进入维护'))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(7))
 
     runtimeAction.resolve(
@@ -3635,10 +3647,10 @@ describe('TargetDetailPage', () => {
       }),
     )
 
-    await waitFor(() => expect(screen.getByText('alpha · beta')).toBeInTheDocument())
-    expect(screen.getByText('备注：新的备注')).toBeInTheDocument()
+    await waitFor(() => expect(profileFact('标签')).toHaveTextContent('alpha，beta'))
+    expect(profileFact('备注')).toHaveTextContent('新的备注')
     expect(screen.getAllByText('维护中').length).toBeGreaterThan(0)
-    expect(screen.queryByText('备注：现网入口')).not.toBeInTheDocument()
+    expect(profileFact('备注')).not.toHaveTextContent('现网入口')
   })
 
   it('preserves saved metadata when a later runtime response returns stale labels and note', async () => {
@@ -3690,12 +3702,12 @@ describe('TargetDetailPage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument())
+    await waitFor(() => expect(managementTrigger()).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '编辑标签与备注' })).toBeInTheDocument())
+    openManagement()
+    await waitFor(() => expect(managementAction('编辑标签与备注')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '编辑标签与备注' }))
+    fireEvent.click(managementAction('编辑标签与备注'))
     fireEvent.change(screen.getByLabelText('标签'), {
       target: { value: 'alpha, beta' },
     })
@@ -3706,7 +3718,7 @@ describe('TargetDetailPage', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(6))
 
-    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+    fireEvent.click(managementAction('进入维护'))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(7))
 
     metadataAction.resolve(
@@ -3733,8 +3745,8 @@ describe('TargetDetailPage', () => {
       }),
     )
 
-    await waitFor(() => expect(screen.getByText('alpha · beta')).toBeInTheDocument())
-    expect(screen.getByText('备注：新的备注')).toBeInTheDocument()
+    await waitFor(() => expect(profileFact('标签')).toHaveTextContent('alpha，beta'))
+    expect(profileFact('备注')).toHaveTextContent('新的备注')
 
     runtimeAction.resolve(
       mockJSONResponse({
@@ -3761,8 +3773,8 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('维护中').length).toBeGreaterThan(0))
-    expect(screen.getByText('alpha · beta')).toBeInTheDocument()
-    expect(screen.queryByText('备注：现网入口')).not.toBeInTheDocument()
+    expect(profileFact('标签')).toHaveTextContent('alpha，beta')
+    expect(profileFact('备注')).not.toHaveTextContent('现网入口')
   })
 
   it('does not render the danger zone when current_active_incident_count is 0', async () => {
@@ -3810,12 +3822,12 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'No Issues' })).toBeInTheDocument(),
     )
 
-    expect(screen.getByRole('banner', { name: '目标身份与操作' })).not.toHaveTextContent('正常')
+    expect(targetHeader()).not.toHaveTextContent('正常')
     expect(screen.queryByText('未发现活跃异常')).not.toBeInTheDocument()
     expect(document.querySelector('.watchtower-danger')).not.toBeInTheDocument()
     expect(screen.getByText('未配置启用探测项')).toBeInTheDocument()
-    expect(screen.getByText('启用探测项')).toBeInTheDocument()
-    expect(screen.getByText('可接收实例')).toBeInTheDocument()
+    expect(profileFact('探测项')).toHaveTextContent('尚未配置')
+    expect(profileFact('执行标签')).toHaveTextContent('2 台实例可接收')
     expect(screen.queryByText('缺少执行监控实例标签')).not.toBeInTheDocument()
     expect(screen.queryByText('覆盖缺口')).not.toBeInTheDocument()
   })
@@ -3878,14 +3890,11 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Has Issues' })).toBeInTheDocument(),
     )
 
-    const notice = document.querySelector('.observability-notice')
-    expect(notice).toBeInTheDocument()
-    expect(notice).toHaveTextContent('HTTP 探测持续失败')
-    expect(notice).toHaveTextContent('活跃')
-    expect(notice).toHaveTextContent('3')
-    expect(notice).toHaveTextContent('告警')
+    const notice = screen.getByText('HTTP 探测持续失败').closest('.td-notices') as HTMLElement
+    expect(notice).toHaveTextContent('另有 2 项活跃异常')
+    expect(targetHeader()).toHaveTextContent('告警')
     expect(document.querySelector('.watchtower-danger')).toBeNull()
-    fireEvent.click(within(notice as HTMLElement).getByRole('button', { name: '查看事件' }))
+    fireEvent.click(within(notice).getByRole('button', { name: '查看异常' }))
     const history = await screen.findByRole('dialog', { name: '目标历史抽屉' })
     expect(within(history).getByRole('tab', { name: '历史异常' })).toHaveAttribute('aria-selected', 'true')
   })
@@ -3970,25 +3979,14 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Collapsed Target' })).toBeInTheDocument(),
     )
 
-    const probeSection = screen.getByRole('heading', { name: '探测项' }).closest('section')
-    expect(probeSection).toHaveClass('monitoring-detail-section')
-    expect(probeSection).not.toHaveClass('watchtower-secondary')
-    expect(within(probeSection as HTMLElement).getByText('TCP')).toBeInTheDocument()
-    expect(within(probeSection as HTMLElement).getByText('10 ms')).toBeInTheDocument()
-    expect(within(probeSection as HTMLElement).getByText('成功')).toBeInTheDocument()
-
-    expect(screen.getByRole('button', { name: '资料维护' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '标签、备注与生命周期' })).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    expect(screen.getByRole('heading', { name: '标签、备注与生命周期' })).toBeInTheDocument()
-
-    const secondaryDetails = document.querySelectorAll('details.watchtower-secondary')
-    expect(secondaryDetails.length).toBeGreaterThanOrEqual(1)
-
-    for (const details of secondaryDetails) {
-      expect(details).toHaveAttribute('open')
-    }
+    const probe = screen.getByRole('region', { name: /^探测项 pb_collapsed/ })
+    expect(within(probe).getByText('TCP', { selector: 'b' })).toBeInTheDocument()
+    expect(probe.querySelector('.td-lane__read')).toHaveTextContent('10ms')
+    expect(within(probe).queryByText('最近结果')).not.toBeInTheDocument()
+    fireEvent.click(within(probe).getByRole('button', { name: /^查看明细/ }))
+    expect(within(probe).getByText('最近结果').nextElementSibling).toHaveTextContent('成功')
+    expect(screen.getByRole('region', { name: '入口资料' })).toBeInTheDocument()
+    expect(managementTrigger()).toBeInTheDocument()
   })
 
   // ── Time window Tabs ──
@@ -4097,7 +4095,8 @@ describe('TargetDetailPage', () => {
       credentials: 'include',
     })
     await waitFor(() => expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true'))
-    await waitFor(() => expect(screen.getAllByText('95 ms').length).toBeGreaterThan(0))
+    const lane = screen.getByRole('region', { name: /^探测项 pb_7d/ })
+    await waitFor(() => expect(within(lane).getByText('平均').nextElementSibling).toHaveTextContent('95'))
     expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByText('近 7d 暂无可用延迟样本')).not.toBeInTheDocument()
   })
@@ -4287,7 +4286,7 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Shared Blog' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+    fireEvent.click(managementAction('恢复'))
 
     // Confirmation dialog with shared impact check must appear
     const dialog = await screen.findByRole('alertdialog', { name: '确认恢复目标监控' })
@@ -4390,8 +4389,8 @@ describe('TargetDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Archived Shared Service' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '恢复到暂停' }))
+    openManagement()
+    fireEvent.click(managementAction('恢复到暂停'))
 
     // Confirmation dialog with shared impact check must appear
     const dialog = await screen.findByRole('alertdialog', { name: '确认恢复已退役目标' })
@@ -4468,7 +4467,7 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Solo Blog' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
 
     const confirm = screen.getByRole('button', { name: '确认暂停目标' })
     expect(confirm).toBeDisabled()
@@ -4577,7 +4576,7 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Stale Blog' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    fireEvent.click(managementAction('暂停'))
     const dialog = await screen.findByRole('alertdialog', { name: '确认暂停目标监控' })
     const confirm = within(dialog).getByRole('button', { name: '确认暂停目标' })
     await waitFor(() => expect(confirm).toBeEnabled())
@@ -4690,8 +4689,8 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Stale Archive' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    openManagement()
+    fireEvent.click(managementAction('退役'))
     const dialog = await screen.findByRole('alertdialog', { name: '确认退役目标' })
     const confirm = within(dialog).getByRole('button', { name: '确认退役' })
     await waitFor(() => expect(confirm).toBeEnabled())
@@ -4878,19 +4877,19 @@ describe('TargetDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: `Stale ${action}` })).toBeInTheDocument())
 
     if (action === 'archive') {
-      fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-      fireEvent.click(screen.getByRole('button', { name: '退役' }))
+      openManagement()
+      fireEvent.click(managementAction('退役'))
     } else if (action === 'restore-to-paused') {
-      fireEvent.click(screen.getByRole('button', { name: '资料维护' }))
-      fireEvent.click(screen.getByRole('button', { name: '恢复到暂停' }))
+      openManagement()
+      fireEvent.click(managementAction('恢复到暂停'))
     } else if (action === 'resume') {
-      fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+      fireEvent.click(managementAction('恢复'))
     } else if (action === 'enter-maintenance') {
-      fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+      fireEvent.click(managementAction('进入维护'))
     } else if (action === 'exit-maintenance') {
-      fireEvent.click(screen.getByRole('button', { name: '退出维护' }))
+      fireEvent.click(managementAction('退出维护'))
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+      fireEvent.click(managementAction('暂停'))
     }
 
     const dialog = await screen.findByRole('alertdialog', { name: dialogName })
@@ -5000,19 +4999,22 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Window Error Target' })).toBeInTheDocument())
-    expect(screen.getByText(/近 24h 1 样本/)).toBeInTheDocument()
+    expect(screen.getByText(/最近返回 1 条观测/)).toBeInTheDocument()
+    expect(screen.getByText(/近 24 小时所有探测项共用最多 288 条/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '7d' }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: '重试切换时间窗口' })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText(/近 24h 1 样本/)).toBeInTheDocument()
-    expect(screen.queryByText(/近 7d 1 样本/)).not.toBeInTheDocument()
+    expect(screen.getByText(/最近返回 1 条观测/)).toBeInTheDocument()
+    expect(screen.getByText(/近 24 小时所有探测项共用最多 288 条/)).toBeInTheDocument()
+    expect(screen.queryByText(/近 7 天所有探测项共用最多/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '重试切换时间窗口' }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true'))
-    expect(screen.getByText(/近 7d 1 样本/)).toBeInTheDocument()
+    expect(screen.getByText(/最近返回 1 条观测/)).toBeInTheDocument()
+    expect(screen.getByText(/近 7 天所有探测项共用最多 2016 条/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试切换时间窗口' })).not.toBeInTheDocument()
 
     // Now test re-clicking a failed 30d window button directly triggers a retry
@@ -5025,7 +5027,8 @@ describe('TargetDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '重试切换时间窗口' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '30d' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '30d' })).toHaveAttribute('aria-pressed', 'true'))
-    expect(screen.getByText(/近 30d 1 样本/)).toBeInTheDocument()
+    expect(screen.getByText(/最近返回 1 条观测/)).toBeInTheDocument()
+    expect(screen.getByText(/近 30 天所有探测项共用最多 8640 条/)).toBeInTheDocument()
   })
 
   it('provides a retry action on the projectionRefreshFailedAt notice and clears it on success', async () => {
@@ -5050,16 +5053,18 @@ describe('TargetDetailPage', () => {
       created_at: '2026-04-20T00:00:00Z',
       updated_at: '2026-04-24T09:05:00Z',
     }
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(mockJSONResponse(baseTarget))
-      .mockResolvedValueOnce(mockJSONResponse([]))
-      .mockResolvedValueOnce(mockJSONResponse({ target_id: 'tg_proj_retry', latest_probe_observations: [] }))
-      .mockResolvedValueOnce(mockJSONResponse([]))
-      .mockResolvedValueOnce(mockJSONResponse([]))
-      .mockResolvedValueOnce(mockJSONResponse({ ...baseTarget, run_status: '维护中' }))
-      .mockResolvedValueOnce(mockJSONResponse({ error: 'projection unavailable' }, 503))
-      .mockResolvedValueOnce(mockJSONResponse({ ...baseTarget, run_status: '维护中' }))
+    let targetReads = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/targets/tg_proj_retry') {
+        targetReads += 1
+        if (targetReads === 2) return mockJSONResponse({ error: 'projection unavailable' }, 503)
+        return mockJSONResponse(targetReads === 1 ? baseTarget : { ...baseTarget, run_status: '维护中' })
+      }
+      if (url.endsWith('/runtime/enter-maintenance')) return mockJSONResponse({ ...baseTarget, run_status: '维护中' })
+      if (url.includes('/runtime-facts')) return mockJSONResponse({ target_id: 'tg_proj_retry', latest_probe_observations: [] })
+      return mockJSONResponse([])
+    })
     vi.stubGlobal('fetch', fetchMock)
 
     render(
@@ -5071,7 +5076,7 @@ describe('TargetDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Proj Retry Target' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
+    fireEvent.click(managementAction('进入维护'))
 
     await waitFor(() => expect(screen.getByText('更新失败，显示上次结果')).toBeInTheDocument())
     const retryBtn = screen.getByRole('button', { name: '重试刷新目标' })

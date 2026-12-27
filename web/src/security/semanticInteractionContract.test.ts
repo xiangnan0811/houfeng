@@ -86,20 +86,6 @@ function productionTsxFiles(root: string): string[] {
   })
 }
 
-function repositoryAudit(): AuditResult {
-  return productionTsxFiles(PRODUCTION_ROOT).reduce<AuditResult>(
-    (result, path) => {
-      const source = readFileSync(path, 'utf8')
-      const portablePath = relative(WEB_ROOT, path).split(sep).join('/')
-      const current = auditSource(portablePath, source)
-      result.allowed.push(...current.allowed)
-      result.violations.push(...current.violations)
-      return result
-    },
-    { allowed: [], violations: [] },
-  )
-}
-
 function formatEntry(entry: AuditEntry) {
   const reason = entry.reason ? ` reason=${entry.reason}` : ''
   return `${entry.path}:${entry.line} <${entry.tag}>${reason}`
@@ -142,9 +128,18 @@ describe('semantic interaction AST audit', () => {
     expect(result.allowed[0]?.reason).toBe(reason)
   })
 
-  it('has no unexplained production interactions', () => {
-    const result = repositoryAudit()
-
-    expect(result.violations.map(formatEntry)).toEqual([])
-  })
+  // Give each batch its own test deadline without excluding any production TSX.
+  const files = productionTsxFiles(PRODUCTION_ROOT).sort()
+  const batchSize = 50
+  for (let start = 0; start < files.length; start += batchSize) {
+    const batch = files.slice(start, start + batchSize)
+    it(`has no unexplained production interactions in files ${start + 1}–${start + batch.length}`, () => {
+      const violations = batch.flatMap(path => {
+        const source = readFileSync(path, 'utf8')
+        const portablePath = relative(WEB_ROOT, path).split(sep).join('/')
+        return auditSource(portablePath, source).violations
+      })
+      expect(violations.map(formatEntry)).toEqual([])
+    })
+  }
 })

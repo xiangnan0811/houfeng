@@ -6,6 +6,14 @@ import { AuthProvider } from '../lib/auth-context'
 import { dashboardOverviewFixture } from '../pages/dashboard/dashboardTestFixtures'
 import { recordDetailFixture } from '../pages/records/testFixtures'
 import { appRoutes } from './router'
+import { openIndexedDBDraftBuffer } from '../pages/records/draftBuffer'
+import type * as DraftBuffers from '../pages/records/draftBuffer'
+
+vi.mock('../pages/records/draftBuffer', async (importOriginal) => {
+  const actual = await importOriginal<typeof DraftBuffers>()
+  const store = actual.memoryDraftBufferStore()
+  return { ...actual, openIndexedDBDraftBuffer: () => store }
+})
 
 const RECORDS_FETCH = /\/api\/(?:records\/search|subjects\/|record-notifications|record-export|record-imports|evidence\/comparison)/
 
@@ -20,7 +28,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function userBody(capabilities: { records: boolean; comparison: boolean; portability: boolean }) {
   return {
-    user_id: 'u1',
+    user_id: 'usr_runtime',
     username: 'admin',
     role: 'admin',
     display_name: '管理员',
@@ -30,13 +38,14 @@ function userBody(capabilities: { records: boolean; comparison: boolean; portabi
 }
 
 function installFetch(me: { mode: MeMode; body?: ReturnType<typeof userBody> }) {
+  vi.stubGlobal('WebSocket', class { close() {} })
   const urls: string[] = []
   let releaseHang: ((response: Response) => void) | undefined
   const hang = new Promise<Response>((resolve) => {
     releaseHang = resolve
   })
   let meCalls = 0
-  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     urls.push(url)
     const path = url.split('?')[0] ?? url
@@ -50,6 +59,10 @@ function installFetch(me: { mode: MeMode; body?: ReturnType<typeof userBody> }) 
     if (path === '/api/dashboard') return Promise.resolve(jsonResponse(dashboardOverviewFixture({ stale_target_count: 0 })))
     if (path === '/api/vps') return Promise.resolve(jsonResponse([]))
     if (path === '/api/subscriptions/overview') return Promise.resolve(jsonResponse({}))
+    if (path === '/api/records/client-cleanup/reconcile') {
+      const { record_ids } = JSON.parse(String(init?.body)) as { record_ids: string[] }
+      return Promise.resolve(jsonResponse({ allowed: record_ids, invalidate: [], pending: [] }))
+    }
     if (path === '/api/records/search') {
       return Promise.resolve(jsonResponse({ items: [recordDetailFixture()], generation: 1 }))
     }
@@ -125,6 +138,52 @@ describe('runtime capability route gates', () => {
     expect(fetchLog.urls.some((url) => /\/api\/(?:record-export|record-imports|evidence\/comparison)/.test(url))).toBe(false)
   })
 
+  it('waits for first registration before rendering a pre-deletion search response', async () => {
+    installFetch({ mode: 'user' })
+    const ordinary = window.fetch
+    let resolveSearch!: (response: Response) => void
+    const search = new Promise<Response>(resolve => { resolveSearch = resolve })
+    let resolveReconcile!: (response: Response) => void
+    const reconcile = new Promise<Response>(resolve => { resolveReconcile = resolve })
+    const registrations: string[][] = []
+    vi.stubGlobal('fetch', vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).startsWith('/api/records/search')) return search
+      if (url === '/api/records/client-cleanup/reconcile') {
+        const { record_ids } = JSON.parse(String(init?.body)) as { record_ids: string[] }
+        registrations.push(record_ids)
+        if (record_ids.length) return reconcile
+      }
+      return ordinary(url, init)
+    }))
+    renderRoute('/records')
+    await screen.findByRole('heading', { name: '运维记录' })
+    const removed = recordDetailFixture()
+    const retained = recordDetailFixture({ record_id: 'rec_kept', current: { ...removed.current, record_id: 'rec_kept', title: '仍可访问' } })
+    const purged = recordDetailFixture({ record_id: 'rec_purged', current: { ...removed.current, record_id: 'rec_purged', title: '已清理的本地记录' } })
+    await openIndexedDBDraftBuffer().applyCleanup('usr_runtime', 'browser_test', {
+      version: 1, cursor: '1', operation_id: 'rpo_local', record_id: 'rec_purged', cleanup_epoch: '1', scopes: ['markdown_workspace'],
+    })
+    const disclosures: string[] = []
+    const observer = new MutationObserver(events => {
+      for (const event of events) for (const node of event.addedNodes) {
+        if (node.textContent && /Database outage|已清理的本地记录/.test(node.textContent)) disclosures.push(node.textContent)
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    try {
+      // Deletion precedes first registration, so this document receives no cleanup event.
+      resolveSearch(jsonResponse({ items: [removed, retained, purged], generation: 1 }))
+      await vi.waitFor(() => expect(registrations).toContainEqual(['rec_001', 'rec_kept']))
+      expect(screen.queryByText('Database outage')).toBeNull()
+      expect(screen.queryByText('仍可访问')).toBeNull()
+      resolveReconcile(jsonResponse({ allowed: ['rec_kept'], invalidate: ['rec_001'], pending: [] }))
+      expect(await screen.findByRole('link', { name: '仍可访问' })).toBeVisible()
+      expect(disclosures).toEqual([])
+    } finally {
+      observer.disconnect()
+    }
+  })
+
   it('blocks the compare page without calling comparison APIs', async () => {
     const fetchLog = installFetch({
       mode: 'user',
@@ -142,10 +201,11 @@ describe('runtime capability route gates', () => {
       body: userBody({ records: false, comparison: false, portability: false }),
     })
     renderRoute('/asset-decisions')
+    await act(async () => { await vi.dynamicImportSettled() })
 
-    expect(await screen.findByRole('heading', { name: '资产组合决策' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '资产决策' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '记录平台未启用' })).not.toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: '决策组不可用' })).toBeInTheDocument()
+    expect(fetchLog.urls.some((url) => url.startsWith('/api/asset-decisions/'))).toBe(true)
     expect(fetchLog.urls.some((url) => url.includes('/api/records/search'))).toBe(false)
   })
 
@@ -156,7 +216,7 @@ describe('runtime capability route gates', () => {
     })
     renderRoute('/monitoring/compare')
 
-    expect(await screen.findByRole('heading', { name: '需要选择 2 个监控实例' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '监控对比' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '记录平台未启用' })).not.toBeInTheDocument()
     expect(fetchLog.urls.some((url) => RECORDS_FETCH.test(url))).toBe(false)
   })

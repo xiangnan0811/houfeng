@@ -23,6 +23,9 @@ const SORT_KEYS: readonly MonitoringInstanceSortKey[] = [
   'location',
   'health',
   'heartbeat',
+  'cpu',
+  'mem',
+  'disk',
 ]
 
 export const MONITORING_FILTER_QUERY_KEYS = [
@@ -208,4 +211,12 @@ function emptyToNull(value: string | null): string | null {
 function setOrDelete(params: URLSearchParams, key: string, value: string | null) {
   if (value) params.set(key, value)
   else params.delete(key)
+}
+
+export function quickViewTabId(idBase: string, value: MonitoringInstanceQuickView) {
+  return `${idBase}-tab-${value}`
+}
+
+export function quickViewPanelId(idBase: string) {
+  return `${idBase}-panel`
 }

@@ -1,4 +1,3 @@
-import { Timestamp } from '../../components/atoms/Mono'
 import { formatDateTime } from '../../lib/format'
 
 export type ShellSummaryStatus =
@@ -32,11 +31,7 @@ export function SyncStatus({ state, label, spokenLabel, generatedAt }: SyncStatu
       <span className="tp-sync-summary__copy">
         <span className="tp-sync-summary__label">{label}</span>
         {generatedAt ? (
-          <span className="tp-sync-summary__meta">
-            <span className="tp-sync-summary__meta-label">{GENERATED_AT_LABEL}</span>
-            {' '}
-            <Timestamp value={generatedAt} mode="absolute" />
-          </span>
+          <time className="tp-sync-summary__meta" dateTime={generatedAt} title={`${GENERATED_AT_LABEL} ${formatDateTime(generatedAt)}`}>{formatDateTime(generatedAt).slice(-5)}</time>
         ) : null}
       </span>
     </span>

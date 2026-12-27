@@ -88,6 +88,7 @@ describe('ArchivePage', () => {
       .fn()
       .mockResolvedValueOnce(mockJSONResponse([archivedVPS]))
       .mockResolvedValueOnce(mockJSONResponse([subscription, eurSubscription]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
     vi.stubGlobal('fetch', fetchMock)
 
     render(
@@ -99,9 +100,9 @@ describe('ArchivePage', () => {
     await waitFor(() => expect(screen.getAllByText('Tokyo Retired').length).toBeGreaterThan(0))
     expect(screen.getByRole('heading', { name: '归档资产' })).toBeInTheDocument()
     expect(screen.getByText('USD 24.00/月 + EUR 9.00/月')).toBeInTheDocument()
-    const row = screen.getByText('Tokyo Retired').closest('tr')
+    const row = screen.getByText('Tokyo Retired').closest('li')
     expect(row).not.toBeNull()
-    expect(within(row!).getByRole('link', { name: '查看归档详情' })).toHaveAttribute('href', '/archive/vps_archived')
+    expect(within(row!).getByRole('link', { name: /Tokyo Retired/ })).toHaveAttribute('href', '/archive/vps_archived')
     expect(screen.getByRole('link', { name: '返回 VPS' })).toHaveAttribute('href', '/vps')
     expect(screen.queryByRole('button', { name: /编辑|恢复|取消|添加|创建|关联/ })).not.toBeInTheDocument()
     expect(screen.queryByText('Tokyo Agent History')).not.toBeInTheDocument()
@@ -117,7 +118,8 @@ describe('ArchivePage', () => {
       cache: 'no-store',
       credentials: 'include',
     })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/vps/vps_archived/followups', expect.any(Object)))
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('preserves VPS inventory and allows retry when subscriptions request fails', async () => {
@@ -125,6 +127,7 @@ describe('ArchivePage', () => {
       .fn()
       .mockResolvedValueOnce(mockJSONResponse([archivedVPS]))
       .mockResolvedValueOnce(mockJSONResponse({ error: 'subscription backend unavailable' }, 500))
+      .mockResolvedValueOnce(mockJSONResponse([]))
     vi.stubGlobal('fetch', fetchMock)
 
     render(
@@ -134,16 +137,17 @@ describe('ArchivePage', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('Tokyo Retired').length).toBeGreaterThan(0))
-    expect(screen.getByText(/历史订阅数据加载失败/)).toBeInTheDocument()
+    expect(screen.getByText(/历史订阅加载失败/)).toBeInTheDocument()
     expect(screen.queryByText('暂无月成本')).not.toBeInTheDocument()
 
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/vps/vps_archived/followups', expect.any(Object)))
     fetchMock.mockResolvedValueOnce(mockJSONResponse([subscription]))
     const retryButton = screen.getByRole('button', { name: '重试加载订阅' })
     fireEvent.click(retryButton)
 
     await waitFor(() => expect(screen.getByText('USD 24.00/月')).toBeInTheDocument())
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/subscriptions?sort=renew_at&order=asc&asset_scope=historical', {
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/subscriptions?sort=renew_at&order=asc&asset_scope=historical', {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
       credentials: 'include',
@@ -163,8 +167,8 @@ describe('ArchivePage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '归档资产加载失败' })).toBeInTheDocument())
-    const retryBtn = screen.getByRole('button', { name: '重试加载资产' })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('database failure'))
+    const retryBtn = screen.getByRole('button', { name: '重试' })
     expect(retryBtn).toBeInTheDocument()
 
     fetchMock.mockResolvedValueOnce(mockJSONResponse([archivedVPS]))

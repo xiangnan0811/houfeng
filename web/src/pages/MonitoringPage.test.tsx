@@ -88,6 +88,20 @@ function getMonitoringHeaderVPSLink() {
   return screen.getByRole('link', { name: '从未关联 VPS 接入' })
 }
 
+function openFilters() {
+  fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
+  return screen.getByRole('dialog', { name: '筛选监控实例' })
+}
+
+function toggleFilterChoice(dialog: HTMLElement, legend: string, label: string) {
+  const group = within(dialog).getByRole('group', { name: legend })
+  fireEvent.click(within(group).getByRole('button', { name: label }))
+}
+
+function expandPeek(name: string) {
+  fireEvent.click(screen.getByRole('button', { name: `快览 ${name}` }))
+}
+
 function renderMonitoring(initialEntries: string[] | Array<{ pathname: string; search?: string; state?: unknown }> = ['/monitoring']) {
   return render(
     <MemoryRouter initialEntries={initialEntries as never}>
@@ -179,7 +193,7 @@ describe('MonitoringPage', () => {
   it('routes the empty monitoring list action to VPS inventory', async () => {
     vi.stubGlobal('fetch', listFetch([]))
     renderMonitoring()
-    await waitFor(() => expect(screen.getByText('尚无观测事实')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('还没有接入主机')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '选择未关联 VPS' }))
     await waitFor(() => expect(screen.getByText('vps inventory')).toBeInTheDocument())
   })
@@ -188,7 +202,7 @@ describe('MonitoringPage', () => {
     const fetchMock = listFetch([])
     vi.stubGlobal('fetch', fetchMock)
     renderMonitoring(['/monitoring?scope=archived'])
-    await waitFor(() => expect(screen.getByText('尚无观测事实')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('还没有接入主机')).toBeInTheDocument())
     expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances', expect.anything())
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('scope='))).toBe(false)
     expect(screen.queryByRole('button', { name: '已归档' })).not.toBeInTheDocument()
@@ -212,7 +226,7 @@ describe('MonitoringPage', () => {
     vi.stubGlobal('fetch', listFetch([monitoringInstanceRecord({ last_heartbeat_at: '2026-04-26T09:00:00Z', last_trusted_online_at: '2026-04-26T09:00:00Z' })]))
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
-    expect(await screen.findByText(/24小时历史趋势不可用/)).toBeInTheDocument()
+    expect(await screen.findByText(/24 小时历史趋势不可用/)).toBeInTheDocument()
     expect(screen.getAllByText(/新鲜度策略不可用/).length).toBeGreaterThan(0)
     expect(screen.queryByText('心跳时间未超阈值')).not.toBeInTheDocument()
     expect(screen.queryByText('在线')).not.toBeInTheDocument()
@@ -254,7 +268,7 @@ describe('MonitoringPage', () => {
     expect(row!.querySelector('.monitoring-table__location')).toBeNull()
     expect(row!.querySelector('.monitoring-table__labels')).toBeNull()
     expect(within(row!).queryByText('详情')).not.toBeInTheDocument()
-    expect(within(row!).getByText('暂停')).toHaveClass('badge', 'badge--state', 'tone--offline')
+    expect(within(row!).getByText('暂停')).toHaveAttribute('data-tone', 'idle')
   })
 
   it('does not stack 正常 onto a paused or maintaining row', async () => {
@@ -277,9 +291,9 @@ describe('MonitoringPage', () => {
     await waitFor(() => expect(screen.getByText('Paused Edge')).toBeInTheDocument())
     const paused = screen.getByText('Paused Edge').closest('tr')!
     const maintaining = screen.getByText('Maint Edge').closest('tr')!
-    expect(within(paused).getByText('暂停')).toHaveClass('badge', 'badge--state', 'tone--offline')
+    expect(within(paused).getByText('暂停')).toHaveAttribute('data-tone', 'idle')
     expect(within(paused).queryByText('正常')).not.toBeInTheDocument()
-    expect(within(maintaining).getByText('维护中')).toHaveClass('badge', 'badge--state', 'tone--maintenance')
+    expect(within(maintaining).getByText('维护中')).toHaveAttribute('data-tone', 'maintenance')
     expect(within(maintaining).queryByText('正常')).not.toBeInTheDocument()
   })
 
@@ -295,9 +309,9 @@ describe('MonitoringPage', () => {
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
     const row = screen.getByText('Tokyo Edge').closest('tr')
-    expect(within(row!).queryByText('正常')).not.toBeInTheDocument()
-    expect(row!.querySelector('.monitoring-table__health-quiet')).toHaveTextContent('—')
-    expect(row!.querySelector('.monitoring-table__issue-count')).toBeNull()
+    expect(within(row!).getByText('正常')).toHaveAttribute('data-tone', 'ok')
+    expect(row!.querySelector('.fl-inc-count')).toBeNull()
+    expect(row!.querySelector('.fl-issue-line')).toBeNull()
     expect(within(row!).queryByText('无活跃问题摘要')).not.toBeInTheDocument()
   })
 
@@ -319,7 +333,7 @@ describe('MonitoringPage', () => {
     expect(screen.getByRole('tab', { selected: true })).toHaveAttribute('aria-controls', screen.getByRole('tabpanel').id)
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName(/^异常/)
     fireEvent.change(screen.getByLabelText('搜索监控实例'), { target: { value: 'Tokyo' } })
-    fireEvent.click(screen.getByRole('button', { name: /监控实例/ }))
+    fireEvent.click(screen.getByRole('button', { name: '主机' }))
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('from=dashboard'))
     expect(screen.getByTestId('location')).toHaveTextContent('view=abnormal')
     expect(screen.getByTestId('location')).toHaveTextContent('q=Tokyo')
@@ -339,14 +353,15 @@ describe('MonitoringPage', () => {
       </MemoryRouter>,
     )
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
-    fireEvent.change(screen.getByLabelText('接入阶段'), { target: { value: '已接入' } })
+    const dialog = openFilters()
+    toggleFilterChoice(dialog, '接入阶段', '已接入')
     await waitFor(() => expect(screen.queryByText('Seoul Edge')).not.toBeInTheDocument())
     expect(screen.getByText('Tokyo Edge')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('lifecycle=')
     expect(screen.getByTestId('location')).toHaveTextContent('from=dashboard')
     expect(screen.queryByRole('button', { name: '应用筛选' })).not.toBeInTheDocument()
   })
-  it('supports visible filter bar with separate health and run status filters and no disclosure', async () => {
+  it('supports filter sheet with separate health, run status, and group filters plus removable chips', async () => {
     vi.stubGlobal('fetch', listFetch([
       monitoringInstanceRecord({
         monitoring_instance_id: 'mi_tokyo',
@@ -374,48 +389,47 @@ describe('MonitoringPage', () => {
     )
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
     expect(screen.getByText('Seoul Edge')).toBeInTheDocument()
-
-    // All filter controls visible at all times
-    expect(screen.getByLabelText('健康')).toBeInTheDocument()
-    expect(screen.getByLabelText('运行')).toBeInTheDocument()
-    expect(screen.getByLabelText('分组')).toBeInTheDocument()
-    expect(screen.getByLabelText('地区')).toBeInTheDocument()
-    expect(screen.getByLabelText('城市')).toBeInTheDocument()
-    expect(screen.getByLabelText('供应商')).toBeInTheDocument()
-    expect(screen.getByLabelText('接入阶段')).toBeInTheDocument()
-    expect(screen.getByText('标签')).toBeInTheDocument()
     expect(screen.getByLabelText('搜索监控实例')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '批量操作' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /更多筛选/ })).not.toBeInTheDocument()
+
+    const dialog = openFilters()
+    expect(within(dialog).getByRole('group', { name: '健康' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '运行' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '分组' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '地区' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '城市' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '供应商' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '接入阶段' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: '标签（同时满足）' })).toBeInTheDocument()
 
     // Health filter: select 告警
-    fireEvent.change(screen.getByLabelText('健康'), { target: { value: '告警' } })
+    toggleFilterChoice(dialog, '健康', '告警')
     await waitFor(() => expect(screen.queryByText('Seoul Edge')).not.toBeInTheDocument())
     expect(screen.getByText('Tokyo Edge')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('health=')
     expect(screen.getByText('健康状态: 告警')).toBeInTheDocument()
 
     // Clear health filter, select run_status 启用
-    fireEvent.change(screen.getByLabelText('健康'), { target: { value: '' } })
-    fireEvent.change(screen.getByLabelText('运行'), { target: { value: '启用' } })
+    toggleFilterChoice(dialog, '健康', '告警')
+    toggleFilterChoice(dialog, '运行', '启用')
     await waitFor(() => expect(screen.queryByText('Seoul Edge')).not.toBeInTheDocument())
     expect(screen.getByText('Tokyo Edge')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('run_status=')
     expect(screen.getByText('运行状态: 启用')).toBeInTheDocument()
 
     // Switch run status to 暂停
-    fireEvent.change(screen.getByLabelText('运行'), { target: { value: '暂停' } })
+    toggleFilterChoice(dialog, '运行', '暂停')
     await waitFor(() => expect(screen.queryByText('Tokyo Edge')).not.toBeInTheDocument())
     expect(screen.getByText('Seoul Edge')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('run_status=')
     expect(screen.getByText('运行状态: 暂停')).toBeInTheDocument()
 
-    // Change group directly without disclosure
-    fireEvent.change(screen.getByLabelText('分组'), { target: { value: 'staging' } })
+    // Change group inside sheet
+    toggleFilterChoice(dialog, '分组', 'staging')
     expect(screen.getByText('Seoul Edge')).toBeInTheDocument()
     expect(screen.getByTestId('location')).toHaveTextContent('group=staging')
 
-    // Removable chips: remove group chip
+    // Close sheet and remove group chip from toolbar chips
+    fireEvent.click(within(dialog).getByRole('button', { name: '完成' }))
     fireEvent.click(screen.getByRole('button', { name: '移除筛选 分组: staging' }))
     expect(screen.getByTestId('location')).not.toHaveTextContent('group=staging')
   })
@@ -434,7 +448,7 @@ describe('MonitoringPage', () => {
     )
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
     expect(screen.queryByText('Seoul Edge')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '清空所有' }))
+    fireEvent.click(screen.getByRole('button', { name: '清空筛选' }))
     await waitFor(() => expect(screen.getByText('Seoul Edge')).toBeInTheDocument())
     expect(screen.getByTestId('location')).toHaveTextContent('from=dashboard')
     expect(screen.getByTestId('location')).not.toHaveTextContent('lifecycle=')
@@ -457,7 +471,7 @@ describe('MonitoringPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '批量操作' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '批量操作' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('选择 Tokyo Edge'))
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '进入维护' }))
@@ -481,7 +495,7 @@ describe('MonitoringPage', () => {
     expect(screen.queryByPlaceholderText(/whoami/i)).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: /df -h/ })).toBeInTheDocument()
     const uptime = within(dialog).getByRole('button', { name: /uptime/ })
-    expect(uptime).toHaveClass('monitoring-detail-commands__item')
+    expect(uptime.closest('.hf-commands__list')).not.toBeNull()
 
 
     fireEvent.click(uptime)
@@ -507,11 +521,13 @@ describe('MonitoringPage', () => {
     const selectAll = screen.getByLabelText('全选可见监控实例') as HTMLInputElement
     expect(selectAll.checked).toBe(true)
     expect(selectAll.indeterminate).toBe(false)
-    fireEvent.change(screen.getByLabelText('接入阶段'), { target: { value: '已接入' } })
+    const dialog = openFilters()
+    toggleFilterChoice(dialog, '接入阶段', '已接入')
+    fireEvent.click(within(dialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(screen.queryByText('Seoul Edge')).not.toBeInTheDocument())
     expect(screen.getByLabelText('选择 Tokyo Edge')).toBeChecked()
     expect((screen.getByLabelText('全选可见监控实例') as HTMLInputElement).checked).toBe(true)
-    expect(screen.getByRole('button', { name: '批量操作' })).toHaveTextContent('(1)')
+    expect(screen.getByText('已选 1 台')).toBeInTheDocument()
   })
 
   it('offers compare only for exactly two selected rows in the batch menu', async () => {
@@ -581,9 +597,11 @@ describe('MonitoringPage', () => {
     expect(screen.getByLabelText('选择 Seoul Edge')).toBeChecked()
     expect(screen.getByLabelText('选择 Osaka Edge')).toBeChecked()
 
-    fireEvent.change(screen.getByLabelText('接入阶段'), { target: { value: '已接入' } })
+    const dialog = openFilters()
+    toggleFilterChoice(dialog, '接入阶段', '已接入')
+    fireEvent.click(within(dialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(screen.queryByText('Osaka Edge')).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '批量操作' })).toHaveTextContent('(2)')
+    expect(screen.getByText('已选 2 台')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     expect(screen.getByRole('menuitem', { name: '对比' })).toHaveAttribute(
       'href',
@@ -661,7 +679,7 @@ describe('MonitoringPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     fireEvent.mouseDown(document.body)
@@ -679,7 +697,7 @@ describe('MonitoringPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '暂停监控' }))
     expect(screen.getByRole('button', { name: '确认批量暂停监控' })).toBeInTheDocument()
-    expect(screen.getByLabelText('接入阶段')).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^筛选/ })).toBeDisabled()
     expect(screen.getByLabelText('搜索监控实例')).toBeDisabled()
   })
 
@@ -725,9 +743,14 @@ describe('MonitoringPage', () => {
     vi.stubGlobal('fetch', listFetch([monitoringInstanceRecord()]))
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
-    expect(screen.getByRole('columnheader', { name: '24h 资源趋势' })).toBeInTheDocument()
-    expect(document.querySelectorAll('.monitoring-table__trend-item')).toHaveLength(3)
-    expect(document.querySelectorAll('polyline').length).toBe(3)
+    expect(screen.getByRole('columnheader', { name: '近 24 小时' })).toBeInTheDocument()
+    // Table cells label sparkline values honestly as bucket averages, never raw latest samples.
+    expect(document.querySelector('.fl-gauge[title*="最近 1 小时桶均值"]')).not.toBeNull()
+    expect(document.querySelector('.fl-spark-wrap[title*="近 24 小时桶均值"]')).not.toBeNull()
+    expect(document.querySelector('[title*="末次采样"], [title*="最后一次采样"]')).toBeNull()
+    expandPeek('Tokyo Edge')
+    expect(document.querySelectorAll('.fl-charts figure')).toHaveLength(3)
+    expect(document.querySelectorAll('.fl-charts svg').length).toBe(3)
   })
 
   it('keeps binding conflict copy without exposing binding actions', async () => {
@@ -774,11 +797,11 @@ describe('MonitoringPage', () => {
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
     const row = screen.getByText('Tokyo Edge').closest('tr')
     expect(within(row!).getByText('50 秒前')).toBeInTheDocument()
-    expect(within(row!).queryByText('数据陈旧')).not.toBeInTheDocument()
+    expect(within(row!).queryByText('心跳过期')).not.toBeInTheDocument()
     vi.setSystemTime(new Date('2026-04-26T09:02:00Z'))
-    fireEvent.change(screen.getByLabelText('接入阶段'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('搜索监控实例'), { target: { value: 'Tokyo' } })
     expect(within(row!).getByText('50 秒前')).toBeInTheDocument()
-    expect(within(row!).queryByText('数据陈旧')).not.toBeInTheDocument()
+    expect(within(row!).queryByText('心跳过期')).not.toBeInTheDocument()
     expect(within(row!).queryByText('心跳时间未超阈值')).not.toBeInTheDocument()
   })
 
@@ -841,7 +864,7 @@ describe('MonitoringPage', () => {
     await act(async () => vi.advanceTimersByTimeAsync(3999))
     expect(screen.queryByText('Tokyo Edge')).not.toBeInTheDocument()
     await act(async () => vi.advanceTimersByTimeAsync(1))
-    expect(screen.getByRole('row', { name: /Tokyo Edge/ })).toHaveTextContent('数据陈旧')
+    expect(screen.getByRole('row', { name: /Tokyo Edge/ })).toHaveTextContent('心跳过期')
     const requests = fetchMock.mock.calls.length
     await act(async () => vi.advanceTimersByTimeAsync(10000))
     expect(fetchMock).toHaveBeenCalledTimes(requests)
@@ -870,17 +893,18 @@ describe('MonitoringPage', () => {
     expect(screen.getByRole('tab', { name: /^异常/ })).toHaveTextContent('1')
   })
 
-  it('marks stale heartbeat with the notice badge', async () => {
+  it('marks stale heartbeat with the stale flag in row and stale count in header', async () => {
     vi.stubGlobal('fetch', listFetch([
       monitoringInstanceRecord({ last_heartbeat_at: '2026-04-26T09:00:00Z', last_trusted_online_at: '2026-04-26T09:00:00Z' }),
     ]))
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
-    const stale = screen.getByText('数据陈旧')
-    expect(stale).toHaveClass('badge', 'badge--state', 'tone--notice')
+    const stale = screen.getByText('心跳过期')
+    expect(stale).toHaveClass('fl-beat__flag', 'is-stale')
+    expect(screen.getByRole('button', { name: /1 台数据陈旧/ })).toBeInTheDocument()
   })
 
-  it('ignores stale column width storage keys and keeps checkbox fixed at 40px and trend auto', async () => {
+  it('ignores stale column width storage keys and keeps semantic FleetTable colgroup layout', async () => {
     window.localStorage.setItem('houfeng.table-col-widths.monitoring-list', JSON.stringify([220, 168, 176, 240, 44]))
     window.localStorage.setItem('houfeng.table-col-widths.monitoring-list-v2', JSON.stringify([220, 168, 176, 240, 44]))
     window.localStorage.setItem('houfeng.table-col-widths.monitoring-data-cols-v3', JSON.stringify([220, 168, 176]))
@@ -892,26 +916,15 @@ describe('MonitoringPage', () => {
 
     const table = screen.getByRole('table')
     const cols = table.querySelectorAll('colgroup col')
-    expect(cols).toHaveLength(7)
-    expect(cols[0]!).toHaveAttribute('width', '40')
-    expect(cols[1]!).toHaveAttribute('width', '180')
-    expect(cols[2]!).toHaveAttribute('width', '150')
-    expect(cols[3]!).toHaveAttribute('width', '160')
-    expect(cols[4]!).toHaveAttribute('width', '100')
-    expect(cols[5]!).toHaveAttribute('width', '140')
-    expect(cols[6]!).not.toHaveAttribute('width')
-
-    const headers = screen.getAllByRole('columnheader')
-    expect(headers[0]!.querySelector('.col-resize')).toBeNull()
-    expect(headers[1]!.querySelector('.col-resize')).not.toBeNull()
-    expect(headers[2]!.querySelector('.col-resize')).not.toBeNull()
-    expect(headers[3]!.querySelector('.col-resize')).not.toBeNull()
-    expect(headers[4]!.querySelector('.col-resize')).not.toBeNull()
-    expect(headers[5]!.querySelector('.col-resize')).not.toBeNull()
-    expect(headers[6]!.querySelector('.col-resize')).toBeNull()
+    expect(cols).toHaveLength(10)
+    expect(cols[0]!).toHaveClass('c-pick')
+    expect(cols[1]!).toHaveClass('c-host')
+    expect(cols[8]!).toHaveClass('c-trend')
+    expect(cols[9]!).toHaveClass('c-open')
+    for (const col of cols) expect(col).not.toHaveAttribute('width')
   })
 
-  it('renders sampled uptime and upload/download network rates with true zero preserved', async () => {
+  it('renders sampled uptime in peek and upload/download network rates in row with true zero preserved', async () => {
     vi.mocked(listMonitoringInstanceRuntimeSummaries).mockResolvedValueOnce({
       read_at: '2026-04-26T09:01:00Z',
       monitoring_instances: {
@@ -930,14 +943,14 @@ describe('MonitoringPage', () => {
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
 
-    expect(screen.getByRole('columnheader', { name: '运行时长' })).toBeInTheDocument()
-    expect(screen.getByRole('columnheader', { name: '网络速率' })).toBeInTheDocument()
-    expect(screen.getByText('1小时 0分钟')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: '网络' })).toBeInTheDocument()
     expect(screen.getByText('0 B/s')).toBeInTheDocument()
     expect(screen.getByText('1.0 MB/s')).toBeInTheDocument()
     expect(screen.getByLabelText('上行')).toBeInTheDocument()
     expect(screen.getByLabelText('下行')).toBeInTheDocument()
-    expect(screen.getByText(/采样/)).toBeInTheDocument()
+    expandPeek('Tokyo Edge')
+    expect(screen.getByText('1小时 0分钟')).toBeInTheDocument()
+    expect(screen.getByText('采样')).toBeInTheDocument()
   })
 
   it('renders em-dash for missing or invalid rates without clientside clock increments', async () => {
@@ -998,6 +1011,8 @@ describe('MonitoringPage', () => {
       monitoringInstanceRecord({ monitoring_instance_id: 'mi_001', display_name: 'Tokyo Edge' }),
     ]))
     renderMonitoring()
+    await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
+    expandPeek('Tokyo Edge')
     await waitFor(() => expect(screen.getByText('2小时 0分钟')).toBeInTheDocument())
     expect(screen.getByText('2.0 KB/s')).toBeInTheDocument()
 
@@ -1070,6 +1085,7 @@ describe('MonitoringPage', () => {
     ]))
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Tokyo Edge')).toBeInTheDocument())
+    expandPeek('Tokyo Edge')
     expect(screen.getByText('15 秒前')).toBeInTheDocument()
 
     // Trigger refreshAll to trigger transient error on summaries
@@ -1088,13 +1104,13 @@ describe('MonitoringPage', () => {
     // Next retry with invalid read_at keeps missing/invalid read_at honest as em-dash
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     await waitFor(() => {
-      const sampleContainer = screen.getByText('1小时 5分钟').closest('.monitoring-table__uptime')
-      expect(sampleContainer).not.toBeNull()
-      expect(sampleContainer?.querySelector('.monitoring-table__uptime-sample')?.textContent).toContain('采样 —')
+      expect(screen.getByText('1小时 5分钟')).toBeInTheDocument()
+      const sampleValue = screen.getByText('采样', { selector: 'dt' }).nextElementSibling
+      expect(sampleValue?.textContent).toBe('—')
     })
   })
 
-  it('renders secondary provider/location/group meta below display_name and data-table__row on tr', async () => {
+  it('renders secondary city/provider meta below display_name and full location/group in peek', async () => {
     vi.stubGlobal('fetch', listFetch([
       monitoringInstanceRecord({
         monitoring_instance_id: 'mi_meta',
@@ -1108,9 +1124,12 @@ describe('MonitoringPage', () => {
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Meta Edge')).toBeInTheDocument())
     const row = screen.getByText('Meta Edge').closest('tr')
-    expect(row).toHaveClass('data-table__row')
-    expect(within(row!).getByText('Vultr · ap-northeast-1 · Tokyo · prod')).toBeInTheDocument()
-    expect(within(row!).getByText('Vultr · ap-northeast-1 · Tokyo · prod')).toHaveClass('monitoring-table__meta')
+    expect(row).toHaveClass('fl-row')
+    const meta = within(row!).getByText('Tokyo · Vultr')
+    expect(meta).toHaveAttribute('title', 'prod · ap-northeast-1 · Tokyo · Vultr')
+    expandPeek('Meta Edge')
+    expect(screen.getByText('ap-northeast-1 · Tokyo · Vultr')).toBeInTheDocument()
+    expect(screen.getByText('分组', { selector: 'dt' }).nextElementSibling).toHaveTextContent('prod')
   })
 
   it('shows an explicit compare control beside batch actions enabled only when exactly 2 rows are selected', async () => {
@@ -1122,12 +1141,12 @@ describe('MonitoringPage', () => {
     renderMonitoring()
     await waitFor(() => expect(screen.getByText('Osaka Edge')).toBeInTheDocument())
 
+    expect(screen.queryByRole('button', { name: '对比' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByLabelText('选择 Tokyo Edge'))
     const disabledCompare = screen.getByRole('button', { name: '对比' })
     expect(disabledCompare).toBeDisabled()
     expect(disabledCompare).toHaveAttribute('title', '请勾选 2 台监控实例进行对比')
-
-    fireEvent.click(screen.getByLabelText('选择 Tokyo Edge'))
-    expect(screen.getByRole('button', { name: '对比' })).toBeDisabled()
 
     fireEvent.click(screen.getByLabelText('选择 Seoul Edge'))
     const compareLink = screen.getByRole('link', { name: '对比' })

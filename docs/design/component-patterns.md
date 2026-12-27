@@ -1,82 +1,131 @@
 # 组件与页面设计原则
 
-## Component defaults
+本文说明现行 V8 组件各自负责什么、页面如何组合。外观取值、状态含义和小屏边界见[界面语言](interface-language.md)；代码分层与错误恢复见[组件规范](../spec/web/component-conventions.md)；页面状态与业务合同见[领域合同](../spec/contracts/README.md)。
 
-The current frontend is a React/Vite SPA with plain CSS, design tokens, and shared atoms under `web/src/components/`. Prefer existing atoms and page primitives before adding a new abstraction.
+## 选用顺序
 
-Current reusable patterns include:
+1. 先用 `web/src/ui/` 的页面骨架和仪器组件。
+2. 控件、表格、弹窗和时间用 `web/src/components/atoms/`，列表筛选用 `components/filters/`，加载、错误和空状态用 `PageState`。它们的类名由 `ui/controls.css` 统一绘制。
+3. 只服务一个工作区的图形留在该工作区目录，样式使用自己的前缀，例如设置的 `st-`。
+4. 代码中已有重复行为、职责清楚并有实际调用时，才新增共享组件。
 
-- `Button`, `Badge`, `Card`, `Input`, `Toggle`, and `Tabs` for ordinary controls;
-- `Sparkline`, `MetricChart`, `TrendArrow`, and `StatusGlyph` for compact runtime evidence;
-- `MonoDigits`, `Hostname`, and `Timestamp` for technical facts (`Timestamp mode="both"` shows one date when the relative form has already fallen back to the absolute date; future instants such as credential expiry read “N 分钟后”, and only |Δ| < 5s reads 刚刚);
-- `ScrollRegion` for wide tables: a named, keyboard-focusable region whose scroll hint appears only while the content actually overflows;
-- `DataTable` for dense list scanning;
-- `Drawer` for advanced filters and scoped edit flows;
-- `DetailSection` for titled surfaces;
-- `PageState` for route/list loading, error, and empty states;
-- `ActionConfirmationCard` for explicit state transitions.
+不要为同一职责再造第二种组件，也不要在页面里覆盖共享组件的内边距、圆角或颜色。
 
-Shared control conventions:
+## 页面骨架
 
-- Button sizes follow placement, not page: `md` for the page-header action group (`.page__actions`, including the record editor's save/publish commands) so it aligns with the 36px search and filter controls; `sm` for actions inside cards, panel headers, tables, and rows; `lg` only for touch-oriented commit actions at the end of a form (for example the comparison workbench's 另存为记录).
-- `Tabs variant="pill"` and `SegmentedControl` share one segmented look: a recessed track (`--panel-bg-muted`) with a raised selected segment (`--surface-elevated` plus `--shadow-sm`). Do not add page-local padding/radius overrides; underline tabs remain the page-section navigation.
-- Settings › 外观 presents the three theme presets as preview cards (`role="group"` 主题风格, each a pressed-state button named by the preset). Each preview is scoped with that preset's own `theme-<preset>-<scheme>` class so it shows the real canvas, panel, accent and state colours for the current light/dark choice; dark-only presets always preview dark and are labelled 仅深色.
-- State colour carries meaning: accent bars, borders and badges reflect the current value (for example a count greater than zero), never a fixed per-card colour.
-- Empty states use a solid panel (`.empty-state`) or, inside an existing card, a recessed fill (`--panel-bg-muted`) without a second dashed frame. `PageState kind="empty"` shows no default eyebrow; pass `eyebrow` only when it adds information. Route- and list-level empty results (a whole inventory, search result, queue, draft list or comparison basket) use `PageState kind="empty" surface="empty"` so they share one centered layout with the mark, title, description and optional action, and they word first use (nothing exists yet, pointing to the create entry) differently from a filtered empty result (pointing to adjusting or clearing filters). An empty inventory replaces multi-pane layouts with that single state instead of leaving blank panes. Access-revoked or not-found states, capability gates and local empties inside dialogs or cards (`compact`) are not list results and keep their own surface; a multi-pane workspace whose panes stay meaningful when a filter matches nothing (the VPS ledger/workbench) may keep in-pane filter-empty messages as its contract specifies.
-- Direct children of a `.filter-bar__controls-row` (and one wrapper `div` level, such as the monitoring search) — `FilterSelect` / `FilterMultiSelect` / `FilterSearchSelect` and hand-written `.filter-select` text filters — render as compact chips: the dimension name is a visible prefix inside the same bordered control ("健康 全部 ▾") and is part of the control's accessible name, select chips are sized by their current value while text/date inputs keep a fixed width (`filter-select__control--text`), popovers stay at least 16rem wide, and an applied value (including non-empty text) adds `is-filtered` for an accent highlight alongside the changed visible value. Use the default "全部" placeholder there instead of repeating the dimension ("全部健康"); keep placeholders that name a real default (for example "最近 30 天"). Additive selects that append each pick to a removable list (record search 类型/状态分组/生命周期) reset after each pick and label their empty option truthfully — "全部" when nothing is selected, "已选 N" otherwise — with `is-filtered` while N > 0. Every filter stays visible, except that a page may opt in to `FilterBar`'s `narrowCollapse`: at ≤760px it keeps controls marked `filter-bar__keep` (such as search), the applied-filter chips with their remove buttons, 清空所有 and a 44px `筛选 (N)` disclosure button (`aria-expanded` / `aria-controls`, N counts applied filters other than search), and the other filters expand in place when opened; desktop layout is unchanged. The monitoring list uses it; drawers, forms and popover contents keep the label-above layout, and rows without chips keep their original bottom alignment.
-- A failed submission never strands focus on `body`: validation errors move focus to the offending field, and a failed login returns focus to the selected password field with the error linked via `aria-describedby`.
-- `.text-link` keeps a visible underline by default so links mixed into text (including `dd`/`span` fact rows) are not distinguished by color alone. Only links that stand alone as a section-header action ("查看…" next to a heading) add `text-link--action`, which hides the underline at rest and shows it on hover/focus.
+| 组件 | 职责 | 边界 |
+| --- | --- | --- |
+| `PageHead` | 把标题、状态摘要、视图切换和操作送进唯一的顶栏 | 每页一个；`title` 是页面的 h1，正文不再重复 |
+| `Panel` | 一个主题的内容区，标题为 h2 | 面板不嵌套；行自带内边距时用 `flush` |
+| `Notice` | 一行需要处理的提示和对应操作 | 多个来源合并表达，不堆叠彩色框 |
+| `Menu` | 收纳次要或危险操作 | 支持方向键、Home、End、Esc；关闭后焦点回到触发按钮 |
+| `Modal` | 创建、编辑与确认 | 长内容或逐项编辑加 `hf-sheet` 作为右侧抽屉；确认用 `alertdialog` |
 
-Do not add a new atom because an old design document named one. Add one only when current code has repeated behavior, clear ownership, and tests or usage that justify the abstraction.
+页头和提交区的主操作用实色按钮，一个视图只有一个；面板内的操作用小号次要按钮，行内操作用弱按钮。危险操作先收进菜单或放在页脚一侧，再经过确认。
 
-## Page composition
+## 仪器
 
-The current product prefers workbench-first pages:
+| 组件 | 用途 | 约定 |
+| --- | --- | --- |
+| `State` | 状态文字 | 默认带圆点；状态本身是主要信息时改用图标 |
+| `Readout` | 主读数 | 单位弱化；只有越界时带语气色 |
+| `Meter` | 占用或比例 | 默认中性，给出语气后才着色；未知画虚线 |
+| `Facts` | 名称与值的列表 | 空值按业务含义写明，不留空白 |
+| `Spark` | 趋势与阈值 | 阈值以下中性，以上着色；断档用斜线并写明原因 |
+| `Strip` | 等分时间带 | 需要读屏内容时传 `label` |
+| `Ruler` | 未来若干天的时间尺 | 标记落在对应日期，数值另有文字 |
+| `Dial` | 按对象查看的风位盘 | 每个扇区是链接，方向键切换；未知为斜线 |
+| `Spine` | 时间线 | 时间、节点、正文和去向对齐 |
 
-- show the primary workflow in the first viewport;
-- keep hero/header areas compact;
-- put filters and advanced controls in drawers when they would crowd the scanning path;
-- keep tables and queues dense enough for real inventory sizes;
-- show current evidence and next actions before historical details;
-- keep dangerous lifecycle actions isolated with explicit review and confirmation.
+图形对读屏隐藏时，同样的事实必须以文字或带名称的控件存在。可以拖动的图形要有等价的输入框。尺寸和位置通过 `visualAttrs` 与 `geometry.css` 传递，不写内联样式。
 
-This is guidance, not a page freeze. A page may change structure when the current task has a clearer workflow and updates tests/specs accordingly.
+`MonoDigits`、`Hostname` 与 `Timestamp` 继续用于技术事实。`Timestamp mode="both"` 在相对时间已经退回绝对日期时只显示一次；将来的时刻写“N 分钟后”，相差不足 5 秒才写“刚刚”。
 
-## Shell navigation
+## 控件
 
-- The sidebar lists every destination in always-open named groups instead of hiding frequently used pages behind a "更多" disclosure: 工作台, then 资产 (VPS, 订阅, 服务商, 资产决策, 归档), 观测 (监控, 入口探测, 事件), 记录 (运维记录, 命令审计), with 设置 pinned to the bottom. Each group is a `role="group"` labelled by its visible heading; collapsed and narrow rails hide the headings and separate groups with a divider.
-- Every destination has a distinct icon; do not reuse one glyph for two destinations. Exactly one destination is current at a time; path matching follows the router (case-insensitive, trailing slash allowed). The observation group's items are fixed: 尚无观测 / 观测过期 are not destinations but category badge links beside 入口探测 (linking `/targets?view=unobserved|stale`, never `aria-current`, at least 24px targets; every sidebar badge shows at most `99+` while accessible names keep the exact count), so the list never grows or shrinks with data, and 入口探测 is current for every `/targets` path including those views. The 入口探测 link's accessible name lists all non-zero counts (abnormal, unobserved, stale) because the collapsed and narrow rails hide the category badges and show only a dot (abnormal red takes precedence, then stale, then unobserved).
-- The top-bar global search shows a search icon and its keyboard shortcut (`⌘K` on Apple platforms, `Ctrl K` elsewhere, exposed via `aria-keyshortcuts`). On narrow screens (≤760px) the page title keeps priority: the search rests as a 44px magnifier, expands across the top bar while its input or results hold focus (click, Tab or the shortcut), and collapses back when focus leaves while keeping any typed query (signalled by an accent border); the shortcut hint is hidden.
-- Viewports up to 1100px (tablets) start with the collapsed icon rail so content keeps its width; crossing that breakpoint resets to the width's default, and the toggle still expands the sidebar. The toggle is named by its action (折叠侧边栏 / 展开侧边栏) with `aria-expanded`. At 760px and below the fixed narrow rail applies.
+- 互斥的少量选项用 `SegmentedControl`；列表视图加计数用 `Views`；带独立面板的分区用标签页语义。
+- 数字与单位合成一个控件。数字输入使用文本框，由页面严格校验：不接受千分位、单位或部分匹配，不能把“1,000”截成 1。
+- 可多选的固定集合用可按下的标签按钮。已选项必须同时有底色或边框差别，不只靠文字深浅。
+- 开关只表示启用或停用。会立即提交的开关要说明后果；随表单保存的开关进入草稿。
+- 凭据不回填，只显示服务端给出的掩码。“更换”后才出现输入框，留空即保留，清除需要单独操作。
+- `ScrollRegion` 用于宽表：区域有名称、可聚焦，只有真正溢出时才提示横向滚动。
+- 混在正文中的链接保留可见线索；独立的“查看……”用 `MoreLink`。
 
-## Narrow layouts
+### 筛选
 
-- At 760px and below, page headers stack: the title keeps its own line and the action group wraps beneath it, left-aligned. Settings rows likewise put the label above the control.
-- Compact tiles and inspectors adapt to their own width with container queries rather than viewport breakpoints: a dashboard judgement tile narrower than 16rem moves its trend below the detail text; a directory inspector narrower than 28rem tightens its padding and splits renewal rows into name, then date and days; the directory column narrows to 280px when the VPS canvas is at most 50rem.
+- `.filter-bar__controls-row` 内的筛选控件把维度名写在控件里（“健康 全部 ▾”），并计入可访问名称。已应用的筛选同时改变文字和强调样式。
+- 没有筛选时显示“全部”，不重复维度名；有真实默认值时写出默认值，例如“最近 30 天”。
+- 逐项累加的筛选在每次选择后复位，空选项写“全部”或“已选 N”。
+- 页面可以启用 `narrowCollapse`：≤760px 时保留搜索、已应用筛选、清空入口和 44px 高的“筛选 (N)”按钮，其余筛选在原处展开。
+- 抽屉、表单和浮层里的筛选仍把标签放在控件上方。
 
-## Current surface responsibilities
+### 空状态
 
-- Dashboard / workbench: daily entry point and highest-priority next actions, not a dump of every API field.
-- Asset decisions: portfolio and scenario decisions, saved records, readback, and renewal/cost evidence.
-- VPS inventory/detail: asset facts, subscriptions, lifecycle decisions, monitoring linkage, and local asset workbenches.
-- Monitoring list/detail: runtime observation objects, health, sync/heartbeat evidence, trends, incidents, and controlled agent actions.
-- Targets/detail: service entrypoint probing, ProbeItems, coverage, recent observations, and target events.
-- Records workspace / comparison: record reading and editing with a document column plus an attribute/material aside, collaboration below the document; the comparison workbench keeps selection and conditions beside one comparability → result → save column.
-- Events: diagnostic and audit timeline with explicit filters.
-- Settings: runtime configuration, notification settings, frequency defaults, overrides, retention, and theme controls.
+- 整个列表为空时用 `PageState kind="empty" surface="empty"`。首次使用指向创建入口，筛选无结果指向调整或清除条件，两者措辞不同。
+- 清单为空时用一个空状态替代多栏布局，不留下空白面板。
+- 访问已撤销、对象不存在、能力未开放，以及弹窗或面板内的局部空状态保持各自的表达。筛选无匹配但其他栏仍有意义的工作区，可以按领域合同在栏内说明。
 
-Do not use these responsibilities to block future product exploration. Use them to avoid accidental duplication and to keep each page's current job legible.
+## 表单与保存
 
-## Contracts and tests
+- 校验失败时保留草稿，说明原因，并把焦点移到出错的字段；没有对应字段时留在提交按钮上。登录失败回到密码框并选中内容。
+- 请求失败时保留草稿和上次已生效的状态，不显示成功。
+- 保存期间的新改动不能被较早的响应覆盖。
+- 有未保存改动时离开，提供“不保存”“取消”“保存并切换”。
+- 弹窗取消或关闭即放弃草稿，密码不留在页面里。提交中的弹窗不能关闭，也不能重复提交。
+- 切换来源、恢复部署配置等操作先进入草稿，保存后才生效。
 
-Component and page changes should update the closest useful tests:
+## 导航
 
-- API client/type changes need tests at the API boundary.
-- Page workflow changes need page tests that assert visible behavior, URL state, and request shape where applicable.
-- Styling-only changes should still use browser sanity for user-visible work when layout, density, route structure, or responsive behavior can regress.
-- Historical design files are not tests. Current behavior is proven by code, tests, docs, and explicit evidence.
+- 导航分组始终展开：工作台；观测（监控、入口探测、事件）；资产（VPS、订阅、资产决策、服务商、归档）；运维（运维记录、命令审计、Agent 升级、设置）。运维记录随记录能力显示。
+- 每个目的地图标不同，任一时刻只有一个当前目的地。路径匹配与路由一致，不区分大小写并允许结尾斜杠。
+- “正在异常”列出最多四个异常对象，便于从任何页面直接打开。它不算目的地，用 `aria-current="location"` 标出正在查看的对象。
+- 观测组的项目固定，不随数据增减。尚无观测与观测过期是“入口探测”旁的数量链接，至少 24px，不使用 `aria-current`。角标最多显示 `99+`，可访问名称保留准确数量。
+- 图标栏隐藏这些数量链接，在“入口探测”上显示圆点，完整数量保留在链接名称中。异常数量优先于圆点显示。
+- 图标栏放不下时内部滚动，并在边缘提示还有内容。
+- 搜索在导航栏内，打开后是居中的命令面板，快捷键为 `⌘K` 或 `Ctrl K`。
+- 折叠按钮按动作命名（折叠侧边栏、展开侧边栏），并提供 `aria-expanded`。
+- 详情页在标题前显示返回所属列表的路径。
 
+## 页面职责
 
-## 具体页面规则
+首屏先给主要工作流程；当前证据和下一步在历史细节之前；密集列表保持可扫描；危险的生命周期操作单独复核。
 
-页面状态、布局、导航和验收合同统一在 [领域合同](../spec/contracts/README.md) 维护；共享组件实现约定见 [组件规范](../spec/web/component-conventions.md)。
+- **工作台**：每天的入口，先列需要处理的异常，再给主机状态、最近动态、续费与资产，不罗列全部接口字段。
+- **监控列表与详情**：运行观测对象、健康、同步与心跳、趋势、异常和受控的 Agent 操作。
+- **入口探测**：服务入口、探测项、覆盖、近期观测与事件。
+- **事件与命令审计**：带明确筛选的诊断和审计时间线。
+- **VPS 列表与详情**：资产事实、订阅、生命周期决定、监控关联和本机工作区。
+- **订阅与资产决策**：成本、预算、续费证据；组合与场景决定及其回读。
+- **运维记录与横向比较**：阅读和编辑正文，属性与材料在侧栏；比较页让选择与条件紧邻结论。
+- **设置**：见下节。
+- **登录**：左侧是绕流风场与罗盘，右侧只有登录。窄屏时图形缩到上方，不增加操作步骤。
+
+页面可以随工作流程调整结构，但要同步测试和合同。职责清单用来避免重复，不用来阻止新的探索。
+
+### 设置
+
+设置由左侧分区导航和右侧内容组成，桌面内容区最宽 1080px，≤860px 时导航改为横向。
+
+| 分区 | 表达方式 |
+| --- | --- |
+| 外观 | 三种风格的真实配色缩略图，仅深色的风格始终以深色预览 |
+| 通知 | 从触发时机连到渠道；实线是已生效路径，虚线是待保存的改动 |
+| 监控策略 | 失联时间带、可拖动的阈值、频率档位和数据保留时间轴；每项都有输入框或选项 |
+| 覆盖规则 | 按匹配顺序排列，抽屉内编辑；右侧试算不保存 |
+| 订阅 | 成本设置与月预算分别保存；预算柱标出预警位置，打开时显示当前生效月份 |
+| 部署配置 | 只读，可搜索与分组，写明来源和生效方式；敏感值只显示是否配置 |
+| 备份与恢复 | 最近一次备份、两个副本池、策略、记录和分步恢复向导；私钥不经过页面 |
+| 用户与权限 | 账号命令收进行菜单；主管理员只能修改自己的密码 |
+| 回收站 | 占用与保留规则；自动清理开关与规则分开提交 |
+
+通知、监控策略和覆盖规则共用一份系统设置草稿和底部保存条。没有改动时不显示保存条；当前是程序默认值时说明尚未写入数据库，并允许直接保存。其他分区各自保存。
+
+## 验证
+
+组件和页面改动更新最接近行为的测试：
+
+- API 客户端或类型变化在 API 边界测试；
+- 页面流程断言用户看到的结果、URL 状态和请求内容，通过角色与名称定位控件，不依赖样式类名；
+- 只改样式但影响布局、密度或响应式时，按界面语言中的“界面验收”做浏览器检查。
+
+历史设计稿不是测试。当前行为由代码、测试、文档和明确证据证明。

@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom'
 import { trimHostAddress } from '../../lib/hostAddress'
 import { REVEAL_FIELD_EVENT } from './factFieldFocus'
 import type { ProviderRecord } from '../../lib/types'
+import { When } from './VPSWhen'
+import './VPSFactsEditForm.css'
 import { CountryCombo } from './CountryCombo'
 import type { FactEditFormState } from './types'
 import { AUTO_RENEW_CHECK_OPTIONS, USAGE_SUGGESTIONS } from './vpsDetailOptions'
@@ -13,8 +15,6 @@ const IMPORTANCE_OPTIONS: Array<[string, string]> = [
   ['normal', '普通'],
   ['high', '高'],
 ]
-
-const OPTIONAL_COUNT = 11
 
 type VPSFactsEditFormProps = {
   formId: string
@@ -156,6 +156,11 @@ export function VPSFactsEditForm({
     setScrollTarget('ssh')
   }
 
+  const filled = ([
+    ['IPv6', draft.ipv6], ['单独 SSH', hasCustomSSH(draft)], ['产品名', draft.productName], ['系统', draft.osName], ['虚拟化', draft.virtualization],
+    ['数据中心', draft.datacenter], ['区域', draft.region], ['来源', draft.acquisitionSource], ['订单号', draft.orderRef],
+  ] as const).filter(([, value]) => value).map(([name]) => name)
+
   const providerHint = providersLoading
     ? '正在读取服务商…'
     : providersError
@@ -176,8 +181,8 @@ export function VPSFactsEditForm({
         return () => form.removeEventListener(REVEAL_FIELD_EVENT, handleRevealRequest)
       }}
     >
-      <div className="stack">
-        <label className="field">
+      <Group title="身份">
+        <label className="field is-wide">
           <span className="field__label">VPS 名称</span>
           <input
             className="input input--name"
@@ -186,16 +191,13 @@ export function VPSFactsEditForm({
             onChange={(event) => onDraftChange({ ...draft, displayName: event.target.value })}
           />
         </label>
-
-        <label className="field">
-          <span className="field__label-row">
-            <span className="field__label">资产服务商</span>
-            <span className="id-sink" hidden={!draft.providerID}>{draft.providerID}</span>
-          </span>
+        <label className="field is-wide">
+          <span className="field__label">资产服务商</span>
           <select
             id={providerSelectId}
             className="input"
             aria-label="资产服务商"
+            title={draft.providerID || undefined}
             value={draft.providerID}
             disabled={providersLoading || submitting}
             onChange={(event) => handleProviderChange(event.target.value)}
@@ -207,301 +209,153 @@ export function VPSFactsEditForm({
               </option>
             ))}
           </select>
-          <span className="field__hint">
+          <span className={providersError ? 'field__hint is-error' : 'field__hint'}>
             {providerHint}
             {' '}
             <Link className="text-link" to="/providers">服务商列表</Link>
           </span>
         </label>
-
-        {providerExtras}
-
-        <div className="access">
-          <CountryCombo
-            id={countryId}
-            value={draft.country}
+        {providerExtras ? <div className="is-wide">{providerExtras}</div> : null}
+        <div className="field is-wide">
+          <label className="field__label" htmlFor={usageId}>用途</label>
+          <input
+            id={usageId}
+            className="input"
+            aria-label="用途"
+            value={draft.usageTags}
             disabled={submitting}
-            onChange={(country) => onDraftChange({ ...draft, country })}
+            placeholder="多个用途用逗号分隔"
+            onChange={(event) => onDraftChange({ ...draft, usageTags: event.target.value })}
           />
-          <div className="access__pair">
-            <label className="field">
-              <span className="field__label">城市</span>
-              <input
-                className="input"
-                value={draft.city}
+          <div className="vps-facts-form__chips" role="group" aria-label="快捷选项">
+            {[...new Set([...USAGE_SUGGESTIONS, ...usageSuggestions, ...currentUsageTags])].map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                className="vps-facts-form__usage-chip"
+                aria-pressed={currentUsageTags.includes(tag)}
                 disabled={submitting}
-                onChange={(event) => onDraftChange({ ...draft, city: event.target.value })}
-              />
-            </label>
-            <label className="field field--ipv4">
-              <span className="field__label">IPv4</span>
-              <input
-                className="input mono-input"
-                value={draft.ipv4}
-                disabled={submitting}
-                spellCheck={false}
-                onChange={(event) => updateIPv4(event.target.value)}
-              />
-            </label>
+                onClick={() => onDraftChange({ ...draft, usageTags: toggleUsageTag(currentUsageTags, tag).join(', ') })}
+              >
+                {tag}
+              </button>
+            ))}
           </div>
         </div>
+        <div className="field">
+          <label className="field__label" htmlFor={importanceId}>重要性</label>
+          <select
+            id={importanceId}
+            className="input"
+            aria-label="重要性"
+            value={importanceValue}
+            disabled={submitting}
+            onChange={(event) => onDraftChange({ ...draft, importance: event.target.value })}
+          >
+            {IMPORTANCE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {draft.importance && !knownImportance ? <option value={draft.importance}>{draft.importance}</option> : null}
+          </select>
+        </div>
+        <Text label="标签" value={draft.labels} disabled={submitting} placeholder="用逗号分隔，例如 prod, edge" onChange={(labels) => onDraftChange({ ...draft, labels })} />
+      </Group>
 
-        <div className="row-2">
-          <div className="field">
-            <label className="field__label" htmlFor={usageId}>用途</label>
-            <input
-              id={usageId}
-              className="input"
-              aria-label="用途"
-              value={draft.usageTags}
-              disabled={submitting}
-              placeholder="生产, 自定义用途"
-              onChange={(event) => onDraftChange({
-                ...draft,
-                usageTags: event.target.value,
-              })}
-            />
-            <span className="field__hint">可填写多个用途，用逗号分隔。</span>
-            <div className="vps-facts-form__usage-chips" role="group" aria-label="快捷选项">
-              {[...new Set([...USAGE_SUGGESTIONS, ...usageSuggestions, ...currentUsageTags])].map((tag) => {
-                const selected = currentUsageTags.includes(tag)
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    className="vps-facts-form__usage-chip"
-                    aria-pressed={selected}
-                    disabled={submitting}
-                    onClick={() => onDraftChange({ ...draft, usageTags: toggleUsageTag(currentUsageTags, tag).join(', ') })}
-                  >
-                    {tag}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          <div className="field">
-            <label className="field__label" htmlFor={importanceId}>重要性</label>
-            <select
-              id={importanceId}
-              className="input"
-              aria-label="重要性"
-              value={importanceValue}
-              disabled={submitting}
-              onChange={(event) => onDraftChange({ ...draft, importance: event.target.value })}
-            >
-              {IMPORTANCE_OPTIONS.map(([value, label]) => (
-                <option key={value} value={value}>{label}</option>
-              ))}
-              {draft.importance && !knownImportance ? (
-                <option value={draft.importance}>{draft.importance}</option>
-              ) : null}
-            </select>
-          </div>
-        </div>
+      <Group title="地址与位置">
+        <Text label="IPv4" mono value={draft.ipv4} disabled={submitting} onChange={updateIPv4} />
+        <CountryCombo id={countryId} value={draft.country} disabled={submitting} onChange={(country) => onDraftChange({ ...draft, country })} />
+        <Text label="城市" value={draft.city} disabled={submitting} onChange={(city) => onDraftChange({ ...draft, city })} />
+      </Group>
 
-        <div className="row-2">
-          <label className="field">
-            <span className="field__label">有效期类型</span>
-            <select className="input" value={draft.validityMode} disabled={submitting} onChange={(event) => onDraftChange({ ...draft, validityMode: event.target.value as FactEditFormState['validityMode'] })}>
-              <option value="unknown">暂不确定</option>
-              <option value="fixed">固定到期日</option>
-              <option value="unlimited">无固定期限</option>
-            </select>
-          </label>
-          {draft.validityMode === 'fixed' ? (
-            <label className="field">
-              <span className="field__label">VPS 到期日</span>
-              <input className="input" type="date" value={draft.expiresAt} required disabled={submitting} onChange={(event) => onDraftChange({ ...draft, expiresAt: event.target.value })} />
-            </label>
-          ) : null}
-        </div>
+      <Group title="期限">
         <label className="field">
+          <span className="field__label">有效期类型</span>
+          <select className="input" value={draft.validityMode} disabled={submitting} onChange={(event) => onDraftChange({ ...draft, validityMode: event.target.value as FactEditFormState['validityMode'] })}>
+            <option value="unknown">暂不确定</option>
+            <option value="fixed">固定到期日</option>
+            <option value="unlimited">无固定期限</option>
+          </select>
+        </label>
+        {draft.validityMode === 'fixed' ? (
+          <label className="field">
+            <span className="field__label">VPS 到期日</span>
+            <input className="input" type="date" value={draft.expiresAt} required disabled={submitting} onChange={(event) => onDraftChange({ ...draft, expiresAt: event.target.value })} />
+          </label>
+        ) : null}
+        <label className="field is-wide">
           <span className="field__label">服务商自动续费</span>
           <select className="input" value={draft.autoRenewCheck} disabled={submitting} onChange={(event) => onDraftChange({ ...draft, autoRenewCheck: event.target.value as FactEditFormState['autoRenewCheck'], autoRenewCheckedAt: event.target.value === 'unchecked' ? '' : new Date().toISOString() })}>
             {AUTO_RENEW_CHECK_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
-          <span className="field__hint">按服务商控制台的实际设置填写；修改续费意向不会改动这里。{draft.autoRenewCheckedAt ? ` 核对于 ${new Date(draft.autoRenewCheckedAt).toLocaleString()}` : ''}</span>
+          <span className="field__hint">按服务商控制台的实际设置填写，与续费意向分开保存。{draft.autoRenewCheckedAt ? <>核对于 <When value={draft.autoRenewCheckedAt} /></> : null}</span>
         </label>
+      </Group>
 
-        <label className="field">
-          <span className="field__label">标签</span>
-          <input
-            className="input"
-            value={draft.labels}
-            disabled={submitting}
-            placeholder="prod, edge"
-            onChange={(event) => onDraftChange({ ...draft, labels: event.target.value })}
-          />
-          <span className="field__hint">用逗号分隔</span>
-        </label>
-
-        <label className="field">
+      <Group title="备注">
+        <label className="field is-wide">
           <span className="field__label">备注</span>
-          <textarea
-            id={noteId}
-            className="input"
-            rows={3}
-            value={draft.note}
-            disabled={submitting}
-            onChange={(event) => onDraftChange({ ...draft, note: event.target.value })}
-          />
+          <textarea id={noteId} className="input" rows={3} value={draft.note} disabled={submitting} onChange={(event) => onDraftChange({ ...draft, note: event.target.value })} />
         </label>
-      </div>
+      </Group>
 
       <details className="opt">
         <summary>
-          <span className="opt__name">可选设置</span>
-          <span className="opt__count">{OPTIONAL_COUNT} 项</span>
+          <span>可选设置</span>
+          <small>{filled.length > 0 ? `已填：${filled.join('、')}` : 'IPv6、单独 SSH、规格、来源等'}</small>
         </summary>
-        <div className="opt__body">
-          <label className="field">
-            <span className="field__label">获取来源</span>
-            <input className="input" value={draft.acquisitionSource} disabled={submitting} placeholder="购买、赠送、抽奖或其他来源" onChange={(event) => onDraftChange({ ...draft, acquisitionSource: event.target.value })} />
-            <span className="field__hint">获取来源独立记录，不决定续费方式。</span>
+        <Group title="网络与 SSH">
+          <label className="tg is-wide" htmlFor={ipv6EnabledId}>
+            <input id={ipv6EnabledId} type="checkbox" checked={ipv6Enabled} disabled={submitting} onChange={(event) => updateIPv6Enabled(event.target.checked)} />
+            <span>启用 IPv6</span>
           </label>
-          <div className="switches">
-            <label className="tg" htmlFor={ipv6EnabledId}>
-              <input
-                id={ipv6EnabledId}
-                type="checkbox"
-                checked={ipv6Enabled}
-                disabled={submitting}
-                onChange={(event) => updateIPv6Enabled(event.target.checked)}
-              />
-              <span className="tg-track" />
-              <span>启用 IPv6</span>
-            </label>
-          </div>
-          <label className="field" ref={ipv6FieldRef} hidden={!ipv6Enabled} data-revealed-by="ipv6">
+          <label className="field is-wide" ref={ipv6FieldRef} hidden={!ipv6Enabled} data-revealed-by="ipv6">
             <span className="field__label">IPv6 地址</span>
-            <input
-              className="input mono-input"
-              value={draft.ipv6}
-              disabled={submitting}
-              spellCheck={false}
-              onChange={(event) => onDraftChange({ ...draft, ipv6: event.target.value })}
-            />
+            <input className="input mono" value={draft.ipv6} disabled={submitting} spellCheck={false} onChange={(event) => onDraftChange({ ...draft, ipv6: event.target.value })} />
           </label>
-          <div className="switches">
-            <label className="tg" htmlFor={sshDiffersId}>
-              <input
-                id={sshDiffersId}
-                type="checkbox"
-                checked={sshHostDiffers}
-                disabled={submitting}
-                onChange={(event) => updateSSHHostDiffers(event.target.checked)}
-              />
-              <span className="tg-track" />
-              <span>单独填写 SSH</span>
-            </label>
-          </div>
-          <div className="access__pair" ref={sshFieldsRef} hidden={!sshHostDiffers} data-revealed-by="ssh">
+          <label className="tg is-wide" htmlFor={sshDiffersId}>
+            <input id={sshDiffersId} type="checkbox" checked={sshHostDiffers} disabled={submitting} onChange={(event) => updateSSHHostDiffers(event.target.checked)} />
+            <span>单独填写 SSH</span>
+          </label>
+          <div className="vps-facts-form__fields is-wide" ref={sshFieldsRef} hidden={!sshHostDiffers} data-revealed-by="ssh">
+            <Text label="SSH Host" mono value={draft.sshHost} disabled={submitting} onChange={(sshHost) => onDraftChange({ ...draft, sshHost })} />
             <label className="field">
-              <span className="field__label">SSH Host</span>
-              <input
-                className="input mono-input"
-                value={draft.sshHost}
-                disabled={submitting}
-                spellCheck={false}
-                onChange={(event) => onDraftChange({ ...draft, sshHost: event.target.value })}
-              />
-            </label>
-            <label className="field field--port">
               <span className="field__label">SSH 端口</span>
-              <input
-                className="input mono-input"
-                type="number"
-                min={1}
-                max={65535}
-                value={draft.sshPort}
-                disabled={submitting}
-                onChange={(event) => onDraftChange({ ...draft, sshPort: event.target.value })}
-              />
+              <input className="input mono" type="number" min={1} max={65535} value={draft.sshPort} disabled={submitting} onChange={(event) => onDraftChange({ ...draft, sshPort: event.target.value })} />
             </label>
           </div>
-          <div className="row-2">
-            <label className="field">
-              <span className="field__label">产品名</span>
-              <input
-                className="input"
-                value={draft.productName}
-                disabled={submitting}
-                onChange={(event) => onDraftChange({ ...draft, productName: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">订单号</span>
-              <input
-                className="input mono-input"
-                value={draft.orderRef}
-                disabled={submitting}
-                spellCheck={false}
-                onChange={(event) => onDraftChange({ ...draft, orderRef: event.target.value })}
-              />
-            </label>
-          </div>
-          <label className="field">
-            <span className="field__label">VPS 上的服务商名称</span>
-            <input
-              className="input"
-              value={draft.providerName}
-              disabled={submitting}
-              onChange={(event) => onDraftChange({ ...draft, providerName: event.target.value })}
-            />
-          </label>
-          <div className="row-2">
-            <label className="field">
-              <span className="field__label">区域</span>
-              <input
-                className="input"
-                value={draft.region}
-                disabled={submitting}
-                onChange={(event) => onDraftChange({ ...draft, region: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">数据中心</span>
-              <input
-                className="input"
-                value={draft.datacenter}
-                disabled={submitting}
-                onChange={(event) => onDraftChange({ ...draft, datacenter: event.target.value })}
-              />
-            </label>
-          </div>
-          <div className="row-2">
-            <label className="field">
-              <span className="field__label">SSH 用户</span>
-              <input
-                className="input mono-input"
-                value={draft.sshUser}
-                disabled={submitting}
-                spellCheck={false}
-                onChange={(event) => onDraftChange({ ...draft, sshUser: event.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">操作系统</span>
-              <input
-                className="input"
-                value={draft.osName}
-                disabled={submitting}
-                onChange={(event) => onDraftChange({ ...draft, osName: event.target.value })}
-              />
-            </label>
-          </div>
-          <label className="field">
-            <span className="field__label">虚拟化</span>
-            <input
-              className="input"
-              value={draft.virtualization}
-              disabled={submitting}
-              onChange={(event) => onDraftChange({ ...draft, virtualization: event.target.value })}
-            />
-          </label>
-        </div>
+          <Text label="SSH 用户" mono value={draft.sshUser} disabled={submitting} onChange={(sshUser) => onDraftChange({ ...draft, sshUser })} />
+        </Group>
+        <Group title="规格与机房">
+          <Text label="产品名" value={draft.productName} disabled={submitting} onChange={(productName) => onDraftChange({ ...draft, productName })} />
+          <Text label="操作系统" value={draft.osName} disabled={submitting} onChange={(osName) => onDraftChange({ ...draft, osName })} />
+          <Text label="虚拟化" value={draft.virtualization} disabled={submitting} onChange={(virtualization) => onDraftChange({ ...draft, virtualization })} />
+          <Text label="数据中心" value={draft.datacenter} disabled={submitting} onChange={(datacenter) => onDraftChange({ ...draft, datacenter })} />
+          <Text label="区域" value={draft.region} disabled={submitting} onChange={(region) => onDraftChange({ ...draft, region })} />
+        </Group>
+        <Group title="来源">
+          <Text label="获取来源" value={draft.acquisitionSource} disabled={submitting} placeholder="购买、赠送、抽奖等" onChange={(acquisitionSource) => onDraftChange({ ...draft, acquisitionSource })} />
+          <Text label="订单号" mono value={draft.orderRef} disabled={submitting} onChange={(orderRef) => onDraftChange({ ...draft, orderRef })} />
+          <Text label="VPS 上的服务商名称" value={draft.providerName} disabled={submitting} onChange={(providerName) => onDraftChange({ ...draft, providerName })} />
+        </Group>
       </details>
     </form>
+  )
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="vps-facts-form__group"><h4>{title}</h4><div className="vps-facts-form__fields">{children}</div></section>
+}
+
+function Text({ label, value, onChange, disabled, mono, placeholder }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  disabled: boolean
+  mono?: boolean
+  placeholder?: string
+}) {
+  return (
+    <label className="field">
+      <span className="field__label">{label}</span>
+      <input className={mono ? 'input mono' : 'input'} value={value} disabled={disabled} placeholder={placeholder} {...(mono ? { spellCheck: false } : {})} onChange={(event) => onChange(event.target.value)} />
+    </label>
   )
 }

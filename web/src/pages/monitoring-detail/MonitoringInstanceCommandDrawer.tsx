@@ -4,6 +4,7 @@ import { ActionConfirmationModal } from '../../components/ActionConfirmationModa
 import { Modal } from '../../components/atoms'
 import type { MonitoringInstanceCommand } from '../../config/commands'
 import type { MonitoringInstanceRecord } from '../../lib/types'
+import { Icon } from '../../ui'
 import { MonitoringInstanceCommandResult } from './MonitoringInstanceCommandResult'
 
 export type MonitoringInstanceCommandDrawerMode = 'execute' | 'result'
@@ -66,46 +67,43 @@ export function MonitoringInstanceCommandDrawer({
         onClose={onClose}
         title={executable ? '执行命令' : '最近命令结果'}
         ariaLabel={executable ? '执行命令抽屉' : '最近命令结果抽屉'}
-        size="md"
+        size="lg"
+        contentClassName="hf-sheet md-sheet md-commands"
       >
-        <div className="monitoring-detail-commands">
+        <div className="md-cmd">
           {executable ? (
             <>
-              <p className="monitoring-detail-dialog__subject">
-                命令由 agent 编译期白名单执行，不接受自定义参数。
-              </p>
-              <div className="monitoring-detail-commands__list">
-                {commands.map((command) => (
+              <p className="hf-note">命令由 agent 编译期白名单执行，不接受自定义参数。</p>
+              <div className="md-cmd__list">
+                {commands.map(command => (
                   <button
                     key={command.id}
-                    className="monitoring-detail-commands__item"
+                    type="button"
+                    className="md-cmd__item"
                     disabled={commandPending}
                     onClick={() => handleCommandClick(command)}
                   >
-                    <span className="monitoring-detail-commands__name">
-                      {command.name}
+                    <span className="md-cmd__head">
+                      <span className="mono md-cmd__name">{command.name}</span>
                       {command.sensitivity === 'sensitive' ? (
-                        <span className="monitoring-detail-commands__sensitive">敏感</span>
+                        <span className="md-cmd__sens">敏感</span>
                       ) : null}
+                      <Icon name="play" size={12} className="md-cmd__go" />
                     </span>
-                    <span className="monitoring-detail-commands__desc">{command.description}</span>
+                    <span className="md-cmd__desc">{command.description}</span>
                   </button>
                 ))}
               </div>
             </>
           ) : (
-            <p className="monitoring-detail-dialog__subject">
-              仅查看最近一次命令的执行结果；此处不下发新命令。
-            </p>
+            <p className="hf-note">仅查看最近一次命令的执行结果；此处不下发新命令。</p>
           )}
 
           {error ? (
-            <p className="monitoring-detail-commands__error" role="alert">
-              {error}
-            </p>
+            <p className="md-cmd__error" role="alert">{error}</p>
           ) : null}
           {pollError ? (
-            <p className="monitoring-detail-commands__error" role="status">
+            <p className="md-cmd__error" role="status">
               {pollError}
               {onRetryPoll ? (
                 <button type="button" className="btn sm ghost" onClick={onRetryPoll}>重试</button>
@@ -116,7 +114,7 @@ export function MonitoringInstanceCommandDrawer({
           {monitoringInstance.last_action ? (
             <MonitoringInstanceCommandResult action={monitoringInstance.last_action} labels={commandLabels} />
           ) : executable ? null : (
-            <p className="monitoring-detail-dialog__subject">暂无命令结果。</p>
+            <p className="hf-note">暂无命令结果。</p>
           )}
         </div>
       </Modal>

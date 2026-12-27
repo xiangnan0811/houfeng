@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { cx, Icon, Readout } from '../../ui'
 
-import { Button, Input } from '../../components/atoms'
+import { Button } from '../../components/atoms'
 import { ApiError } from '../../lib/apiRequest'
 import { applyRecordImport, dryRunRecordImport } from '../../lib/recordsApi'
 import type {
@@ -14,6 +15,10 @@ import {
   type RecordImportCatalog,
 } from './RecordImportDestinationPicker'
 import { RECORD_SUBJECT_KIND_LABELS } from './recordLabels'
+import './RecordSearch.css'
+
+const ENTITY_LABELS: Record<string, string> = { record: '条记录', attachment: '个附件', evidence: '份证据', revision: '个修订' }
+const countBy = (keys: string[]) => [...keys.reduce((map, key) => map.set(key, (map.get(key) ?? 0) + 1), new Map<string, number>())]
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError'
@@ -48,7 +53,7 @@ function confirmedSubject(
   return `服务器确认：${name}（${kindLabel} ${echoed.subject_id}）`
 }
 
-export function RecordImportPanel() {
+export function RecordImportPanel({ onApplied }: { onApplied?: (recordIds: string[]) => void } = {}) {
   const [file, setFile] = useState<File | null>(null)
   const [kind, setKind] = useState<RecordSubjectKind | ''>('')
   const [subjectId, setSubjectId] = useState('')
@@ -58,6 +63,7 @@ export function RecordImportPanel() {
   const [appliedIds, setAppliedIds] = useState<string[] | null>(null)
   const [needsNewPreview, setNeedsNewPreview] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const [progress, setProgress] = useState('')
   const [message, setMessage] = useState('')
   const keyRef = useRef(crypto.randomUUID())
@@ -89,6 +95,11 @@ export function RecordImportPanel() {
     invalidateInFlight()
     releaseOutcome()
     if (rotate) rotateKey()
+  }
+
+  function chooseFile(next: File | null) {
+    setFile(next)
+    discard(true)
   }
 
   // A ready catalog that no longer lists the current id is what drops it.
@@ -178,6 +189,7 @@ export function RecordImportPanel() {
         if (generation !== generationRef.current) return
         setAppliedIds(result.record_ids)
         setProgress('')
+        onApplied?.(result.record_ids)
       })
       .catch((error: unknown) => {
         if (generation !== generationRef.current || isAbortError(error)) return
@@ -198,92 +210,91 @@ export function RecordImportPanel() {
       })
   }
 
+  const imported = plan ? countBy(plan.remaps.map((remap) => remap.entity_kind)) : []
+
   return (
-    <section className="record-tool" aria-label="记录导入" aria-busy={busy}>
-      <RecordImportDestinationPicker
-        disabled={busy}
-        kind={kind}
-        subjectId={subjectId}
-        onKindChange={(next) => {
-          if (next === kind) return
-          setKind(next)
-          setSubjectId('')
-          setSubjectLabel('')
-          discard(true)
-        }}
-        onSubjectChange={(subject) => {
-          const nextId = subject?.id ?? ''
-          if (nextId === subjectId) return
-          setSubjectId(nextId)
-          setSubjectLabel(subject?.label ?? '')
-          discard(true)
-        }}
-        onCatalogChange={onCatalogChange}
-      />
-      <Input
-        label="归档文件"
-        type="file"
-        accept="application/zip,.zip"
-        disabled={busy}
-        onChange={(event) => {
-          setFile(event.target.files?.[0] ?? null)
-          discard(true)
-        }}
-      />
-      <div className="record-tool__actions">
-        <Button
-          size="lg"
-          variant="secondary"
-          disabled={busy || !canPreview || appliedIds !== null || plan !== null}
-          onClick={() => runDryRun(false)}
-        >
-          预检导入
-        </Button>
-        <Button
-          size="lg"
-          variant="secondary"
-          disabled={busy || !canPreview || appliedIds !== null || (plan === null && !needsNewPreview)}
-          onClick={() => runDryRun(true)}
-        >
-          重新预检
-        </Button>
-        <Button size="lg" disabled={busy || plan === null || appliedIds !== null} onClick={runApply}>
-          确认应用
-        </Button>
+    <section className="rs-tool rs-import" aria-label="记录导入" aria-busy={busy}>
+      <div className="rs-import__source">
+        <label className={cx('rs-drop', file && 'has-file', dragging && 'is-over', busy && 'is-disabled')}
+          onDragOver={(event) => { event.preventDefault(); if (!busy) setDragging(true) }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDragging(false)
+            const dropped = event.dataTransfer.files[0]
+            if (!busy && dropped) chooseFile(dropped)
+          }}>
+          <input type="file" className="visually-hidden" aria-label="归档文件" accept="application/zip,.zip" disabled={busy}
+            onChange={(event) => chooseFile(event.target.files?.[0] ?? null)} />
+          <Icon name={file ? 'archive' : 'upload'} size={22} />
+          <span>{file ? file.name : '选择或拖入归档 ZIP'}<small>{file ? `${Math.max(1, Math.round(file.size / 1000))} KB · 点击更换` : '候风导出的机器归档'}</small></span>
+        </label>
+        <RecordImportDestinationPicker
+          disabled={busy}
+          kind={kind}
+          subjectId={subjectId}
+          onKindChange={(next) => {
+            if (next === kind) return
+            setKind(next)
+            setSubjectId('')
+            setSubjectLabel('')
+            discard(true)
+          }}
+          onSubjectChange={(subject) => {
+            const nextId = subject?.id ?? ''
+            if (nextId === subjectId) return
+            setSubjectId(nextId)
+            setSubjectLabel(subject?.label ?? '')
+            discard(true)
+          }}
+          onCatalogChange={onCatalogChange}
+        />
       </div>
-      {progress ? <p className="record-tool__message" role="status">{progress}</p> : null}
-      {plan ? (
-        <>
-          <p className="record-tool__target">{confirmedSubject(plan, kind, subjectId, subjectLabel)}</p>
-          <ul className="record-tool__list">
-            {plan.remaps.map((remap) => (
-              <li key={`${remap.entity_kind}-${remap.source_id}`}>
-                {remap.entity_kind} {remap.source_id} → {remap.target_id}
-              </li>
-            ))}
-            {plan.quarantine.map((item) => (
-              <li key={item.digest}>{item.kind} {item.schema}：{item.reason}</li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {appliedIds ? (
-        <div>
-          <p className="record-tool__message" role="status">{`已导入 ${appliedIds.length} 条记录`}</p>
-          {appliedIds.length > 0 ? (
-            <ul className="record-tool__list">
+      <div className="rs-import__plan">
+        {appliedIds ? (
+          <>
+            <p className="rs-import__done" role="status"><Icon name="ok" size={18} />{`已导入 ${appliedIds.length} 条记录`}</p>
+            <ul className="rs-import__links">
               {appliedIds.map((recordId) => (
-                <li key={recordId}>
-                  <Link to={recordDetailHref(recordId)}>{`查看记录 ${recordId}`}</Link>
-                </li>
+                <li key={recordId}><Link to={recordDetailHref(recordId)} aria-label={`查看记录 ${recordId}`}><Icon name="book" size={14} /><code className="hf-clip">{recordId}</code><Icon name="arrowRight" size={13} /></Link></li>
               ))}
             </ul>
-          ) : null}
-        </div>
-      ) : null}
-      {message ? (
-        <p className="record-tool__message" role={messageIsFailure ? 'alert' : 'status'}>{message}</p>
-      ) : null}
+          </>
+        ) : plan ? (
+          <>
+            <div className="rs-import__counts">
+              {imported.map(([entity, count]) => <Readout key={entity} value={count} unit={ENTITY_LABELS[entity] ?? entity} />)}
+              {plan.quarantine.length ? <Readout value={plan.quarantine.length} unit="项隔离" tone="alert" /> : null}
+            </div>
+            <p>{confirmedSubject(plan, kind, subjectId, subjectLabel)}</p>
+            {plan.quarantine.length ? <ul className="rs-import__quarantine" aria-label="已隔离的证据">{plan.quarantine.map((item) => <li key={item.digest}><span>{item.kind} {item.schema}</span>{item.reason}</li>)}</ul> : null}
+            {plan.remaps.length ? (
+              <details>
+                <summary>新旧标识对照</summary>
+                <ul>{plan.remaps.map((remap) => (
+                  <li key={`${remap.entity_kind}-${remap.source_id}`}>{ENTITY_LABELS[remap.entity_kind] ?? remap.entity_kind}<code>{remap.source_id}</code><Icon name="arrowRight" size={12} /><code>{remap.target_id}</code></li>
+                ))}</ul>
+              </details>
+            ) : null}
+          </>
+        ) : (
+          <ol className="rs-import__steps">
+            <li className={file ? 'is-done' : undefined}>选择归档</li>
+            <li className={destination ? 'is-done' : undefined}>指定主体</li>
+            <li className={busy ? 'is-now' : undefined}>预检内容</li>
+            <li>确认应用</li>
+          </ol>
+        )}
+      </div>
+      <div className="rs-tool__foot">
+        {message ? <p role={messageIsFailure ? 'alert' : 'status'} className={messageIsFailure ? 'is-error' : undefined}>{message}</p> : progress ? <p role="status">{progress}</p> : null}
+        {appliedIds ? null : plan || needsNewPreview ? (
+          <Button variant={plan ? 'ghost' : 'primary'} disabled={busy || !canPreview} onClick={() => runDryRun(true)}>重新预检</Button>
+        ) : (
+          <Button disabled={busy || !canPreview} onClick={() => runDryRun(false)}>预检导入</Button>
+        )}
+        {plan && !appliedIds ? <Button disabled={busy} onClick={runApply}>确认应用</Button> : null}
+      </div>
     </section>
   )
 }

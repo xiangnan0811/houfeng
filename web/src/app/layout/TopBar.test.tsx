@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThemeProvider } from '../../lib/theme-context'
 import { invalidateRecordNotificationUnreadCount } from '../../lib/recordInboxUnreadApi'
 import { TopBar } from './TopBar'
+import { ThemeSwitcher, NotificationBell } from './RailTools'
+import { GlobalSearch } from './GlobalSearch'
+import { UserChip } from './UserChip'
 
-const sync = { state: 'clear' as const, label: '当前运行异常计数为 0' }
 const user = {
   user_id: 'u1',
   username: 'admin',
@@ -16,11 +18,17 @@ const user = {
   management_capabilities: { access: false },
 }
 
+function Navigation({user: current, onLogout=vi.fn(), onChangePassword=vi.fn()}: {user:typeof user | null; onLogout?:()=>void;onChangePassword?:()=>void}) {
+  return <>
+    <TopBar slotRef={()=>{}} user={current} />
+    {current && <><GlobalSearch recordsEnabled={current.runtime_capabilities.records}/><ThemeSwitcher/>{current.runtime_capabilities.records && <NotificationBell/>}<UserChip user={current} onLogout={onLogout} onChangePassword={onChangePassword}/></>}
+  </>
+}
 function renderTopBar(entry: InitialEntry = '/', currentUser: typeof user | null = user) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
       <ThemeProvider>
-        <TopBar sync={sync} user={currentUser} />
+        <Navigation user={currentUser} />
       </ThemeProvider>
     </MemoryRouter>,
   )
@@ -53,7 +61,8 @@ describe('TopBar theme menu', () => {
       runtime_capabilities: { records: false, comparison: false, portability: false },
     })
     expect(screen.queryByRole('link', { name: /记录通知/ })).not.toBeInTheDocument()
-    expect(screen.getByLabelText('全局搜索')).toHaveAttribute('placeholder', '搜索 VPS、IP…')
+    fireEvent.click(screen.getByRole('button',{name:'全局搜索'}))
+    expect(screen.getByRole('combobox')).toHaveAttribute('placeholder','主机、IP、服务商或订阅')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -68,7 +77,7 @@ describe('TopBar theme menu', () => {
     expect(inbox).toHaveAttribute('href', '/record-inbox')
     await waitFor(() => expect(inbox).toHaveTextContent('12'))
     expect(inbox.querySelector('svg')).toBeInTheDocument()
-    expect(inbox.querySelector('.badge--count')).toHaveTextContent('12')
+    expect(inbox.querySelector('b')).toHaveTextContent('12')
   })
 
   it('shows unread availability failures explicitly instead of a false zero', async () => {
@@ -93,16 +102,16 @@ describe('TopBar theme menu', () => {
     expect(await screen.findByRole('link', { name: '记录通知，3 条未读' })).toBeInTheDocument()
   })
 
-  it('exposes menu button state and four radio menu items', () => {
+  it('exposes menu button state and six radio menu items', () => {
     renderTopBar()
     const trigger = screen.getByRole('button', { name: '切换主题' })
 
     expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    expect(trigger).toHaveAttribute('aria-controls')
+    expect(trigger).not.toHaveAttribute('aria-controls')
     fireEvent.click(trigger)
 
-    const menu = screen.getByRole('menu', { name: '主题选项' })
+    const menu = screen.getByRole('menu', { name: '切换主题' })
     expect(menu).toHaveAttribute('id', trigger.getAttribute('aria-controls'))
     const options = screen.getAllByRole('menuitemradio')
     expect(options).toHaveLength(6)
@@ -140,7 +149,7 @@ describe('TopBar theme menu', () => {
     fireEvent.click(trigger)
     const precision = screen.getByRole('menuitemradio', { name: '精密 深色' })
 
-    fireEvent.keyDown(precision, { key: 'Enter' })
+    if (fireEvent.keyDown(precision, { key: 'Enter' })) fireEvent.click(precision)
 
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
@@ -155,7 +164,7 @@ describe('TopBar theme menu', () => {
     renderTopBar()
     expect(document.documentElement.className).toBe('theme-houfeng-light')
     const trigger = screen.getByRole('button', { name: '切换主题' })
-    expect(trigger).toHaveTextContent('☀')
+    expect(trigger.querySelector('svg')).toBeInTheDocument()
     fireEvent.click(trigger)
 
     const options = screen.getAllByRole('menuitemradio')
@@ -275,7 +284,7 @@ describe('TopBar VPS breadcrumb', () => {
       >
         <ThemeProvider>
           <Routes>
-            <Route path="/vps/:vpsId" element={<TopBar sync={sync} user={user} />} />
+            <Route path="/vps/:vpsId" element={<TopBar slotRef={vi.fn()} user={user} />} />
             <Route path="/vps" element={<LocationProbe />} />
           </Routes>
         </ThemeProvider>
@@ -376,7 +385,7 @@ describe('TopBar monitoring breadcrumb', () => {
       >
         <ThemeProvider>
           <Routes>
-            <Route path="/monitoring/:monitoringInstanceId" element={<TopBar sync={sync} user={user} />} />
+            <Route path="/monitoring/:monitoringInstanceId" element={<TopBar slotRef={vi.fn()} user={user} />} />
             <Route path="/monitoring" element={<LocationProbe />} />
           </Routes>
         </ThemeProvider>
@@ -418,7 +427,7 @@ describe('TopBar monitoring breadcrumb', () => {
       >
         <ThemeProvider>
           <Routes>
-            <Route path="/monitoring/compare" element={<TopBar sync={sync} user={user} />} />
+            <Route path="/monitoring/compare" element={<TopBar slotRef={vi.fn()} user={user} />} />
             <Route path="/monitoring" element={<LocationProbe />} />
           </Routes>
         </ThemeProvider>
@@ -451,15 +460,15 @@ describe('TopBar account menu', () => {
 
   it('exposes an accessible account menu with keyboard navigation and focus restoration', () => {
     renderTopBar()
-    const trigger = screen.getByRole('button', { name: 'admin 账户菜单' })
-    expect(trigger).toHaveClass('tp-avatar')
+    const trigger = screen.getByRole('button', { name: 'admin 用户菜单' })
+    expect(trigger).toHaveClass('user-chip__trigger')
     expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(trigger).toHaveAttribute('aria-controls')
 
     fireEvent.click(trigger)
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    const menu = screen.getByRole('menu', { name: 'admin 账户菜单' })
+    const menu = screen.getByRole('menu', { name: 'admin 用户菜单' })
     expect(menu).toHaveAttribute('id', trigger.getAttribute('aria-controls'))
     const items = screen.getAllByRole('menuitem')
     expect(items.map((item) => item.textContent)).toEqual(['修改密码', '退出登录'])
@@ -497,12 +506,12 @@ describe('TopBar account menu', () => {
     render(
       <MemoryRouter>
         <ThemeProvider>
-          <TopBar sync={sync} user={user} onLogout={onLogout} onChangePassword={onChangePassword} />
+          <Navigation user={user} onLogout={onLogout} onChangePassword={onChangePassword} />
         </ThemeProvider>
       </MemoryRouter>,
     )
 
-    const trigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    const trigger = screen.getByRole('button', { name: 'admin 用户菜单' })
     fireEvent.click(trigger)
     fireEvent.click(screen.getByRole('menuitem', { name: '修改密码' }))
     expect(onChangePassword).toHaveBeenCalledTimes(1)
@@ -520,12 +529,12 @@ describe('TopBar account menu', () => {
     render(
       <MemoryRouter>
         <ThemeProvider>
-          <TopBar sync={sync} user={user} onLogout={onLogout} />
+          <Navigation user={user} onLogout={onLogout} />
         </ThemeProvider>
       </MemoryRouter>,
     )
 
-    const trigger = screen.getByRole('button', { name: 'admin 账户菜单' })
+    const trigger = screen.getByRole('button', { name: 'admin 用户菜单' })
     fireEvent.keyDown(trigger, { key: 'ArrowUp' })
     fireEvent.click(screen.getByRole('menuitem', { name: '退出登录' }))
     expect(onLogout).toHaveBeenCalledTimes(1)

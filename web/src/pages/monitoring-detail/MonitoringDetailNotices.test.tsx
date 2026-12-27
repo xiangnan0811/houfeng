@@ -112,13 +112,12 @@ describe('MonitoringDetailNotices', () => {
       }),
       incidents,
     })
-    const notice = container.querySelector('.observability-notice--critical')
+    const notice = container.querySelector('.hf-notice[data-tone="critical"]')
     expect(notice).not.toBeNull()
-    expect(notice).toHaveTextContent('严重')
+    expect(notice).toHaveAttribute('role', 'alert')
     expect(notice).toHaveTextContent('磁盘使用率持续超过阈值')
-    expect(notice?.querySelector('.observability-notice__actions')).toContainElement(
-      screen.getByRole('button', { name: '查看事件' }),
-    )
+    expect(notice).toHaveTextContent('活跃 2')
+    expect(notice).toContainElement(screen.getByRole('button', { name: '查看事件' }))
     expect(container.querySelector('.text-link')).toBeNull()
   })
 
@@ -143,7 +142,7 @@ describe('MonitoringDetailNotices', () => {
     })
     expect(screen.getByText('心跳超时')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '查看事件' })).toBeInTheDocument()
-    expect(screen.queryByText('可信心跳已超时')).not.toBeInTheDocument()
+    expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
   })
 
   it('raises stale heartbeat into its own notice when no incident exists', () => {
@@ -151,9 +150,9 @@ describe('MonitoringDetailNotices', () => {
       heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:30:00Z' },
       sample: sample({ observed_at: '2026-04-24T04:00:00Z' }),
     })
-    const notice = container.querySelector('.observability-notice--notice')
-    expect(notice).toHaveTextContent('心跳超时')
-    expect(notice).toHaveTextContent('可信心跳已超时')
+    const notice = container.querySelector('.hf-notice[data-tone="stale"]')
+    expect(notice).toHaveTextContent('心跳过期')
+    expect(notice).toHaveTextContent('下方读数停在那一刻')
     expect(screen.queryByRole('button', { name: '查看事件' })).not.toBeInTheDocument()
   })
 
@@ -166,30 +165,28 @@ describe('MonitoringDetailNotices', () => {
       heartbeatFreshness: { kind: 'missing' },
       sample: null,
     })
-    expect(container.querySelector('.observability-notice')).toBeNull()
+    expect(container.querySelector('.hf-notice')).toBeNull()
   })
 
   it('surfaces maintenance and pause as their own wells', () => {
     const maintenance = renderNotices({
       monitoringInstance: instance({ monitoring_status: '维护中' }),
     })
-    expect(maintenance.container.querySelector('.observability-notice--maintenance')).toHaveTextContent('观测继续，异常通知已抑制')
+    expect(maintenance.container.querySelector('.hf-notice[data-tone="maintenance"]')).toHaveTextContent('观测继续，异常通知已抑制')
     maintenance.unmount()
 
     const paused = renderNotices({
       monitoringInstance: instance({ monitoring_status: '暂停' }),
     })
-    expect(paused.container.querySelector('.observability-notice--offline')).toHaveTextContent('监控已暂停')
+    expect(paused.container.querySelector('.hf-notice[data-tone="idle"]')).toHaveTextContent('监控已暂停')
   })
 
   it('keeps the binding-conflict action inside the notice well', () => {
     const { container } = renderNotices({
       monitoringInstance: instance({ binding_status: '指纹变更待确认' }),
     })
-    const notice = container.querySelector('.observability-notice--alert')
+    const notice = container.querySelector('.hf-notice[data-tone="alert"]')
     expect(notice).toHaveTextContent('绑定冲突待确认')
-    expect(notice?.querySelector('.observability-notice__actions')).toContainElement(
-      screen.getByRole('button', { name: '处置绑定冲突' }),
-    )
+    expect(notice).toContainElement(screen.getByRole('button', { name: '处置绑定冲突' }))
   })
 })

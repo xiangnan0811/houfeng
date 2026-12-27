@@ -51,9 +51,9 @@ describe('RenewalDecisionModal', () => {
       />,
     )
 
-    fireEvent.change(screen.getByLabelText('续费决策'), { target: { value: 'cancel' } })
+    fireEvent.click(screen.getByRole('button', { name: '决定不续费' }))
     fireEvent.change(screen.getByLabelText('决策理由'), { target: { value: '不再续费' } })
-    fireEvent.submit(screen.getByRole('button', { name: '保存续费决策' }).closest('form')!)
+    fireEvent.click(screen.getByRole('button', { name: '保存续费决策' }))
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
 
     expect(onUpdateDraft).toHaveBeenNthCalledWith(1, { renewalDecision: 'cancel', reason: '' })

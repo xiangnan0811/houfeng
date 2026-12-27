@@ -1,106 +1,23 @@
-.login-page {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg);
-  padding: var(--space-6);
-}
+@layer pages {
+/* Login: the instrument on one side, the only thing to do on the other. */
+.login-page { display: grid; align-items: stretch; justify-content: stretch; grid-template-columns: minmax(0, 1fr) minmax(420px, 34vw); min-height: 100dvh; padding: 0; background: var(--bg) }
+.lg-field { position: relative; overflow: hidden; background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 58%) }
+.lg-wind { position: absolute; inset: 0; width: 100%; height: 100% }
+.lg-wind g g path { fill: none; stroke: color-mix(in srgb, var(--accent) calc(var(--near) * 100%), var(--line-2)); stroke-width: 1.1; opacity: calc(.42 + var(--near) * .5); stroke-dasharray: 1; animation: lg-blow 1.5s calc(var(--i) * 28ms) cubic-bezier(.3, .6, .2, 1) backwards }
+@keyframes lg-blow { from { stroke-dashoffset: 1 } }
+.lg-disc { fill: var(--bg); stroke: var(--line-2) }
+.lg-tick { stroke: var(--line-2) } .lg-tick.is-six { stroke: var(--dim) } .lg-tick.is-main { stroke: var(--text); stroke-width: 1.6 }
+.lg-orbit { fill: none; stroke: var(--line-2); stroke-dasharray: 1 5 }
+.lg-wind text { fill: var(--sub); font: 500 15px var(--font-sans); text-anchor: middle; dominant-baseline: central }
+.lg-needle { transform: rotate(-14deg); animation: lg-settle 1.5s cubic-bezier(.3, .6, .2, 1) } .lg-needle path:first-child { fill: var(--accent) } .lg-needle path:last-child { fill: color-mix(in srgb, var(--accent) 45%, var(--bg)) }
+@keyframes lg-settle { from { transform: rotate(-96deg) } }
+.lg-pin { fill: var(--bg); stroke: var(--accent); stroke-width: 2 } .lg-brand::before { content: ''; position: absolute; inset: -46px -70px -40px -60px; z-index: -1; background: radial-gradient(closest-side, var(--bg) 55%, transparent) } .lg-brand { position: absolute; top: 34px; left: 40px; display: flex; align-items: center; gap: 14px; margin: 0; z-index: 1 } .lg-brand svg { color: var(--accent) } .lg-brand span { display: grid; font-size: 24px; font-weight: 650; line-height: 30px; letter-spacing: .12em } .lg-brand small { color: var(--dim); font-size: 12px; font-weight: 400; line-height: 16px; letter-spacing: .04em }
 
-.login-page__card {
-  position: relative;
-  width: min(100%, 360px);
-  padding: var(--space-8) var(--space-6) var(--space-6);
-  background: var(--surface);
-  border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-2);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.login-page__brand {
-  text-align: center;
-  margin-bottom: var(--space-4);
-}
-.login-page__brand-zh {
-  font-family: var(--font-serif);
-  font-size: var(--type-display-size);
-  font-weight: 500;
-  letter-spacing: 0.12em;
-  color: var(--text-primary);
-}
-.login-page__brand-en {
-  font-family: var(--font-sans);
-  font-size: var(--type-small-size);
-  color: var(--text-muted);
-  margin-top: var(--space-2);
-}
-
-.login-page__error {
-  padding: var(--space-2) var(--space-3);
-  background: color-mix(in srgb, var(--color-state-critical) 8%, transparent);
-  border: var(--border-w) solid color-mix(in srgb, var(--color-state-critical) 30%, transparent);
-  border-left-width: var(--border-w-strong);
-  border-radius: var(--radius-1);
-  color: color-mix(in srgb, var(--color-state-critical) 78%, var(--text-primary));
-  font-size: var(--type-small-size);
-}
-
-.login-page__field label {
-  display: block;
-  font-size: var(--type-small-size);
-  color: var(--text-secondary);
-  margin-bottom: var(--space-1);
-  font-weight: 500;
-}
-.login-page__field input {
-  width: 100%;
-  padding: 10px 14px;
-  border-radius: var(--radius-2);
-  border: var(--border-w) solid var(--border);
-  background: var(--control-bg);
-  color: var(--text-primary);
-  font-size: var(--type-body-size);
-  font-family: inherit;
-  transition: border-color var(--dur-micro) var(--ease-calm);
-}
-.login-page__field input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-.login-page__field input:focus-visible,
-.lc-btn:focus-visible {
-  outline: var(--border-w-strong) solid var(--accent);
-  outline-offset: 2px;
-}
-
-.lc-btn {
-  width: 100%;
-  padding: 11px;
-  border-radius: var(--radius-2);
-  background: var(--accent);
-  color: var(--bg);
-  border: none;
-  font-size: var(--type-body-size);
-  font-weight: 500;
-  cursor: pointer;
-  margin-top: var(--space-2);
-  font-family: inherit;
-  transition: background-color var(--dur-micro) var(--ease-calm);
-}
-.lc-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.lc-btn:hover:not(:disabled) {
-  background: var(--accent-strong);
-}
-
-.login-page__footer {
-  text-align: center;
-  font-size: var(--type-small-size);
-  color: var(--text-muted);
-  margin-top: var(--space-4);
+.lg-side { display: grid; grid-template-rows: 1fr auto; padding: 40px clamp(32px, 5vw, 84px) 30px; border-left: 1px solid var(--line); background: var(--panel) }
+.lg-form { display: grid; align-self: center; gap: 18px; width: 100%; max-width: 360px; margin: 0 auto; padding-bottom: 28px; animation: hf-rise var(--calm) var(--ease) }
+.lg-form h1 { font-size: 26px; line-height: 34px } .lg-next { margin: -16px 0 10px; color: var(--dim); font-size: 13px }
+.lg-form .input { min-height: 44px; padding-inline: 14px; font-size: 15px } .lg-form .btn { min-height: 44px; margin-top: 6px; font-size: 15px }
+.lg-error { display: flex; align-items: center; gap: 8px; color: var(--red); font-size: 13px; line-height: 20px }
+.lg-foot { color: var(--dim); font-size: 12px; text-align: center } .lg-foot a { color: var(--dim); font-weight: 400 } .lg-foot a:hover { color: var(--accent) }
+@media (max-width: 860px) { .login-page { grid-template-columns: 1fr; grid-template-rows: 32dvh 1fr } .lg-side { padding-top: 28px; border: 0; border-top: 1px solid var(--line) } .lg-brand { top: 18px; left: 20px } }
 }

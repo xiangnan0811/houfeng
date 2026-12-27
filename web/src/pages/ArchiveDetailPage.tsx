@@ -1,12 +1,8 @@
-import { VPSArchivedAmendment } from './vps-detail/VPSArchivedAmendment'
-import { VPSCopyValueButton } from './vps-detail/VPSCopyValueButton'
-import { VPSLifecycleWorkspace } from './vps-detail/VPSLifecycleWorkspace'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 
-import { Modal, MonoDigits, TabPanel, Tabs } from '../components/atoms'
+import { Button, Modal, MonoDigits, TabPanel, Tabs } from '../components/atoms'
 import { DependencyStatusCorrection } from '../components/DependencyStatusCorrection'
-import { PageState as PageStateView } from '../components/PageState'
 import {
   ApiError,
   getVPSArchiveReview,
@@ -14,19 +10,15 @@ import {
   listSubscriptions,
   restoreVPSFromArchive,
 } from '../lib/api'
-import { VPS_AUTO_RENEW_CHECK_LABELS, type ArchiveReview, type SubscriptionRecord, type VPSTimeline } from '../lib/types'
 import { formatDateTime, formatOptional } from '../lib/format'
-import { LifecycleBadge } from './assetPageBadges'
-import { renewalLabel, vpsLocationLabel } from './assetPageUtils'
+import type { ArchiveReview, SubscriptionRecord, VPSTimeline } from '../lib/types'
+import { useCopyToClipboard } from '../lib/useCopyToClipboard'
+import { vpsLocationLabel } from './assetPageUtils'
+import { VPSLifecycleWorkspace } from './vps-detail/VPSLifecycleWorkspace'
+import { archiveDayLabel, archiveTimelineEntries } from './archive/archivePageHelpers'
+import { ArchiveCloseoutPanel } from './archive/ArchiveCloseoutPanel'
+import { ArchiveLifeline } from './archive/ArchiveLifeline'
 import {
-  archiveClosingSubscriptions,
-  archiveDayLabel,
-  archiveServiceSpanLabel,
-  archiveTimelineEntries,
-  subscriptionMonthlySummary,
-} from './archive/archivePageHelpers'
-import {
-  ArchiveEmpty,
   ArchiveSubsection,
   ArchiveTimeline,
   ArchiveUserRecords,
@@ -36,6 +28,8 @@ import {
   SubscriptionTable,
   TargetHistoryTable,
 } from './archive/ArchiveReviewPanels'
+import { Facts, Icon, Notice, PageHead, Panel } from '../ui'
+import './archive/archive.css'
 
 type AsyncState<T> = {
   loading: boolean
@@ -59,23 +53,16 @@ function parseEventTime(t?: string | null): number {
   return Number.isNaN(parsed) ? -Infinity : parsed
 }
 
-function SummaryItem({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode | undefined; tone?: 'notice' | 'alert' | undefined }) {
-  return (
-    <div className={`archive-summary__item${tone ? ` archive-summary__item--${tone}` : ''}`}>
-      <dt>{label}</dt>
-      <dd className="archive-summary__value">{value}</dd>
-      {sub ? <dd className="archive-summary__sub">{sub}</dd> : null}
-    </div>
-  )
-}
-
-function FactRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="archive-facts__row">
-      <dt>{label}</dt>
-      <dd>{children}</dd>
-    </div>
-  )
+function formatArchivedMeta(iso?: string | null): string {
+  if (!iso) return '未记录归档时间'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '已归档'
+  const now = new Date()
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  const sameYear = d.getFullYear() === now.getFullYear()
+  return sameYear
+    ? `已归档 ${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+    : `已归档 ${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
 export function ArchiveDetailPage() {
@@ -91,6 +78,7 @@ export function ArchiveDetailPage() {
 function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
   const navigate = useNavigate()
   const location = useLocation()
+  const { copy, copied } = useCopyToClipboard()
 
   const [reviewState, setReviewState] = useState<AsyncState<ArchiveReview | null>>({
     loading: true,
@@ -113,10 +101,11 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
   const [restoreReason, setRestoreReason] = useState('')
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null)
   const [statusTarget, setStatusTarget] = useState<{ kind: 'service' | 'domain'; id: string; name: string; status: string } | null>(null)
-  const restoreTriggerRef = useRef<HTMLButtonElement>(null)
-  const restoreSubmittingRef = useRef(false)
+  const [specsOpen, setSpecsOpen] = useState(false)
   const [tab, setTab] = useState<ArchiveTab>('records')
 
+  const restoreTriggerRef = useRef<HTMLButtonElement>(null)
+  const restoreSubmittingRef = useRef(false)
   const reviewGenRef = useRef(0)
   const timelineGenRef = useRef(0)
   const subsGenRef = useRef(0)
@@ -124,17 +113,11 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
   const fetchTimeline = useCallback((id: string, gen: number) => {
     getVPSTimeline(id)
       .then((timeline) => {
-        if (gen === timelineGenRef.current) {
-          setTimelineState({ loading: false, error: null, data: timeline })
-        }
+        if (gen === timelineGenRef.current) setTimelineState({ loading: false, error: null, data: timeline })
       })
       .catch((error: unknown) => {
         if (gen === timelineGenRef.current) {
-          setTimelineState({
-            loading: false,
-            error: describeError(error, '加载变更历史失败'),
-            data: null,
-          })
+          setTimelineState({ loading: false, error: describeError(error, '加载变更历史失败'), data: null })
         }
       })
   }, [])
@@ -142,15 +125,13 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
   const fetchSubscriptions = useCallback((id: string, gen: number) => {
     listSubscriptions({ vps_id: id, sort: 'renew_at', order: 'asc', asset_scope: 'all' })
       .then((subscriptions) => {
-        if (gen === subsGenRef.current) {
-          setSubscriptionsState({ loading: false, error: null, data: subscriptions })
-        }
+        if (gen === subsGenRef.current) setSubscriptionsState({ loading: false, error: null, data: subscriptions })
       })
       .catch((error: unknown) => {
         if (gen === subsGenRef.current) {
           setSubscriptionsState((prev) => ({
             loading: false,
-            error: describeError(error, '加载历史订阅失败'),
+            error: describeError(error, '加载历史账单失败'),
             data: prev.data,
           }))
         }
@@ -161,8 +142,7 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
     getVPSArchiveReview(id)
       .then((review) => {
         if (gen !== reviewGenRef.current) return
-        const lifecycleStatus = review.vps.lifecycle_status
-        if (lifecycleStatus !== 'archived') {
+        if (review.vps.lifecycle_status !== 'archived') {
           navigate('/vps/' + encodeURIComponent(review.vps.vps_id), { replace: true, state: location.state })
           return
         }
@@ -172,11 +152,7 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
       })
       .catch((error: unknown) => {
         if (gen !== reviewGenRef.current) return
-        setReviewState({
-          loading: false,
-          error: describeError(error, '加载归档详情失败'),
-          data: null,
-        })
+        setReviewState({ loading: false, error: describeError(error, '加载归档详情失败'), data: null })
       })
   }, [navigate, location.state, fetchTimeline, fetchSubscriptions])
 
@@ -201,16 +177,14 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
 
   const handleRetryTimeline = useCallback(() => {
     if (!vpsId) return
-    const nextGen = ++timelineGenRef.current
     setTimelineState({ loading: true, error: null, data: null })
-    fetchTimeline(vpsId, nextGen)
+    fetchTimeline(vpsId, ++timelineGenRef.current)
   }, [vpsId, fetchTimeline])
 
   const handleRetrySubscriptions = useCallback(() => {
     if (!vpsId) return
-    const nextGen = ++subsGenRef.current
     setSubscriptionsState((prev) => ({ ...prev, loading: true, error: null }))
-    fetchSubscriptions(vpsId, nextGen)
+    fetchSubscriptions(vpsId, ++subsGenRef.current)
   }, [vpsId, fetchSubscriptions])
 
   async function handleRestore() {
@@ -222,11 +196,9 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
     }
     const targetVpsId = reviewState.data.vps.vps_id
     const currentGen = reviewGenRef.current
-
     restoreSubmittingRef.current = true
     setRestoreSubmitting(true)
     setRestoreError(null)
-
     try {
       await restoreVPSFromArchive(targetVpsId, { reason })
       if (currentGen !== reviewGenRef.current) return
@@ -244,80 +216,61 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
 
   if (!vpsId) {
     return (
-      <PageStateView
-        kind="error"
-        title="缺少归档 VPS ID"
-        action={<Link className="btn sm secondary" to="/archive">返回归档列表</Link>}
-      />
+      <div className="hf-page ar-page">
+        <PageHead title="归档详情" />
+        <Panel>
+          <div className="ar-state-row" role="alert">
+            <span>缺少归档 VPS ID。</span>
+            <Link className="btn sm secondary" to="/archive">返回归档列表</Link>
+          </div>
+        </Panel>
+      </div>
     )
   }
 
   if (reviewState.loading) {
-    return <PageStateView kind="loading" title="正在加载归档详情" />
+    return (
+      <div className="hf-page ar-page">
+        <PageHead title="归档详情" />
+        <Panel>
+          <div className="ar-state-row" role="status">正在加载归档详情…</div>
+        </Panel>
+      </div>
+    )
   }
 
   if (reviewState.error || !reviewState.data) {
     return (
-      <PageStateView
-        kind="error"
-        title="归档详情加载失败"
-        technicalSummary={reviewState.error ?? 'missing archive detail'}
-        action={
-          <div className="page-state__actions">
-            <button className="btn sm primary" type="button" onClick={handleRetryReview}>
-              重试加载详情
-            </button>
-            <Link className="btn sm secondary" to="/archive">返回归档列表</Link>
+      <div className="hf-page ar-page">
+        <PageHead title="归档详情" />
+        <Panel>
+          <div className="ar-state-row" role="alert">
+            <span>归档详情加载失败：{reviewState.error ?? '未找到记录'}</span>
+            <div className="hf-row">
+              <Button variant="secondary" size="sm" onClick={handleRetryReview}>重试</Button>
+              <Link className="btn sm ghost" to="/archive">归档列表</Link>
+            </div>
           </div>
-        }
-      />
+        </Panel>
+      </div>
     )
   }
 
-  const review: ArchiveReview = reviewState.data
+  const review = reviewState.data
   const vps = review.vps
   const isArchived = vps.lifecycle_status === 'archived'
-
   const reviewSnapshotSubscriptions = review.subscriptions.map((s) => s.record)
-  const effectiveSubscriptions = subscriptionsState.data !== null
-    ? subscriptionsState.data
-    : reviewSnapshotSubscriptions
-  const isUsingSnapshotFallback = subscriptionsState.data === null &&
-    reviewSnapshotSubscriptions.length > 0 &&
-    subscriptionsState.error !== null
+  const effectiveSubscriptions = subscriptionsState.data !== null ? subscriptionsState.data : reviewSnapshotSubscriptions
+  const isUsingSnapshotFallback = subscriptionsState.data === null && reviewSnapshotSubscriptions.length > 0 && subscriptionsState.error !== null
 
   const sortedSubscriptions = [...effectiveSubscriptions].sort((a, b) => (
     parseEventTime(b.renew_at || b.started_at) - parseEventTime(a.renew_at || a.started_at)
   ))
-  const latestSubscription = sortedSubscriptions[0]
-  const earliestStart = effectiveSubscriptions
-    .map((subscription) => subscription.started_at)
-    .filter((value) => parseEventTime(value) > -Infinity)
-    .sort((a, b) => parseEventTime(a) - parseEventTime(b))[0]
-
-  const timeline: VPSTimeline | null = timelineState.data
+  const timeline = timelineState.data
   const sortedExperienceLogs = timeline
-    ? [...timeline.experience_logs].sort((a, b) => (
-        parseEventTime(b.occurred_at || b.created_at) - parseEventTime(a.occurred_at || a.created_at)
-      ))
+    ? [...timeline.experience_logs].sort((a, b) => parseEventTime(b.occurred_at || b.created_at) - parseEventTime(a.occurred_at || a.created_at))
     : []
-  const latestDecision = timeline
-    ? [...timeline.renewal_decisions].sort((a, b) => (
-        parseEventTime(b.decided_at || b.created_at) - parseEventTime(a.decided_at || a.created_at)
-      ))[0]
-    : undefined
   const timelineEntries = timeline ? archiveTimelineEntries(timeline) : []
-
-  const serviceStart = earliestStart ?? vps.created_at
-  const serviceEnd = vps.archived_at ?? vps.updated_at
-  const serviceSpan = archiveServiceSpanLabel(serviceStart, serviceEnd)
-  const autoRenewCheck = vps.auto_renew_check ?? 'unchecked'
-  const autoRenewRisk = autoRenewCheck === 'unchecked' || autoRenewCheck === 'enabled'
-  const monthlyCost = subscriptionsState.loading && effectiveSubscriptions.length === 0
-    ? '加载中…'
-    : subscriptionsState.error && effectiveSubscriptions.length === 0
-      ? '加载失败'
-      : subscriptionMonthlySummary(archiveClosingSubscriptions(effectiveSubscriptions, vps.archived_at), '无订阅记录')
 
   const sshUser = vps.ssh_user ? `${vps.ssh_user}@` : ''
   const sshPort = vps.ssh_port ? ` -p ${vps.ssh_port}` : ''
@@ -325,259 +278,208 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
   const locationLabel = `${vpsLocationLabel(vps)}${vps.datacenter ? ` · ${vps.datacenter}` : ''}`
   const system = [vps.os_name, vps.virtualization].filter(Boolean).join(' · ')
 
-  const timelineStatus = timelineState.loading ? (
-    <p className="empty-inline" role="status">正在加载用户记录与变更历史…</p>
-  ) : timelineState.error ? (
-    <div className="archive-detail-local-error" role="alert">
-      <p>变更历史加载失败：{timelineState.error}</p>
-      <button className="btn sm secondary" type="button" onClick={handleRetryTimeline}>
-        重试加载变更历史
-      </button>
-    </div>
-  ) : null
-
   const tabs = [
-    { value: 'records' as const, label: '用户记录', count: sortedExperienceLogs.length },
-    { value: 'billing' as const, label: '账单与订阅', count: effectiveSubscriptions.length },
+    { value: 'records' as const, label: '使用记录', count: sortedExperienceLogs.length },
+    { value: 'billing' as const, label: '账单', count: effectiveSubscriptions.length },
     { value: 'assets' as const, label: '服务与域名', count: review.services.length + review.domains.length },
     { value: 'monitoring' as const, label: '监控与探测', count: review.monitoring_instance_links.length + review.target_links.length },
-    { value: 'timeline' as const, label: '变更时间线', count: timelineEntries.length },
+    { value: 'timeline' as const, label: '时间线', count: timelineEntries.length },
   ]
 
   return (
-    <div className="page archive-detail-page">
-      <header className="page__head archive-hero" role="banner" aria-label="归档 VPS 身份">
-        <div className="archive-hero__lead">
-          <div className="archive-hero__eyebrow">
-            <LifecycleBadge value={vps.lifecycle_status} />
-            {vps.archived_at ? (
-              <span>归档于 <MonoDigits>{formatDateTime(vps.archived_at)}</MonoDigits></span>
-            ) : (
-              <span className="text-muted">未记录归档时间</span>
-            )}
-          </div>
-          <h1 className="page__title">
-            <span>{vps.display_name}</span>
-            <small className="archive-hero__id mono-text">{vps.vps_id}</small>
-          </h1>
-          <p className="archive-hero__meta">
-            {[formatOptional(vps.provider_name), locationLabel, vps.product_name].filter(Boolean).join(' · ')}
-          </p>
-        </div>
-        <div className="page__actions">
-          <Link className="btn md secondary" to="/archive">归档列表</Link>
-          {isArchived ? (
-            <button
+    <div className="hf-page ar-page">
+      <PageHead
+        title={<span title={vps.vps_id}>{vps.display_name}</span>}
+        meta={
+          <>
+            <span title={vps.archived_at ? formatDateTime(vps.archived_at) : undefined}>
+              {formatArchivedMeta(vps.archived_at)}
+            </span>
+            <span className="hf-dim">
+              {[formatOptional(vps.provider_name), locationLabel].filter(Boolean).join(' · ')}
+            </span>
+          </>
+        }
+        actions={
+          isArchived ? (
+            <Button
               ref={restoreTriggerRef}
-              className="btn md primary"
-              type="button"
+              variant="secondary"
+              size="md"
               onClick={() => {
                 setRestoreError(null)
                 setRestoreOpen(true)
               }}
             >
               恢复管理
-            </button>
-          ) : null}
-        </div>
-      </header>
+            </Button>
+          ) : null
+        }
+      />
 
-      {archiveNotice ? <p className="archive-detail-status" role="status">{archiveNotice}</p> : null}
+      {archiveNotice ? <Notice tone="ok">{archiveNotice}</Notice> : null}
 
-      <dl className="archive-summary" aria-label="归档摘要">
-        <SummaryItem
-          label="服役时长"
-          value={serviceSpan ?? '—'}
-          sub={<MonoDigits>{archiveDayLabel(serviceStart)} → {archiveDayLabel(serviceEnd)}</MonoDigits>}
-        />
-        <SummaryItem
-          label="末期月费"
-          value={monthlyCost}
-          tone={subscriptionsState.error && effectiveSubscriptions.length === 0 ? 'alert' : undefined}
-          sub={effectiveSubscriptions.length > 0 ? (
-            <>
-              <MonoDigits>{effectiveSubscriptions.length}</MonoDigits> 笔订阅
-              {latestSubscription?.renew_at ? <> · 末次到期 <MonoDigits>{archiveDayLabel(latestSubscription.renew_at)}</MonoDigits></> : null}
-            </>
-          ) : undefined}
-        />
-        <SummaryItem
-          label="续费决策"
-          value={renewalLabel(vps.renewal_decision)}
-          sub={latestDecision?.reason || undefined}
-        />
-        <SummaryItem
-          label="服务商自动续费"
-          value={VPS_AUTO_RENEW_CHECK_LABELS[autoRenewCheck]}
-          tone={autoRenewRisk ? 'notice' : undefined}
-          sub={autoRenewRisk ? '可能仍在扣费' : vps.auto_renew_checked_at ? <>核对于 <MonoDigits>{archiveDayLabel(vps.auto_renew_checked_at)}</MonoDigits></> : undefined}
-        />
-        <SummaryItem
-          label="留存资产"
-          value={<><MonoDigits>{review.services.length}</MonoDigits> 服务 · <MonoDigits>{review.domains.length}</MonoDigits> 域名</>}
-          sub={<><MonoDigits>{review.monitoring_instance_links.length}</MonoDigits> 监控 · <MonoDigits>{review.target_links.length}</MonoDigits> 入口探测</>}
-        />
-      </dl>
+      {/* Archive Lifeline (~120px, matching VPS detail style) */}
+      <ArchiveLifeline
+        vps={vps}
+        timeline={timeline}
+        subscriptions={effectiveSubscriptions}
+        subscriptionsLoading={subscriptionsState.loading}
+        subscriptionsError={subscriptionsState.error}
+      />
 
-      <div className="archive-layout">
-        <section className="page-panel archive-review" aria-label="归档回看">
-          <Tabs label="归档回看" idBase={ARCHIVE_TABS_ID} items={tabs} value={tab} onChange={setTab} />
+      {/* Two columns 1.85:1 */}
+      <div className="hf-cols ar-detail-cols">
+        <Panel flush className="ar-tabs-panel">
+          <div className="ar-tabs-head">
+            <Tabs
+              label="归档详情分区"
+              idBase={ARCHIVE_TABS_ID}
+              items={tabs}
+              value={tab}
+              onChange={(value) => setTab(value as ArchiveTab)}
+              variant="underline"
+            />
+          </div>
 
-          {tab === 'records' ? (
-            <TabPanel idBase={ARCHIVE_TABS_ID} value="records" className="archive-review__panel">
-              <div role="region" aria-label="用户记录" className="archive-review__region">
-                <p className="archive-review__caption">自身使用体验、感受和问题判断，是再次选择服务商时最有价值的回看材料。</p>
-                {timelineStatus ?? <ArchiveUserRecords records={sortedExperienceLogs} />}
-              </div>
-            </TabPanel>
-          ) : null}
-
-          {tab === 'billing' ? (
-            <TabPanel idBase={ARCHIVE_TABS_ID} value="billing" className="archive-review__panel">
-              {subscriptionsState.loading && effectiveSubscriptions.length === 0 ? (
-                <p className="empty-inline" role="status">正在加载历史订阅…</p>
-              ) : subscriptionsState.error && effectiveSubscriptions.length === 0 ? (
-                <div className="archive-detail-local-error" role="alert">
-                  <p>历史订阅加载失败：{subscriptionsState.error}</p>
-                  <button type="button" className="btn sm secondary" onClick={handleRetrySubscriptions}>
-                    重试加载订阅
-                  </button>
+          <TabPanel idBase={ARCHIVE_TABS_ID} value={tab} className="ar-tab-body">
+            {tab === 'records' ? (
+              timelineState.loading ? (
+                <div className="ar-state-row" role="status">正在加载使用记录…</div>
+              ) : timelineState.error ? (
+                <div className="ar-state-row" role="alert">
+                  <span>使用记录加载失败：{timelineState.error}</span>
+                  <Button variant="secondary" size="sm" onClick={handleRetryTimeline}>重试</Button>
                 </div>
               ) : (
-                <>
-                  {subscriptionsState.loading ? (
-                    <p className="empty-inline" role="status">正在更新历史订阅，保留已知账单…</p>
-                  ) : null}
-                  {subscriptionsState.error ? (
-                    <div className="archive-detail-local-error" role="alert">
-                      <p>订阅重读失败：{subscriptionsState.error}，当前保留归档审查时的已知快照。</p>
-                      <button
-                        type="button"
-                        className="btn sm secondary"
-                        onClick={handleRetrySubscriptions}
-                        disabled={subscriptionsState.loading}
-                      >
-                        重试加载订阅
-                      </button>
-                    </div>
-                  ) : null}
-                  {isUsingSnapshotFallback ? <p className="archive-review__caption">以下账单来自本次归档审查数据。</p> : null}
-                  <div className="page-panel--scroll-x" role="region" aria-label="订阅明细" tabIndex={0}>
-                    {effectiveSubscriptions.length === 0 ? (
-                      <ArchiveEmpty title="暂无历史订阅" hint="如仍有账单或退款需要留档，可在右侧「补录账单」。" />
-                    ) : (
-                      <SubscriptionTable subscriptions={sortedSubscriptions} />
-                    )}
-                  </div>
-                </>
-              )}
-            </TabPanel>
-          ) : null}
+                <ArchiveUserRecords records={sortedExperienceLogs} />
+              )
+            ) : null}
 
-          {tab === 'assets' ? (
-            <TabPanel idBase={ARCHIVE_TABS_ID} value="assets" className="archive-review__panel">
-              <ArchiveSubsection title="服务资产" count={review.services.length}>
-                {review.services.length === 0 ? <ArchiveEmpty title="暂无服务记录" /> : (
-                  <div className="page-panel--scroll-x" role="region" aria-label="服务资产" tabIndex={0}>
-                    <ServicesTable
-                      services={review.services}
-                      onCorrect={(service) => setStatusTarget({ kind: 'service', id: service.service_id, name: service.name, status: service.status })}
-                    />
+            {tab === 'billing' ? (
+              <div className="ar-tab-stack">
+                {subscriptionsState.error ? (
+                  <div className="ar-tab-notice">
+                    <Notice
+                      tone="alert"
+                      action={<Button variant="ghost" size="sm" onClick={handleRetrySubscriptions}>重试</Button>}
+                    >
+                      {isUsingSnapshotFallback
+                        ? `实时账单加载失败，暂显示归档快照。`
+                        : `历史账单加载失败：${subscriptionsState.error}`}
+                    </Notice>
                   </div>
-                )}
-              </ArchiveSubsection>
-              <ArchiveSubsection title="域名资产" count={review.domains.length}>
-                {review.domains.length === 0 ? <ArchiveEmpty title="暂无域名记录" /> : (
-                  <div className="page-panel--scroll-x" role="region" aria-label="域名资产" tabIndex={0}>
-                    <DomainsTable
-                      domains={review.domains}
-                      onCorrect={(domain) => setStatusTarget({ kind: 'domain', id: domain.domain_id, name: domain.domain_name, status: domain.status })}
-                    />
-                  </div>
-                )}
-              </ArchiveSubsection>
-              <div className="archive-review__split">
-                <ArchiveSubsection title="服务关联历史">
+                ) : null}
+                <SubscriptionTable subscriptions={sortedSubscriptions} />
+              </div>
+            ) : null}
+
+            {tab === 'assets' ? (
+              <div className="ar-tab-stack">
+                <ArchiveSubsection title="服务" count={review.services.length}>
+                  <ServicesTable
+                    services={review.services}
+                    onCorrect={(s) => setStatusTarget({ kind: 'service', id: s.service_id, name: s.name, status: s.status })}
+                  />
+                </ArchiveSubsection>
+                <ArchiveSubsection title="域名" count={review.domains.length}>
+                  <DomainsTable
+                    domains={review.domains}
+                    onCorrect={(d) => setStatusTarget({ kind: 'domain', id: d.domain_id, name: d.domain_name, status: d.status })}
+                  />
+                </ArchiveSubsection>
+                <div className="ar-assoc-wrap">
                   <VPSLifecycleWorkspace vpsId={vps.vps_id} archived kind="service" />
-                </ArchiveSubsection>
-                <ArchiveSubsection title="域名关联历史">
                   <VPSLifecycleWorkspace vpsId={vps.vps_id} archived kind="domain" />
+                </div>
+              </div>
+            ) : null}
+
+            {tab === 'monitoring' ? (
+              <div className="ar-tab-stack">
+                <ArchiveSubsection title="历史监控实例" count={review.monitoring_instance_links.length}>
+                  <MonitoringHistoryTable vpsId={vps.vps_id} links={review.monitoring_instance_links} />
+                </ArchiveSubsection>
+                <ArchiveSubsection title="历史入口探测" count={review.target_links.length}>
+                  <TargetHistoryTable targets={review.target_links} />
                 </ArchiveSubsection>
               </div>
-              <p className="archive-review__caption">对象身份独立于 VPS；结束关联保留历史快照，共享对象及其他 VPS 的关联继续存在。</p>
-            </TabPanel>
-          ) : null}
+            ) : null}
 
-          {tab === 'monitoring' ? (
-            <TabPanel idBase={ARCHIVE_TABS_ID} value="monitoring" className="archive-review__panel">
-              <ArchiveSubsection title="监控历史" count={review.monitoring_instance_links.length}>
-                {review.monitoring_instance_links.length === 0 ? (
-                  <ArchiveEmpty title="暂无监控关联历史" hint="这台 VPS 归档前没有接入 Agent 监控。" />
-                ) : (
-                  <div className="page-panel--scroll-x" role="region" aria-label="监控历史" tabIndex={0}>
-                    <MonitoringHistoryTable vpsId={vps.vps_id} links={review.monitoring_instance_links} />
-                  </div>
-                )}
-              </ArchiveSubsection>
-              <ArchiveSubsection title="入口探测历史" count={review.target_links.length}>
-                {review.target_links.length === 0 ? <ArchiveEmpty title="暂无入口探测关联历史" /> : (
-                  <div className="page-panel--scroll-x" role="region" aria-label="入口探测历史" tabIndex={0}>
-                    <TargetHistoryTable targets={review.target_links} />
-                  </div>
-                )}
-              </ArchiveSubsection>
-              <p className="archive-review__caption">历史监控保持退役，仅用于服务商质量回看；恢复管理后需显式重新接入。</p>
-            </TabPanel>
-          ) : null}
+            {tab === 'timeline' ? (
+              timelineState.loading ? (
+                <div className="ar-state-row" role="status">正在加载时间线…</div>
+              ) : timelineState.error ? (
+                <div className="ar-state-row" role="alert">
+                  <span>时间线加载失败：{timelineState.error}</span>
+                  <Button variant="secondary" size="sm" onClick={handleRetryTimeline}>重试</Button>
+                </div>
+              ) : (
+                <ArchiveTimeline entries={timelineEntries} />
+              )
+            ) : null}
+          </TabPanel>
+        </Panel>
 
-          {tab === 'timeline' ? (
-            <TabPanel idBase={ARCHIVE_TABS_ID} value="timeline" className="archive-review__panel">
-              <div role="region" aria-label="变更时间线" className="archive-review__region">
-                {timelineStatus ?? <ArchiveTimeline entries={timelineEntries} />}
+        <aside className="ar-detail-aside" aria-label="归档收尾与访问规格">
+          <ArchiveCloseoutPanel
+            vps={vps}
+            onChanged={() => fetchReview(vps.vps_id, ++reviewGenRef.current)}
+          />
+
+          {/* Access & Specs: Facts, SSH copyable, collapsed by default */}
+          <Panel flush className="ar-specs-panel">
+            <button
+              type="button"
+              className="ar-specs-toggle"
+              aria-expanded={specsOpen}
+              onClick={() => setSpecsOpen((v) => !v)}
+            >
+              <span>访问与规格</span>
+              <span className="hf-dim mono">{vps.ipv4 || vps.product_name || '展开'}</span>
+              <Icon name={specsOpen ? 'up' : 'down'} size={14} />
+            </button>
+            {specsOpen ? (
+              <div className="ar-specs-body">
+                <Facts
+                  columns={2}
+                  items={[
+                    { label: '服务商', value: formatOptional(vps.provider_name) },
+                    { label: '产品', value: formatOptional(vps.product_name) },
+                    { label: '位置', value: locationLabel },
+                    system && { label: '系统', value: system },
+                    { label: 'IPv4', value: <MonoDigits>{formatOptional(vps.ipv4)}</MonoDigits> },
+                    vps.ipv6 && { label: 'IPv6', value: <MonoDigits>{vps.ipv6}</MonoDigits> },
+                    {
+                      label: 'SSH',
+                      wide: true,
+                      value: sshCommand ? (
+                        <span className="ar-copy-inline mono">
+                          {sshCommand}
+                          <Button variant="ghost" size="sm" aria-label="复制 SSH 命令" onClick={() => void copy(sshCommand)}>
+                            <Icon name={copied ? 'check' : 'copy'} size={12} />
+                          </Button>
+                        </span>
+                      ) : '—',
+                    },
+                    vps.usage_tags?.length ? { label: '用途', value: vps.usage_tags.join('、') } : null,
+                    {
+                      label: 'VPS ID',
+                      value: (
+                        <span className="ar-copy-inline mono">
+                          {vps.vps_id}
+                          <Button variant="ghost" size="sm" aria-label="复制 VPS ID" onClick={() => void copy(vps.vps_id)}>
+                            <Icon name="copy" size={12} />
+                          </Button>
+                        </span>
+                      ),
+                    },
+                    vps.archived_at && { label: '归档日期', value: <span className="mono">{archiveDayLabel(vps.archived_at)}</span> },
+                  ]}
+                />
               </div>
-            </TabPanel>
-          ) : null}
-        </section>
-
-        <aside className="archive-aside" aria-label="归档后处理与访问事实">
-          <section className="page-panel archive-aside__card archive-aside__card--todo">
-            <header className="archive-aside__head">
-              <h2>归档后待办</h2>
-              <p>核对扣费、补充账单与迁移结果，每次保存都保留修订记录。</p>
-            </header>
-            <VPSArchivedAmendment vps={vps} onChanged={() => fetchReview(vps.vps_id, ++reviewGenRef.current)} />
-            <div className="archive-aside__divider" />
-            <h3 className="archive-aside__subhead">跟进事项</h3>
-            <VPSLifecycleWorkspace vpsId={vps.vps_id} archived kind="followups" />
-          </section>
-
-          <section className="page-panel archive-aside__card">
-            <header className="archive-aside__head">
-              <h2>访问与规格</h2>
-            </header>
-            <dl className="archive-facts">
-              <FactRow label="服务商">{formatOptional(vps.provider_name)}</FactRow>
-              <FactRow label="产品">{formatOptional(vps.product_name)}</FactRow>
-              <FactRow label="位置">{locationLabel}</FactRow>
-              {system ? <FactRow label="系统">{system}</FactRow> : null}
-              <FactRow label="IPv4"><MonoDigits>{formatOptional(vps.ipv4)}</MonoDigits></FactRow>
-              {vps.ipv6 ? <FactRow label="IPv6"><MonoDigits>{vps.ipv6}</MonoDigits></FactRow> : null}
-              <FactRow label="SSH">
-                {sshCommand ? (
-                  <span className="archive-facts__copy">
-                    <MonoDigits>{sshCommand}</MonoDigits>
-                    <VPSCopyValueButton value={sshCommand} label="SSH 命令" />
-                  </span>
-                ) : '—'}
-              </FactRow>
-              {vps.usage_tags?.length ? <FactRow label="用途">{vps.usage_tags.join('、')}</FactRow> : null}
-              {vps.note ? <FactRow label="备注">{vps.note}</FactRow> : null}
-            </dl>
-          </section>
-
-          <p className="archive-aside__footnote">
-            已归档资产不进入当前工作集。恢复管理后用途为闲置，历史监控保持退役，需显式重新接入。
-          </p>
+            ) : null}
+          </Panel>
         </aside>
       </div>
 
@@ -592,13 +494,13 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
           onClose={() => setStatusTarget(null)}
           onCompleted={() => {
             setStatusTarget(null)
-            setArchiveNotice('依赖状态已更正。归档资格以刷新后的审查为准。')
+            setArchiveNotice('依赖状态已更正。')
             fetchReview(vps.vps_id, ++reviewGenRef.current)
           }}
         />
       ) : null}
 
-      {/* 恢复确认弹窗 */}
+      {/* Restore Confirmation Modal */}
       <Modal
         open={restoreOpen}
         onClose={() => {
@@ -610,24 +512,10 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
         dialogRole="alertdialog"
         size="md"
         persistent={restoreSubmitting}
-      >
-        <div className="asset-lifecycle-confirm">
-          <p className="asset-lifecycle-confirm__eyebrow">恢复</p>
-          <h4>恢复后进入闲置状态，关联订阅、监控、服务、域名和历史记录会保留。</h4>
-          <p className="asset-lifecycle-confirm__callouts">恢复不会启用监控，也不会改写旧关联。成功后回到当前详情整理恢复记录。</p>
-          <label className="input-field">
-            <span className="input-field__label">恢复原因</span>
-            <input className="input" aria-label="恢复原因" value={restoreReason} onChange={(event) => setRestoreReason(event.target.value)} />
-          </label>
-          {restoreError ? (
-            <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">
-              {restoreError}
-            </p>
-          ) : null}
-          <div className="page-form-actions">
-            <button
-              className="btn md secondary"
-              type="button"
+        footer={
+          <>
+            <Button
+              variant="secondary"
               disabled={restoreSubmitting}
               onClick={() => {
                 if (restoreSubmittingRef.current) return
@@ -636,16 +524,32 @@ function ArchiveDetailPageContent({ vpsId }: { vpsId?: string }) {
               }}
             >
               取消
-            </button>
-            <button
-              className="btn md primary"
-              type="button"
-              disabled={restoreSubmitting}
-              onClick={() => void handleRestore()}
-            >
+            </Button>
+            <Button variant="primary" disabled={restoreSubmitting} onClick={() => void handleRestore()}>
               {restoreSubmitting ? '恢复中…' : '确认恢复'}
-            </button>
-          </div>
+            </Button>
+          </>
+        }
+      >
+        <div className="ar-restore-modal">
+          <p className="ar-restore-lead">
+            恢复后进入闲置状态，关联订阅、监控、服务、域名和历史记录保持不变。
+          </p>
+          <p className="hf-note">
+            历史监控保持退役，不会自动重启采集；恢复后跳转到详情页整理记录。
+          </p>
+          <label className="input-field">
+            <span className="input-field__label input-field__label--required">恢复原因</span>
+            <input
+              className="input"
+              aria-label="恢复原因"
+              placeholder="例如：重新启用为备用构建机"
+              value={restoreReason}
+              disabled={restoreSubmitting}
+              onChange={(event) => setRestoreReason(event.target.value)}
+            />
+          </label>
+          {restoreError ? <Notice tone="critical">{restoreError}</Notice> : null}
         </div>
       </Modal>
     </div>

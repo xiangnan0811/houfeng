@@ -1,3 +1,4 @@
+@layer foundations {
 /* ============================================================
    modernize.css — 全站统一现代化层（轻量 · 全局 · 非 page-local）
    ------------------------------------------------------------
@@ -29,42 +30,11 @@ summary:focus-visible,
         ④开关在关闭/开启状态都清晰可见
    ============================================================ */
 /* ---------- 6. 新增通知渠道按钮：不要被 flex column 拉伸成全宽 ---------- */
-.settings-channel-manager{align-items:flex-start
-/* 取消 column 方向下的 stretch，按钮恢复自然宽度 */
-}
-.settings-channel-manager .btn{border-style:dashed;padding:9px 16px}
 /* ---------- 7. 设置表单字段组：同类字段 2-4 列，标签在上、输入框紧凑 ---------- */
-.settings-row-group{display:grid;gap:12px 16px;padding:12px 0 16px;border-bottom:1px solid var(--border)}
-.settings-row-group .settings-row{display:block;border-bottom:none;padding:0}
-.settings-row-group .settings-row .sr-label{display:block;margin-bottom:8px;font-size:12px;font-weight:500;color:var(--text-secondary);font-family:var(--font-sans);line-height:1.4}
-.settings-row-group .settings-row .sr-value{display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;font-family:inherit;color:var(--text-primary)}
-.settings-duration-hint{color:var(--text-muted);font-size:12px}
 /* 文本框/大输入保持通栏 */
-.settings-row-group .settings-row .input{width:100%}
 /* 数字类紧凑输入：固定紧凑宽度，数字右对齐等宽，聚焦高亮 */
-.settings-row-group .settings-row .input--compact{width:72px;min-width:0;max-width:100%;padding:7px 10px;font-size:13px;font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 1;text-align:right;letter-spacing:0.3px;transition:border-color var(--dur-micro) var(--ease-calm)}
-.settings-row-group .settings-row .input--compact:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent)}
 /* 下拉框在卡片里需要撑满 */
-.settings-row-group .settings-row select.input.input--compact{width:100%;padding-right:32px;text-align:left}
-.settings-row-group--2{grid-template-columns:repeat(2, minmax(0, 1fr))}
-.settings-row-group--3{grid-template-columns:repeat(3, minmax(0, 1fr))}
-.settings-row-group--4{grid-template-columns:repeat(4, minmax(0, 1fr))}
-@media (max-width: 1080px){
-.settings-row-group--3,
-  .settings-row-group--4{grid-template-columns:repeat(2, minmax(0, 1fr))}
-}
-@media (max-width: 700px){
-.settings-row-group--2,
-  .settings-row-group--3,
-  .settings-row-group--4{grid-template-columns:1fr}
-}
 /* ---------- 8. 保存条：滚动流末尾，不遮挡字段 ---------- */
-.settings-save-footer{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-6);padding-top:var(--space-4);border-top:var(--border-w) solid var(--panel-border);background:transparent}
-.settings-save-footer > div:first-child{flex:1 1 auto;min-width:0}
-.settings-save-footer__message{margin:0;font-size:var(--type-small-size);line-height:1.5}
-.settings-save-footer__message--error{color:var(--color-state-critical)}
-.settings-save-footer__message--success{color:var(--color-state-normal)}
-.settings-save-footer__hint{margin-right:auto;color:var(--text-secondary);font-size:var(--type-small-size)}
 /* ---------- 9. 开关重设计：一眼可见 + 明确开/关状态 ---------- */
 .toggle{width:36px;height:20px;border-radius:var(--radius-pill);background:var(--surface);border:var(--border-w) solid var(--border-strong);box-shadow:none;position:relative;flex:0 0 auto;padding:0;cursor:pointer;transition:background-color var(--dur-micro) var(--ease-calm), border-color var(--dur-micro) var(--ease-calm)}
 .toggle.is-on{background:var(--accent);border-color:var(--accent);box-shadow:none}
@@ -74,17 +44,4 @@ summary:focus-visible,
 .toggle:disabled{opacity:0.5;cursor:not-allowed}
 .toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Shell 摘要只表达快照事实与 freshness，不冒充平台健康。 */
-.topbar .tp-sync-summary{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;flex:0 1 auto}
-.topbar .tp-sync-summary__copy{display:flex;flex-direction:column;min-width:0;line-height:1.2}
-.topbar .tp-sync-summary__label{color:var(--text-secondary);font-size:var(--type-small-size);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.topbar .tp-sync-summary__meta{color:var(--text-muted);font-size:var(--type-eyebrow-size);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.topbar .tp-sync--loading{background:var(--text-muted)}
-.topbar .tp-sync--clear{background:var(--color-state-normal)}
-.topbar .tp-sync--anomaly{background:var(--color-state-alert)}
-.topbar .tp-sync--unobserved{background:var(--text-secondary)}
-.topbar .tp-sync--stale{background:var(--color-state-notice)}
-.topbar .tp-sync--unavailable{background:var(--color-state-critical)}
-.topbar .tp-sync--notice{background:var(--color-state-notice)}
-@media (max-width: 760px){
-.topbar .tp-sync-summary__copy{display:none}
 }

@@ -8,6 +8,8 @@ import {
   LocationProbe,
   HistoryControls,
   groupSummary,
+  vps,
+  subscription,
   overview,
   groupDetail,
   recordReadback,
@@ -20,12 +22,9 @@ import {
   mockInitialWorkbench,
   expectFetchCalledWith,
   fetchRequestInventory,
-  getSecondaryWorkbenchButton,
-  expectTabPanelRelationship,
-  findSecondaryWorkbenchButton,
   expectAutomaticGroupDefaultCover,
   openAutomaticGroupMembers,
-  normalizedText,
+  openSecondaryWorkbench,
   expectNoAssetDecisionPageEnglishNoise,
 } from './asset-decisions/testFixtures'
 
@@ -45,51 +44,22 @@ describe('Asset Decisions route and composition workflows', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '资产组合决策' })).toBeInTheDocument())
+    expect(await screen.findByRole('heading', { name: '资产决策' })).toBeInTheDocument()
     const commandSummary = screen.getByLabelText('资产组合决策当前判断')
-    expect(within(commandSummary).getByRole('heading', { name: '回读缺证据 · 德国主备取舍记录' })).toBeInTheDocument()
-    expect(within(commandSummary).queryByText('全局资产组合 · 需要决策 · 30 天续费窗口')).not.toBeInTheDocument()
-    expect(within(commandSummary).queryByText('30 天窗口 · 续费组 1 · 待决策 1')).not.toBeInTheDocument()
-    expect(within(commandSummary).queryByText('证据源正常')).not.toBeInTheDocument()
-    expect(within(commandSummary).queryByText(/VPS 跟进阻塞|当前记录仍有证据缺口|先补齐资料/)).not.toBeInTheDocument()
+    expect(await within(commandSummary).findByText('回读缺证据 · 德国主备取舍记录')).toBeInTheDocument()
     expect(within(commandSummary).getByRole('button', { name: '补证据' })).toBeInTheDocument()
+    fireEvent.click(within(commandSummary).getByText('查看组合事实与证据'))
     expect(within(commandSummary).getByRole('link', { name: '资料缺口' })).toHaveAttribute('href', '/asset-decisions?view=evidence&renew_within_days=30&scenario=evidence_cleanup')
-    expect(screen.queryByRole('heading', { name: '决策路径' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('资产组合决策推进路径')).not.toBeInTheDocument()
     expectNoAssetDecisionPageEnglishNoise()
-    expect(screen.queryByText('PORTFOLIO')).not.toBeInTheDocument()
-    const supportStrip = screen.getByRole('navigation', { name: '资产决策辅助入口' })
-    expect(supportStrip).toHaveClass('asset-decision-support-strip')
-    const secondaryButtons = within(supportStrip).getAllByRole('button')
-    expect(secondaryButtons).toHaveLength(4)
-    for (const label of ['已保存的决定', '自定义分组', '续费窗口', '逐台处理'] as const) {
-      const button = getSecondaryWorkbenchButton(supportStrip, label)
-      expect(button).toBeInTheDocument()
-      expect(button).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: /保存的决定/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更多资产决策工具' }))
+    for (const label of ['自定义组合', '场景模板', '续费窗口明细', '逐台处理队列']) {
+      expect(screen.getByRole('menuitem', { name: new RegExp(label) })).toBeInTheDocument()
     }
-    expect(normalizedText(supportStrip).length).toBeLessThanOrEqual(160)
-    expect(within(supportStrip).queryByText(/回看判断与执行回读|管理比较篮子和启动模板|只读订阅窗口事实|保留单台续费处理/)).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '待决定的分组' })).toBeInTheDocument()
-    expectTabPanelRelationship(document.body, '资产决策组合视图')
-    const groupQueue = screen.getByLabelText('待决定的分组列表')
-    expect(groupQueue).toBeInTheDocument()
-    expect(screen.queryByText(/当前视图：/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/自动组只读派生/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/不会创建持久化决策记录/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/快照/)).not.toBeInTheDocument()
-    expect(within(groupQueue).queryByLabelText('德国主力组合 关键证据')).not.toBeInTheDocument()
-    expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0)
-    expect(screen.queryByText('主力承载明确，备用仍需补齐订阅和监控证据')).not.toBeInTheDocument()
-    expect(within(groupQueue).queryByText('NEXT STEP')).not.toBeInTheDocument()
-    expect(within(groupQueue).queryByText('COMPARISON')).not.toBeInTheDocument()
-    expect(within(groupQueue).queryByLabelText('证据评估刻度')).not.toBeInTheDocument()
-    expect(within(groupQueue).queryByText('证据强')).not.toBeInTheDocument()
-    expect(within(groupQueue).queryByText(/服务 2 · 域名 1 · Target 1\/1/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '自定义组合' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '已保存的决定' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '场景模板' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '续费窗口' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '单台待处理队列' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更多资产决策工具' }))
+    const groupQueue = await screen.findByLabelText('待决定的分组列表')
+    expect(within(groupQueue).getByText('德国主力组合')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
     expectFetchCalledWith(fetchMock, '/api/asset-decisions/overview?view=needs_decision&renew_within_days=30')
     expectFetchCalledWith(fetchMock, '/api/asset-decisions/groups?view=needs_decision&renew_within_days=30')
@@ -109,13 +79,14 @@ describe('Asset Decisions route and composition workflows', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(10))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(11))
     expect(fetchRequestInventory(fetchMock)).toEqual([
       'GET /api/asset-decisions/groups?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/manual-groups?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/overview?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/records?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/scenario-templates',
+      'GET /api/monitoring-instances/sparklines?metrics=cpu_usage_pct%2Cmem_used_pct%2Cdisk_used_pct&window=24h&downsample=24',
       'GET /api/subscriptions?renew_within_days=30&sort=renew_at&order=asc',
       'GET /api/subscriptions?sort=renew_at&order=asc',
       'GET /api/vps',
@@ -158,27 +129,19 @@ describe('Asset Decisions route and composition workflows', () => {
     )
 
     const commandSummary = await screen.findByLabelText('资产组合决策当前判断')
-    expect(within(commandSummary).getByRole('heading', { name: '当前视图暂无组合决策' })).toBeInTheDocument()
-    expect(within(commandSummary).getByText('全局资产组合 · 需要决策 · 30 天续费窗口')).toBeInTheDocument()
+    expect(await within(commandSummary).findByText('当前视图暂无组合决策')).toBeInTheDocument()
+    expect(commandSummary).toHaveTextContent('全局资产组合 · 需要决策 · 30 天续费窗口')
     expect(within(commandSummary).queryByRole('button', { name: /处理|使用模板|继续组合|打开决策组/ })).not.toBeInTheDocument()
     // 合同：空态时不渲染统计卡与警示色，遵守 scoped-empty 中立契约。
     expect(within(commandSummary).queryByLabelText('资产组合决策当前事实')).not.toBeInTheDocument()
-    expect(commandSummary).toHaveClass('asset-decision-command-summary--quiet')
-    expect(commandSummary).toHaveClass('asset-decision-command-summary--neutral')
+    expect(within(commandSummary).getByRole('status')).toHaveAttribute('data-tone', 'idle')
     expect(commandSummary.querySelector('[class*="asset-decision-focus__item--"]')).toBeNull()
     expect(within(commandSummary).queryByText(/主备取舍模板|欧洲主备手工组合/)).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '当前视图暂无决策组' })).toBeInTheDocument()
+    expect(screen.getByText('当前视图暂无需要处理的分组。')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '自定义分组' })).not.toBeInTheDocument()
 
-    const supportStrip = screen.getByRole('navigation', { name: '资产决策辅助入口' })
-    const queueBtn = getSecondaryWorkbenchButton(supportStrip, '逐台处理')
-    expect(queueBtn).not.toHaveAttribute('aria-expanded')
-    expect(queueBtn).toHaveAttribute('title', '查看（暂无待处理）')
-    expect(within(queueBtn).getByText('查看')).toBeInTheDocument()
-
-    // 辅助导航各按钮均可见呈现 actionLabel 交互词
-    expect(within(supportStrip).getAllByText('查看')).toHaveLength(3)
-    expect(within(supportStrip).getByText('查看续费')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更多资产决策工具' }))
+    expect(screen.getByRole('menuitem', { name: /逐台处理队列/ })).toBeInTheDocument()
 
     expectNoAssetDecisionPageEnglishNoise()
   })
@@ -212,12 +175,11 @@ describe('Asset Decisions route and composition workflows', () => {
     )
 
     const commandSummary = await screen.findByLabelText('资产组合决策当前判断')
-    expect(within(commandSummary).getByRole('heading', { name: '当前视图暂无组合决策' })).toBeInTheDocument()
-    expect(within(commandSummary).getByText('服务商 pv_001')).toBeInTheDocument()
+    expect(await within(commandSummary).findByText('当前视图暂无组合决策')).toBeInTheDocument()
+    expect(commandSummary).toHaveTextContent('服务商 pv_001')
     expect(within(commandSummary).queryByRole('button', { name: /处理|使用模板|继续组合|打开决策组/ })).not.toBeInTheDocument()
-    expect(commandSummary).toHaveClass('asset-decision-command-summary--quiet')
-    expect(commandSummary).toHaveClass('asset-decision-command-summary--neutral')
-    expect(screen.getByRole('heading', { name: '当前视图暂无决策组' })).toBeInTheDocument()
+    expect(within(commandSummary).getByRole('status')).toHaveAttribute('data-tone', 'idle')
+    expect(screen.getByText('当前视图暂无需要处理的分组。')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '查看需要决策' })).not.toBeInTheDocument()
   })
 
@@ -258,8 +220,8 @@ describe('Asset Decisions route and composition workflows', () => {
     )
 
     const commandSummary = await screen.findByLabelText('资产组合决策当前判断')
-    expect(within(commandSummary).getByRole('heading', { name: '部分资产决策证据不可用' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '当前视图暂无决策组' })).toBeInTheDocument()
+    expect(await within(commandSummary).findByText('部分资产决策证据不可用')).toBeInTheDocument()
+    expect(screen.getByText('当前视图暂无需要处理的分组。')).toBeInTheDocument()
     // 局部错误空组保留恢复 CTA
     expect(screen.getByRole('button', { name: '查看需要决策' })).toBeInTheDocument()
   })
@@ -307,19 +269,55 @@ describe('Asset Decisions route and composition workflows', () => {
 
     // While groups are still loading, lead shows neutral waiting, never false empty
     const commandSummary = await screen.findByLabelText('资产组合决策当前判断')
-    expect(within(commandSummary).getByRole('heading', { name: '正在评估组合决策…' })).toBeInTheDocument()
-    expect(within(commandSummary).queryByRole('heading', { name: '当前视图暂无组合决策' })).not.toBeInTheDocument()
+    expect(within(commandSummary).getByText('正在评估组合决策…')).toBeInTheDocument()
+    expect(within(commandSummary).queryByText('当前视图暂无组合决策')).not.toBeInTheDocument()
     expect(within(commandSummary).queryByText('无待处理决策')).not.toBeInTheDocument()
 
     // Settle the delayed groups source
     resolveGroups()
 
     // After all contributing sources settle, the true scoped-empty verdict appears
-    await waitFor(() => {
-      expect(within(commandSummary).getByRole('heading', { name: '当前视图暂无组合决策' })).toBeInTheDocument()
-    })
-    expect(within(commandSummary).queryByRole('heading', { name: '正在评估组合决策…' })).not.toBeInTheDocument()
+    expect(await within(commandSummary).findByText('当前视图暂无组合决策')).toBeInTheDocument()
+    expect(within(commandSummary).queryByText('正在评估组合决策…')).not.toBeInTheDocument()
   })
+  it('uses only active subscriptions in both the scatter and single-host queue', async () => {
+    const activeHost = { ...vps, vps_id: 'vps_active', display_name: 'Active Host' }
+    const historical = { ...subscription, status: 'cancelled', renew_at: '2020-01-01', monthly_price_base: 9876 }
+    const active = { ...subscription, subscription_id: 'sub_active', vps_id: activeHost.vps_id, renew_at: '2099-01-01', monthly_price_base: 42 }
+    const fetchMock = vi.fn()
+    mockInitialWorkbench(fetchMock, {
+      vpsCatalogBody: [vps, activeHost],
+      unreviewedBody: [vps, activeHost],
+      cancelBody: [],
+      subscriptionsBody: [historical, { ...historical, subscription_id: 'sub_old_active_host', vps_id: activeHost.vps_id }, active],
+      renewalEvidenceBody: [],
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><AssetDecisionsPage /></MemoryRouter>)
+
+    const chart = await screen.findByRole('region', { name: '到期与月费象限' })
+    expect(within(chart).getByRole('button', { name: /Tokyo Review.*缺订阅/ })).toBeInTheDocument()
+    expect(within(chart).getByRole('button', { name: /Active Host.*CNY 42\.00/ })).toBeInTheDocument()
+    expect(within(chart).queryByRole('button', { name: /9,?876/ })).not.toBeInTheDocument()
+    const priority = screen.getByRole('complementary', { name: '处理顺序' })
+    expect(within(priority).queryByText('已到期')).not.toBeInTheDocument()
+
+    await openSecondaryWorkbench('逐台处理')
+    const dialog = await screen.findByRole('dialog', { name: '逐台处理队列' })
+    const list = await within(dialog).findByRole('list', { name: '逐台处理队列' })
+    const historicalRow = within(list).getByRole('button', { name: 'Tokyo Review' }).closest('li')!
+    expect(within(historicalRow).getByRole('button', { name: '缺订阅' })).toBeInTheDocument()
+    expect(historicalRow).not.toHaveTextContent('2020')
+    const activeRow = within(list).getByRole('button', { name: 'Active Host' }).closest('li')!
+    expect(activeRow).toHaveTextContent('2099')
+    expect(within(activeRow).queryByRole('button', { name: '缺订阅' })).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('tab', { name: /缺订阅/ }))
+    expect(within(dialog).getByRole('button', { name: 'Tokyo Review' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Active Host' })).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('tab', { name: /30天续费/ }))
+    expect(within(dialog).queryByRole('button', { name: 'Tokyo Review' })).not.toBeInTheDocument()
+  })
+
   it('keeps legacy single_queue URLs on the portfolio workbench and points to the support queue', async () => {
     const fetchMock = vi.fn()
     mockInitialWorkbench(fetchMock)
@@ -331,12 +329,9 @@ describe('Asset Decisions route and composition workflows', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '待决定的分组' })).toBeInTheDocument())
-    expect(screen.queryByRole('tab', { name: /逐台处理/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '逐台处理' })).toBeInTheDocument()
-    const singleQueueButton = await findSecondaryWorkbenchButton('逐台处理')
-    expect(singleQueueButton).toHaveAttribute('aria-pressed', 'true')
-    const singleQueue = screen.getByRole('heading', { name: '逐台处理' }).closest('section') as HTMLElement
+    const queueDialog = await screen.findByRole('dialog', { name: '逐台处理队列' })
+    expect(within(queueDialog).getByRole('heading', { name: '逐台处理' })).toBeInTheDocument()
+    const singleQueue = within(queueDialog).getByRole('heading', { name: '逐台处理' }).closest('section') as HTMLElement
     const firstQueueAction = within(singleQueue).getAllByRole('button', { name: '处理' })[0]
     if (!firstQueueAction) throw new Error('single queue must expose a primary action')
     fireEvent.click(firstQueueAction)
@@ -398,14 +393,13 @@ describe('Asset Decisions route and composition workflows', () => {
         </MemoryRouter>,
       )
 
-      const supportStrip = await screen.findByRole('navigation', { name: '资产决策辅助入口' })
-      await waitFor(() => expect(screen.getByRole('heading', { name: deepLink.visibleHeading })).toBeInTheDocument())
-      const activeButton = getSecondaryWorkbenchButton(supportStrip, deepLink.activeButton)
-      expect(activeButton).toHaveClass('asset-decision-support-strip__item--active')
-      expect(activeButton).toHaveAttribute('aria-pressed', 'true')
       if (deepLink.expectedDialog) {
-        expect(await screen.findByRole('dialog', { name: deepLink.expectedDialog })).toBeInTheDocument()
+        const detail = await screen.findByRole('dialog', { name: deepLink.expectedDialog })
+        fireEvent.click(within(detail).getByRole('button', { name: '关闭' }))
       }
+      const drawerName = deepLink.activeButton === '已保存的决定' ? '已保存的决定' : deepLink.activeButton === '自定义分组' ? '自定义组合与场景模板' : '续费窗口明细'
+      const drawer = await screen.findByRole('dialog', { name: drawerName })
+      expect(within(drawer).getAllByRole('heading', { name: deepLink.visibleHeading }).length).toBeGreaterThan(0)
 
       unmount()
       vi.unstubAllGlobals()
@@ -422,14 +416,14 @@ describe('Asset Decisions route and composition workflows', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: '续费窗口' })).toBeInTheDocument())
-    fireEvent.click(await findSecondaryWorkbenchButton('已保存的决定'))
-    await waitFor(() => expect(screen.getByRole('heading', { name: '已保存的决定' })).toBeInTheDocument())
-    expect(await findSecondaryWorkbenchButton('已保存的决定')).toHaveAttribute('aria-pressed', 'true')
-
-    fireEvent.click(await findSecondaryWorkbenchButton('自定义分组'))
-    await waitFor(() => expect(screen.getByRole('heading', { name: '自定义分组' })).toBeInTheDocument())
-    expect(await findSecondaryWorkbenchButton('自定义分组')).toHaveAttribute('aria-pressed', 'true')
+    const renewals = await screen.findByRole('dialog', { name: '续费窗口明细' })
+    expect(within(renewals).getByRole('heading', { name: '续费窗口' })).toBeInTheDocument()
+    fireEvent.click(within(renewals).getByRole('button', { name: '关闭' }))
+    await openSecondaryWorkbench('已保存的决定')
+    const records = await screen.findByRole('dialog', { name: '已保存的决定' })
+    fireEvent.click(within(records).getByRole('button', { name: '关闭' }))
+    await openSecondaryWorkbench('自定义分组')
+    expect(await screen.findByRole('dialog', { name: '自定义组合与场景模板' })).toBeInTheDocument()
   })
   it('carries cross-page context filters into visible chips and asset-decision queries', async () => {
     const fetchMock = vi.fn()
@@ -484,7 +478,7 @@ describe('Asset Decisions route and composition workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('tab', { name: /同区比较/ }))
+    fireEvent.click(screen.getByRole('button', { name: /同区比较/ }))
 
     await waitFor(() => expect(screen.getAllByText('日本同区取舍').length).toBeGreaterThan(0))
     expectFetchCalledWith(fetchMock, '/api/asset-decisions/overview?view=region&renew_within_days=30')
@@ -522,14 +516,14 @@ describe('Asset Decisions route and composition workflows', () => {
     )
 
     const commandSummary = await screen.findByLabelText('资产组合决策当前判断')
-    expect(within(commandSummary).getByRole('heading', { name: /事实漂移/ })).toBeInTheDocument()
+    expect(await within(commandSummary).findByText(/事实漂移/)).toBeInTheDocument()
     // 执行偏差存在时，风险标签必须随异常数字一起显示，说明具体异常类型
-    const anomalyItem = within(commandSummary).getByText('执行偏差').closest('.asset-decision-focus__item')
+    fireEvent.click(within(commandSummary).getByText('查看组合事实与证据'))
+    const anomalyItem = within(commandSummary).getByText('执行偏差').closest('div')
     expect(anomalyItem).not.toBeNull()
-    expect(within(anomalyItem as HTMLElement).getByText(/与决定不符/)).toBeInTheDocument()
+    expect(within(anomalyItem as HTMLElement).getByText(/与决定不符/)).toHaveAttribute('data-tone', 'critical')
     // 有异常时才标红；组合组数本身不带状态色。
-    expect(anomalyItem).toHaveClass('asset-decision-focus__item--critical')
-    expect(within(commandSummary).getByText('组合组数').closest('.asset-decision-focus__item')?.className).toBe('asset-decision-focus__item')
+    expect(within(commandSummary).getByText('组合组数').closest('div')?.querySelector('[data-tone]')).toBeNull()
     fireEvent.click(within(commandSummary).getByRole('button', { name: '复核记录' }))
 
     expect(await screen.findByRole('dialog', { name: '德国主备取舍记录' })).toBeInTheDocument()
@@ -555,7 +549,7 @@ describe('Asset Decisions route and composition workflows', () => {
     )
 
     const commandSummary = await screen.findByLabelText('资产组合决策当前判断')
-    await waitFor(() => expect(within(commandSummary).getByText('自动组合')).toBeInTheDocument())
+    await waitFor(() => expect(within(commandSummary).getByRole('button', { name: '打开决策组' })).toBeInTheDocument())
     fireEvent.click(within(commandSummary).getByRole('button', { name: '打开决策组' }))
 
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
@@ -630,8 +624,8 @@ describe('Asset Decisions route and composition workflows', () => {
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
     const commandSummary = screen.getByLabelText('资产组合决策当前判断')
     expect(within(commandSummary).getByRole('button', { name: '打开决策组' })).toBeInTheDocument()
-    expect(screen.getByText('组合概览暂不可用，当前只展示已成功加载的事实。')).toBeInTheDocument()
-    expect(screen.getByText('组合概览不可用')).toBeInTheDocument()
+    expect(screen.getByText(/组合概览不可用/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试组合概览' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '决策组不可用' })).not.toBeInTheDocument()
   })
   it('keeps the loaded overview available when decision groups fail', async () => {
@@ -653,17 +647,18 @@ describe('Asset Decisions route and composition workflows', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByRole('heading', { name: '决策组不可用' })).toBeInTheDocument()
+    expect(await screen.findByText(/决策组不可用/)).toBeInTheDocument()
+    fireEvent.click(screen.getByText('查看组合事实与证据'))
     const currentFacts = screen.getByLabelText('资产组合决策当前事实')
     expect(within(currentFacts).getByText('组合组数')).toBeInTheDocument()
     expect(within(currentFacts).getByText('3')).toBeInTheDocument()
     // 色条随实际数值：续费组 1 → 提示色；该夹具执行偏差大于 0 → 危险色（优先于局部错误）；证据源均可用 → 正常色。
-    const factClass = (label: string) => within(currentFacts).getByText(label).closest('.asset-decision-focus__item')?.className
-    expect(factClass('组合组数')).toBe('asset-decision-focus__item')
-    expect(factClass('续费组')).toContain('asset-decision-focus__item--notice')
-    expect(factClass('执行偏差')).toContain('asset-decision-focus__item--critical')
-    expect(factClass('数据来源')).toContain('asset-decision-focus__item--normal')
-    expect(screen.getByText('自动组暂不可用，当前只展示已成功加载的事实。')).toBeInTheDocument()
+    const factTone = (label: string) => within(currentFacts).getByText(label).closest('div')?.querySelector('[data-tone]')?.getAttribute('data-tone')
+    expect(factTone('组合组数')).toBeUndefined()
+    expect(factTone('续费组')).toBe('notice')
+    expect(factTone('执行偏差')).toBe('critical')
+    expect(factTone('数据来源')).toBe('ok')
+    expect(screen.getByText(/自动组暂不可用/)).toBeInTheDocument()
   })
   it('does not invent readback next-work items when saved records fail to load', async () => {
     const fetchMock = vi.fn()
@@ -698,9 +693,9 @@ describe('Asset Decisions route and composition workflows', () => {
     expect(within(commandSummary).queryByText('事实漂移')).not.toBeInTheDocument()
     expect(within(commandSummary).queryByText('跟进阻塞')).not.toBeInTheDocument()
     expect(within(commandSummary).queryByText('回读缺证据')).not.toBeInTheDocument()
-    expect(screen.getByText('决策记录暂不可用，当前只展示已成功加载的事实。')).toBeInTheDocument()
-    expect(within(commandSummary).getByRole('heading', { name: '部分资产决策证据不可用' })).toBeInTheDocument()
-    expect(within(commandSummary).getByText('部分数据未读到')).toBeInTheDocument()
+    expect(await screen.findByText(/决策记录暂不可用/)).toBeInTheDocument()
+    expect(await within(commandSummary).findByText('部分资产决策证据不可用')).toBeInTheDocument()
+    expect(commandSummary).toHaveTextContent('部分数据未读到')
     expect(within(commandSummary).queryByText('无待处理决策')).not.toBeInTheDocument()
   })
 
@@ -769,7 +764,7 @@ describe('Asset Decisions route and composition workflows', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回上一条历史' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '德国主备取舍记录' })).not.toBeInTheDocument())
     const otherDialog = await screen.findByRole('dialog')
-    expect(await within(otherDialog).findByText('决策记录不可用')).toBeInTheDocument()
+    expect(await within(otherDialog).findByText(/决策记录不可用/)).toBeInTheDocument()
     expect(screen.queryByText(reviewText)).not.toBeInTheDocument()
   })
 

@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { diffLines } from 'diff'
 
 import type { RecordDraftPayload, RecordRevision } from '../../../lib/types'
+import type { RecordComparableField } from '../recordFields'
 import {
   differingRecordFields,
   recordComparablePayload,
@@ -35,9 +36,9 @@ export function RevisionDiff({ base, local, title = '与当前版本的差异' }
                   <MarkdownHunks previous={recordFieldText(previous, field)} next={recordFieldText(next, field)} />
                 ) : (
                   <>
-                    <span className="record-diff__before">{recordFieldText(previous, field) || '（空）'}</span>
+                    <span className="record-diff__before">{displayField(previous, field) || '（空）'}</span>
                     <span className="record-diff__arrow" aria-hidden="true">→</span>
-                    <span className="record-diff__after">{recordFieldText(next, field) || '（空）'}</span>
+                    <span className="record-diff__after">{displayField(next, field) || '（空）'}</span>
                   </>
                 )}
               </dd>
@@ -73,4 +74,9 @@ function MarkdownHunks({ previous, next }: { previous: string; next: string }) {
       </pre>
     </details>
   )
+}
+
+function displayField(payload: RecordDraftPayload, field: RecordComparableField) {
+  const value = recordFieldText(payload, field)
+  return /_at$/.test(field) && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN') : value
 }

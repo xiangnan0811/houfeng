@@ -40,6 +40,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/** 向导一次只显示一步，按步骤名跳转。 */
+function guideStep(name: string) {
+  fireEvent.click(within(screen.getByRole('dialog', { name: '灾难恢复向导' })).getByRole('button', { name: new RegExp(`^\\d${name}$`) }))
+}
+
 describe('BackupSettingsSection', () => {
   it('explains an unconfigured host service with setup guidance and keeps restore guidance for imported files', async () => {
     stubFetch(() => jsonResponse({ error: '备份服务不可用', code: 'backup_service_unavailable' }, 503))
@@ -48,9 +53,10 @@ describe('BackupSettingsSection', () => {
     expect(await screen.findByRole('heading', { name: '宿主机备份服务未就绪' })).toBeInTheDocument()
     expect(screen.getByLabelText('备份服务安装命令示例')).toHaveTextContent('houfeng-backup install --project-directory /srv/houfeng --recipient age1…')
     expect(screen.queryByRole('button', { name: '立即备份' })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '灾难恢复向导' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '灾难恢复向导' }))
+    expect(screen.getByRole('dialog', { name: '灾难恢复向导' })).toHaveTextContent('recovery-images/')
     expect(screen.queryByRole('button', { name: '本机备份记录' })).not.toBeInTheDocument()
-    expect(screen.getByText(/从异地副本（例如 Xirang）或其他离线介质取回/)).toHaveTextContent('recovery-images/')
+    expect(screen.getByText(/从异地副本（例如 Xirang）或离线介质取回/)).toHaveTextContent('不要把文件上传到 Center')
   })
 
   it('shows status facts, host error and newest-first history with ciphertext digests and same-origin downloads', async () => {
@@ -61,14 +67,15 @@ describe('BackupSettingsSection', () => {
 
     expect(await screen.findByText('最近一次失败')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('上次备份失败：磁盘空间不足')
-    const facts = screen.getByLabelText('备份概况')
-    expect(within(facts).getByText('下次自动备份').nextElementSibling).toHaveTextContent('2026/12/20 04:00')
-    expect(within(facts).getByText('本机副本').nextElementSibling).toHaveTextContent('2 份 · 5.0 MB')
+    const facts = screen.getByRole('region', { name: '数据备份' })
+    expect(within(facts).getByText('下次自动备份').nextElementSibling).toHaveTextContent('12-20 04:00')
+    expect(within(facts).getByTitle('2026-12-20 04:00 北京时间')).toBeInTheDocument()
+    expect(within(facts).getByText('本机合计').nextElementSibling).toHaveTextContent('2 份 · 5.0 MB')
 
     const [newestRow, olderRow] = within(screen.getByRole('region', { name: '备份记录列表' })).getAllByRole('row').slice(1) as [HTMLElement, HTMLElement]
     expect(newestRow).toHaveTextContent('手动')
     expect(olderRow).toHaveTextContent('每日')
-    expect(within(olderRow).getByTitle(SHA)).toHaveTextContent('0123456789ab…abcdef')
+    expect(within(olderRow).getByTitle(SHA)).toHaveTextContent('01234567…abcdef')
     expect(within(olderRow).getByRole('link', { name: `下载 ${DAILY_ID}` })).toHaveAttribute('href', `/api/settings/backups/${DAILY_ID}/download`)
     expect(screen.getByText(/不代表备份已解密验证/)).toBeInTheDocument()
   })
@@ -126,7 +133,8 @@ describe('BackupSettingsSection', () => {
 
     expect(await screen.findByText('执行时间与维护窗口冲突')).toBeInTheDocument()
     expect(screen.getByLabelText('执行时间（北京时间）')).toHaveValue('02:00')
-    expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '放弃' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '保存策略' })).toBeEnabled()
   })
 
   it('queues a manual backup and reflects the pending state from the 202 response', async () => {
@@ -171,7 +179,9 @@ describe('BackupSettingsSection', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: `用 ${DAILY_ID} 恢复` }))
     expect(screen.getByLabelText('恢复使用的备份')).toHaveValue(DAILY_ID)
-    expect(screen.getByText('填写有效的两个目录后生成命令。')).toBeInTheDocument()
+    guideStep('取得恢复程序')
+    expect(screen.getByText(/先填写有效的两个目录，才能生成命令/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '去填写' }))
 
     fireEvent.change(screen.getByLabelText('新项目目录'), { target: { value: 'srv/houfeng' } })
     expect(screen.getByText('新项目目录须为绝对路径。')).toBeInTheDocument()
@@ -184,6 +194,7 @@ describe('BackupSettingsSection', () => {
     const archives = screen.getByLabelText('归档目录')
     for (const value of ['/srv/my', '/srv/my ', '/srv/my b', '/srv/my backups']) fireEvent.change(archives, { target: { value } })
     expect(archives).toHaveValue('/srv/my backups')
+    guideStep('取得恢复程序')
     await waitFor(() => expect(screen.getByLabelText('恢复向导启动命令')).toHaveTextContent(
       "./houfeng-restore wizard --project-directory /srv/houfeng --archive-directory '/srv/my backups'",
     ))
@@ -195,7 +206,8 @@ describe('BackupSettingsSection', () => {
     expect(extract).toHaveTextContent('docker cp "$container:/usr/local/bin/houfeng-restore" ./houfeng-restore')
     expect(screen.getByRole('button', { name: '复制恢复向导启动命令' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '复制核对备份摘要命令' })).toBeInTheDocument()
-    expect(screen.getByText(/口令在向导结束前可重复使用/)).toHaveTextContent('无操作 30 分钟')
+    guideStep('打开恢复向导')
+    expect(screen.getByText(/口令可以重复使用/)).toHaveTextContent('无操作 30 分钟')
     expect(screen.queryByText(/一次性/)).not.toBeInTheDocument()
     expect(document.querySelector('input[type="file"], input[type="password"], textarea')).toBeNull()
   })
@@ -204,8 +216,10 @@ describe('BackupSettingsSection', () => {
     stubFetch(() => jsonResponse(STATUS))
     render(<BackupSettingsSection />)
 
-    fireEvent.click(await screen.findByRole('button', { name: '导入的备份文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '灾难恢复向导' }))
+    fireEvent.click(screen.getByRole('button', { name: '导入的备份文件' }))
     expect(screen.queryByLabelText('恢复使用的备份')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
     fireEvent.click(screen.getByRole('button', { name: `用 ${MANUAL_ID} 恢复` }))
     expect(screen.getByLabelText('恢复使用的备份')).toHaveValue(MANUAL_ID)

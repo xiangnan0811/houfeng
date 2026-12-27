@@ -5,7 +5,9 @@ import type {
   MonitoringInstanceOnboardingState,
   MonitoringInstanceRecord,
   PendingBindingMetadata,
+  StateChangeEventRecord,
 } from '../../lib/types'
+import { toneOf, type Tone } from '../../ui'
 import { MONITORING_INSTANCE_BINDING_CONFLICT_STATUS } from './monitoringDetailConstants'
 import type { MonitoringDetailPageState } from './types'
 
@@ -196,4 +198,10 @@ export function withReturnVPSNavigationState(locationState: unknown, returnVPSId
   if (returnVPSId) base.return_vps = returnVPSId
   else delete base.return_vps
   return base
+}
+
+export function eventTone(event: StateChangeEventRecord): Tone {
+  if (event.event_type === 'incident_recovered') return 'ok'
+  if (event.event_type.includes('maintenance')) return 'maintenance'
+  return event.severity ? toneOf(event.severity) : 'idle'
 }

@@ -4,6 +4,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { RecordDraft } from '../../lib/types'
 import { RecordDraftsPage } from './RecordDraftsPage'
+import type * as DraftBuffers from './draftBuffer'
+
+vi.mock('../../lib/recordClientCleanupConsumer', () => ({
+  reconcileRecordList: async (_userId: string, ids: string[]) => new Set(ids),
+}))
+
+vi.mock('./draftBuffer', async (importOriginal) => {
+  const actual = await importOriginal<typeof DraftBuffers>()
+  return { ...actual, openIndexedDBDraftBuffer: () => actual.memoryDraftBufferStore() }
+})
+
+vi.mock('../../lib/auth-context', () => ({
+  useAuth: () => ({ user: { user_id: 'usr_drafts', role: 'admin', runtime_capabilities: { records: true, comparison: true, portability: true }, management_capabilities: { access: false } }, status: 'ready' }),
+}))
 
 function mockJSONResponse(body: unknown, status = 200): Response {
   return {
@@ -55,6 +69,7 @@ function renderPage() {
 describe('RecordDraftsPage', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('lists drafts with the title and destination each one would publish to', async () => {
@@ -73,15 +88,39 @@ describe('RecordDraftsPage', () => {
 
     renderPage()
 
-    expect(screen.getByRole('heading', { name: '记录草稿' })).toBeInTheDocument()
-    await screen.findByText('东京节点扩容草稿')
+    expect(screen.getByRole('heading', { name: /运维记录.*草稿/ })).toBeInTheDocument()
+    await screen.findByRole('link', { name: '东京节点扩容草稿' })
     expect(fetchMock).toHaveBeenCalledWith('/api/record-drafts', expect.objectContaining({
       credentials: 'include',
     }))
-    const table = screen.getByRole('table', { name: '记录草稿列表' })
-    expect(within(table).getByText('新建记录')).toBeInTheDocument()
-    expect(within(table).getByText('rec_777')).toBeInTheDocument()
-    expect(within(table).getByText('未命名草稿')).toBeInTheDocument()
+    const results = screen.getByRole('region', { name: '记录草稿' })
+    expect(within(results).getByText('新建记录')).toBeInTheDocument()
+    expect(within(results).getByRole('link', { name: '东京节点扩容草稿' })).toHaveAttribute('href', '/records/new?draft=rdf_001')
+    expect(within(results).getByRole('link', { name: '未命名草稿' })).toHaveAttribute('href', '/records/rec_777/edit')
+  })
+
+  it('removes a deleted record draft and rejects the late paginated copy from another tab', async () => {
+    const removed = draft({ draft_id: 'rdf_deleted', record_id: 'rec_draftremoved', payload: { ...draft().payload, title: '删除记录的草稿', body_markdown: '需要清除的内容' } })
+    const kept = draft({ draft_id: 'rdf_kept', record_id: 'rec_draftkept', payload: { ...draft().payload, title: '保留记录的草稿', body_markdown: '继续可见的内容' } })
+    let release!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(mockJSONResponse({ items: [removed, kept], next_cursor: 'next' }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve })))
+    renderPage()
+    expect(await screen.findByRole('link', { name: '删除记录的草稿' })).toBeInTheDocument()
+    expect(screen.getByText('需要清除的内容')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+    const remote = new BroadcastChannel('houfeng-record-security')
+    remote.postMessage({ type: 'cleanup', userId: 'usr_drafts', event: {
+      version: 1, cursor: '1', operation_id: 'rpo_draftcleanup', record_id: 'rec_draftremoved',
+      cleanup_epoch: '1', scopes: ['markdown_workspace'],
+    } })
+    await waitFor(() => expect(screen.queryByText('需要清除的内容')).not.toBeInTheDocument())
+    release(mockJSONResponse({ items: [removed, kept] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: '删除记录的草稿' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '保留记录的草稿' })).toBeInTheDocument()
+    expect(screen.getByText('继续可见的内容')).toBeInTheDocument()
+    remote.close()
   })
 
   it('pages with the cursor and stops offering more at the end', async () => {
@@ -96,7 +135,7 @@ describe('RecordDraftsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage()
-    await screen.findByText('东京节点扩容草稿')
+    await screen.findByRole('link', { name: '东京节点扩容草稿' })
 
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
 
@@ -105,7 +144,7 @@ describe('RecordDraftsPage', () => {
       '/api/record-drafts?cursor=cursor-2',
       expect.any(Object),
     )
-    expect(screen.getByText('东京节点扩容草稿')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '东京节点扩容草稿' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument()
   })
 
@@ -124,11 +163,11 @@ describe('RecordDraftsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage()
-    await screen.findByText('东京节点扩容草稿')
-    const table = screen.getByRole('table', { name: '记录草稿列表' })
-    expect(within(table).getAllByRole('row')).toHaveLength(3)
+    await screen.findByRole('link', { name: '东京节点扩容草稿' })
+    const results = screen.getByRole('region', { name: '记录草稿' })
+    expect(within(results).getByRole('link', { name: '保留下来的草稿' })).toBeInTheDocument()
 
-    const trigger = within(table).getAllByRole('button', { name: '丢弃' })[0]!
+    const trigger = within(results).getByRole('button', { name: '丢弃' })
     trigger.focus()
     fireEvent.click(trigger)
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -137,7 +176,8 @@ describe('RecordDraftsPage', () => {
 
     // Confirmation disables the trigger; focus moves to the stable results region instead of the body.
     await waitFor(() => expect(screen.getByRole('region', { name: '记录草稿' })).toHaveFocus())
-    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2))
+    await waitFor(() => expect(within(results).queryByRole('link', { name: '东京节点扩容草稿' })).not.toBeInTheDocument())
+    expect(within(results).getByRole('link', { name: '保留下来的草稿' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: '记录草稿' })).toHaveFocus()
     expect(fetchMock).toHaveBeenLastCalledWith(
       '/api/record-drafts/rdf_001',
@@ -151,7 +191,7 @@ describe('RecordDraftsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage()
-    await screen.findByText('东京节点扩容草稿')
+    await screen.findByRole('link', { name: '东京节点扩容草稿' })
     const trigger = screen.getByRole('button', { name: '丢弃' })
     trigger.focus()
     fireEvent.click(trigger)
@@ -163,7 +203,7 @@ describe('RecordDraftsPage', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(trigger).toHaveFocus()
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('东京节点扩容草稿')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '东京节点扩容草稿' })).toBeInTheDocument()
   })
 
   it('keeps the row and reports the reason when discarding fails', async () => {
@@ -175,7 +215,7 @@ describe('RecordDraftsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderPage()
-    await screen.findByText('东京节点扩容草稿')
+    await screen.findByRole('link', { name: '东京节点扩容草稿' })
 
     const trigger = screen.getByRole('button', { name: '丢弃' })
     trigger.focus()
@@ -184,7 +224,7 @@ describe('RecordDraftsPage', () => {
 
     await screen.findByRole('alert')
     expect(screen.getByRole('alert')).toHaveTextContent('draft changed')
-    expect(screen.getByText('东京节点扩容草稿')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '东京节点扩容草稿' })).toBeInTheDocument()
     // A recoverable failure returns focus to the row's original, re-enabled action.
     await waitFor(() => expect(screen.getByRole('button', { name: '丢弃' })).toHaveFocus())
   })
@@ -210,6 +250,6 @@ describe('RecordDraftsPage', () => {
     await screen.findByText('草稿列表不可用')
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
 
-    await screen.findByText('东京节点扩容草稿')
+    await screen.findByRole('link', { name: '东京节点扩容草稿' })
   })
 })
