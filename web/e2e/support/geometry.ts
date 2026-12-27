@@ -29,11 +29,15 @@ export async function expectLocatorNotClipped(locator: Locator): Promise<void> {
   expect(geometry.lineClamp).toBe('none')
 }
 
-export async function expectMinTouchTarget(locator: Locator): Promise<void> {
+export async function expectMinTouchTarget(locator: Locator, motion?: 'translateY'): Promise<void> {
   const box = await locator.boundingBox()
   if (!box) throw new Error('expected command to have a bounding box')
-  expect(box.width).toBeGreaterThanOrEqual(44)
-  expect(box.height).toBeGreaterThanOrEqual(44)
+  // Chromium can lose 0.00001526 CSS px subtracting translated box edges during hf-rise.
+  const tolerance = motion === 'translateY' ? 0.00002 : 0
+  for (const size of [box.width, box.height]) {
+    expect(Number.isFinite(size)).toBe(true)
+    expect(size).toBeGreaterThanOrEqual(44 - tolerance)
+  }
 }
 
 export async function expectNoDocumentOverflow(page: Page): Promise<void> {
