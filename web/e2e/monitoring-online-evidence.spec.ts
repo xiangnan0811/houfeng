@@ -117,10 +117,17 @@ test('archive comparison carries the selected history range to both panels and d
   await expect.poll(() => page.locator('.cmp-obj__name').evaluateAll(nodes => nodes.filter(node => node.clientWidth >= 80).length)).toBe(2)
   const plot = page.getByRole('slider', { name: /CPU.*双主机对比曲线/ })
   await expect.poll(() => plot.evaluate(node => node.clientWidth)).toBeGreaterThan(200)
-  const ticks = await page.locator('.cmp-axis time:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()))
-  expect(ticks.length).toBeGreaterThanOrEqual(2)
-  for (let i = 1; i < ticks.length; i++) expect(ticks[i]!.left).toBeGreaterThanOrEqual(ticks[i - 1]!.right)
-  await expectNoDocumentOverflow(page)
+  await page.evaluate(() => document.fonts.ready)
+  for (const width of [390, 320, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    const axis = page.locator('.cmp-axis')
+    await expect(axis.locator('time').first()).toBeVisible()
+    await expect(axis.locator('time').last()).toBeVisible()
+    const ticks = await axis.locator('time:visible').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()))
+    expect(ticks.length).toBeGreaterThanOrEqual(3)
+    for (let i = 1; i < ticks.length; i++) expect(ticks[i]!.left).toBeGreaterThanOrEqual(ticks[i - 1]!.right)
+    await expectNoDocumentOverflow(page)
+  }
 })
 test('archive history keeps real samples aligned and exposes heartbeat gaps on desktop and mobile', async ({ page, api }) => {
   const base = profile('24h')

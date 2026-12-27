@@ -97,7 +97,15 @@
   color: var(--accent);
   font-size: 11px;
 }
-.cmp-axis { margin-inline: 16px }
+.cmp-axis { margin-inline: 16px; container: comparison-axis / inline-size }
+/* Keep the end labels inside the plot. They need more room than centered ticks. */
+@container comparison-axis (width < 620px) {
+  .cmp-axis time:nth-of-type(even) { display: none }
+}
+@container comparison-axis (width < 320px) {
+  .cmp-axis time:nth-of-type(3), .cmp-axis time:nth-of-type(5) { display: none }
+  .cmp-axis time:nth-of-type(4) { display: block }
+}
 .cmp-axis time {
   position: absolute;
   top: 50%;
@@ -317,6 +325,6 @@
   .cmp-row { grid-template: "meta read" auto "plot plot" auto / minmax(0, 1fr) minmax(0, 1fr) } .cmp-row--metric { height: auto }
   .cmp-col-meta { grid-area: meta; padding: 12px 0 0 14px; border: 0 } .cmp-col-read { grid-area: read; padding: 12px 14px 0 12px; border: 0 } .cmp-col-plot { grid-area: plot }
   .cmp-plot { height: 104px; margin: 14px 14px 16px } .cmp-hb-track { margin: 10px 14px 14px } .cmp-row--hb { grid-template: "meta" auto "read" auto "plot" auto / minmax(0, 1fr) } .cmp-hb-read { padding: 6px 14px 0 } .cmp-hb-read-line { justify-content: flex-start } .cmp-read-val { font-size: 16px } .cmp-metric-head { flex-wrap: wrap; justify-content: flex-start }
-  .cmp-row--head :is(.cmp-head-label, .cmp-head-legend) { padding-top: 8px } .cmp-head-legend { flex-wrap: wrap; justify-content: flex-end; gap: 2px 10px } .cmp-axis { height: 26px; margin-inline: 14px } .cmp-axis time:nth-of-type(even) { display: none }
+  .cmp-row--head :is(.cmp-head-label, .cmp-head-legend) { padding-top: 8px } .cmp-head-legend { flex-wrap: wrap; justify-content: flex-end; gap: 2px 10px } .cmp-axis { height: 26px; margin-inline: 14px }
 }
 }
