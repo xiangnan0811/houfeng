@@ -40,6 +40,7 @@ var errNotificationSuppressed = errors.New("incident notification suppressed")
 
 type MonitoringInstanceRepository interface {
 	GetMonitoringInstance(context.Context, string) (monitoringinstances.Record, error)
+	MonitoringInstanceSummaryCurrent(context.Context, string) (bool, error)
 	ListMonitoringInstances(context.Context, ...monitoringinstances.ListScope) ([]monitoringinstances.Record, error)
 }
 
@@ -504,6 +505,17 @@ func (s *Service) evaluateMonitoringInstanceHeartbeatOnlyAttempt(ctx context.Con
 	heartbeat, err := s.evaluateHeartbeat(ctx, &record, now, heartbeatPrevious, policySnapshot.heartbeat)
 	if err != nil {
 		return evaluationAttemptResult{err: err}
+	}
+	// A healthy sweep must not invalidate a concurrent full evaluation just
+	// to copy unrelated incidents. Still repair a stale persisted summary.
+	if heartbeatPrevious == nil && heartbeat.Current == nil && heartbeat.Event == nil && heartbeat.Notification == nil {
+		current, err := s.monitoringInstances.MonitoringInstanceSummaryCurrent(ctx, monitoringInstanceID)
+		if err != nil {
+			return evaluationAttemptResult{err: err}
+		}
+		if current {
+			return evaluationAttemptResult{}
+		}
 	}
 	evaluations := []classEvaluation{{
 		class:  IncidentMonitoringInstanceHeartbeatMissing,

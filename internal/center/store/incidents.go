@@ -368,13 +368,7 @@ func insertNotificationRecords(ctx context.Context, tx incidentStoreTx, notifica
 	return nil
 }
 
-func projectObjectSummary(ctx context.Context, tx incidentStoreTx, objectType incidents.ObjectType, objectID string) error {
-	var (
-		count    int
-		severity string
-		summary  string
-	)
-	if err := tx.QueryRow(ctx, `
+const incidentSummarySQL = `
 		select
 			count(*),
 			coalesce((
@@ -402,10 +396,39 @@ func projectObjectSummary(ctx context.Context, tx incidentStoreTx, objectType in
 				limit 1
 			), '')
 		from active_incidents
-		where object_type = $1 and object_id = $2`,
-		string(objectType),
-		objectID,
-	).Scan(&count, &severity, &summary); err != nil {
+		where object_type = $1 and object_id = $2`
+
+const monitoringHealthUnavailableSQL = `lifecycle_status<>'已接入' or binding_status<>'已绑定' or monitoring_status<>'启用'
+	or last_trusted_online_at is null or not exists (
+		select 1 from host_samples hs where hs.monitoring_instance_id=monitoring_instances.monitoring_instance_id
+		and hs.fingerprint=monitoring_instances.binding_fingerprint and hs.received_at >= monitoring_instances.binding_epoch_started_at)`
+
+// Compare persisted values before display-time health overrides. This read
+// never authorizes a write: repairs still use the original snapshot's CAS.
+func (r *PostgresMonitoringInstanceRepository) MonitoringInstanceSummaryCurrent(ctx context.Context, id string) (bool, error) {
+	var current bool
+	err := r.db.QueryRow(ctx, `
+		with projected(n, severity, summary) as (`+incidentSummarySQL+`)
+		select current_active_incident_count = n and current_primary_issue_summary = summary
+			and current_health_status = case when `+monitoringHealthUnavailableSQL+` then 'unknown' else severity end
+		from monitoring_instances cross join projected where monitoring_instance_id = $2`,
+		string(incidents.ObjectTypeMonitoringInstance), id).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, incidents.ErrIncidentProjectionObjectNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("check monitoring instance incident summary: %w", err)
+	}
+	return current, nil
+}
+
+func projectObjectSummary(ctx context.Context, tx incidentStoreTx, objectType incidents.ObjectType, objectID string) error {
+	var (
+		count    int
+		severity string
+		summary  string
+	)
+	if err := tx.QueryRow(ctx, incidentSummarySQL, string(objectType), objectID).Scan(&count, &severity, &summary); err != nil {
 		return fmt.Errorf("query incident summary for %s %q: %w", objectType, objectID, err)
 	}
 
@@ -413,7 +436,7 @@ func projectObjectSummary(ctx context.Context, tx incidentStoreTx, objectType in
 	case incidents.ObjectTypeMonitoringInstance:
 		tag, err := tx.Exec(ctx, `
 			update monitoring_instances
-			set current_health_status = case when lifecycle_status<>'已接入' or binding_status<>'已绑定' or monitoring_status<>'启用' or last_trusted_online_at is null or not exists(select 1 from host_samples hs where hs.monitoring_instance_id=monitoring_instances.monitoring_instance_id and hs.fingerprint=monitoring_instances.binding_fingerprint and hs.received_at >= monitoring_instances.binding_epoch_started_at) then 'unknown' else $2 end,
+			set current_health_status = case when `+monitoringHealthUnavailableSQL+` then 'unknown' else $2 end,
 				current_active_incident_count = $3,
 				current_primary_issue_summary = $4,
 				updated_at = now()

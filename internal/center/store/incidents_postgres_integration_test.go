@@ -13,6 +13,7 @@ import (
 
 	"houfeng/internal/center/incidents"
 	"houfeng/internal/center/monitoringinstances"
+	"houfeng/internal/center/syncing"
 	"houfeng/internal/center/targets"
 )
 
@@ -20,6 +21,107 @@ const (
 	incidentProjectionCASMutationBlockLock      int64 = 917_004_113
 	incidentProjectionCASBlockedApplicationName       = "incident-projection-cas-overlap-b"
 )
+
+type interleavedIncidentWriter struct {
+	*PostgresIncidentRepository
+	beforeGuard func(int)
+	attempts    int
+}
+
+func (w *interleavedIncidentWriter) ApplyIncidentMutation(ctx context.Context, m incidents.IncidentMutation) error {
+	w.attempts++
+	w.beforeGuard(w.attempts)
+	return w.PostgresIncidentRepository.ApplyIncidentMutation(ctx, m)
+}
+
+func TestPostgresIntegrationIncidentProjectionHeartbeatSweep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	fixture := newRecordsPostgresFixture(t, ctx)
+	pool := fixture.openDirectRuntimePool(t, ctx, "heartbeat-sweep", 2)
+	const prefix = "heartbeat_sweep"
+	seedSyncInterleavingFixture(t, ctx, fixture, prefix, monitoringinstances.LifecycleInUse)
+	live, _ := syncInterleavingBatches(prefix)
+	live.IPQualityReports, live.Observations.ProbeObservations = nil, nil
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	live.Heartbeats[0].ObservedAt = now
+	live.Observations.HostSamples[0].ObservedAt = now
+	live.Observations.HostSamples[0].DiskUsedPct = 99
+	ingest := syncing.NewService(NewPostgresSyncRepository(pool), nil)
+	result := requireSyncInterleavingSuccess(t, ctx, ingest, live, syncing.ResultDispositionRecorded)
+	repo := NewPostgresMonitoringInstanceRepository(pool)
+	reader := incidents.NewPostgresSnapshotReader(pool)
+	writer := NewPostgresIncidentRepository(pool)
+	notifier := &syncInterleavingNotifier{}
+	periodic := incidents.NewService(repo, nil, reader, writer, notifier, nil, time.Minute, time.Minute)
+	sweep := func() {
+		t.Helper()
+		if err := periodic.EvaluateStaleMonitoringInstances(ctx, result.AcceptedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := func() string {
+		return readSyncInterleavingProjectionVersions(t, ctx, fixture, prefix).monitoring
+	}
+	// Establish the initial summary before racing the pending disk alert.
+	sweep()
+	if state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix); state.monitoringHealth != string(incidents.SeverityNormal) {
+		t.Fatal("sweep did not project the observed host")
+	}
+	// Interleave two committed transactions after the full evaluation reads
+	// its facts, immediately before each CAS. Only the live update invalidates it.
+	overlap := &interleavedIncidentWriter{PostgresIncidentRepository: writer, beforeGuard: func(attempt int) {
+		if attempt == 1 {
+			live.LiveSignal.Sequence++
+			requireSyncInterleavingSuccess(t, ctx, ingest, live, syncing.ResultDispositionExactDuplicate)
+		} else {
+			sweep()
+		}
+	}}
+	full := incidents.NewService(repo, nil, reader, overlap, notifier, nil, time.Minute, time.Minute)
+	if err := full.AfterSuccessfulSync(ctx, live, result); err != nil {
+		t.Fatal(err)
+	}
+	assertAlert := func() {
+		t.Helper()
+		state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+		raw := readSyncInterleavingRawState(t, ctx, fixture, prefix)
+		if state.monitoringHealth != string(incidents.SeverityCritical) {
+			t.Fatalf("persisted health = %q, want critical disk pressure", state.monitoringHealth)
+		}
+		if state.monitoringActiveCount != 1 || state.monitoringSummary == "" || raw.eventCount != 1 || raw.notificationCount != 1 || len(notifier.messages) != 1 {
+			t.Fatalf("active=%d events=%d records=%d sends=%d, want one disk alert", state.monitoringActiveCount, raw.eventCount, raw.notificationCount, len(notifier.messages))
+		}
+	}
+	if overlap.attempts != 2 {
+		t.Fatalf("got %d attempts, want a full retry after live update", overlap.attempts)
+	}
+	assertAlert()
+	before := version()
+	sweep()
+	if before != version() {
+		t.Fatal("healthy heartbeat rewrote an unrelated alert")
+	}
+	if _, err := fixture.db.Exec(ctx, `update monitoring_instances set current_health_status='正常' where monitoring_instance_id=$1`, live.MonitoringInstanceID); err != nil {
+		t.Fatal(err)
+	}
+	sweep()
+	assertAlert()
+	if _, err := fixture.db.Exec(ctx, `update monitoring_instances set current_primary_issue_summary='' where monitoring_instance_id=$1`, live.MonitoringInstanceID); err != nil {
+		t.Fatal(err)
+	}
+	sweep()
+	assertAlert()
+	if _, err := fixture.db.Exec(ctx, `update monitoring_instances set current_active_incident_count=0 where monitoring_instance_id=$1`, live.MonitoringInstanceID); err != nil {
+		t.Fatal(err)
+	}
+	sweep()
+	assertAlert()
+	if err := periodic.AfterSuccessfulSync(ctx, live, result); err != nil {
+		t.Fatal(err)
+	}
+	assertAlert()
+}
 
 func TestPostgresIntegrationIncidentProjectionCAS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

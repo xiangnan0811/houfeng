@@ -417,7 +417,7 @@ type commandAuditActorResponse struct {
 - latest SQL ordering：`observed_at DESC, is_backfilled ASC, received_at DESC, stable_row_key DESC`；host/probe/heartbeat 稳定键为各自 `id`，IP-quality 为 `report_id`。
 - snapshot：`GetObjectRowVersion(ctx, ObjectType, objectID) (string, error)`，固定读取 monitoring instance 或 target 的 `xmin::text`。
 - mutation：`IncidentMutation.ExpectedObjectRowVersion string`；typed conflict 为 `incidents.ErrIncidentProjectionConflict`。
-- writer guard 必须是事务的第一条数据库操作：对静态 allowlisted 对象表执行 `SELECT xmin::text ... FOR UPDATE` 后做 opaque equality compare。
+- 写事务先取得资产图共享锁并校验来源可写，再对固定对象表执行 `SELECT xmin::text ... FOR NO KEY UPDATE` 比较版本，匹配前不得改写投影。锁与[保留任务](retention.md)的外键读取兼容。
 
 ### 3. Contracts
 
@@ -425,7 +425,8 @@ type commandAuditActorResponse struct {
 - 所有 current/latest consumer 必须优先事件时间，再 live-over-backfill、接收时间与稳定主键；Go normalizer 使用相同前三项的 stable sort，完全同值保留 SQL 稳定键顺序。历史 analytics 不得被误改为只保留 latest。
 - 每次 incident attempt 先读取 opaque object row version，再读取对象、active incidents、settings 与本轮所需的 raw facts（见上文告警评估读取范围）；token 不解析、不排序、不持久化，也不进入日志、API 或 event payload。
 - writer guard token 不匹配时，在 active delete/upsert、event insert、summary update、notification append/dispatch 和 commit 之前返回 typed conflict；成功 mutation 才替换 active set、写 events、更新 object summary 并自然推进 `xmin`。
-- service 对首次 typed conflict 只做一次完整重读/重评；retry 时间使用 `max(originalTriggerTime, serviceNow)`。第二次 conflict 脱敏、60 秒按对象类型限频记录并安全 yield，已提交 sync response/plan 仍返回成功，由后续 sweep 收敛。
+- 周期心跳巡检没有既有或新心跳事件、状态变更和通知时，按写入时相同的活动事件及绑定采样证据检查持久化健康、计数和首要问题。汇总一致则只读结束，保留其他活动事件及对象版本；不一致仍用本轮原始版本保护修复。已有心跳事件、行政关闭和同步后完整评估不走此捷径。
+- service 对首次 typed conflict 只做一次完整重读/重评；retry 时间使用 `max(originalTriggerTime, serviceNow)`。第二次 conflict 脱敏、60 秒按对象类型限频记录并安全 yield，已提交 sync response/plan 仍返回成功。实例心跳由后续巡检或实时同步重评，磁盘、资源和主机趋势依赖后续完整评估，短暂变化可能错过，不承诺补发。
 - inactive object 且没有 previous active incident 时不写空 mutation，避免每轮无意义推进 `xmin`。对象在枚举后、fresh Get/row-version 读取前，或完整评估后、writer guard 前被删除，都必须通过稳定 missing-object classification 安全 yield；普通 repository error 与未分类 `pgx.ErrNoRows` 保持 `errors.Is` 并 fail closed。
 - notification dispatch/append 只在 mutation commit 成功后发生；CAS 不宣称外部 exactly-once，但 stale/duplicate mutation 不得主动增加 event 或 notification record。
 - 已排队的同步评估在每个对象开始评估时取当前时间，纳入等待期间到达的样本和实时心跳，不把恢复时间倒记到触发批次的接收时刻。保留原触发批次的回填抑制和事件来源。
@@ -443,7 +444,7 @@ type commandAuditActorResponse struct {
 | exact duplicate sync | raw/events/notifications 不变，post-sync skip；独立的新 live sequence 仍可推进可信在线时间和对象 row version |
 | old mutation token 与 current `xmin` 不同 | typed conflict；零 incident/event/summary/notification 副作用 |
 | unrelated object UPDATE 推进 `xmin` | 安全 false conflict；完整重读后再评估，不盲重放旧 mutation |
-| 两个 writer 同持旧 token 并发 | object `FOR UPDATE` 串行化；先提交者成功，等待者比较新 token 后 conflict |
+| 两个 writer 同持旧 token 并发 | object `FOR NO KEY UPDATE` 串行化；先提交者成功，等待者比较新 token 后 conflict |
 | pre-evaluation read 或 writer guard 返回稳定 object-not-found classification | safe yield；周期 sweep 继续下一对象，零 DML/event/notification |
 | empty row-version / unsupported object type / ordinary DB error | fail closed；普通 error cause 保留，不得误归类为对象删除 |
 | previous exact-current DB 加 future migration | rebuild-required 且 durable state 不变；本任务不建立 successor |
@@ -462,7 +463,8 @@ type commandAuditActorResponse struct {
 
 - strict PostgreSQL 16 actual-row test 必须覆盖 backfill-first/live-first 两种顺序，并对 host/probe/heartbeat agent-version/IP summary/IP latest report/asset decision consumer 证明 backfill、received-at、stable-key 三层独立区分力；不能只做 SQL substring/fake rows。
 - store/service tests 覆盖 `recorded/exact_duplicate/suppressed/deferred`，证明只有 recorded 执行常规 post-sync，且 committed response/plan 不被 projection conflict 反转。
-- incident writer unit tests 必须 trace guard 是事务第一条 DB op，并覆盖 match、mismatch、missing/empty/unsupported、零 DML/commit/token leakage。
+- incident writer unit tests 必须验证 guard 在投影写入之前，并覆盖 match、mismatch、missing/empty/unsupported、零 DML/commit/token leakage。
+- PostgreSQL 16 实时信号在完整评估首次提交前推进版本，健康巡检在重评提交前完成，磁盘告警应只提交和通知一次；已有非心跳事件时重复健康巡检不推进版本，汇总漂移仍能修复。
 - strict direct-runtime PostgreSQL 16 CAS test 必须覆盖 monitoring instance 与 target：重叠 writer 在 object guard 上确定性等待、先提交/后 conflict；无关 runtime object UPDATE 的安全 conflict；active/summary/events/notification payload/records/token 在 stale attempt 前后守恒。owner 只 seed/read/assert，生产操作使用 direct runtime role。
 - service/store tests 覆盖一次 retry、第二次安全 yield/限频、fresh monotonic retry time、inactive empty no-op、枚举删除、writer-guard 删除、普通 DB/未分类 `pgx.ErrNoRows` 负控、notification-after-commit；direct-runtime PostgreSQL 删除窗口必须覆盖 MI/target 并证明对象/incident/event/notification 零副作用。
 - migration regression 必须证明 previous exact-current + future migration 返回 rebuild-required/no mutation；migration/schema/current ACL diff guard 必须为空。
