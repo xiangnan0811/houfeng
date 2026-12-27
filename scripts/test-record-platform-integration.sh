@@ -84,30 +84,28 @@ workspace=$(cd "$workspace" && pwd -P)
 records_runner_probe_workspace="$workspace/probes"
 mkdir "$records_runner_probe_workspace"
 records_runner_prepare_run_id
-selected_ports=()
-picked_port=
 
 random_password() {
   od -An -N18 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-pick_free_port() {
-  start_port=$1
-  for candidate in $(seq "$start_port" 56999)
-  do
-    case " ${selected_ports[*]} " in
-      *" ${candidate} "*)
-        continue
-        ;;
-    esac
-    if ! ss -ltn "sport = :${candidate}" | grep -q LISTEN
-    then
-      selected_ports+=("$candidate")
-      picked_port=$candidate
-      return 0
-    fi
-  done
-  return 1
+# Avoid Linux's usual ephemeral range. An outbound connection can otherwise
+# claim a port while the four host-network containers start in sequence.
+# Count local endpoints in every TCP state, including TIME-WAIT.
+fixture_ports() {
+  ss -Htan 'sport >= :26000 and sport <= :26999' | awk '
+    { sub(/^.*:/, "", $4); busy[$4] = 1 }
+    END {
+      for (p = 26000; p <= 26999; p++) {
+        if (p in busy) continue
+        ports[++n] = p
+        if (n == 4) {
+          print ports[1], ports[2], ports[3], ports[4]
+          exit 0
+        }
+      }
+      exit 1
+    }'
 }
 
 start_postgres() {
@@ -156,14 +154,8 @@ app_name="houfeng-rp-app-${records_run_id}-${RANDOM}${RANDOM}"
 ledger_name="houfeng-rp-ledger-${records_run_id}-${RANDOM}${RANDOM}"
 witness_name="houfeng-rp-witness-${records_run_id}-${RANDOM}${RANDOM}"
 recovery_name="houfeng-rp-recovery-${records_run_id}-${RANDOM}${RANDOM}"
-pick_free_port 56000
-app_port=$picked_port
-pick_free_port "$((app_port + 1))"
-ledger_port=$picked_port
-pick_free_port "$((ledger_port + 1))"
-witness_port=$picked_port
-pick_free_port "$((witness_port + 1))"
-recovery_port=$picked_port
+ports=$(fixture_ports) || { echo 'could not select four free PostgreSQL ports' >&2; exit 1; }
+read -r app_port ledger_port witness_port recovery_port <<< "$ports"
 app_password=$(random_password)
 ledger_password=$(random_password)
 witness_password=$(random_password)

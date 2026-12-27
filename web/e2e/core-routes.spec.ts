@@ -295,7 +295,7 @@ test('Shell search collapses to an icon on narrow screens and expands to a usabl
   await trigger.click()
   const input = page.getByRole('combobox',{name:'全局搜索'})
   await expect(input).toBeFocused()
-  await expectMinTouchTarget(input)
+  await expectMinTouchTarget(input, 'translateY')
   expect((await input.boundingBox())!.width).toBeGreaterThan(250)
   await expectNoDocumentOverflow(page)
   await input.fill('Tokyo')

@@ -32,6 +32,7 @@ HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=<exact-image> \
   `scripts/test-record-platform-integration.sh postgres -- <command> [args...]`。
   严格 catalog image variable 不对该 mode 施加 validation 或 defaulting。
 - 两种 mode 的四个隔离 PostgreSQL 实例均以 `--auth-host=scram-sha-256` 初始化，包含 loopback TCP；容器内本地 Unix socket 保留 `--auth-local=trust` 供受控管理命令使用。不能只设置 `POSTGRES_PASSWORD` 而留下优先匹配的 loopback `trust` 规则，否则旧密码拒绝与凭据轮换验收失去意义。
+- 隔离实例从 26000–26999 中选取四个不同的回环端口，避开 Linux 常见的临时端口范围。探测时排除所有 TCP 状态占用的本地端口，包括 `TIME-WAIT`。探测失败或端口不足时在启动容器前报错。探测不预留端口，其他进程随后抢占仍会导致门禁失败。
 - required workflow job id 是 `record-platform-pg16-catalog`；显式 job name
   是 `record-platform-pg16-catalog (${{ matrix.postgres_image }})`。literal
   matrix 必须产生以下精确 check contexts：
