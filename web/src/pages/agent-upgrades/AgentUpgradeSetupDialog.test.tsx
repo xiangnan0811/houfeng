@@ -69,8 +69,8 @@ describe('AgentUpgradeSetupDialog', () => {
     expect(await within(dialog).findByText(FIRST)).toBeInTheDocument()
     expect(issueAgentUpgradeSetupCommand).toHaveBeenCalledWith('mi_001')
     expect(copyMock).toHaveBeenCalledWith(FIRST)
-    expect(within(dialog).getByText('准备命令已自动复制到剪贴板。')).toBeInTheDocument()
-    expect(within(dialog).getByText('过期时间')).toBeInTheDocument()
+    expect(within(dialog).getByText('已自动复制到剪贴板。')).toBeInTheDocument()
+    expect(within(dialog).getByText(/过期时间/)).toBeInTheDocument()
 
     fireEvent.click(within(dialog).getByRole('button', { name: '复制准备命令' }))
     expect(copyMock).toHaveBeenLastCalledWith(FIRST)
@@ -111,7 +111,7 @@ describe('AgentUpgradeSetupDialog', () => {
     const { dialog } = renderDialog()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
 
-    expect(await within(dialog).findByText('自动复制失败，请使用手动复制按钮。')).toBeInTheDocument()
+    expect(await within(dialog).findByText('自动复制失败，请手动复制。')).toBeInTheDocument()
     expect(within(dialog).getByText(FIRST)).toBeInTheDocument()
   })
 
@@ -120,11 +120,11 @@ describe('AgentUpgradeSetupDialog', () => {
     vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValue(setup(FIRST))
     const { dialog } = renderDialog()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
-    await within(dialog).findByText('自动复制失败，请使用手动复制按钮。')
+    await within(dialog).findByText('自动复制失败，请手动复制。')
 
     fireEvent.click(within(dialog).getByRole('button', { name: '复制准备命令' }))
-    expect(await within(dialog).findByText('准备命令已复制到剪贴板。')).toBeInTheDocument()
-    expect(within(dialog).queryByText('自动复制失败，请使用手动复制按钮。')).toBeNull()
+    expect(await within(dialog).findByText('已复制到剪贴板。')).toBeInTheDocument()
+    expect(within(dialog).queryByText('自动复制失败，请手动复制。')).toBeNull()
   })
 
   it('falls back to copying the selected command when the clipboard API refuses', async () => {
@@ -135,10 +135,10 @@ describe('AgentUpgradeSetupDialog', () => {
       vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValue(setup(FIRST))
       const { dialog } = renderDialog()
       fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
-      await within(dialog).findByText('自动复制失败，请使用手动复制按钮。')
+      await within(dialog).findByText('自动复制失败，请手动复制。')
 
       fireEvent.click(within(dialog).getByRole('button', { name: '复制准备命令' }))
-      expect(await within(dialog).findByText('准备命令已复制到剪贴板。')).toBeInTheDocument()
+      expect(await within(dialog).findByText('已复制到剪贴板。')).toBeInTheDocument()
       expect(execCommand).toHaveBeenCalledWith('copy')
       expect(within(dialog).queryByRole('alert')).toBeNull()
     } finally {
@@ -151,13 +151,13 @@ describe('AgentUpgradeSetupDialog', () => {
     vi.mocked(issueAgentUpgradeSetupCommand).mockResolvedValue(setup(FIRST))
     const { dialog } = renderDialog()
     fireEvent.click(within(dialog).getByRole('button', { name: '生成准备命令' }))
-    await within(dialog).findByText('准备命令已自动复制到剪贴板。')
+    await within(dialog).findByText('已自动复制到剪贴板。')
 
     const copyButton = within(dialog).getByRole('button', { name: '复制准备命令' })
     copyButton.focus()
     fireEvent.click(copyButton)
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('复制失败：命令已选中，请按 Ctrl+C')
-    expect(within(dialog).queryByText('准备命令已自动复制到剪贴板。')).toBeNull()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('命令已选中，请按 Ctrl+C')
+    expect(within(dialog).queryByText('已自动复制到剪贴板。')).toBeNull()
     expect(window.getSelection()?.toString()).toBe(FIRST)
     expect(copyButton).toHaveFocus()
   })
@@ -178,7 +178,7 @@ describe('AgentUpgradeSetupDialog', () => {
     })
     expect(within(dialog).queryByText(FIRST)).toBeNull()
     expect(within(dialog).getByRole('alert')).toHaveTextContent('准备命令已于')
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('过期，已从页面移除')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('过期并移除')
     expect(within(dialog).getByRole('button', { name: '重新生成准备命令' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: '重新生成准备命令' })).toHaveFocus()
   })
@@ -237,17 +237,17 @@ describe('AgentUpgradeSetupDialog', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
     fireEvent.click(await within(dialog).findByRole('radio', { name: /经 Center 缓存/ }))
     expect(within(dialog).getByRole('button', { name: '重新生成准备命令' })).toBeDisabled()
-    expect(within(dialog).getByText('先保存或撤销下载来源修改。')).toBeInTheDocument()
+    expect(within(dialog).getByText('请先保存或撤销下载来源修改。')).toBeInTheDocument()
 
     fireEvent.click(within(dialog).getByRole('button', { name: '保存下载来源' }))
-    expect(await within(dialog).findByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(await within(dialog).findByText(/旧命令已移除/)).toBeInTheDocument()
     expect(saveAgentReleaseSource).toHaveBeenCalledWith('mi_001', 2, { mode: 'center' })
     expect(within(dialog).queryByText(FIRST)).toBeNull()
     const generate = within(dialog).getByRole('button', { name: '生成准备命令' })
     await waitFor(() => expect(generate).toBeEnabled())
     fireEvent.click(generate)
     expect(await within(dialog).findByText(SECOND)).toBeInTheDocument()
-    expect(within(dialog).queryByText(/旧命令已从页面移除/)).toBeNull()
+    expect(within(dialog).queryByText(/旧命令已移除/)).toBeNull()
   })
 
   it('drops a shown command when a later read shows Center saved a newer source elsewhere', async () => {
@@ -258,7 +258,7 @@ describe('AgentUpgradeSetupDialog', () => {
     await within(dialog).findByText(FIRST)
 
     fireEvent.click(within(dialog).getByRole('button', { name: /^下载来源/ }))
-    expect(await within(dialog).findByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(await within(dialog).findByText(/旧命令已移除/)).toBeInTheDocument()
     expect(within(dialog).queryByText(FIRST)).toBeNull()
     expect(saveAgentReleaseSource).not.toHaveBeenCalled()
   })
@@ -296,7 +296,7 @@ describe('AgentUpgradeSetupDialog', () => {
       resolveIssue(setup(FIRST, undefined, 2))
     })
     expect(within(dialog).queryByText(FIRST)).toBeNull()
-    expect(within(dialog).getByText(/旧命令已从页面移除/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/旧命令已移除/)).toBeInTheDocument()
     expect(copyMock).not.toHaveBeenCalled()
   })
 
@@ -318,7 +318,7 @@ describe('AgentUpgradeSetupDialog', () => {
       resolveCopy(true)
     })
     expect(within(dialog).queryByText(FIRST)).toBeNull()
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('剪贴板里已复制的旧命令已过时，请勿粘贴执行')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('剪贴板中的旧命令已过时，请勿粘贴执行')
     expect(within(dialog).getByRole('button', { name: '生成准备命令' })).toBeEnabled()
   })
 
@@ -348,7 +348,7 @@ describe('AgentUpgradeSetupDialog', () => {
       resolveIssue(setup(SECOND, undefined, 3))
     })
     expect(within(dialog).getByText(SECOND)).toBeInTheDocument()
-    expect(within(dialog).queryByText(/旧命令已从页面移除/)).toBeNull()
+    expect(within(dialog).queryByText(/旧命令已移除/)).toBeNull()
   })
 
   it('starts no policy read while a command is being issued', async () => {

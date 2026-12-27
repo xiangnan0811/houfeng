@@ -1,35 +1,31 @@
 import { useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
-import {
-  MonitoringInstanceWatchtowerHeader,
-  type MonitoringInstanceRuntimeAction,
-} from '../../components/monitoring-detail'
+import type { MonitoringInstanceRuntimeAction } from '../../components/monitoring-detail'
+import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
 import { Button } from '../../components/atoms/Button'
 import { COMMAND_LABELS, COMMAND_LIST } from '../../config/commands'
 import type { MetricThresholds } from '../../config/thresholds'
-import type { HeartbeatFreshness } from '../monitoring/types'
-import { hostSampleToMetricPoint, isEligibleHostSample } from './runtimeObservation'
-import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
+import { READ_ONLY_PREVIEW } from '../../lib/readOnlyPreview'
 import type {
   ActiveIncidentRecord,
-  HostSample,
   GlobalActionConfirmation,
-  MonitoringInstanceOnboardingState,
+  HostSample,
   MonitoringInstanceManagementReview,
+  MonitoringInstanceOnboardingState,
   MonitoringInstanceRecord,
   MonitoringInstanceRuntimeFacts,
   StateChangeEventRecord,
   VPSSummary,
 } from '../../lib/types'
-import { READ_ONLY_PREVIEW } from '../../lib/readOnlyPreview'
+import { Icon, PageHead, State, toneOf } from '../../ui'
+import type { HeartbeatFreshness } from '../monitoring/types'
 import { MonitoringDetailManagementMenu } from './MonitoringDetailManagementMenu'
 import { MonitoringDetailMetadataDialog } from './MonitoringDetailMetadataDialog'
 import { MonitoringDetailNotices } from './MonitoringDetailNotices'
 import { MonitoringDetailObservations } from './MonitoringDetailObservations'
+import { MonitoringDetailProfile } from './MonitoringDetailProfile'
 import { MonitoringDetailRecentEvents } from './MonitoringDetailRecentEvents'
-import { MonitoringDetailStatusBand } from './MonitoringDetailStatusBand'
-import { MonitoringInstancePhases } from './MonitoringInstancePhases'
 import { MonitoringInstanceBindingConflictDialog } from './MonitoringInstanceBindingConflictDialog'
 import { MonitoringInstanceCommandDrawer, type MonitoringInstanceCommandDrawerMode } from './MonitoringInstanceCommandDrawer'
 import { MonitoringInstanceHistoryDrawer } from './MonitoringInstanceHistoryDrawer'
@@ -42,16 +38,24 @@ import {
   MONITORING_INSTANCE_BINDING_REJECT_PENDING_LABEL,
   MONITORING_INSTANCE_BINDING_RESET_LABEL,
 } from './monitoringDetailConstants'
-import { monitoringInstanceCommandsExecutable, monitoringInstanceRuntimeActions, validateReturnVPSId } from './monitoringDetailHelpers'
+import {
+  formatMonitoringInstanceLocation,
+  formatMonitoringInstanceProvider,
+  monitoringInstanceCommandsExecutable,
+  monitoringInstanceRuntimeActions,
+  validateReturnVPSId,
+} from './monitoringDetailHelpers'
+import { hostSampleToMetricPoint, isEligibleHostSample } from './runtimeObservation'
 import type {
   BindingConflictAction,
   HistoryTab,
+  OnlineEvidenceStatus,
   PendingBindingConfirmation,
   PendingRuntimeConfirmation,
-  OnlineEvidenceStatus,
   RuntimeStreamStatus,
   TimeWindow,
 } from './types'
+import './monitoring-detail.css'
 
 const bindingConfirmationCopy: Record<
   BindingConflictAction,
@@ -98,14 +102,13 @@ type MonitoringDetailPageBodyProps = {
   monitoringInstance: MonitoringInstanceRecord
   runtimeFacts: MonitoringInstanceRuntimeFacts | null
   latestSample: HostSample | null
-  /** Latest raw sample from the realtime window's own snapshot or stream; null until this realtime visit produces one. */
   realtimeLatestSample: HostSample | null
   snapshotReadAt: Date | null
-  heartbeatFreshness: HeartbeatFreshness
-  waitingForHeartbeat: boolean
-  reconnectError: string | null
-  onlineEvidenceStatus: OnlineEvidenceStatus
-  onRetryOnlineEvidence: () => void
+  heartbeatFreshness?: HeartbeatFreshness | undefined
+  onlineEvidenceStatus?: OnlineEvidenceStatus | undefined
+  waitingForHeartbeat?: boolean | undefined
+  reconnectError?: string | null | undefined
+  onRetryOnlineEvidence?: (() => void) | undefined
   runtimeFactsError: string | null
   runtimeFactsLoading: boolean
   onRetryRuntimeFacts: () => void
@@ -125,7 +128,11 @@ type MonitoringDetailPageBodyProps = {
   managementSubmittingAction: 'retire' | null
   managementActionError: string | null
   pauseConfirmationReset: number
-  onRuntimeAction: (action: MonitoringInstanceRuntimeAction, confirmed?: boolean, confirmation?: GlobalActionConfirmation) => void
+  onRuntimeAction: (
+    action: MonitoringInstanceRuntimeAction,
+    confirmed?: boolean,
+    confirmation?: GlobalActionConfirmation,
+  ) => void
   onCancelRuntimeConfirmation: () => void
   registerActionRef: (action: MonitoringInstanceRuntimeAction, element: HTMLButtonElement | null) => void
   onMetadataGroupDraftChange: (value: string) => void
@@ -135,7 +142,10 @@ type MonitoringDetailPageBodyProps = {
   onMetadataCancelEdit: () => void
   onMetadataSubmit: (event: FormEvent<HTMLFormElement>) => void
   onManagementLoadReview: (force?: boolean) => void
-  onManagementRetire: (reason: string, confirmation: { preview_digest: string; confirm_shared_impact: boolean }) => void
+  onManagementRetire: (
+    reason: string,
+    confirmation: { preview_digest: string; confirm_shared_impact: boolean; idempotency_key?: string },
+  ) => Promise<'success' | 'stale' | 'failed' | void> | 'success' | 'stale' | 'failed' | void
   incidents: ActiveIncidentRecord[]
   incidentsError: string | null
   events: StateChangeEventRecord[]
@@ -298,6 +308,7 @@ export function MonitoringDetailPageBody({
     timeWindow === 'realtime'
       ? realtimeSamples.map(hostSampleToMetricPoint)
       : runtimeFacts?.host_metric_points ?? []
+
   // Network and mixed-history readouts use only the displayed window's own latest sample.
   const snapshotSample = runtimeFacts?.latest_host_sample
   const networkSample =
@@ -306,42 +317,78 @@ export function MonitoringDetailPageBody({
       : isEligibleHostSample(snapshotSample, monitoringInstance.monitoring_instance_id, { allowBackfilled: true })
         ? snapshotSample
         : null
-  const isMaintenance = monitoringInstance.monitoring_status === '维护中'
+
   const archived = Boolean(monitoringInstance.archived_at) || monitoringInstance.vps_lifecycle_status === 'archived'
-  const showBindingConflict = !archived && monitoringInstance.lifecycle_status !== '已退役' && monitoringInstance.binding_status === MONITORING_INSTANCE_BINDING_CONFLICT_STATUS
+  const retired = monitoringInstance.lifecycle_status === '已退役'
+  const showBindingConflict =
+    !archived && !retired && monitoringInstance.binding_status === MONITORING_INSTANCE_BINDING_CONFLICT_STATUS
   const bindingActionsDisabled = bindingAction !== null || bindingConflictLoading || !bindingConflict
   const isUpgradeOnboarding =
     monitoringInstance.binding_status !== '未绑定' ||
     Boolean(monitoringInstance.ever_connected || monitoringInstance.last_trusted_online_at || monitoringInstance.last_sync_at || sample)
   const readOnly = READ_ONLY_PREVIEW
   const commandsExecutable = monitoringInstanceCommandsExecutable(monitoringInstance, readOnly)
-  // An unbound, unarchived instance gets "接入 agent…" as the header primary action.
-  const showOnboardingPrimary =
-    !readOnly && !archived && monitoringInstance.lifecycle_status !== '已退役' && monitoringInstance.binding_status === '未绑定'
+  const showOnboardingPrimary = !readOnly && !archived && !retired && monitoringInstance.binding_status === '未绑定'
   const subjectBase = `/monitoring/${encodeURIComponent(monitoringInstance.monitoring_instance_id)}`
-  const bindingDialogVisible =
-    bindingDialogOpen && showBindingConflict && !pendingBindingConfirmation
+  const bindingDialogVisible = bindingDialogOpen && showBindingConflict && !pendingBindingConfirmation
+
+  const provider = formatMonitoringInstanceProvider(monitoringInstance.provider)
+  const locationText = formatMonitoringInstanceLocation(monitoringInstance.region, monitoringInstance.city)
+  const placeSummary = [locationText, provider].filter(Boolean).join(' · ')
+  const stale =
+    !retired &&
+    !waitingForHeartbeat &&
+    monitoringInstance.binding_status !== '未绑定' &&
+    heartbeatFreshness?.kind === 'stale'
+  const health = monitoringInstance.current_health_status
+  const healthTone = toneOf(health)
 
   return (
-    <div className="monitoring-detail-route">
-      <MonitoringInstanceWatchtowerHeader
-        monitoringInstance={monitoringInstance}
-        readOnly={readOnly}
-        linkedVPS={linkedVPS}
-        linkedVPSLoading={linkedVPSLoading}
-        linkedVPSLoaded={linkedVPSLoaded}
-        linkedVPSError={linkedVPSError}
-        onRetryLinkedVPS={onRetryLinkedVPS}
+    <div className="hf-page md-page">
+      <PageHead
+        title={monitoringInstance.display_name}
+        meta={
+          <>
+            {retired ? (
+              <State tone="idle">已退役</State>
+            ) : archived ? (
+              <State tone="idle">所属 VPS 已归档</State>
+            ) : monitoringInstance.monitoring_status === '维护中' ? (
+              <State tone="maintenance" mark="icon">维护中</State>
+            ) : monitoringInstance.monitoring_status === '暂停' ? (
+              <State tone="idle" mark="icon">暂停</State>
+            ) : showBindingConflict ? (
+              <State tone="alert" mark="icon">指纹变更待确认</State>
+            ) : monitoringInstance.binding_status === '未绑定' ? (
+              <State tone="notice" mark="icon">未绑定</State>
+            ) : stale ? (
+              <State tone="stale" mark="icon">心跳过期</State>
+            ) : health === '正常' ? (
+              <State tone="ok">正常</State>
+            ) : health === '严重' || health === '告警' || health === '关注' ? (
+              <State tone={healthTone} mark="icon">{health}</State>
+            ) : (
+              <State tone="idle">{health || monitoringInstance.lifecycle_status}</State>
+            )}
+            {placeSummary ? <span className="md-head-place">{placeSummary}</span> : null}
+            {readOnly ? <span className="md-head-readonly">只读预览</span> : null}
+          </>
+        }
         actions={
           <>
-            {onRefresh ? (
-              <Button variant="ghost" size="sm" onClick={onRefresh}>
-                刷新
-              </Button>
-            ) : null}
+            <Button variant="ghost" size="sm" onClick={onRefresh}>
+              <Icon name="refresh" size={14} />
+              刷新
+            </Button>
             {monitoringInstance.last_action ? (
               <Button variant="ghost" size="sm" onClick={() => onOpenCommands('result')}>
+                <Icon name="terminal" size={14} />
                 查看最近命令结果
+              </Button>
+            ) : null}
+            {showOnboardingPrimary ? (
+              <Button variant="primary" size="md" onClick={onOpenOnboarding}>
+                接入 agent…
               </Button>
             ) : null}
             {readOnly ? null : (
@@ -349,14 +396,14 @@ export function MonitoringDetailPageBody({
                 monitoringInstance={monitoringInstance}
                 runtimeActions={monitoringInstanceRuntimeActions(monitoringInstance)}
                 runtimeSubmitting={runtimeSubmitting}
-                onRuntimeAction={(action) => onRuntimeAction(action)}
+                onRuntimeAction={action => onRuntimeAction(action)}
                 registerActionRef={registerActionRef}
                 onOpenOnboarding={onOpenOnboarding}
                 onboardingActionLabel={isUpgradeOnboarding ? '升级/重新接入 agent…' : '接入 agent…'}
                 onOpenCommands={() => onOpenCommands('execute')}
                 onOpenMetadata={onMetadataStartEdit}
-                triggerVariant={showOnboardingPrimary ? 'ghost' : 'primary'}
-                triggerSize={showOnboardingPrimary ? 'sm' : 'md'}
+                triggerVariant="secondary"
+                triggerSize="md"
                 review={managementReview}
                 loading={managementLoading}
                 error={managementError}
@@ -367,22 +414,7 @@ export function MonitoringDetailPageBody({
                 onRetire={onManagementRetire}
               />
             )}
-            {showOnboardingPrimary ? (
-              <Button variant="primary" onClick={onOpenOnboarding}>
-                {isUpgradeOnboarding ? '升级/重新接入 agent…' : '接入 agent…'}
-              </Button>
-            ) : null}
           </>
-        }
-        aside={
-          <MonitoringDetailStatusBand
-            monitoringInstance={monitoringInstance}
-            heartbeatFreshness={heartbeatFreshness}
-            waitingForHeartbeat={waitingForHeartbeat}
-            onlineEvidenceStatus={onlineEvidenceStatus}
-            snapshotReadAt={snapshotReadAt}
-            sample={sample}
-          />
         }
       />
 
@@ -414,14 +446,24 @@ export function MonitoringDetailPageBody({
 
       <MonitoringDetailObservations
         key={monitoringInstance.monitoring_instance_id}
+        instanceId={monitoringInstance.monitoring_instance_id}
         historyWindows={runtimeFacts?.history_windows}
         heartbeatHistory={runtimeFacts?.heartbeat_history}
+        events={events}
+        onOpenEvents={() => onOpenHistory('events')}
+        heartbeatFreshness={heartbeatFreshness}
+        waitingForHeartbeat={waitingForHeartbeat}
+        onlineEvidenceStatus={onlineEvidenceStatus}
+        snapshotReadAt={snapshotReadAt}
+        subjectBase={subjectBase}
+        returnVPSId={returnVPSId}
         timeRangeControl={
           <MonitoringInstanceTimeWindowTabs
             value={timeWindow}
             onChange={onTimeWindowChange}
             streamStatus={runtimeStreamStatus}
             streamError={runtimeStreamError}
+            silent={stale}
           />
         }
         sample={sample}
@@ -429,25 +471,43 @@ export function MonitoringDetailPageBody({
         metricPoints={metricPoints}
         timeWindow={timeWindow}
         {...(runtimeFacts?.window === undefined ? {} : { window: runtimeFacts.window })}
-        isMaintenance={isMaintenance}
         thresholds={thresholds}
         loading={runtimeFactsLoading}
         error={runtimeFactsError}
         onRetryThresholds={onRetrySettings}
       />
 
-      <MonitoringDetailRecentEvents
-        subjectBase={subjectBase}
-        returnVPSId={returnVPSId}
-        events={events}
-        eventsError={eventsError}
-        eventsLoaded={eventsLoaded}
-        eventsRetrying={eventsRetrying}
-        onRetryEvents={onRetryEvents}
-        onOpenHistory={() => onOpenHistory('events')}
-      />
-
-      <MonitoringInstancePhases key={monitoringInstance.monitoring_instance_id} monitoringInstanceId={monitoringInstance.monitoring_instance_id} refreshKey={monitoringInstance.updated_at} />
+      <div className="hf-cols md-cols">
+        <MonitoringDetailRecentEvents
+          subjectBase={subjectBase}
+          returnVPSId={returnVPSId}
+          events={events}
+          eventsError={eventsError}
+          eventsLoaded={eventsLoaded}
+          eventsRetrying={eventsRetrying}
+          onRetryEvents={onRetryEvents}
+          incidentsError={incidentsError}
+          incidentsRetrying={incidentsRetrying}
+          onRetryIncidents={onRetryIncidents}
+          onOpenHistory={() => onOpenHistory('events')}
+        />
+        <MonitoringDetailProfile
+          monitoringInstance={monitoringInstance}
+          readOnly={readOnly}
+          linkedVPS={linkedVPS}
+          linkedVPSLoading={linkedVPSLoading}
+          linkedVPSLoaded={linkedVPSLoaded}
+          linkedVPSError={linkedVPSError}
+          onRetryLinkedVPS={onRetryLinkedVPS}
+          returnVPSId={returnVPSId}
+          heartbeatFreshness={heartbeatFreshness}
+          waitingForHeartbeat={waitingForHeartbeat}
+          onlineEvidenceStatus={onlineEvidenceStatus}
+          snapshotReadAt={snapshotReadAt}
+          sample={sample}
+          onEditMetadata={onMetadataStartEdit}
+        />
+      </div>
 
       {pendingRuntimeConfirmation?.action === 'pause' ? (
         <MonitoringInstanceRuntimePauseConfirmation
@@ -460,7 +520,7 @@ export function MonitoringDetailPageBody({
           resetKey={pauseConfirmationReset}
           disabled={runtimeSubmitting}
           error={runtimeError}
-          onConfirm={(confirmation) => onRuntimeAction('pause', true, confirmation)}
+          onConfirm={confirmation => onRuntimeAction('pause', true, confirmation)}
           onCancel={onCancelRuntimeConfirmation}
         />
       ) : null}
@@ -521,13 +581,9 @@ export function MonitoringDetailPageBody({
           error={bindingConflictError}
           onCancel={onCancelBindingConfirmation}
           onConfirm={() => {
-            if (pendingBindingConfirmation.action === 'confirm') {
-              onBindingConfirm()
-            } else if (pendingBindingConfirmation.action === 'reject') {
-              onBindingReject()
-            } else {
-              onBindingReset()
-            }
+            if (pendingBindingConfirmation.action === 'confirm') onBindingConfirm()
+            else if (pendingBindingConfirmation.action === 'reject') onBindingReject()
+            else onBindingReset()
           }}
         />
       ) : null}
@@ -539,6 +595,7 @@ export function MonitoringDetailPageBody({
         events={events}
         eventsError={eventsError}
         onRetryEvents={onRetryEvents}
+        activeIncidents={incidents}
         historyIncidents={historyIncidents}
         historyIncidentsLoading={historyIncidentsLoading}
         historyIncidentsError={historyIncidentsError}

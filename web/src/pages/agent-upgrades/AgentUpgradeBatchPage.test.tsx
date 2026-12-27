@@ -83,8 +83,14 @@ function renderPage() {
   )
 }
 
-function batchActionLabels() {
-  return within(screen.getByRole('group', { name: '批次操作' })).getAllByRole('button').map((button) => button.textContent)
+function openBatchMenu() {
+  fireEvent.click(screen.getByRole('button', { name: '批次操作' }))
+  return screen.getByRole('menu', { name: '批次操作' })
+}
+
+async function openHostSheet(hostName: string) {
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(hostName) }))
+  return screen.findByRole('dialog', { name: hostName })
 }
 
 afterEach(() => {
@@ -96,15 +102,20 @@ describe('AgentUpgradeBatchPage', () => {
     vi.mocked(getAgentUpgradeBatch).mockResolvedValue(batch())
     renderPage()
 
-    expect(await screen.findByRole('heading', { name: '第 1 波 · 金丝雀' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '第 2 波' })).toBeInTheDocument()
+    expect(await screen.findByText('第 1 波 金丝雀')).toBeInTheDocument()
+    expect(screen.getByText('第 2 波')).toBeInTheDocument()
     expect(screen.getByText('观察金丝雀')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Tokyo' })).toHaveAttribute('href', '/monitoring/mi_001')
-    expect(screen.getByRole('link', { name: '升级记录' })).toHaveAttribute('href', '/monitoring/upgrades')
-    expect(screen.getByText('主机回报')).toHaveTextContent('主机回报 v1.30.0')
-    // Only the host with a current attempt shows sequences.
-    expect(screen.getAllByText('序列')).toHaveLength(1)
-    expect(batchActionLabels()).toEqual(['放行第 2 波', '暂停', '取消批次'])
+    expect(screen.getByRole('button', { name: '放行第 2 波' })).toBeInTheDocument()
+
+    const menu = openBatchMenu()
+    expect(within(menu).getByRole('menuitem', { name: '暂停' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '取消批次' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '升级记录列表' })).toHaveAttribute('href', '/monitoring/upgrades')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+
+    const sheet = await openHostSheet('Tokyo')
+    expect(within(sheet).getAllByText(/主机回报 v1\.30\.0/).length).toBeGreaterThan(0)
+    expect(within(sheet).getByText('尝试序列').nextElementSibling).toHaveTextContent('9 / 4')
   })
 
   it('translates host source evidence and a rollback blocked by an old helper', async () => {
@@ -124,7 +135,10 @@ describe('AgentUpgradeBatchPage', () => {
     expect(local.closest('li')).toHaveTextContent('主机回报下载来源')
     expect(screen.getByText('实际来源：经代理（回报不含代理地址）')).toBeInTheDocument()
     expect(screen.queryByText('source:local')).toBeNull()
-    expect(screen.getByText(/回滚不可用：主机升级助手为旧版，只能直连 GitHub/)).toHaveTextContent('准备在线升级…')
+
+    const sheet = await openHostSheet('Tokyo')
+    expect(within(sheet).getByText(/回滚不可用：主机升级助手为旧版，只能直连 GitHub/)).toHaveTextContent('准备在线升级…')
+    expect(within(sheet).getByRole('button', { name: '回滚 Tokyo' })).toBeDisabled()
   })
 
   it('keeps the prior accepted sample and sequence under the original attempt', async () => {
@@ -138,10 +152,11 @@ describe('AgentUpgradeBatchPage', () => {
     })] }))
     renderPage()
 
-    const history = await screen.findByText('历史尝试（1）')
-    expect(screen.getByTitle('new-attempt')).toBeVisible()
-    fireEvent.click(history)
-    expect(screen.getByTitle('old-attempt').closest('li')).toHaveTextContent('采样 v1.29.1 · 序列 9 / 4')
+    const sheet = await openHostSheet('Tokyo')
+    expect(within(sheet).getByTitle('new-attempt')).toBeVisible()
+    expect(within(sheet).getByText('历史尝试（1）')).toBeInTheDocument()
+    expect(within(sheet).getByTitle('old-attempt').closest('li')).toHaveTextContent('采样 v1.29.1')
+    expect(within(sheet).getByTitle('old-attempt').closest('li')).toHaveTextContent('序列 9/4')
   })
 
   it('releases the next wave with the frozen revision and adopts the authoritative response', async () => {
@@ -172,7 +187,8 @@ describe('AgentUpgradeBatchPage', () => {
     vi.mocked(postAgentUpgradeAction).mockRejectedValue(new ApiError(409, 'revision mismatch', { code: 'upgrade_conflict' }))
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: '取消批次' }))
+    await screen.findByRole('button', { name: '批次操作' })
+    fireEvent.click(within(openBatchMenu()).getByRole('menuitem', { name: '取消批次' }))
     const dialog = screen.getByRole('alertdialog', { name: '取消批次' })
     expect(within(dialog).getByRole('button', { name: '确认' })).toBeDisabled()
     fireEvent.change(within(dialog).getByLabelText('原因（必填）'), { target: { value: '发现回归' } })
@@ -189,13 +205,14 @@ describe('AgentUpgradeBatchPage', () => {
     vi.mocked(postAgentUpgradeAction).mockRejectedValue(new ApiError(403, 'denied', { code: 'upgrade_forbidden' }))
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: '暂停' }))
+    await screen.findByRole('button', { name: '批次操作' })
+    fireEvent.click(within(openBatchMenu()).getByRole('menuitem', { name: '暂停' }))
     const dialog = screen.getByRole('alertdialog', { name: '暂停' })
     fireEvent.click(within(dialog).getByRole('button', { name: '确认' }))
 
     expect(await within(dialog).findByText('当前账号没有 Agent 升级权限。')).toBeVisible()
     expect(within(dialog).getByRole('button', { name: '确认' })).toBeDisabled()
-    expect(screen.queryByRole('group', { name: '批次操作', hidden: true })).toBeNull()
+    expect(screen.queryByRole('button', { name: '放行第 2 波' })).toBeNull()
     expect(postAgentUpgradeAction).toHaveBeenCalledTimes(1)
   })
 
@@ -206,7 +223,8 @@ describe('AgentUpgradeBatchPage', () => {
       .mockResolvedValueOnce(batch({ state: 'paused', revision: 6, allowed_actions: ['cancel'] }))
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: '暂停' }))
+    await screen.findByRole('button', { name: '批次操作' })
+    fireEvent.click(within(openBatchMenu()).getByRole('menuitem', { name: '暂停' }))
     const dialog = screen.getByRole('alertdialog', { name: '暂停' })
     fireEvent.click(within(dialog).getByRole('button', { name: '确认' }))
     fireEvent.click(await within(dialog).findByRole('button', { name: '重试' }))
@@ -230,12 +248,17 @@ describe('AgentUpgradeBatchPage', () => {
     renderPage()
 
     expect(await screen.findByText('仍有 2 个已签发的许可在执行中。')).toBeInTheDocument()
-    expect(screen.getAllByText('许可已过期，等待主机签名终态回报后对账')).toHaveLength(1)
-    expect(screen.getByText('待对账')).toBeInTheDocument()
-    expect(batchActionLabels()).toEqual(['取消批次'])
-    expect(within(screen.getByRole('list', { name: '暂不可用的批次操作' })).getByText('继续不可用：许可已过期，等待主机签名终态回报后对账')).toBeInTheDocument()
-    expect(screen.getByText('重试不可用：许可已过期，等待主机签名终态回报后对账')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /重试 Tokyo/ })).toBeNull()
+    const menu = openBatchMenu()
+    expect(within(menu).getByRole('menuitem', { name: '取消批次' })).toBeInTheDocument()
+    const blockedResume = within(menu).getByRole('menuitem', { name: /继续/ })
+    expect(blockedResume).toHaveAttribute('aria-disabled', 'true')
+    expect(blockedResume).toHaveTextContent('许可已过期，等待主机签名终态回报后对账')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+
+    const sheet = await openHostSheet('Tokyo')
+    expect(within(sheet).getAllByText('待对账').length).toBeGreaterThan(0)
+    expect(within(sheet).getByText('重试不可用：许可已过期，等待主机签名终态回报后对账')).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: '重试 Tokyo' })).toBeDisabled()
   })
 
   it('offers per-host rollback after a cancelled batch when Center allows it and moves to the new rollback batch', async () => {
@@ -258,7 +281,8 @@ describe('AgentUpgradeBatchPage', () => {
     vi.mocked(postAgentUpgradeAction).mockResolvedValue(rollback)
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: '回滚 Tokyo' }))
+    const sheet = await openHostSheet('Tokyo')
+    fireEvent.click(within(sheet).getByRole('button', { name: '回滚 Tokyo' }))
     const dialog = screen.getByRole('alertdialog', { name: '回滚 · Tokyo' })
     expect(within(dialog).getByText('本批次的结果与历史保持不变，只追加一条审计。')).toBeInTheDocument()
     fireEvent.change(within(dialog).getByLabelText('原因（必填）'), { target: { value: '业务回归' } })
@@ -282,8 +306,9 @@ describe('AgentUpgradeBatchPage', () => {
     }))
     renderPage()
 
-    expect(await screen.findByText(/回滚不可用：/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '回滚 Tokyo' })).toBeNull()
+    const sheet = await openHostSheet('Tokyo')
+    expect(within(sheet).getByText(/回滚不可用：/)).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: '回滚 Tokyo' })).toBeDisabled()
   })
 
   it('releases past an ordinary-wave exception with the reason Center requires', async () => {
@@ -302,8 +327,7 @@ describe('AgentUpgradeBatchPage', () => {
     renderPage()
 
     expect(await screen.findByText('第 2 波已结束，1 台失败，Center 允许附原因放行。')).toBeInTheDocument()
-    expect(screen.getByText('已确认未切换版本')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '放行第 3 波' }))
+    fireEvent.click(screen.getByRole('button', { name: '例外放行第 3 波' }))
     const dialog = screen.getByRole('alertdialog', { name: '放行第 3 波' })
     expect(within(dialog).getByRole('button', { name: '确认' })).toBeDisabled()
     fireEvent.change(within(dialog).getByLabelText('原因（必填）'), { target: { value: '主机未切换，已核实' } })
@@ -325,7 +349,11 @@ describe('AgentUpgradeBatchPage', () => {
     }))
     renderPage()
 
-    expect(await screen.findByText('放行下一波不可用：试点主机必须全部确认成功')).toBeInTheDocument()
+    expect(await screen.findByText('金丝雀未通过')).toBeInTheDocument()
+    const menu = openBatchMenu()
+    const blockedRelease = within(menu).getByRole('menuitem', { name: /放行第 2 波/ })
+    expect(blockedRelease).toHaveAttribute('aria-disabled', 'true')
+    expect(blockedRelease).toHaveTextContent('试点主机必须全部确认成功')
     expect(screen.queryByRole('button', { name: /放行第/ })).toBeNull()
     expect(screen.queryByText(/Center 允许附原因放行/)).toBeNull()
   })
@@ -335,7 +363,7 @@ describe('AgentUpgradeBatchPage', () => {
     renderPage()
 
     expect(await screen.findByText('Center 未返回此批次的可用操作，暂不提供操作。')).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: '批次操作' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /放行第/ })).toBeNull()
   })
 
   it('shows a fail-closed state when Center has upgrades disabled', async () => {

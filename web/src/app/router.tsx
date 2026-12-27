@@ -1,13 +1,15 @@
 import { createElement, lazy, Suspense, type ComponentType } from 'react'
 import { createBrowserRouter, type RouteObject } from 'react-router-dom'
 
-import { AppShell } from './layout/AppShell'
 import { RequireAuth } from './RequireAuth'
 import { RuntimeCapabilityGate } from './RuntimeCapabilityGate'
 import { RouteErrorPage } from './RouteErrorPage'
 import { RouteModuleFallback } from './RouteModuleFallback'
 import { NotFoundPage } from './NotFoundPage'
 
+const appShell = lazy(() =>
+  import('./layout/AppShell').then((module) => ({ default: module.AppShell })),
+)
 const assetDecisionsPage = lazy(() =>
   import('../pages/AssetDecisionsPage').then((module) => ({ default: module.AssetDecisionsPage })),
 )
@@ -141,7 +143,7 @@ export const appRoutes: RouteObject[] = [
     children: [
       {
         path: '/',
-        element: <AppShell />,
+        element: routeElement(appShell, '正在加载控制台'),
         children: [
           { index: true, element: routeElement(dashboardPage, '正在加载工作台') },
           { path: 'vps', element: routeElement(vpsPage, '正在加载 VPS 库存') },

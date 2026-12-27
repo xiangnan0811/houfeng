@@ -106,7 +106,7 @@ describe('Asset Decisions scenario template workflows', () => {
     expect(within(dialog).queryByText('归档或重新启用这个模板。')).not.toBeInTheDocument()
 
     fireEvent.click(within(dialog).getByRole('tab', { name: '状态' }))
-    const archiveButton = within(dialog).getByRole('button', { name: '归档模板' })
+    const archiveButton = within(within(dialog).getByRole('tabpanel')).getByRole('button', { name: '归档模板' })
     const urlBeforeConfirmation = screen.getByLabelText('current-url').textContent
 
     archiveButton.focus()
@@ -115,7 +115,7 @@ describe('Asset Decisions scenario template workflows', () => {
     expect(within(dialog).queryByRole('alertdialog', { name: '确认归档模板' })).not.toBeInTheDocument()
     expect(within(confirmation).getByText('归档后不能直接从该模板创建新组合。')).toBeInTheDocument()
     expect(screen.queryAllByRole('dialog')).toHaveLength(0)
-    expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(1)
+    expect(screen.queryAllByRole('dialog', { hidden: true })).toContain(dialog)
     expect(dialog).toHaveAttribute('aria-hidden', 'true')
     expect(dialog).toHaveAttribute('inert')
     expect(findFetchCall(fetchMock, '/api/asset-decisions/scenario-templates/adt_custom_primary_standby', 'PATCH')).toBeUndefined()
@@ -183,9 +183,9 @@ describe('Asset Decisions scenario template workflows', () => {
     fireEvent.click(within(templatesSection!).getByRole('button', { name: '使用模板' }))
 
     const dialog = await screen.findByRole('dialog', { name: '资产决策场景模板详情' })
-    fireEvent.click(within(dialog).getByRole('button', { name: '创建组合' }))
-    expect(within(dialog).getByRole('heading', { name: '从模板创建自定义组合' })).toBeInTheDocument()
-    fireEvent.change(within(dialog).getByLabelText('标题'), { target: { value: '模板生成组合' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '从模板创建组合' }))
+    expect(within(dialog).getByRole('tab', { name: '创建组合' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.change(within(dialog).getByLabelText('新组合标题'), { target: { value: '模板生成组合' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '创建组合' }))
 
     await waitFor(() => expect(screen.getByText('已从模板创建自定义组合：模板生成组合')).toBeInTheDocument())
@@ -262,12 +262,12 @@ describe('Asset Decisions scenario template workflows', () => {
     fireEvent.click(within(templateCard).getByRole('button', { name: '使用模板' }))
 
     const templateDialog = await screen.findByRole('dialog', { name: '资产决策场景模板详情' })
-    fireEvent.click(within(templateDialog).getByRole('button', { name: '创建组合' }))
+    fireEvent.click(within(templateDialog).getByRole('button', { name: '从模板创建组合' }))
     fireEvent.click(within(templateDialog).getByRole('button', { name: '创建组合' }))
 
     await waitFor(() => expect(screen.getByText('已从模板创建自定义组合：资料补齐')).toBeInTheDocument())
     const manualDialog = await screen.findByRole('dialog', { name: '自定义资产组合详情' })
-    expect(within(manualDialog).getByLabelText('自定义组合当前判断')).toBeInTheDocument()
+    expect(within(manualDialog).getAllByText('资料清理').length).toBeGreaterThan(0)
     fireEvent.click(within(manualDialog).getByRole('tab', { name: '成员' }))
     expect(within(manualDialog).getByText('暂无可取舍成员')).toBeInTheDocument()
   })

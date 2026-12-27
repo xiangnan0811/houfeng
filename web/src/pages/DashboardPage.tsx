@@ -8,10 +8,9 @@ import { useDashboardSummaryOptional } from '../lib/dashboardSummary-context'
 import { getDashboard } from '../lib/observabilityApi'
 import { useVisibleRefresh } from '../lib/useVisibleRefresh'
 import type { DashboardOverview, SubscriptionOverview, VPSAssetRecord } from '../lib/types'
-import { DashboardCommandSurface } from './dashboard/DashboardCommandSurface'
+import { Workbench } from './dashboard/Workbench'
 import { buildDashboardModel } from './dashboard/dashboardModel'
-import { RecordTrashDashboardWarning } from './dashboard/RecordTrashDashboardWarning'
-import { buildRecentActivity, buildRenewalPanel, incidentTrend, notificationChannelGap } from './dashboard/dashboardPanels'
+import { buildRenewalPanel, notificationChannelGap } from './dashboard/dashboardPanels'
 import {
   remoteError,
   remoteLoading,
@@ -74,6 +73,7 @@ export function DashboardPage() {
   const hasSharedSummary = sharedSummary !== null
   const [resources, setResources] = useState<DashboardResources>(INITIAL_RESOURCES)
   const [supportingReloadKey, setSupportingReloadKey] = useState(0)
+  const [auxReloadKey, setAuxReloadKey] = useState(0)
   const loadOverview = useCallback(async ({ isCurrent }: { isCurrent: () => boolean }) => {
     try {
       const overview = await getDashboard()
@@ -157,6 +157,7 @@ export function DashboardPage() {
       overview: remoteLoading(),
       overviewRefreshFailed: false,
     }))
+    setAuxReloadKey((current) => current + 1)
     void refreshOverview()
   }
 
@@ -167,6 +168,7 @@ export function DashboardPage() {
       subscription: remoteLoading(),
     }))
     setSupportingReloadKey((current) => current + 1)
+    setAuxReloadKey((current) => current + 1)
   }
 
   const sharedOverview = sharedSummary
@@ -176,7 +178,12 @@ export function DashboardPage() {
   const effectiveRefreshFailed = sharedOverview
     ? sharedOverview.overviewRefreshFailed
     : resources.overviewRefreshFailed
-  const effectiveRetryOverview = sharedSummary ? sharedSummary.retryOverview : retryOverview
+  const effectiveRetryOverview = sharedSummary
+    ? () => {
+        setAuxReloadKey((current) => current + 1)
+        sharedSummary.retryOverview()
+      }
+    : retryOverview
 
   const model = buildDashboardModel({
     overview: effectiveOverview,
@@ -210,20 +217,16 @@ export function DashboardPage() {
   const overview = effectiveOverview.status === 'success' ? effectiveOverview.value : null
 
   return (
-    <div className="page dashboard-page">
-      <RecordTrashDashboardWarning />
-      <DashboardCommandSurface
-        model={model}
-        incidentTrend={overview ? incidentTrend(overview) : null}
-        activity={overview ? buildRecentActivity(overview) : []}
-        renewals={buildRenewalPanel(resources.subscription)}
-        supportingLoading={supportingLoading}
-        overviewRefreshFailed={effectiveRefreshFailed}
-        notificationGap={overview ? notificationChannelGap(overview) : false}
-        {...(model.degradations.length > 0
-          ? { onRetrySupporting: retrySupportingResources }
-          : {})}
-      />
-    </div>
+    <Workbench
+      model={model}
+      overview={overview}
+      renewals={buildRenewalPanel(resources.subscription)}
+      supportingLoading={supportingLoading}
+      overviewRefreshFailed={effectiveRefreshFailed}
+      notificationGap={overview ? notificationChannelGap(overview) : false}
+      auxReloadKey={auxReloadKey}
+      onRefresh={effectiveRetryOverview}
+      {...(model.degradations.length > 0 ? { onRetrySupporting: retrySupportingResources } : {})}
+    />
   )
 }

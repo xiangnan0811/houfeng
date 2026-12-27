@@ -156,8 +156,8 @@ test('command audit profile declares only the metadata-safe default query', asyn
 
   await page.goto('/command-audit')
   await expect(page.getByRole('heading', { name: '命令审计', exact: true })).toBeVisible()
-  await expect(page.getByText('Tokyo Edge', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '展开 2 个事件' }).click()
+  await expect(page.getByRole('option').filter({hasText:'Tokyo Edge'})).toBeVisible()
+  await expect(page.getByRole('region',{name:'执行阶段脊线'})).toBeVisible()
 
   for (const forbidden of [
     'COMMAND_AUDIT_STDOUT_SHOULD_NOT_RENDER',

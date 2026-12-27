@@ -1,109 +1,77 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 
+import { Icon } from '../../ui'
 import { ActionConfirmationModal } from '../../components/ActionConfirmationModal'
+import type { TargetRuntimeAction } from './types'
 
-type BatchMenuItem = {
-  key: string
-  label: string
-  onSelect: () => void
-}
+const ACTIONS: ReadonlyArray<{ action: TargetRuntimeAction; label: string }> = [
+  { action: 'enter-maintenance', label: '进入维护' },
+  { action: 'exit-maintenance', label: '退出维护' },
+  { action: 'pause', label: '暂停' },
+  { action: 'resume', label: '恢复' },
+  { action: 'archive', label: '退役' },
+]
 
 type TargetsBatchPanelProps = {
   selectedCount: number
   batchSubmitting: boolean
-  batchError: string | null
   pendingBatchAction: string | null
-  onBatchAction: (action: string) => void
+  onBatchAction: (action: TargetRuntimeAction) => void
+  onClearSelection: () => void
+  selectAllRef: RefObject<HTMLInputElement | null>
   onConfirmBatchPause: () => void
   onConfirmBatchArchive: () => void
   onCancelBatchConfirm: () => void
 }
 
+/** Shows up with the first selection and leaves with the last, so an empty selection costs no space. */
 export function TargetsBatchPanel({
   selectedCount,
   batchSubmitting,
-  batchError,
   pendingBatchAction,
   onBatchAction,
+  onClearSelection,
+  selectAllRef,
   onConfirmBatchPause,
   onConfirmBatchArchive,
   onCancelBatchConfirm,
 }: TargetsBatchPanelProps) {
-  const [open, setOpen] = useState(false)
-  const baseId = useId()
-  const menuId = `${baseId}-menu`
-  const triggerId = `${baseId}-trigger`
-  const containerRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const triggerDisabled = selectedCount === 0 || batchSubmitting
-
-  const items: BatchMenuItem[] = [
-    { key: 'enter-maintenance', label: '进入维护', onSelect: () => onBatchAction('enter-maintenance') },
-    { key: 'exit-maintenance', label: '退出维护', onSelect: () => onBatchAction('exit-maintenance') },
-    { key: 'pause', label: '暂停', onSelect: () => onBatchAction('pause') },
-    { key: 'resume', label: '恢复', onSelect: () => onBatchAction('resume') },
-    { key: 'archive', label: '退役', onSelect: () => onBatchAction('archive') },
-  ]
-
-  if (selectedCount === 0 && open) setOpen(false)
-  const menuOpen = open && selectedCount > 0
-
+  const dockRef = useRef<HTMLDivElement>(null)
+  const idle = selectedCount > 0 && !batchSubmitting && pendingBatchAction === null
   useEffect(() => {
-    if (!menuOpen) return
-    function handlePointerDown(event: MouseEvent) {
-      if (!(event.target instanceof Node) || !containerRef.current?.contains(event.target)) {
-        setOpen(false)
+    if (!idle) return
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        const wasInDock = dockRef.current?.contains(document.activeElement)
+        onClearSelection()
+        if (wasInDock) selectAllRef.current?.focus()
       }
     }
-    function handleKeyDown(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setOpen(false)
-      triggerRef.current?.focus()
-    }
-    document.addEventListener('mousedown', handlePointerDown)
     document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [menuOpen])
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [idle, onClearSelection, selectAllRef])
 
+  if (selectedCount === 0) return null
   return (
     <>
-      <div className="monitoring-batch" ref={containerRef}>
-        <button
-          ref={triggerRef}
-          id={triggerId}
-          type="button"
-          className="btn sm ghost"
-          aria-label="批量操作"
-          aria-expanded={menuOpen}
-          aria-controls={menuId}
-          disabled={triggerDisabled}
-          onClick={() => setOpen((current) => !current)}
-        >
-          {selectedCount > 0 ? `批量操作 (${selectedCount})` : '批量操作'}
-        </button>
-        {menuOpen ? (
-          <div className="monitoring-batch__menu" id={menuId} role="group" aria-labelledby={triggerId}>
-            {items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                className="monitoring-batch__item"
-                disabled={batchSubmitting}
-                onClick={() => {
-                  setOpen(false)
-                  item.onSelect()
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        {batchError ? <span className="monitoring-batch__error">{batchError}</span> : null}
+      <div ref={dockRef} className="tg-dock" role="group" aria-label="批量操作">
+        <span className="tg-dock__count" role="status">
+          {batchSubmitting ? `正在处理 ${selectedCount} 个入口…` : <>已选 <b>{selectedCount}</b></>}
+        </span>
+        <span className="tg-dock__actions">
+          {ACTIONS.map(({ action, label }) => (
+            <button
+              key={action}
+              type="button"
+              className={`btn sm ${action === 'archive' ? 'danger' : 'ghost'}`}
+              disabled={batchSubmitting}
+              onClick={() => onBatchAction(action)}
+            >
+              {label}
+            </button>
+          ))}
+        </span>
+        <button type="button" className="tg-dock__clear" disabled={batchSubmitting} onClick={() => { onClearSelection(); selectAllRef.current?.focus() }} aria-label="取消选择"><Icon name="x" size={14} /></button>
       </div>
       {pendingBatchAction === 'pause' ? (
         <ActionConfirmationModal

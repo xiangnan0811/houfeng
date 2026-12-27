@@ -66,10 +66,10 @@ describe('VPSOverviewAnomalies contract', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByRole('heading', { name: 'agent 已失联' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '心跳过期' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '存在未关闭事件' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '监控异常' })).not.toBeInTheDocument()
-    expect(screen.getByText(/此后没有收到新的监控数据/)).toBeInTheDocument()
+    expect(screen.getByText(/此后没有新的监控数据/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '查看监控' })).toHaveAttribute('href', '/monitoring/mi_001')
     expect(screen.getByRole('link', { name: '查看事件' })).toHaveAttribute('href', '/events?object_type=monitoring_instance&object_id=mi_001')
     expect(screen.getByRole('heading', { name: 'IP 质量采集不完整' })).toBeInTheDocument()
@@ -90,7 +90,7 @@ describe('VPSOverviewAnomalies contract', () => {
     )
     expect(screen.getByRole('heading', { name: '监控异常' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '存在未关闭事件' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'agent 已失联' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '心跳过期' })).not.toBeInTheDocument()
   })
 
   it('renders allowlisted routes as links and exact commands as buttons', () => {
@@ -160,7 +160,7 @@ describe('VPSOverviewAnomalies contract', () => {
         />
       </MemoryRouter>,
     )
-    expect(screen.queryByRole('heading', { name: '需要关注' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '需要关注' })).toHaveClass('visually-hidden')
     expect(screen.getByRole('heading', { name: '未关联监控实例' })).toBeInTheDocument()
     expect(screen.queryByText('当前 VPS 没有关联监控实例。')).not.toBeInTheDocument()
     expect(screen.getByText('运行观测缺少心跳、健康与异常证据。')).toBeInTheDocument()
@@ -191,13 +191,13 @@ describe('VPSOverviewAnomalies contract', () => {
     const primary = screen.getByText('运行观测缺少心跳、健康与异常证据。')
     expect(item?.contains(primary)).toBe(true)
     expect(primary.closest('details')).toBeNull()
-    expect(primary.closest('.vps-overview-anomalies__detail')).not.toBeNull()
+    expect(primary.closest('.as-alert__body')).not.toBeNull()
     const folded = screen.getByText(raw)
     const diagnostic = folded.closest('details')
     expect(diagnostic).not.toBeNull()
     expect(diagnostic).not.toHaveAttribute('open')
     expect(diagnostic?.contains(primary)).toBe(false)
-    expect(screen.queryByText(raw, { selector: '.vps-overview-anomalies__detail' })).not.toBeInTheDocument()
+    expect(screen.queryByText(raw, { selector: '.as-alert__body > p' })).not.toBeInTheDocument()
   })
 
   it('folds an unknown anomaly detail instead of using it as the judgement', () => {
@@ -216,6 +216,6 @@ describe('VPSOverviewAnomalies contract', () => {
     const details = screen.getByText('probe timeout').closest('details')
     expect(details).not.toHaveAttribute('open')
     expect(details).toHaveTextContent('probe_runtime')
-    expect(screen.queryByText('probe timeout', { selector: '.vps-overview-anomalies__detail' })).not.toBeInTheDocument()
+    expect(screen.queryByText('probe timeout', { selector: '.as-alert__body > p' })).not.toBeInTheDocument()
   })
 })

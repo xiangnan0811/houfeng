@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -106,7 +106,7 @@ describe('EventsPage', () => {
     vi.restoreAllMocks()
   })
 
-  it('shows loading state then renders notice rows with events', async () => {
+  it('shows loading state then renders day-grouped event rows', async () => {
     vi.stubGlobal('fetch', setupFetchMock({}))
     renderEventsPage()
 
@@ -117,10 +117,104 @@ describe('EventsPage', () => {
       expect(screen.getByText('监控实例连接超时')).toBeInTheDocument(),
     )
     expect(screen.getByText('证书即将过期')).toBeInTheDocument()
-    expect(screen.getAllByText('异常开始').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('异常升级').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('告警').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('严重').length).toBeGreaterThan(0)
     expect(screen.queryByText('新增异常 (24h)')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('时间范围')).toHaveDisplayValue('全部时间')
+    expect(screen.getByText('全部时间')).toBeInTheDocument()
+  })
+
+  it('retains the anomaly view in its URL and restores it after remounting', async () => {
+    const recovered = { ...SAMPLE_EVENTS[0], event_id: 'evt_recovered', event_type: 'incident_recovered', summary: '连接已恢复' }
+    vi.stubGlobal('fetch', setupFetchMock({ events: [...SAMPLE_EVENTS, recovered] }))
+    const view = renderEventsPage()
+    expect(await screen.findByText('连接已恢复')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '事件视图' })).getByRole('button', { name: /^异常/ }))
+    await waitFor(() => expect(screen.getByTestId('events-location')).toHaveTextContent('view=anomaly'))
+    expect(screen.queryByText('连接已恢复')).not.toBeInTheDocument()
+    const url = screen.getByTestId('events-location').textContent!
+    view.unmount()
+
+    renderEventsPage(url)
+    expect(await screen.findByText('监控实例连接超时')).toBeInTheDocument()
+    expect(screen.queryByText('连接已恢复')).not.toBeInTheDocument()
+    const views = screen.getByRole('group', { name: '事件视图' })
+    expect(within(views).getByRole('button', { name: /^异常/ })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(views).getByRole('button', { name: /^全部/ }))
+    await waitFor(() => expect(screen.getByText('连接已恢复')).toBeInTheDocument())
+    expect(screen.getByTestId('events-location')).not.toHaveTextContent('view=anomaly')
+  })
+
+  it('preserves the anomaly view when applying drawer and object filters and reopening the URL', async () => {
+    const recovered = { ...SAMPLE_EVENTS[0], event_id: 'evt_recovered', event_type: 'incident_recovered', summary: '连接已恢复' }
+    vi.stubGlobal('fetch', setupFetchMock({ events: [...SAMPLE_EVENTS, recovered] }))
+    const view = renderEventsPage('/events?view=anomaly')
+    await screen.findByText('监控实例连接超时')
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
+    const filters = screen.getByRole('dialog', { name: '事件高级筛选' })
+    fireEvent.change(within(filters).getByLabelText('严重度'), { target: { value: '告警' } })
+    fireEvent.click(within(filters).getByRole('button', { name: '应用筛选' }))
+    await waitFor(() => expect(screen.getByTestId('events-location')).toHaveTextContent('view=anomaly'))
+    expect(screen.getByTestId('events-location')).toHaveTextContent('severity=')
+    fireEvent.click(await screen.findByRole('button', { name: /监控实例连接超时/ }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '仅看此对象' }))
+    await waitFor(() => expect(screen.getByTestId('events-location')).toHaveTextContent('object_id=mi_001'))
+    expect(screen.getByTestId('events-location')).toHaveTextContent('view=anomaly')
+    const url = screen.getByTestId('events-location').textContent!
+    view.unmount()
+    renderEventsPage(url)
+    await screen.findByText('监控实例连接超时')
+    expect(screen.queryByText('连接已恢复')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: '事件视图' })).getByRole('button', { name: /^异常/ })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('switches all and anomaly locally without requesting the events again', async () => {
+    const recovered = { ...SAMPLE_EVENTS[0], event_id: 'evt_recovered', event_type: 'incident_recovered', summary: '连接已恢复' }
+    const baseFetch = setupFetchMock({ events: [...SAMPLE_EVENTS, recovered] })
+    let eventCalls = 0
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith('/api/events') && ++eventCalls > 1) return Promise.resolve(mockEventsResponse([], 500))
+      return baseFetch(url)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderEventsPage()
+    await screen.findByText('连接已恢复')
+    const views = screen.getByRole('group', { name: '事件视图' })
+    fireEvent.click(within(views).getByRole('button', { name: /^异常/ }))
+    expect(screen.queryByText('连接已恢复')).not.toBeInTheDocument()
+    expect(screen.getByTestId('events-location')).toHaveTextContent('view=anomaly')
+    fireEvent.click(within(views).getByRole('button', { name: /^全部/ }))
+    expect(screen.getByText('连接已恢复')).toBeInTheDocument()
+    expect(screen.getByTestId('events-location')).not.toHaveTextContent('view=anomaly')
+    expect(eventCalls).toBe(1)
+  })
+
+  it('applies the latest local view to a pending load-more response', async () => {
+    const loaded = Array.from({ length: 200 }, (_, index) => ({
+      ...SAMPLE_EVENTS[0], event_id: `recovered_${index}`, event_type: 'incident_recovered', summary: `恢复 ${index}`,
+    }))
+    const older = { ...loaded[0], event_id: 'older', summary: '更早的恢复' }
+    let resolveMore!: (response: Response) => void
+    const more = new Promise<Response>(resolve => { resolveMore = resolve })
+    let eventCalls = 0
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.startsWith('/api/events')) {
+        eventCalls++
+        return url.includes('limit=400') ? more : Promise.resolve(mockEventsResponse(loaded))
+      }
+      if (url === '/api/monitoring-instances') return Promise.resolve(mockMonitoringInstancesResponse())
+      if (url === '/api/targets') return Promise.resolve(mockTargetsResponse())
+      return Promise.resolve(mockJSONResponse({}, 404))
+    }))
+    renderEventsPage('/events?view=anomaly')
+    await screen.findByText('当前已加载区间没有匹配事件，仍有更早事件未载入。')
+    fireEvent.click(screen.getByRole('button', { name: '加载后续' }))
+    expect(screen.getByRole('button', { name: '正在加载后续…' })).toBeDisabled()
+    const views = screen.getByRole('group', { name: '事件视图' })
+    fireEvent.click(within(views).getByRole('button', { name: /^全部/ }))
+    await act(async () => resolveMore(mockEventsResponse([...loaded, older])))
+    expect(await screen.findByText('更早的恢复')).toBeInTheDocument()
+    expect(screen.getByTestId('events-location')).toHaveTextContent('page=11')
+    expect(eventCalls).toBe(2)
   })
 
   it('forwards object_id from the URL into the events query', async () => {
@@ -143,7 +237,7 @@ describe('EventsPage', () => {
     renderEventsPage('/events?object_type=monitoring_instance&object_id=mi_001')
 
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: '移除筛选 对象 ID: mi_001' })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: /移除筛选 对象: / })).toBeInTheDocument(),
     )
 
     fireEvent.change(screen.getByLabelText('对象类型'), { target: { value: 'target' } })
@@ -155,7 +249,7 @@ describe('EventsPage', () => {
         && !String(call[0]).includes('object_id='),
       )).toBe(true),
     )
-    expect(screen.queryByRole('button', { name: '移除筛选 对象 ID: mi_001' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /移除筛选 对象: / })).not.toBeInTheDocument()
   })
 
   it('renders error state when API fails', async () => {
@@ -163,7 +257,7 @@ describe('EventsPage', () => {
     renderEventsPage()
 
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '事件不可用' })).toBeInTheDocument(),
+      expect(screen.getByText(/事件加载失败/)).toBeInTheDocument(),
     )
     expect(screen.getByRole('heading', { name: '事件流' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
@@ -174,7 +268,7 @@ describe('EventsPage', () => {
     renderEventsPage()
 
     await waitFor(() =>
-      expect(screen.getByText('没有状态变更事件')).toBeInTheDocument(),
+      expect(screen.getByText('还没有状态变更事件。')).toBeInTheDocument(),
     )
   })
 
@@ -199,17 +293,23 @@ describe('EventsPage', () => {
     expect(screen.getByText(/api\.example\.com/)).toBeInTheDocument()
   })
 
-  it('renders Chinese incident classes instead of snake_case', async () => {
+  it('renders Chinese incident classes instead of snake_case in event detail drawer', async () => {
     vi.stubGlobal('fetch', setupFetchMock({}))
     renderEventsPage()
 
     await waitFor(() =>
       expect(screen.getByText('监控实例连接超时')).toBeInTheDocument(),
     )
-    expect(screen.getAllByText('连通性').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('证书').length).toBeGreaterThan(0)
-    expect(screen.queryByText('connectivity')).not.toBeInTheDocument()
-    expect(screen.queryByText('certificate')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /监控实例连接超时/ }))
+    const detail = await screen.findByRole('dialog')
+    expect(within(detail).getByText('连通性')).toBeInTheDocument()
+    expect(within(detail).queryByText('connectivity')).not.toBeInTheDocument()
+    fireEvent.click(within(detail).getByRole('button', { name: '关闭' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /证书即将过期/ }))
+    const detail2 = await screen.findByRole('dialog')
+    expect(within(detail2).getByText('证书')).toBeInTheDocument()
+    expect(within(detail2).queryByText('certificate')).not.toBeInTheDocument()
   })
 
   it('filters locally by incident_class', async () => {
@@ -221,7 +321,10 @@ describe('EventsPage', () => {
     )
     expect(screen.getByText('证书即将过期')).toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText('异常类别'), { target: { value: 'connectivity' } })
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
+    const drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
+    fireEvent.change(within(drawer).getByLabelText('异常类别'), { target: { value: 'connectivity' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: '应用筛选' }))
 
     await waitFor(() =>
       expect(screen.queryByText('证书即将过期')).not.toBeInTheDocument(),
@@ -246,7 +349,7 @@ describe('EventsPage', () => {
       expect(screen.getByRole('heading', { name: '事件流' })).toBeInTheDocument(),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
 
     const drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
     const timeRange = within(drawer).getByRole('group', { name: '事件时间范围' })
@@ -281,7 +384,7 @@ describe('EventsPage', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: '事件流' })).toBeInTheDocument(),
     )
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
     fireEvent.click(within(drawer).getByRole('button', { name: '自定义' }))
     fireEvent.click(within(drawer).getByRole('button', { name: '应用筛选' }))
@@ -289,7 +392,7 @@ describe('EventsPage', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: '事件高级筛选' })).not.toBeInTheDocument()
     })
-    expect(screen.getByLabelText('时间范围')).toHaveDisplayValue('全部时间')
+    expect(screen.getByText('全部时间')).toBeInTheDocument()
     expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('')
     await waitFor(() => {
       const lastEventsCall = [...fetchMock.mock.calls].reverse().find((call) => String(call[0]).startsWith('/api/events'))
@@ -301,40 +404,42 @@ describe('EventsPage', () => {
     })
   })
 
-  it('shows a main-bar chip when opened from a maintenance-only dashboard link', async () => {
+  it('selects the maintenance view tab when opened from a maintenance-only dashboard link', async () => {
     vi.stubGlobal('fetch', setupFetchMock({}))
     renderEventsPage('/events?maintenance_only=1')
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: '事件流' })).toBeInTheDocument(),
     )
-    expect(screen.getByRole('button', { name: '移除筛选 仅看维护事件' })).toBeInTheDocument()
+    const views = screen.getByRole('group', { name: '事件视图' })
+    expect(within(views).getByRole('button', { name: /^维护/ })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('returns the events time filter to all time when the placeholder option is chosen', async () => {
+  it('switches the events time range via the density band and returns to all time', async () => {
     vi.stubGlobal('fetch', setupFetchMock({}))
     renderEventsPage()
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: '事件流' })).toBeInTheDocument(),
     )
-    fireEvent.change(screen.getByLabelText('时间范围'), { target: { value: '24h' } })
-    expect(screen.getByLabelText('时间范围')).toHaveDisplayValue('近 24 小时')
-    fireEvent.change(screen.getByLabelText('时间范围'), { target: { value: '' } })
-    expect(screen.getByLabelText('时间范围')).toHaveDisplayValue('全部时间')
+    const rangeControl = screen.getByRole('group', { name: '密度带时间范围' })
+    fireEvent.click(within(rangeControl).getByRole('button', { name: '24h' }))
+    expect(within(rangeControl).getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(rangeControl).getByRole('button', { name: '全部' }))
+    expect(within(rangeControl).getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('preserves trailing spaces in keyword input draft and resets when chip is removed', async () => {
+  it('preserves trailing spaces in keyword search input draft and resets when cleared', async () => {
     vi.stubGlobal('fetch', setupFetchMock({}))
     renderEventsPage()
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: '事件流' })).toBeInTheDocument(),
     )
 
-    const input = screen.getByLabelText('关键词') as HTMLInputElement
+    const input = screen.getByLabelText('搜索事件摘要') as HTMLInputElement
     fireEvent.change(input, { target: { value: '超时 ' } })
     expect(input.value).toBe('超时 ')
     await screen.findByText('监控实例连接超时')
 
-    fireEvent.click(screen.getByRole('button', { name: '移除筛选 关键词: 超时' }))
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }))
     await waitFor(() => expect(input.value).toBe(''))
   })
 
@@ -377,8 +482,11 @@ describe('EventsPage', () => {
     renderEventsPage()
     await waitFor(() => expect(screen.getByText('连接超时 0')).toBeInTheDocument())
 
-    fireEvent.change(screen.getByLabelText('异常类别'), { target: { value: 'certificate' } })
-    await waitFor(() => expect(screen.getByText('当前已加载区间暂无匹配项，仍有更早事件未载入')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
+    const drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
+    fireEvent.change(within(drawer).getByLabelText('异常类别'), { target: { value: 'certificate' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: '应用筛选' }))
+    await waitFor(() => expect(screen.getByText('当前已加载区间没有匹配事件，仍有更早事件未载入。')).toBeInTheDocument())
     const loadMoreBtn = screen.getByRole('button', { name: '加载后续' })
     fireEvent.click(loadMoreBtn)
 
@@ -499,13 +607,13 @@ describe('EventsPage', () => {
     renderEventsPage('/events?time_range=custom&created_from=2026-11-01T06%3A30%3A00Z')
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.startsWith('/api/events?'))).toBe(true))
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     let drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
     const start = within(drawer).getByLabelText('开始时间')
     expect(start).toHaveValue('2026-11-01T01:30')
-    expect(within(drawer).getByRole('button', { name: '较晚一次（UTC-05:00）' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(drawer).getByRole('button', { name: '较晚（UTC-05:00）' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.change(start, { target: { value: '2026-11-01T01:45' } })
-    expect(within(drawer).getByRole('button', { name: '较晚一次（UTC-05:00）' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(drawer).getByRole('button', { name: '较晚（UTC-05:00）' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(within(drawer).getByRole('button', { name: '应用筛选' }))
     await waitFor(() => {
       const calls = fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/events?'))
@@ -514,10 +622,10 @@ describe('EventsPage', () => {
       expect(Date.parse(params.get('created_from')!)).toBe(Date.parse('2026-11-01T06:45:00Z'))
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
-    expect(within(drawer).getByRole('button', { name: '较晚一次（UTC-05:00）' })).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(within(drawer).getByRole('button', { name: '较早一次（UTC-04:00）' }))
+    expect(within(drawer).getByRole('button', { name: '较晚（UTC-05:00）' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(drawer).getByRole('button', { name: '较早（UTC-04:00）' }))
     fireEvent.click(within(drawer).getByRole('button', { name: '应用筛选' }))
     await waitFor(() => {
       const calls = fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/events?'))
@@ -586,14 +694,16 @@ describe('EventsPage', () => {
     expect(text).toContain('"\'-dashNode"')
     expect(text).toContain('"\'@cmd"')
 
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
+    fireEvent.click(within(drawer).getByRole('button', { name: '自定义' }))
+    fireEvent.click(within(drawer).getByLabelText('开始时间'))
+    fireEvent.click(within(drawer).getByLabelText('结束时间'))
     const startInput = within(drawer).getByLabelText('开始时间')
     const endInput = within(drawer).getByLabelText('结束时间')
     expect(startInput).toHaveAttribute('type', 'datetime-local')
     expect(endInput).toHaveAttribute('type', 'datetime-local')
 
-    fireEvent.click(within(drawer).getByRole('button', { name: '自定义' }))
     fireEvent.change(startInput, { target: { value: '2026-05-28T09:00' } })
     fireEvent.change(endInput, { target: { value: '2026-05-28T18:30' } })
     fireEvent.click(within(drawer).getByRole('button', { name: '应用筛选' }))
@@ -638,9 +748,10 @@ describe('EventsPage', () => {
     })
 
     // Reopening the drawer preserves fractional seconds and step="0.001" allows fractional edits.
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const initialDrawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
     const startInput = within(initialDrawer).getByLabelText('开始时间') as HTMLInputElement
+    fireEvent.click(within(initialDrawer).getByLabelText('结束时间'))
     const endInput = within(initialDrawer).getByLabelText('结束时间') as HTMLInputElement
     expect(startInput).toHaveAttribute('step', '0.001')
     expect(endInput).toHaveAttribute('step', '0.001')
@@ -662,16 +773,16 @@ describe('EventsPage', () => {
     })
 
     // Reopen once more to confirm submitted fractional end cutoff round-trips in the input.
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const reopenedDrawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
     expect((within(reopenedDrawer).getByLabelText('结束时间') as HTMLInputElement).value).toBe('2026-05-28T18:30:15.250')
     fireEvent.click(within(reopenedDrawer).getAllByRole('button', { name: '关闭' }).at(-1)!)
 
-    const keywordInput = screen.getByLabelText('关键词') as HTMLInputElement
+    const keywordInput = screen.getByLabelText('搜索事件摘要') as HTMLInputElement
     fireEvent.change(keywordInput, { target: { value: '   ' } })
     expect(keywordInput.value).toBe('   ')
 
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const drawer = await screen.findByRole('dialog', { name: '事件高级筛选' })
     fireEvent.click(within(drawer).getByRole('button', { name: '重置筛选' }))
 
@@ -695,7 +806,7 @@ describe('EventsPage', () => {
       expect(requestUrl.searchParams.get('created_to')).toBe('0999-05-28T00:00:00.000Z')
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const drawer0999 = await screen.findByRole('dialog', { name: '事件高级筛选' })
     const start0999 = within(drawer0999).getByLabelText('开始时间') as HTMLInputElement
     const end0999 = within(drawer0999).getByLabelText('结束时间') as HTMLInputElement
@@ -716,7 +827,7 @@ describe('EventsPage', () => {
       )
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '高级筛选' }))
+    fireEvent.click(screen.getByRole('button', { name: /^筛选(?:\s*\d+)?$/ }))
     const drawer1900 = await screen.findByRole('dialog', { name: '事件高级筛选' })
     const start1900 = within(drawer1900).getByLabelText('开始时间') as HTMLInputElement
     expect(start1900.value).toBe('1900-05-28T09:00:00.500')

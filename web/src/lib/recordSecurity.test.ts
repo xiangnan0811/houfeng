@@ -82,6 +82,37 @@ describe('recordSecurity', () => {
     malformed.dispose()
   })
 
+  it('isolates draft revocation from ordinary and subject-prefilled new workspaces', async () => {
+    const ordinary = vi.fn(), subject = vi.fn(), sameDraft = vi.fn(), otherDraft = vi.fn(), otherUser = vi.fn()
+    const make = (workspaceId: string, callback: typeof ordinary) => createRecordSecurityController('new', 'usr_draftscope', 0, callback, { workspaceId })
+    const a = make('new', ordinary)
+    const p = make('new:vps:vps_001', subject)
+    const b = make('new:draft:rdf_b', vi.fn())
+    const otherB = make('new:draft:rdf_b', sameDraft)
+    const c = make('new:draft:rdf_c', otherDraft)
+    const otherAccount = createRecordSecurityController('new', 'usr_otherdraft', 0, otherUser, { workspaceId: 'new:draft:rdf_b' })
+    b.revoke('revoke')
+    await waitFor(() => expect(sameDraft).toHaveBeenCalledWith('revoke'))
+    expect(ordinary).not.toHaveBeenCalled()
+    expect(subject).not.toHaveBeenCalled()
+    expect(otherDraft).not.toHaveBeenCalled()
+    expect(otherUser).not.toHaveBeenCalled()
+    a.dispose(); p.dispose(); otherB.dispose(); c.dispose(); otherAccount.dispose()
+  })
+
+  it('restores the draft revocation identity after releasing a bound destination', async () => {
+    const revoked = vi.fn(), ordinary = vi.fn()
+    const same = createRecordSecurityController('new', 'usr_draftrelease', 0, revoked, { workspaceId: 'new:draft:rdf_b' })
+    const sender = createRecordSecurityController('new', 'usr_draftrelease', 0, vi.fn(), { workspaceId: 'new:draft:rdf_b' })
+    const unrelated = createRecordSecurityController('new', 'usr_draftrelease', 0, ordinary)
+    expect(same.bindRecordId('rec_draftrelease')).toBe(true)
+    expect(same.bindRecordId('new')).toBe(true)
+    sender.revoke('revoke')
+    await waitFor(() => expect(revoked).toHaveBeenCalledWith('revoke'))
+    expect(ordinary).not.toHaveBeenCalled()
+    same.dispose(); unrelated.dispose()
+  })
+
   it('does not announce a provisional binding as an authorized record target', () => {
     const target = `rec2_8${'6'.repeat(31)}`
     const first: string[][] = []

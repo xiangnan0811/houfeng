@@ -202,8 +202,8 @@ describe('VPSOverviewPageView', () => {
 
     expect(screen.getByText('低风险')).toBeInTheDocument()
     expect(screen.getByText('人工记录')).toBeInTheDocument()
-    expect(screen.getByText('系统事实')).toBeInTheDocument()
-    expect(screen.getByText('不可变证据')).toBeInTheDocument()
+    expect(screen.getByText(/系统事实 · 命令审计/)).toBeInTheDocument()
+    expect(screen.getByText(/不可变证据 · 证据快照/)).toBeInTheDocument()
     expect(screen.queryByText('不应显示的第四条')).not.toBeInTheDocument()
     expect(screen.getByText('最近一条')).toBeInTheDocument()
   })
@@ -421,9 +421,7 @@ describe('VPSOverviewPageView', () => {
     expect(screen.getByText('正在加载服务…')).toBeInTheDocument()
     expect(screen.queryByText('暂无服务')).not.toBeInTheDocument()
     expect(screen.getByText('retired.example.com')).toBeInTheDocument()
-    expect(screen.getByText('已退役')).toBeInTheDocument()
-    expect(screen.getByText('旧站')).toBeInTheDocument()
-    expect(screen.queryByText('已退役 · 旧站')).not.toBeInTheDocument()
+    expect(screen.getByText('已退役 · 旧站')).toBeInTheDocument()
     expect(screen.queryByText(/个服务/)).not.toBeInTheDocument()
     expect(screen.queryByText(/个域名/)).not.toBeInTheDocument()
 
@@ -675,7 +673,7 @@ describe('VPSOverviewPageView', () => {
         />
       </MemoryRouter>,
     )
-    expect(screen.getByRole('status')).toHaveTextContent('本次刷新失败，当前仍展示上次成功数据')
+    expect(screen.getByText(/本次刷新失败，当前仍展示上次成功数据/).closest('[role="status"]')).not.toBeNull()
     expect(screen.getByRole('heading', { name: '东京边缘' })).toBeInTheDocument()
   })
 
@@ -883,9 +881,8 @@ describe('VPSOverviewPageView', () => {
     const issueDiagnostic = foldedIssue.closest('details')
     expect(issueDiagnostic).not.toBeNull()
     expect(issueDiagnostic).not.toHaveAttribute('open')
-    const monitoringDetail = foldedIssue.closest('.vps-overview-summary__detail')
-    expect(monitoringDetail).toBe(monitoring.querySelector('.vps-overview-summary__detail'))
-    expect(monitoringDetail?.textContent?.replace(issueDiagnostic?.textContent ?? '', '').trim()).toBe('1个实例')
+    expect(monitoring).toContainElement(issueDiagnostic)
+    expect(within(monitoring).getByText('1个实例')).toBeInTheDocument()
   })
 
   it('opens the existing resource panel from a named row without an edit action', () => {
@@ -918,9 +915,8 @@ describe('VPSOverviewPageView', () => {
         />
       </MemoryRouter>,
     )
-    expect(screen.getByText('Web')).toBeInTheDocument()
-    expect(screen.getByText('运行中')).toBeInTheDocument()
-    expect(screen.getByText('https://edge.example')).toBeInTheDocument()
+    expect(screen.getByText('运行中 · Web')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '打开入口 https://edge.example' })).toHaveAttribute('href', 'https://edge.example')
     const relations = screen.getByRole('heading', { name: '服务与域名' }).closest('section')
     expect(relations).not.toBeNull()
     expect(within(relations as HTMLElement).queryByRole('button', { name: /编辑/ })).not.toBeInTheDocument()
@@ -1016,8 +1012,7 @@ describe('VPSOverviewPageView', () => {
       </MemoryRouter>,
     )
     const ipQuality = screen.getByLabelText('IP 质量')
-    expect(ipQuality.querySelectorAll('.badge')).toHaveLength(1)
-    expect(ipQuality).toHaveTextContent('暂不可用')
+    expect(within(ipQuality).getAllByText('暂不可用')).toHaveLength(1)
   })
 
   it('keeps supplied empty IP meaning without a failed-read retry', () => {
@@ -1083,7 +1078,7 @@ describe('VPSOverviewPageView', () => {
     expect(configDiagnostic).not.toHaveAttribute('open')
     expect(ipQuality.contains(foldedConfig)).toBe(true)
     expect(configDiagnostic?.contains(retainedResult)).toBe(false)
-    expect(ipQuality).toHaveTextContent(/2026/)
+    expect(ipQuality.querySelector('time')).toHaveAttribute('datetime', '2026-08-19T00:00:00Z')
     expect(screen.getByRole('link', { name: '查看历史报告' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /概览 IP 质量/ })).not.toBeInTheDocument()
 
@@ -1115,11 +1110,13 @@ describe('VPSOverviewPageView', () => {
     )
     const overall = screen.getByLabelText('总体')
     const monitoring = screen.getByLabelText('监控关联')
-    expect(overall.querySelector('.vps-observation__conclusion')).not.toHaveTextContent('数据陈旧')
-    expect(overall.querySelector('.vps-observation__time')).toHaveTextContent('数据陈旧')
-    expect(monitoring.querySelector('.vps-observation__conclusion')).toHaveTextContent('正常')
-    expect(monitoring.querySelector('.vps-observation__conclusion')).not.toHaveTextContent('数据陈旧')
-    expect(monitoring.querySelector('.vps-observation__time')).toHaveTextContent('数据陈旧')
+    expect(overall.querySelector('.hf-state')).not.toHaveTextContent('观测过期')
+    expect(overall.querySelector('.as-verdict__foot')).toHaveTextContent('观测过期')
+    expect(overall.querySelector('time')).toHaveAttribute('datetime', '2026-08-19T01:00:00Z')
+    expect(monitoring.querySelector('.hf-state')).toHaveTextContent('正常')
+    expect(monitoring.querySelector('.hf-state')).not.toHaveTextContent('观测过期')
+    expect(monitoring.querySelector('.as-verdict__foot')).toHaveTextContent('观测过期')
+    expect(monitoring.querySelector('time')).toHaveAttribute('datetime', '2026-08-19T02:00:00Z')
 
   })
 
@@ -1255,7 +1252,7 @@ describe('VPSOverviewAnomalies', () => {
     expect(screen.getByText('高风险')).toBeInTheDocument()
     expect(screen.getByText('采集不完整')).toBeInTheDocument()
     expect(screen.getAllByText('已归档').length).toBeGreaterThan(0)
-    expect(screen.getByText('IP 质量、监控、续费')).toBeInTheDocument()
+    expect(screen.getByText(/IP 质量、监控、续费/)).toBeInTheDocument()
     expect(screen.queryByText('partial')).not.toBeInTheDocument()
     expect(screen.queryByText('archived')).not.toBeInTheDocument()
     expect(screen.queryByText('ip_quality, monitoring, renewal')).not.toBeInTheDocument()

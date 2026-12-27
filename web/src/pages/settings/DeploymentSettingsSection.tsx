@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 
-import { DetailSection } from '../../components/DetailSection'
+import { Icon, Panel, SearchField, Views } from '../../ui'
 import { PageState } from '../../components/PageState'
+import { Forbidden } from './Forbidden'
 import { ApiError, getDeploymentSettings } from '../../lib/api'
 import type {
-  DeploymentSettingApplication,
   DeploymentSettingGroup,
   DeploymentSettingItem,
 } from '../../lib/types'
@@ -107,7 +107,7 @@ function applicationLabel(application: string): string {
   return application
 }
 
-function applicationNote(application: DeploymentSettingApplication): string | null {
+function applicationNote(application: string): string | null {
   if (application === 'bootstrap_only') return '仅在用户库为空时初始化，不代表当前账号或密码。'
   if (application === 'fallback') return '这是启动时的部署回退值。页面覆盖或停用后，以通知和监控策略中的有效设置为准。'
   if (application === 'inactive') return '当前未加载，这里的值不代表正在生效。'
@@ -147,6 +147,9 @@ function groupedItems(items: readonly DeploymentSettingItem[]): Array<{ group: s
 export function DeploymentSettingsSection() {
   const [reloadKey, setReloadKey] = useState(0)
   const [state, setState] = useState<LoadState>(INITIAL_STATE)
+  const [group, setGroup] = useState('all')
+  const [query, setQuery] = useState('')
+  const [onlySet, setOnlySet] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -173,14 +176,7 @@ export function DeploymentSettingsSection() {
   if (state.loading) {
     return <PageState kind="loading" title="正在加载部署配置…" surface="empty" compact />
   }
-  if (state.forbidden) {
-    return (
-      <section className="settings-section" aria-labelledby="deployment-forbidden-title">
-        <h2 className="ss-title" id="deployment-forbidden-title">无权查看部署配置</h2>
-        <p className="ss-desc">当前账号没有部署配置查看能力。部署概览不会打开。</p>
-      </section>
-    )
-  }
+  if (state.forbidden) return <Forbidden kind="deployment" />
   if (state.error || !state.items) {
     return (
       <PageState
@@ -198,36 +194,58 @@ export function DeploymentSettingsSection() {
   }
 
   const groups = groupedItems(state.items)
+  const words = query.trim().toLowerCase()
+  const shown = groups
+    .filter((entry) => group === 'all' || entry.group === group)
+    .map((entry) => ({ ...entry, items: entry.items.filter((item) => (!onlySet || item.configured)
+      && (words === '' || `${KEY_LABELS[item.key] ?? ''} ${item.key} ${valueText(item)}`.toLowerCase().includes(words))) }))
+    .filter((entry) => entry.items.length > 0)
+  const notes = [...new Set(state.items.map((item) => item.application))].filter((application) => applicationNote(application) !== null)
 
   return (
-    <div className="deployment-settings">
-      <p className="deployment-settings__intro">
-        这里展示本次进程启动时读到的部署输入。修改部署文件或环境变量后，需要重启才会反映到这里。
-      </p>
-      {groups.length === 0 ? (
-        <PageState kind="empty" title="没有可展示的部署输入" surface="empty" compact />
-      ) : groups.map((group) => (
-        <DetailSection key={group.group} eyebrow="部署输入" title={group.label}>
-          {group.items.map((item) => {
-            const note = applicationNote(item.application)
-            return (
-              <div className="settings-row settings-row--block" key={item.key}>
-                <div className="sr-label-row">
-                  <span className="sr-label">{KEY_LABELS[item.key] ?? item.key}</span>
-                  <span className="sr-value">{valueText(item)}</span>
-                </div>
-                <p className="deployment-settings__meta">
-                  <span>{item.key}</span>
-                  <span>{sourceLabel(item.source)}</span>
-                  <span>{applicationLabel(item.application)}</span>
-                </p>
-                {note ? <p className="telegram-settings__hint">{note}</p> : null}
-              </div>
-            )
-          })}
-        </DetailSection>
-      ))}
-      <p className="deployment-settings__footer">部署编排参数请在部署文件查看。</p>
-    </div>
+    <Panel flush title="部署输入" count={state.items.length} meta="本次进程启动时读到的值，修改后需要重启才会反映到这里" action={<SearchField label="搜索部署配置" placeholder="名称、变量或值" value={query} onChange={setQuery} />}>
+      {groups.length === 0 ? <PageState kind="empty" title="没有可展示的部署输入" surface="empty" compact /> : (
+        <>
+          <div className="hf-toolbar">
+            <Views label="配置分组" value={group} onChange={setGroup} items={[{ value: 'all', label: '全部' }, ...groups.map((entry) => ({ value: entry.group, label: entry.label, count: entry.items.length }))]} />
+            <label className="st-check"><input type="checkbox" checked={onlySet} onChange={(event) => setOnlySet(event.target.checked)} />只看已配置</label>
+          </div>
+          {shown.length === 0 ? (
+            <PageState kind="empty" title="没有匹配的配置" action={<button type="button" className="btn sm secondary" onClick={() => { setQuery(''); setGroup('all'); setOnlySet(false) }}>清除条件</button>} surface="empty" compact />
+          ) : (
+            <table className="st-deploy">
+              <colgroup><col width={'39%'} /><col /><col width={104} /><col width={116} /></colgroup>
+              <thead><tr>{['名称', '值', '来源', '生效方式'].map((name) => <th key={name} scope="col"><span className="visually-hidden">{name}</span></th>)}</tr></thead>
+              <tbody>
+                {shown.map((entry) => (
+                  <Fragment key={entry.group}>
+                    <tr className="st-deploy__group"><th colSpan={4} scope="colgroup"><h3>{entry.label}</h3></th></tr>
+                    {entry.items.map((item) => {
+                      const plain = !item.sensitive && item.value != null && item.value.trim() !== ''
+                      return (
+                        <tr key={item.key} className={item.configured || plain ? undefined : 'is-unset'}>
+                          <th scope="row">
+                            {KEY_LABELS[item.key]
+                              ? <>{KEY_LABELS[item.key]}<code title={item.key}>{item.key}</code></>
+                              : <code className="st-deploy__key-only" title={item.key}>{item.key}</code>}
+                          </th>
+                          <td className={plain ? 'st-deploy__value' : undefined}>{item.sensitive && item.configured ? <span className="st-secret"><Icon name="lock" size={12} />{valueText(item)}</span> : valueText(item)}</td>
+                          <td>{sourceLabel(item.source)}</td>
+                          <td title={applicationNote(item.application) ?? undefined}>{applicationLabel(item.application)}</td>
+                        </tr>
+                      )
+                    })}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <dl className="st-legend">
+            {notes.map((application) => <div key={application}><dt>{applicationLabel(application)}</dt><dd>{applicationNote(application)}</dd></div>)}
+            <div><dt>编排参数</dt><dd>部署编排参数请在部署文件查看。</dd></div>
+          </dl>
+        </>
+      )}
+    </Panel>
   )
 }

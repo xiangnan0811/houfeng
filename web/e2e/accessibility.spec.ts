@@ -1,3 +1,4 @@
+import { settingsSubscriptionsProfile } from './fixtures/settingsProfiles'
 import AxeBuilder from '@axe-core/playwright'
 import type { AssetDecisionScenarioTemplateDetail } from '../src/lib/types'
 
@@ -18,9 +19,9 @@ const AXE_SURFACES = [
   { name: 'AppShell and Dashboard', path: '/', heading: /^工作台$/ },
   { name: 'Settings', path: '/settings', heading: /^系统设置$/ },
   { name: 'VPS', path: '/vps', heading: /^VPS 资产$/ },
-  { name: 'Asset Decisions', path: '/asset-decisions', heading: /^资产组合决策$/ },
+  { name: 'Asset Decisions', path: '/asset-decisions', heading: /^资产决策$/ },
   { name: 'Command Audit', path: '/command-audit', heading: /^命令审计$/ },
-  { name: 'Record Inbox', path: '/record-inbox', heading: /^记录协作收件箱$/ },
+  { name: 'Record Inbox', path: '/record-inbox', heading: /^运维记录 · 协作通知$/ },
 ] as const
 
 // 每个运行时主题类都要过同一套对比度门禁（观测台浅色回退候风浅色，已被覆盖）。
@@ -72,12 +73,12 @@ for (const theme of AXE_THEMES) {
     await expect(page.getByRole('heading', { name: /^系统设置$/ })).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
 
-    // 顶栏头像同样是强调色底 + var(--bg) 字，直接检查真实元素的静止与悬停态。
-    const avatar = page.locator('.topbar .tp-avatar')
+    // 侧栏头像同样是强调色底 + var(--bg) 字，直接检查真实元素的静止与悬停态。
+    const avatar = page.locator('.hf-tools .user-avatar')
     for (const state of ['rest', 'hover'] as const) {
       if (state === 'hover') await avatar.hover()
       else await page.mouse.move(0, 0)
-      const result = await new AxeBuilder({ page }).include('.topbar .tp-avatar').withRules(['color-contrast']).analyze()
+      const result = await new AxeBuilder({ page }).include('.hf-tools .user-avatar').withRules(['color-contrast']).analyze()
       expect(result.violations.map((violation) => violation.id), `avatar ${state}`).toEqual([])
       expect(result.passes.map((rule) => rule.id), `avatar ${state}`).toContain('color-contrast')
     }
@@ -131,7 +132,7 @@ test('VPS partial freshness has no blocking axe violations and exposes keyboard 
   expect(blocking, JSON.stringify(blocking, null, 2)).toEqual([])
 })
 
-test('Command Audit keeps output metadata-only and owns narrow-screen table scrolling and dialog focus', async ({
+test('Command Audit keeps output metadata-only and owns narrow-screen list navigation and dialog focus', async ({
   api,
   page,
 }) => {
@@ -141,22 +142,15 @@ test('Command Audit keeps output metadata-only and owns narrow-screen table scro
   await page.goto('/command-audit')
 
   await expect(page.getByRole('heading', { name: '命令审计', exact: true })).toBeVisible()
-  const results = page.getByRole('region', { name: '审计记录' })
+  const results = page.getByRole('listbox', { name: /命令审计记录列表/ })
   await expect(results).toBeVisible()
-  const geometry = await results.evaluate((element) => ({
-    clientWidth: element.clientWidth,
-    scrollWidth: element.scrollWidth,
-  }))
-  expect(geometry.scrollWidth).toBeGreaterThan(geometry.clientWidth + 1)
+  const command = results.getByRole('option').first()
+  await command.focus()
+  await expect(command).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(command).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('region', { name: '执行阶段脊线' })).toBeVisible()
   await expectNoDocumentOverflow(page)
-
-  await results.focus()
-  await expect(results).toBeFocused()
-  await page.keyboard.press('ArrowRight')
-  await expect.poll(() => results.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
-
-  await page.getByRole('button', { name: '展开 2 个事件' }).click()
-  await expect(page.getByRole('region', { name: 'act_e2e_command_audit 原始审计事件' })).toBeVisible()
   for (const forbidden of [
     'COMMAND_AUDIT_STDOUT_SHOULD_NOT_RENDER',
     'COMMAND_AUDIT_STDERR_SHOULD_NOT_RENDER',
@@ -167,14 +161,14 @@ test('Command Audit keeps output metadata-only and owns narrow-screen table scro
     await expect(page.getByText(forbidden, { exact: true })).toHaveCount(0)
   }
 
-  const advanced = page.getByRole('button', { name: '高级筛选' })
+  const advanced = page.getByRole('button', { name: '筛选', exact:true })
   await advanced.focus()
   await advanced.click()
   const dialog = page.getByRole('dialog', { name: '命令审计高级筛选' })
   await expect(dialog).toBeVisible()
   const close = dialog.getByRole('button', { name: '关闭' })
   await expect(close).toBeFocused()
-  const apply = dialog.getByRole('button', { name: '应用高级筛选' })
+  const apply = dialog.getByRole('button', { name: '应用筛选' })
   await apply.focus()
   await page.keyboard.press('Tab')
   await expect(close).toBeFocused()
@@ -200,13 +194,13 @@ test('Settings tabs keep one tab stop and move focus only after the panel commit
   api,
   page,
 }) => {
-  api.useProfile(coreRouteProfile('/settings'))
+  api.useProfile({...coreRouteProfile('/settings'),...settingsSubscriptionsProfile()})
   await page.goto('/settings')
 
   const tablist = page.getByRole('tablist', { name: '系统设置分区' })
   const appearance = tablist.getByRole('tab', { name: '外观' })
   const notification = tablist.getByRole('tab', { name: '通知' })
-  const advanced = tablist.getByRole('tab', { name: '高级' })
+  const advanced = tablist.getByRole('tab', { name: '订阅' })
   await expect(appearance).toHaveAttribute('tabindex', '0')
   await expect(tablist.getByRole('tab', { selected: false })).toHaveCount(4)
 
@@ -260,18 +254,18 @@ test('user menu supports arrow navigation, Escape restore, and native Tab exit',
   await expect(page.locator('body')).not.toBeFocused()
 })
 
-test('top-bar account menu supports arrow navigation, Escape restore, and native Tab exit', async ({
+test('sidebar account menu supports arrow navigation, Escape restore, and native Tab exit', async ({
   api,
   page,
 }) => {
   api.useProfile(dashboardProfile())
   await page.goto('/')
 
-  const trigger = page.locator('.topbar').getByRole('button', { name: 'e2e-admin 账户菜单', exact: true })
+  const trigger = page.locator('.hf-tools').getByRole('button', { name: 'e2e-admin 用户菜单', exact: true })
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await trigger.focus()
   await page.keyboard.press('ArrowDown')
-  const menu = page.getByRole('menu', { name: 'e2e-admin 账户菜单', exact: true })
+  const menu = page.getByRole('menu', { name: 'e2e-admin 用户菜单', exact: true })
   const changePassword = menu.getByRole('menuitem', { name: '修改密码', exact: true })
   const logout = menu.getByRole('menuitem', { name: '退出登录', exact: true })
   await expect(trigger).toHaveAttribute('aria-expanded', 'true')
@@ -290,7 +284,7 @@ test('top-bar account menu supports arrow navigation, Escape restore, and native
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await expect(trigger).not.toBeFocused()
   await expect(page.locator('body')).not.toBeFocused()
-  expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.tp-user')))).toBe(false)
+  expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.user-chip')))).toBe(false)
 })
 
 test('global search quick navigation hands focus back to the field on Escape and the shortcut', async ({
@@ -300,17 +294,17 @@ test('global search quick navigation hands focus back to the field on Escape and
   api.useProfile(dashboardProfile())
   await page.goto('/')
 
-  const input = page.getByRole('combobox', { name: '全局搜索', exact: true })
-  const panel = page.getByRole('region', { name: '搜索面板', exact: true })
+  const input = page.getByRole('button', { name: '全局搜索', exact: true })
+  const panel = page.getByRole('dialog', { name: '搜索面板', exact: true })
   const quickNav = panel.getByRole('navigation', { name: '快捷导航', exact: true })
-  await input.focus()
+  await input.click()
   await expect(quickNav).toBeVisible()
 
   // 原生 Tab 进入快捷导航，Escape 关闭面板后焦点回到搜索框，而不是落到 body。
   await page.keyboard.press('Tab')
   await expect(quickNav.getByRole('link', { name: '工作台', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
-  await expect(quickNav.getByRole('link', { name: 'VPS', exact: true })).toBeFocused()
+  await expect(quickNav.getByRole('link', { name: '监控', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
   await expect(input).toBeFocused()
@@ -359,7 +353,8 @@ test('nested Modal closes one layer per Escape and preserves focus and body lock
   })
   await page.goto('/asset-decisions')
 
-  await page.getByRole('button', { name: '自定义分组' }).click()
+  await page.getByRole('button', { name: '更多资产决策工具' }).click()
+  await page.getByRole('menuitem', {name:/场景模板/}).click()
   const useTemplate = page.getByRole('button', { name: '使用模板' })
   await expect(useTemplate).toBeVisible()
   await useTemplate.focus()
@@ -368,7 +363,7 @@ test('nested Modal closes one layer per Escape and preserves focus and body lock
   const parent = page.locator('[role="dialog"][aria-label="资产决策场景模板详情"]')
   await expect(parent).toBeVisible()
   await parent.getByRole('tab', { name: '状态' }).click()
-  const archive = parent.getByRole('button', { name: '归档模板' })
+  const archive = parent.getByRole('tabpanel').getByRole('button', { name: '归档模板' })
   await archive.focus()
   await archive.click()
 
@@ -395,6 +390,11 @@ test('nested Modal closes one layer per Escape and preserves focus and body lock
   await page.keyboard.press('Escape')
   await expect(parent).toHaveCount(0)
   await expect(useTemplate).toBeFocused()
+  const workspace=page.getByRole('dialog',{name:'自定义组合与场景模板'})
+  await expect(workspace).toBeVisible()
+  await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('hidden')
+  await page.keyboard.press('Escape')
+  await expect(workspace).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => document.body.style.overflow)).not.toBe('hidden')
   await expect(page).toHaveURL('/asset-decisions')
 })
@@ -452,7 +452,7 @@ test('横向比较工作台 has no serious or critical axe violations', async ({
     kind: 'monitoring.host/v1',
     metric: 'cpu_usage_pct',
   }))
-  await expect(page.getByRole('heading', { name: '可比性审查' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /可比性检查摘要/ })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
 
   const result = await new AxeBuilder({ page }).analyze()

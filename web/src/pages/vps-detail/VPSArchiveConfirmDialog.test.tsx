@@ -104,10 +104,10 @@ describe('VPSArchiveConfirmDialog', () => {
 
     const checkbox = screen.getByRole('checkbox', { name: '这台 VPS 从未接入过 Agent。我已确认它不再使用。' })
     const label = checkbox.closest('label')
-    expect(label).toHaveClass('asset-archive-dialog__check')
+    expect(label).toHaveClass('as-arch__attest')
     expect(label).toContainElement(checkbox)
     expect(checkbox).toHaveAttribute('aria-required', 'true')
-    expect(screen.getByText('必填')).toBeInTheDocument()
+    expect(checkbox).toHaveAccessibleDescription('这台 VPS 从未接入过 Agent，不用等待 180 分钟安全观察。')
     expect(screen.getByRole('button', { name: '结束使用并归档' })).toBeDisabled()
 
     fireEvent.click(checkbox)

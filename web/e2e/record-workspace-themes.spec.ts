@@ -31,8 +31,8 @@ const SURFACES = [
   { name: '记录阅读', path: '/records/rec_e2e001', ready: /^行动项/, profile: () => recordDetailProfile({ populated: true }) },
   { name: '记录编辑', path: '/records/rec_e2e001/edit', ready: /^属性$/, profile: () => recordDetailProfile({ populated: true }) },
   { name: '新建记录', path: '/records/new', ready: /^属性$/, profile: () => authenticatedProfile() },
-  { name: '历史修订', path: '/records/rec_e2e001/revisions/rrv_e2e001', ready: /^与当前版本的差异$/, profile: () => recordDetailProfile({ populated: true }) },
-  { name: '横向比较', path: TREND_HREF, ready: /^趋势$/, profile: () => comparisonWorkbenchProfile({ mode: 'host-trend' }) },
+  { name: '历史修订', path: '/records/rec_e2e001/revisions/rrv_e2e001', ready: /^正文差异对比$/, profile: () => recordDetailProfile({ populated: true }) },
+  { name: '横向比较', path: TREND_HREF, ready: /^可比性检查摘要/, profile: () => comparisonWorkbenchProfile({ mode: 'host-trend' }) },
 ] as const
 
 for (const theme of THEMES) for (const surface of SURFACES) {
@@ -45,7 +45,7 @@ for (const theme of THEMES) for (const surface of SURFACES) {
     }, theme)
     await page.goto(surface.path)
     await expect(page.locator('html')).toHaveClass(`theme-${theme.preset}-${theme.mode}`)
-    await expect(page.getByRole('heading', { name: surface.ready })).toBeVisible()
+    await expect(page.getByRole(surface.name === '历史修订' ? 'region' : surface.name === '横向比较' ? 'button' : 'heading', { name: surface.ready })).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
 
     const result = await new AxeBuilder({ page }).analyze()

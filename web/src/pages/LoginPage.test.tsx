@@ -63,7 +63,9 @@ describe('LoginPage', () => {
     expect(screen.queryByText('候风控制面板')).not.toBeInTheDocument()
 
     const submitButton = screen.getByRole('button', { name: '登录' })
-    expect(submitButton).toHaveClass('lc-btn')
+    expect(submitButton).toHaveAttribute('type', 'submit')
+    expect(screen.getByRole('heading', { level: 1, name: '登录' })).toBeInTheDocument()
+    expect(screen.getByText('仅授权人员')).toBeInTheDocument()
 
     expect(screen.queryByText(/v1\.0|单用户|全权限|个人系统|SaaS|企业级|生产就绪|Docker|Kubernetes|真实库存验证完成/)).toBeNull()
   })

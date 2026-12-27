@@ -81,8 +81,8 @@ describe('RecordPermanentDeletionDialog', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: '获取删除预览' }))
     const confirm = await within(dialog).findByRole('button', { name: '确认永久删除' })
-    expect(within(dialog).getByText(/其他记录仍引用的相同内容（附件）：2 份/)).toBeInTheDocument()
-    expect(within(dialog).getByText(/浏览器离线草稿缓冲.*数量未知/)).toBeInTheDocument()
+    expect(within(dialog).getByText('其他记录仍引用的相同内容（附件）：').closest('li')).toHaveTextContent('2 份')
+    expect(within(dialog).getByText(/浏览器离线草稿缓冲/).closest('li')).toHaveTextContent('数量未知')
     expect(within(dialog).getByText(/无法确认备份中是否仍有副本/)).toBeInTheDocument()
     expect(confirm).toBeDisabled()
 

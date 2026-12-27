@@ -413,20 +413,23 @@ describe('VPSDetailPage gate', () => {
   it('retries a failed action-detail read without leaving the panel', async () => {
     vi.spyOn(recordsApi, 'getVPSOverview').mockResolvedValue(overviewFixture())
     const getDetail = vi.spyOn(api, 'getVPSAsset')
+      .mockResolvedValueOnce(detailFixture())
       .mockRejectedValueOnce(new ApiError(503, 'detail unavailable'))
       .mockResolvedValueOnce(detailFixture())
     vi.spyOn(api, 'listProviders').mockResolvedValue([])
 
     renderDetail()
+    await waitFor(() => expect(getDetail).toHaveBeenCalledTimes(1))
 
     fireEvent.click(await screen.findByRole('button', { name: '管理' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '编辑事实' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('detail unavailable')
-    fireEvent.click(screen.getByRole('button', { name: '重试加载' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑 VPS 事实' })
+    expect(await within(dialog).findByText('detail unavailable')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '重试加载' }))
 
     expect(await screen.findByRole('textbox', { name: 'VPS 名称' })).toHaveValue('东京边缘')
-    expect(getDetail).toHaveBeenCalledTimes(2)
+    expect(getDetail).toHaveBeenCalledTimes(3)
   })
 
   it('keeps the overview visible when a successful write is followed by refresh failure', async () => {
@@ -488,9 +491,7 @@ describe('VPSDetailPage gate', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '续费决策' }))
 
     const dialog = await screen.findByRole('dialog', { name: '续费决策' })
-    fireEvent.change(screen.getByRole('combobox', { name: '续费决策' }), {
-      target: { value: 'cancel' },
-    })
+    fireEvent.click(within(dialog).getByRole('radio', { name: '决定不续费' }))
     fireEvent.change(screen.getByRole('textbox', { name: '决策理由' }), {
       target: { value: '等待下月价格确认' },
     })
@@ -643,7 +644,7 @@ describe('VPSDetailPage gate', () => {
       expect(await screen.findByRole('textbox', { name: '监控实例名称' })).toHaveValue('东京边缘')
       await waitFor(() => expect(screen.getByTestId('detail-location')).not.toHaveTextContent('workbench='))
       expect(screen.getByTestId('detail-location')).toHaveTextContent('/vps/vps_001')
-      expect(getDetail).toHaveBeenCalledTimes(1)
+      expect(getDetail).toHaveBeenCalledTimes(2)
 
       fireEvent.click(screen.getByRole('button', { name: '取消' }))
       await waitFor(() => expect(screen.queryByRole('dialog', { name: '接入/升级 agent' })).not.toBeInTheDocument())
@@ -651,7 +652,7 @@ describe('VPSDetailPage gate', () => {
 
       await waitFor(() => expect(screen.getByTestId('detail-location')).toHaveTextContent('?section=facts'))
       expect(screen.queryByRole('dialog', { name: '接入/升级 agent' })).not.toBeInTheDocument()
-      expect(getDetail).toHaveBeenCalledTimes(1)
+      expect(getDetail).toHaveBeenCalledTimes(2)
     },
   )
 
@@ -668,7 +669,7 @@ describe('VPSDetailPage gate', () => {
     await waitFor(() => expect(screen.getByTestId('detail-location')).not.toHaveTextContent('workbench='))
     expect(screen.getByTestId('detail-location')).toHaveTextContent('/vps/vps_001')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(getDetail).not.toHaveBeenCalled()
+    expect(getDetail).toHaveBeenCalledWith('vps_001')
   })
 
   it.each([
@@ -717,7 +718,7 @@ describe('VPSDetailPage gate', () => {
 
     const dialog = await screen.findByRole('alertdialog', { name: '结束使用并归档' })
     // 弹窗先以加载态出现，等审查结果渲染后再操作确认表单。
-    await within(dialog).findByRole('heading', { name: '会影响' })
+    await within(dialog).findByRole('textbox', { name: '归档原因' })
     const confirm = screen.getByRole('button', { name: '结束使用并归档' })
     expect(confirm).toBeDisabled()
     fireEvent.change(screen.getByRole('textbox', { name: '归档原因' }), {
@@ -768,7 +769,7 @@ describe('VPSDetailPage gate', () => {
     fireEvent.click(await screen.findByRole('button', { name: '管理' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '结束使用并归档' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('review unavailable')
+    expect(await within(screen.getByRole('alertdialog', { name: '结束使用并归档' })).findByText('review unavailable')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }))
 
     expect(await screen.findByRole('textbox', { name: '输入 VPS 名称确认归档' })).toBeInTheDocument()
@@ -833,7 +834,7 @@ describe('VPSDetailPage gate', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '结束使用并归档' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('archive conflict')
+    expect(await within(screen.getByRole('alertdialog', { name: '结束使用并归档' })).findByText('archive conflict')).toBeInTheDocument()
     expect(screen.getByRole('alertdialog', { name: '结束使用并归档' })).toBeInTheDocument()
     expect(screen.getByTestId('detail-location')).toHaveTextContent('/vps/vps_001')
     expect(screen.getByTestId('detail-location')).toHaveAttribute('data-state', JSON.stringify(inventoryState))
@@ -992,7 +993,7 @@ describe('VPSDetailPage gate', () => {
 
     renderDetail()
     fireEvent.click(await screen.findByRole('button', { name: '查看关联状态' }))
-    const dialog = await screen.findByRole('dialog', { name: '已关联监控实例' })
+    const dialog = await screen.findByRole('dialog', { name: '监控实例' })
     expect(await within(dialog).findByText('东京探针')).toBeInTheDocument()
     await waitFor(() => expect(within(dialog).getByRole('button', { name: '接入/升级 agent' })).toBeEnabled())
     expect(within(dialog).queryByRole('button', { name: '关联已有监控实例' })).not.toBeInTheDocument()
@@ -1017,10 +1018,12 @@ describe('VPSDetailPage gate', () => {
     vi.spyOn(api, 'listTargets').mockResolvedValue([])
 
     const { unmount } = render(<VPSLifecycleWorkspace vpsId="vps_001" kind="service" />)
-    const unlinkHeading = await screen.findByRole('heading', { name: '解除现有关联' })
-    const addHeading = screen.getByRole('heading', { name: '关联已有服务' })
-    expect(unlinkHeading.compareDocumentPosition(addHeading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    const unlink = await screen.findByRole('button', { name: '结束关联' })
+    const add = screen.getByRole('button', { name: '关联已有服务' })
+    expect(screen.queryByLabelText('结束关联原因')).not.toBeInTheDocument()
+    fireEvent.click(unlink)
     expect(screen.getByLabelText('结束关联原因')).toBeInTheDocument()
+    expect(add).toBeInTheDocument()
     unmount()
 
     const onClose = vi.fn()

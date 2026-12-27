@@ -121,16 +121,16 @@ describe('strict CSP source contract', () => {
   })
 
   it('routes custom select arrows through the shared same-origin caret token', () => {
-    const subscriptions = readFileSync(
-      resolve(WEB_ROOT, 'src/styles/partials/legacy-subscriptions.css'),
+    const controls = readFileSync(
+      resolve(WEB_ROOT, 'src/ui/controls.css'),
       'utf8',
     )
 
-    expect(subscriptions).toMatch(
-      /\.subscription-panel-select select\{[^}]*background-image:var\(--select-caret\)/,
+    expect(controls).toMatch(
+      /select\.input, select\.filter-select__control \{[^}]*background-image:var\(--select-caret\)/,
     )
-    expect(subscriptions).not.toMatch(
-      /\.subscription-panel-select select\{[^}]*linear-gradient\(/,
+    expect(controls).not.toMatch(
+      /select\.input, select\.filter-select__control \{[^}]*linear-gradient\(/,
     )
   })
 })

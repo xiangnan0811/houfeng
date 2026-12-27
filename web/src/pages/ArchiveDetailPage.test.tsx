@@ -258,25 +258,25 @@ describe('ArchiveDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: /Tokyo Retired/ })).toBeInTheDocument())
 
 
-    const userRecords = screen.getByRole('region', { name: '用户记录' })
+    const userRecords = screen.getByRole('list', { name: '使用记录' })
     expect(within(userRecords).getByText('晚高峰网络质量明显下降')).toBeInTheDocument()
     expect(within(userRecords).getByText('连续三周 TCP probe 抖动，最终决定不再续费。')).toBeInTheDocument()
-    const summary = screen.getByLabelText('归档摘要')
-    expect(within(summary).getByText(/^4 个月 \d+ 天$/)).toBeInTheDocument()
+    const summary = screen.getByLabelText('归档服役生命线')
+    expect(within(summary).getByText(/4 个月 \d+ 天/)).toBeInTheDocument()
     expect(within(summary).getByText('USD 24.00/月')).toBeInTheDocument()
-    expect(within(summary).getByText('可能仍在扣费')).toBeInTheDocument()
+    expect(within(summary).getByTitle('自动续费尚未确认关闭')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: /服务与域名/ }))
-    expect(screen.getByRole('heading', { name: '服务资产' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '域名资产' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '服务' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '域名' })).toBeInTheDocument()
     expect(screen.getByText('Legacy API')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: /监控与探测/ }))
-    expect(within(screen.getByRole('region', { name: '监控历史' })).getByText('Tokyo Agent History')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: '入口探测历史' })).getByText('Legacy API Target')).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '历史监控实例' }).closest('section')!).getByText('Tokyo Agent History')).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '历史入口探测' }).closest('section')!).getByText('Legacy API Target')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /变更时间线/ }))
-    const lifetime = screen.getByRole('region', { name: '变更时间线' })
+    fireEvent.click(screen.getByRole('tab', { name: /时间线/ }))
+    const lifetime = screen.getByRole('tabpanel')
     const entries = within(lifetime).getAllByRole('listitem').map((item) => item.textContent ?? '')
     expect(entries).toHaveLength(4)
     expect(entries[0]).toContain('network quality regression')
@@ -368,7 +368,7 @@ describe('ArchiveDetailPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: /Tokyo Retired/ })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '恢复管理' }))
     const dialog = screen.getByRole('alertdialog', { name: '确认恢复归档 VPS' })
-    expect(within(dialog).getByText('恢复后进入闲置状态，关联订阅、监控、服务、域名和历史记录会保留。')).toBeInTheDocument()
+    expect(within(dialog).getByText('恢复后进入闲置状态，关联订阅、监控、服务、域名和历史记录保持不变。')).toBeInTheDocument()
     fireEvent.change(within(dialog).getByLabelText('恢复原因'), { target: { value: '重新评估用途' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '确认恢复' }))
 
@@ -396,19 +396,18 @@ describe('ArchiveDetailPage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '重试加载变更历史' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('timeline timeout'))
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /服务与域名/ }))
     expect(screen.getByText('Legacy API')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: /监控与探测/ }))
     expect(screen.getByText('Tokyo Agent History')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /账单与订阅/ }))
-    expect(screen.getByRole('button', { name: '重试加载订阅' })).toBeInTheDocument()
-
+    fireEvent.click(screen.getByRole('tab', { name: /账单/ }))
+    expect(screen.getByText(/实时账单加载失败/)).toBeInTheDocument()
+    const subRegion = screen.getByRole('tabpanel')
     fetchMock.mockResolvedValueOnce(mockJSONResponse([subscription]))
-    fireEvent.click(screen.getByRole('button', { name: '重试加载订阅' }))
-
-    const subRegion = screen.getByRole('region', { name: '订阅明细' })
+    fireEvent.click(within(subRegion).getByRole('button', { name: '重试' }))
     await waitFor(() => expect(within(subRegion).getByText('USD 24.00/月')).toBeInTheDocument())
     expect(fetchMock).toHaveBeenCalledTimes(4)
     expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/subscriptions?vps_id=vps_archived&sort=renew_at&order=asc&asset_scope=all', {
@@ -435,17 +434,17 @@ describe('ArchiveDetailPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('heading', { name: /Tokyo Retired/ })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('tab', { name: /账单与订阅/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /账单/ }))
     // Retains snapshot data
-    const subRegion = screen.getByRole('region', { name: '订阅明细' })
+    const subRegion = screen.getByRole('tabpanel')
     expect(within(subRegion).getByText('USD 24.00/月')).toBeInTheDocument()
-    expect(screen.getByText(/保留归档审查时的已知快照/)).toBeInTheDocument()
+    expect(screen.getByText(/暂显示归档快照/)).toBeInTheDocument()
 
     // Successful retry replacing with empty
     fetchMock.mockResolvedValueOnce(mockJSONResponse([]))
-    fireEvent.click(screen.getByRole('button', { name: '重试加载订阅' }))
+    fireEvent.click(within(subRegion).getByRole('button', { name: '重试' }))
 
-    await waitFor(() => expect(within(subRegion).getByText('暂无历史订阅')).toBeInTheDocument())
+    await waitFor(() => expect(within(subRegion).getByText('暂无历史账单')).toBeInTheDocument())
   })
 
   it('keeps restore modal open on restore failure and allows retry to succeed', async () => {

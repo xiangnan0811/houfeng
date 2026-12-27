@@ -1,61 +1,42 @@
 import { useState } from 'react'
 
-import { Button } from '../../components/atoms'
 import { useCopyToClipboard } from '../../lib/useCopyToClipboard'
-
-type Props = {
-  value: string
-  label: string
-}
+import { Icon } from '../../ui'
+import './VPSCopyValueButton.css'
 
 type Attempt = 'idle' | 'pending' | 'copied' | 'failed'
 
-function rawCopyValue(value: string): string | null {
+export function VPSCopyValueButton({ value, label }: { value: string; label: string }) {
   const raw = value.trim()
   if (!raw || raw === '—') return null
-  return raw
+  return <CopyLeaf key={raw} value={raw} label={label} />
 }
 
-export function VPSCopyValueButton({ value, label }: Props) {
-  const raw = rawCopyValue(value)
-  if (!raw) return null
-  return <VPSCopyValueButtonLeaf key={raw} value={raw} label={label} />
-}
-
-function VPSCopyValueButtonLeaf({ value, label }: { value: string; label: string }) {
+function CopyLeaf({ value, label }: { value: string; label: string }) {
   const { copy } = useCopyToClipboard()
   const [attempt, setAttempt] = useState<Attempt>('idle')
 
   async function onCopy() {
     setAttempt('pending')
-    const ok = await copy(value)
-    setAttempt(ok ? 'copied' : 'failed')
+    setAttempt(await copy(value) ? 'copied' : 'failed')
   }
 
-  const buttonLabel = attempt === 'pending'
-    ? '复制中…'
-    : attempt === 'failed'
-      ? '复制失败'
-      : attempt === 'copied'
-        ? '已复制'
-        : '复制'
   const live = attempt === 'failed' ? `${label}复制失败` : attempt === 'copied' ? `${label}已复制` : ''
-
   return (
     <span className="vps-copy-value">
-      <Button
+      <button
         type="button"
-        size="sm"
-        variant="ghost"
+        className={`as-copy as-copy--${attempt}`}
         aria-label={`复制${label}`}
+        title={live || `复制${label}`}
         disabled={attempt === 'pending'}
         onClick={() => void onCopy()}
+        onBlur={() => { if (attempt !== 'pending') setAttempt('idle') }}
       >
-        {buttonLabel}
-      </Button>
-      <span className="visually-hidden" aria-live="polite">
-        {live}
-      </span>
+        <Icon name={attempt === 'copied' ? 'check' : attempt === 'failed' ? 'x' : 'copy'} size={14} />
+        {attempt === 'copied' ? '已复制' : attempt === 'failed' ? '复制失败' : null}
+      </button>
+      <span className="visually-hidden" aria-live="polite">{live}</span>
     </span>
   )
 }

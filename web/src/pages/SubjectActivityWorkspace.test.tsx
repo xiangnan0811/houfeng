@@ -81,7 +81,22 @@ describe('SubjectActivityWorkspace', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByRole('heading', { name: '未找到主体活动页' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('仅支持 VPS、监控实例与入口探测')
+  })
+
+  it('labels backfilled timeline events', async () => {
+    const page = mockResponse()
+    vi.spyOn(recordsApi, 'listSubjectActivity').mockResolvedValue({
+      ...page,
+      items: [{ ...page.items[0]!, backfilled: true }],
+    })
+    render(
+      <MemoryRouter initialEntries={['/vps/vps_001/activity']}>
+        <Routes><Route path="/vps/:id/activity" element={<SubjectActivityWorkspace view="activity" />} /></Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('首条记录')).toBeInTheDocument()
+    expect(screen.getByText('回填')).toBeInTheDocument()
   })
 
   it('announces incompleteness once alongside per-source badges when timeline items are rendered', async () => {
@@ -99,7 +114,7 @@ describe('SubjectActivityWorkspace', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('list', { name: '来源状态' })).toHaveTextContent('命令审计：不可用'))
+    await waitFor(() => expect(screen.getByText(/命令审计：不可用/)).toBeInTheDocument())
     const notices = screen.getAllByRole('status').filter((node) => node.textContent?.includes('部分来源暂不可用'))
     expect(notices).toHaveLength(1)
     expect(notices[0]).toHaveTextContent('部分来源暂不可用，时间线可能不完整')
@@ -121,7 +136,7 @@ describe('SubjectActivityWorkspace', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByText('部分来源暂不可用，时间线可能不完整')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/部分来源暂不可用，时间线可能不完整/)).toBeInTheDocument())
   })
 
   it('does not mention a nonexistent time range filter in the filtered activity empty state', async () => {
@@ -135,8 +150,8 @@ describe('SubjectActivityWorkspace', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByText('没有匹配的活动')).toBeInTheDocument())
-    expect(screen.getByText('当前筛选条件下没有可见活动，可放宽来源、事件类型或版本范围。')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('当前筛选下没有匹配的活动。')).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '清除筛选' })).toBeInTheDocument()
     expect(screen.queryByText(/时间范围/)).not.toBeInTheDocument()
   })
 

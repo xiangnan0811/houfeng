@@ -3,7 +3,7 @@ import { apiRouteKey } from './fixtures/contracts'
 import { coreRouteProfile, dashboardPopulatedProfile } from './fixtures/profiles'
 import { expect, test } from './fixtures'
 import { expectMainDocumentCsp } from './support/diagnostics'
-import { expectLocatorNotClipped, expectNoDocumentOverflow } from './support/geometry'
+import { expectLocatorNotClipped, expectMinTouchTarget, expectNoDocumentOverflow } from './support/geometry'
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 1000 },
@@ -14,11 +14,11 @@ const VIEWPORTS = [
 const CORE_ROUTES = [
   { name: 'Dashboard', path: '/', workflow: { role: 'link', name: '核对 VPS 库存' } },
   { name: 'VPS', path: '/vps', workflow: { role: 'link', name: '进入组合决策' } },
-  { name: 'Asset Decisions', path: '/asset-decisions', workflow: { role: 'heading', name: '待决定的分组' } },
+  { name: 'Asset Decisions', path: '/asset-decisions', workflow: { role: 'button', name: '更多资产决策工具' } },
   { name: 'Monitoring', path: '/monitoring', workflow: { role: 'link', name: '从未关联 VPS 接入' } },
   { name: 'Targets', path: '/targets', workflow: { role: 'button', name: '新建目标' } },
-  { name: 'Events', path: '/events', workflow: { role: 'button', name: '高级筛选' } },
-  { name: 'Command Audit', path: '/command-audit', workflow: { role: 'button', name: '高级筛选' } },
+  { name: 'Events', path: '/events', workflow: { role: 'button', name: '筛选' } },
+  { name: 'Command Audit', path: '/command-audit', workflow: { role: 'button', name: '筛选' } },
   { name: 'Record Inbox', path: '/record-inbox', workflow: { role: 'button', name: '查看“评论提及”的对象' } },
   { name: 'Providers', path: '/providers', workflow: { role: 'button', name: '新建服务商' } },
   { name: 'Subscriptions', path: '/subscriptions', workflow: { role: 'button', name: '新建订阅' } },
@@ -41,9 +41,11 @@ for (const viewport of VIEWPORTS) {
       const main = page.locator('main#main-content')
       await expect(main).toBeVisible()
       await expect(main).not.toBeEmpty()
-      await expect(main.getByRole('heading', { level: 1 })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
 
-      const workflow = page.getByRole(route.workflow.role, {
+      const compactInventory = route.path === '/vps' && viewport.width === 390
+      if (compactInventory) await page.getByRole('button', {name:'更多操作',exact:true}).click()
+      const workflow = page.getByRole(compactInventory ? 'menuitem' : route.workflow.role, {
         name: route.workflow.name,
         exact: true,
       })
@@ -69,7 +71,7 @@ test('VPS preserves continuous search input and selection across workspace chang
   const waitForTable = async () => {
     const inventory = page.getByRole('region', { name: 'VPS 清单' })
     await expect(inventory.getByRole('button', { name: '选择 东京 Tokyo Edge', exact: true })).toBeVisible()
-    await expect(inventory.getByText('2026-08-01', { exact: true })).toBeVisible()
+    await expect(inventory.locator('time[title="2026-08-01"]')).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
   }
   await page.getByRole('button', { name: '表格视图', exact: true }).click()
@@ -113,6 +115,8 @@ test('VPS retains the latest workspace preference through same-page sidebar navi
   api.useProfile(coreRouteProfile('/vps'))
   await page.goto('/vps?workspace=ledger&q=Tokyo')
   await expect(page.getByRole('button', { name: '目录视图', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('region', { name: 'VPS 目录' })).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
   await page.reload()
   await page.getByRole('button', { name: '表格视图', exact: true }).click()
   await expect(page.getByRole('button', { name: '表格视图', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -214,6 +218,7 @@ function subscriptionInsightsPopulatedProfile() {
 
 test('Subscription insights size panels to content and scroll only overlong lists', async ({ api, page }) => {
   api.useProfile(subscriptionInsightsPopulatedProfile())
+  await page.goto('/subscriptions')
   for (const viewport of [
     { width: 1440, height: 1000 },
     { width: 1024, height: 768 },
@@ -223,24 +228,25 @@ test('Subscription insights size panels to content and scroll only overlong list
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(viewport)
-    await page.goto('/subscriptions')
     const insights = page.getByRole('region', { name: '订阅成本洞察' })
     const archived = insights.getByRole('region', { name: '已归档资产潜在扣费' })
-    const composition = insights.getByRole('region', { name: '成本构成' })
+    const choices=insights.getByRole('group',{name:'构成维度'})
+    await choices.getByRole('button',{name:'服务商'}).click()
+    const composition = insights.getByRole('list', { name: '成本构成明细' })
     await expect(archived).toBeVisible()
     await expect(composition).toContainText('Provider 24')
-    await expect(insights.locator('.subscription-trend-chart-plot')).toBeVisible()
+    await expect(insights.locator('.sub-trend__plot')).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
 
     const measure = () => page.evaluate(() => {
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
       return {
-        renewalBottom: box('.subscription-insight-panel--renewal').bottom,
-        archivedTop: box('section[aria-label="已归档资产潜在扣费"]').top,
-        plotHeight: box('.subscription-trend-chart-plot').height,
-        trendHeight: Math.round(box('.subscription-insight-panel--trend').height),
-        trendBottom: box('.subscription-insight-panel--trend').bottom,
-        trendContentBottom: Math.max(box('.subscription-trend-readout').bottom, box('.subscription-trend-legend').bottom),
+        renewalBottom: box('.sub-renewals').bottom,
+        archivedTop: box('.sub-insights .sub-archived').top,
+        plotHeight: box('.sub-trend__plot').height,
+        trendHeight: Math.round(box('.sub-hero__trend').height),
+        trendBottom: box('.sub-hero__trend').bottom,
+        trendContentBottom: Math.max(box('.sub-trend__readout').bottom, box('.sub-trend__plot').bottom),
       }
     })
     const label = `${viewport.width}x${viewport.height}`
@@ -255,16 +261,16 @@ test('Subscription insights size panels to content and scroll only overlong list
     const overflows = (element: HTMLElement | SVGElement) => element.scrollHeight > element.clientHeight
     expect(await composition.evaluate(overflows), label).toBe(true)
     await expect(composition).toHaveAttribute('tabindex', '0')
-    const renewalQueue = insights.getByRole('region', { name: '续费队列' })
+    const renewalQueue = insights.getByRole('list', { name: '续费项目' })
     expect(await renewalQueue.evaluate(overflows), label).toBe(true)
     await expect(renewalQueue).toHaveAttribute('tabindex', '0')
 
-    await insights.getByRole('tab', { name: '排行', exact: true }).click()
-    const ranking = insights.getByRole('region', { name: '月成本排行' })
+    await choices.getByRole('button',{name:'订阅',exact:true}).click()
+    const ranking = composition
     await expect(ranking).toBeVisible()
     expect(await ranking.evaluate(overflows), label).toBe(true)
     // 短列表完整展示，不出现局部滚动。
-    await insights.getByLabel('构成维度').selectOption('category')
+    await choices.getByRole('button',{name:'分类'}).click()
     await expect(composition).toContainText('Category 2')
     expect(await composition.evaluate(overflows), label).toBe(false)
     // 切换只影响下方面板，趋势面板不跳动。
@@ -273,60 +279,54 @@ test('Subscription insights size panels to content and scroll only overlong list
 })
 
 test('Shell search collapses to an icon on narrow screens and expands to a usable field on focus', async ({ api, page }) => {
-  api.useProfile(coreRouteProfile('/'))
+  api.useProfile({
+    ...coreRouteProfile('/'),
+    [apiRouteKey('GET', '/api/vps')]: coreRouteProfile('/vps')[apiRouteKey('GET', '/api/vps')]!,
+    [apiRouteKey('GET', '/api/targets')]: { status: 200, body: [] },
+    [apiRouteKey('GET', '/api/providers')]: { status: 200, body: [] },
+    [apiRouteKey('GET', '/api/subscriptions?sort=renew_at&order=asc')]: { status: 200, body: [] },
+    [apiRouteKey('GET', '/api/records/search?q=Tokyo&lifecycle=active&lifecycle=archived&limit=4')]: { status: 200, body: { items: [], generation: 1 } },
+  })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
-  const input = page.getByRole('combobox', { name: '全局搜索' })
-  await expect(input).toBeVisible()
-  // 静止：收成触控尺寸的放大镜，把宽度让给标题。
-  const rest = await input.boundingBox()
-  expect(rest!.width).toBeLessThanOrEqual(48)
-  expect(rest!.height).toBeGreaterThanOrEqual(44)
-  const title = page.locator('.topbar .tp-page')
-  await expect(title).toHaveText('工作台')
-  // 标题允许超长时省略，但现行短标题必须完整显示，不被搜索框挤成“工…”。
-  expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
-
-  // 聚焦：铺满顶栏，保留可用的文字宽度与触控高度。
-  await input.focus()
-  await expect.poll(async () => (await input.boundingBox())!.width).toBeGreaterThan(300)
-  const metrics = await input.evaluate((element) => {
-    const style = getComputedStyle(element)
-    const kbd = element.parentElement?.querySelector('.global-search__kbd')
-    return {
-      paddingRight: parseFloat(style.paddingRight),
-      height: element.getBoundingClientRect().height,
-      kbdDisplay: kbd ? getComputedStyle(kbd).display : 'missing',
-    }
-  })
-  expect(metrics.paddingRight).toBeLessThanOrEqual(12)
-  expect(metrics.height).toBeGreaterThanOrEqual(44)
-  expect(metrics.kbdDisplay).toBe('none')
+  const trigger=page.getByRole('button',{name:'全局搜索'})
+  await expectMinTouchTarget(trigger)
+  await expectLocatorNotClipped(page.getByRole('heading',{name:'工作台',level:1}))
+  await trigger.click()
+  const input = page.getByRole('combobox',{name:'全局搜索'})
+  await expect(input).toBeFocused()
+  await expectMinTouchTarget(input)
+  expect((await input.boundingBox())!.width).toBeGreaterThan(250)
   await expectNoDocumentOverflow(page)
-
-  // 焦点离开：收回放大镜，已输入的查询保留。
   await input.fill('Tokyo')
-  await page.locator('main#main-content').focus()
-  await expect.poll(async () => (await input.boundingBox())!.width).toBeLessThanOrEqual(48)
+  await page.keyboard.press('Escape')
+  await expect(input).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  await trigger.click()
   await expect(input).toHaveValue('Tokyo')
+  await input.fill('')
+  await input.fill('Tokyo')
+  await expect(page.getByRole('option', { name: /Tokyo/ }).first()).toBeVisible()
 })
 
-test('Sidebar scrolls on short viewports without squeezing any destination', async ({ api, page }) => {
-  api.useProfile(coreRouteProfile('/'))
-  for (const width of [1440, 390]) {
+for (const width of [1440, 390]) {
+  test(`Sidebar scrolls on a short ${width}px viewport without squeezing any destination`, async ({ api, page }) => {
+    api.useProfile(coreRouteProfile('/'))
     await page.setViewportSize({ width, height: 420 })
     await page.goto('/')
     const nav = page.getByRole('navigation', { name: '主导航' })
-    await expect(nav.getByRole('link')).toHaveCount(12)
+    await expect(nav.locator('.hf-nav-row > a:first-child')).toHaveCount(13)
     await page.evaluate(() => document.fonts.ready)
-    const heights = await nav.getByRole('link').evaluateAll((links) => links.map((link) => Math.round(link.getBoundingClientRect().height)))
+    const heights = await nav.locator('.hf-nav-row > a:first-child').evaluateAll((links) => links.map((link) => Math.round(link.getBoundingClientRect().height)))
     expect(Math.min(...heights), `${width}`).toBe(Math.max(...heights))
     expect(await nav.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
     const settings = nav.getByRole('link', { name: '设置' })
-    await settings.focus()
+    await nav.getByRole('link', { name: 'Agent 升级' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(settings).toBeFocused()
     await expect(settings).toBeInViewport()
-  }
-})
+  })
+}
 
 test('Populated dashboard keeps bounded panels and one primary action on desktop widths', async ({ api, page }) => {
   api.useProfile(dashboardPopulatedProfile())
@@ -335,45 +335,40 @@ test('Populated dashboard keeps bounded panels and one primary action on desktop
     await page.setViewportSize(viewport)
     await page.goto('/')
     await expect(page.getByRole('heading', { level: 1, name: '工作台' })).toBeVisible()
-    await expect(page.getByRole('list', { name: '即将续费的订阅' }).getByRole('link')).toHaveCount(5)
-    await expect(page.getByRole('list', { name: '最近状态变化' }).getByRole('listitem')).toHaveCount(5)
-    await expect(page.getByRole('region', { name: '判断摘要' }).getByRole('link')).toHaveCount(3)
-    await expect(page.getByRole('link', { name: '事件流', exact: true })).toHaveAttribute('href', '/events')
-    const primary = page.getByRole('region', { name: '今日第一步' }).getByRole('link')
+    const queue=page.locator('.wb-queue')
+    const activity=page.locator('.wb-activity')
+    const renewals=page.locator('.wb-money')
+    await expect(renewals.locator('.wb-bill')).toHaveCount(3)
+    await expect(activity.getByRole('listitem')).toHaveCount(5)
+    await expect(queue.getByRole('list',{name:'最高优先级异常对象'})).toBeVisible()
+    await expect(activity.getByRole('link',{name:'事件流'})).toHaveAttribute('href','/events')
+    const primary=page.locator('.hf-head__actions a.primary')
     await expect(primary).toHaveCount(1)
-    await expect(primary).toHaveAttribute('href', '/events?severity=严重')
-    await page.evaluate(() => document.fonts.ready)
+    await expect(primary).toHaveAttribute('href','/events?severity=严重')
+    await page.evaluate(()=>document.fonts.ready)
     await expectLocatorNotClipped(primary)
     await expectNoDocumentOverflow(page)
-    const label = `${viewport.width}x${viewport.height}`
-    const panelOverflow = await page.locator('.dashboard-panel, .dashboard-evidence-lane, .dashboard-judgement').evaluateAll((elements) =>
-      elements.filter((element) => element.scrollWidth > element.clientWidth + 1).map((element) => element.className))
-    expect(panelOverflow, label).toEqual([])
-    const clippedNames = await page.locator('.dashboard-renewal__name :is(strong, small)').evaluateAll((elements) =>
-      elements.filter((element) => element.scrollWidth > element.clientWidth + 1).map((element) => element.textContent))
-    expect(clippedNames, label).toEqual([])
-    // 两栏时即将续费在右栏顶部；单栏时排在证据之前、最近动态在最后。
-    const renewalsBox = await page.getByRole('region', { name: '即将续费' }).boundingBox()
-    const observationBox = await page.getByRole('region', { name: '观测证据' }).boundingBox()
-    const activityBox = await page.getByRole('region', { name: '最近动态' }).boundingBox()
-    if (viewport.width > 1024) {
-      expect(renewalsBox!.x, label).toBeGreaterThan(observationBox!.x + observationBox!.width - 1)
-      expect(Math.abs(renewalsBox!.y - observationBox!.y), label).toBeLessThan(2)
-    } else {
-      expect(renewalsBox!.y + renewalsBox!.height, label).toBeLessThanOrEqual(observationBox!.y)
-      expect(activityBox!.y, label).toBeGreaterThan(observationBox!.y)
+    for(const panel of [queue,activity,renewals]){
+      expect(await panel.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true)
+    }
+    const first=await queue.boundingBox(),later=await renewals.boundingBox()
+    expect(later!.y).toBeGreaterThanOrEqual(first!.y+first!.height-1)
+    for(const name of await renewals.locator('.wb-bill strong').all()){
+      expect(await name.getAttribute('title')).toBe(await name.textContent())
     }
   }
 })
 
-test('Populated dashboard puts the renewal preview right after the judgements on a phone', async ({ api, page }) => {
+test('Populated dashboard prioritizes the affected objects on a phone', async ({api,page})=>{
   api.useProfile(dashboardPopulatedProfile())
-  await page.setViewportSize({ width: 390, height: 900 })
+  await page.setViewportSize({width:390,height:900})
   await page.goto('/')
-  const judgements = await page.getByRole('region', { name: '判断摘要' }).boundingBox()
-  const renewals = await page.getByRole('region', { name: '即将续费' }).boundingBox()
-  const observation = await page.getByRole('region', { name: '观测证据' }).boundingBox()
-  expect(renewals!.y).toBeGreaterThan(judgements!.y + judgements!.height - 1)
-  expect(renewals!.y + renewals!.height).toBeLessThanOrEqual(observation!.y)
+  const queue=page.locator('.wb-queue')
+  await expect(queue.getByRole('list')).toBeVisible()
+  const first=await queue.boundingBox()
+  for(const later of ['.wb-money','.wb-activity']){
+    const box=await page.locator(later).boundingBox()
+    expect(box!.y).toBeGreaterThanOrEqual(first!.y+first!.height-1)
+  }
   await expectNoDocumentOverflow(page)
 })

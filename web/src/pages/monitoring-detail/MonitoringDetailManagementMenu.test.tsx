@@ -181,32 +181,27 @@ describe('MonitoringDetailManagementMenu', () => {
     openMenu()
     expect(screen.getByText('运行控制')).toBeInTheDocument()
     expect(screen.getByText('资料')).toBeInTheDocument()
-    expect(screen.getByText('生命周期')).toBeInTheDocument()
-    expect(screen.getByText('当前：已接入')).toBeInTheDocument()
+    expect(screen.getByText('生命周期 · 已接入')).toBeInTheDocument()
     expect(screen.queryByText(/Group/)).not.toBeInTheDocument()
   })
 
-  it('uses .btn.lg menu items and a monitoring-owned menu container', () => {
+  it('uses hf-menu styling and a monitoring-owned menu container', () => {
     const { container } = renderMenu()
     openMenu()
-    const menu = container.querySelector('.monitoring-detail-management__menu')
+    const menu = container.querySelector('.hf-menu.md-mgmt__menu')
     expect(menu).not.toBeNull()
     const items = Array.from(container.querySelectorAll('[role="menuitem"]'))
     expect(items.length).toBeGreaterThan(0)
-    for (const item of items) {
-      expect(item.className).toContain('lg')
-      expect(item.className).toContain('monitoring-detail-management__item')
-    }
     expect(container.querySelector('.vps-overview-management')).toBeNull()
   })
 
-  it('dispatches runtime actions and keeps the menu open for the confirmation', () => {
+  it('dispatches runtime actions and closes the menu before confirmation opens', () => {
     const onRuntimeAction = vi.fn()
     renderMenu({ onRuntimeAction })
     openMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: '进入维护' }))
     expect(onRuntimeAction).toHaveBeenCalledWith('enter-maintenance')
-    expect(screen.getByRole('menu', { name: '管理' })).toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: '管理' })).not.toBeInTheDocument()
   })
 
   it('closes the menu when opening the metadata dialog, the onboarding drawer or commands', () => {
@@ -256,7 +251,7 @@ describe('MonitoringDetailManagementMenu', () => {
   it('shows a loading line and no action buttons while the review loads', () => {
     renderMenu({ review: null, loading: true })
     openMenu()
-    expect(screen.getByText('正在加载…')).toBeInTheDocument()
+    expect(screen.getByText('正在加载审查…')).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '退役' })).not.toBeInTheDocument()
   })
 

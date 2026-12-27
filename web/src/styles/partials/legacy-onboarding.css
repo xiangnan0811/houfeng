@@ -1,5 +1,5 @@
+@layer foundations {
 /* partial: legacy-onboarding.css (extracted from legacy-misc.css by domain) */
-.watchtower-form-modal .modal-header h3{overflow-wrap:anywhere}
 
 .onboarding-snippet{display:flex;align-items:flex-start;gap:var(--space-2);padding:var(--space-3);background:var(--bg-sidebar);border:1px solid var(--border);border-radius:var(--radius-2);font-family:var(--font-mono);font-size:12px;min-width:0}
 
@@ -7,4 +7,5 @@
 
 .onboarding-snippet code{background:transparent;padding:0;font-family:var(--font-mono);color:var(--text-primary)}
 @media (max-width:640px){.onboarding-snippet{flex-direction:column}
+}
 }

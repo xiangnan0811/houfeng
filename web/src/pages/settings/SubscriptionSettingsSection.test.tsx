@@ -40,6 +40,16 @@ function stubFetch(route: Route = () => undefined) {
   return { fetchMock, calls }
 }
 
+/** 新增与编辑都在弹窗里，保存成功后弹窗关闭。 */
+function openAddForm() {
+  fireEvent.click(screen.getByRole('button', { name: '新增月预算' }))
+  return screen.getByRole('form', { name: '新增月预算' })
+}
+
+function submit(name: string) {
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name }))
+}
+
 async function renderSection() {
   render(<SubscriptionSettingsSection />)
   await screen.findByRole('heading', { name: '成本基准与汇率' })
@@ -63,30 +73,31 @@ describe('SubscriptionSettingsSection', () => {
     await renderSection()
     fireEvent.change(screen.getByLabelText('最远提前天数'), { target: { value: '45' } })
 
-    const addForm = screen.getByRole('form', { name: '新增月预算' })
+    const addForm = openAddForm()
     fireEvent.change(within(addForm).getByLabelText('预算月份'), { target: { value: '2026-07' } })
     fireEvent.change(within(addForm).getByLabelText('月预算 CNY'), { target: { value: '120' } })
-    fireEvent.click(within(addForm).getByRole('button', { name: '添加预算' }))
-    expect(await within(addForm).findByRole('status')).toHaveTextContent('预算已保存')
+    submit('添加预算')
+    expect(await screen.findByText('2026-07 月预算已保存')).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     // 只重新读取预算列表，成本设置不重新加载，草稿保持。
     await waitFor(() => expect(calls('GET', '/api/subscription-monthly-budgets')).toHaveLength(2))
     expect(calls('GET', '/api/subscriptions/settings')).toHaveLength(1)
-    expect(screen.getByLabelText('最远提前天数')).toHaveValue(45)
+    expect(screen.getByLabelText('最远提前天数')).toHaveValue('45')
 
     // 刷新有失败币种时用 alert 播报，且不重载设置。
     fireEvent.click(screen.getByRole('button', { name: '刷新汇率' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('补取失败：USD')
     expect(calls('GET', '/api/subscriptions/settings')).toHaveLength(1)
-    expect(screen.getByLabelText('最远提前天数')).toHaveValue(45)
+    expect(screen.getByLabelText('最远提前天数')).toHaveValue('45')
   })
 
   it('never submits a Fixer key that is hidden after switching away from Fixer', async () => {
     const { calls } = stubFetch((url, method) => (url === '/api/subscriptions/settings' && method === 'PUT' ? json(SETTINGS) : undefined))
     await renderSection()
-    fireEvent.change(screen.getByLabelText('汇率来源'), { target: { value: 'fixer' } })
+    fireEvent.click(within(screen.getByRole('group', { name: '汇率来源' })).getByRole('button', { name: 'Fixer' }))
     expect(screen.getByLabelText('Fixer key')).toHaveAccessibleDescription('已配置')
     fireEvent.change(screen.getByLabelText('Fixer key'), { target: { value: 'secret-key' } })
-    fireEvent.change(screen.getByLabelText('汇率来源'), { target: { value: 'frankfurter' } })
+    fireEvent.click(within(screen.getByRole('group', { name: '汇率来源' })).getByRole('button', { name: 'Frankfurter' }))
     expect(screen.queryByLabelText('Fixer key')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '保存订阅配置' }))
     await waitFor(() => expect(calls('PUT', '/api/subscriptions/settings')).toHaveLength(1))
@@ -103,10 +114,10 @@ describe('SubscriptionSettingsSection', () => {
     // 月份是行身份，编辑时不可改。
     expect(within(editForm).queryByLabelText('预算月份')).not.toBeInTheDocument()
     fireEvent.change(within(editForm).getByLabelText('月预算 CNY'), { target: { value: '150' } })
-    fireEvent.click(within(editForm).getByRole('button', { name: '保存预算' }))
+    submit('保存预算')
     await waitFor(() => expect(calls('PUT', '/api/subscription-monthly-budgets/2026-06')).toHaveLength(1))
     expect(await screen.findByText('2026-06 月预算已保存')).toBeInTheDocument()
-    expect(within(screen.getByRole('form', { name: '新增月预算' })).queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it.each(['success', 'failure'] as const)('keeps the newest budget list when a stale refresh returns late with %s', async (stale) => {
@@ -123,11 +134,11 @@ describe('SubscriptionSettingsSection', () => {
       return undefined
     })
     await renderSection()
-    const addForm = screen.getByRole('form', { name: '新增月预算' })
     for (const month of ['2026-07', '2026-08']) {
+      const addForm = openAddForm()
       fireEvent.change(within(addForm).getByLabelText('预算月份'), { target: { value: month } })
       fireEvent.change(within(addForm).getByLabelText('月预算 CNY'), { target: { value: '120' } })
-      fireEvent.click(within(addForm).getByRole('button', { name: '添加预算' }))
+      submit('添加预算')
       await waitFor(() => expect(pending).toHaveLength(month === '2026-07' ? 1 : 2))
     }
     const list = (months: string[]) => months.map((month) => ({ ...BUDGET, budget_month: `${month}-01` }))
@@ -138,7 +149,8 @@ describe('SubscriptionSettingsSection', () => {
     pending[0]!(stale === 'success' ? json(list(['2026-07', '2026-06'])) : json({ error: '旧请求失败' }, 500))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(rows()).toHaveLength(3)
-    expect(rows()[0]).toHaveTextContent('2026-08')
+    // 按月份从早到晚排列。
+    expect(rows().at(-1)).toHaveTextContent('2026-08')
     expect(screen.queryByText('刷新月预算失败')).not.toBeInTheDocument()
     expect(screen.queryByText('旧请求失败')).not.toBeInTheDocument()
   })
@@ -146,12 +158,12 @@ describe('SubscriptionSettingsSection', () => {
   it('keeps the draft and error when adding a budget fails', async () => {
     const { calls } = stubFetch((url, method) => (url === '/api/subscription-monthly-budgets/2026-07' && method === 'PUT' ? json({ error: '预算服务暂不可用' }, 500) : undefined))
     await renderSection()
-    const addForm = screen.getByRole('form', { name: '新增月预算' })
+    const addForm = openAddForm()
     fireEvent.change(within(addForm).getByLabelText('预算月份'), { target: { value: '2026-07' } })
     fireEvent.change(within(addForm).getByLabelText('月预算 CNY'), { target: { value: '120' } })
-    fireEvent.click(within(addForm).getByRole('button', { name: '添加预算' }))
-    expect(await within(addForm).findByRole('alert')).toBeInTheDocument()
-    expect(within(addForm).getByLabelText('月预算 CNY')).toHaveValue(120)
+    submit('添加预算')
+    expect(await within(addForm).findByRole('alert')).toHaveTextContent('预算服务暂不可用')
+    expect(within(addForm).getByLabelText('月预算 CNY')).toHaveValue('120')
     expect(calls('GET', '/api/subscription-monthly-budgets')).toHaveLength(1)
   })
 
@@ -178,6 +190,6 @@ describe('SubscriptionSettingsSection', () => {
     expect(calls('GET', '/api/subscriptions/exchange-rates/status').length).toBeGreaterThan(statusBefore)
     expect(calls('POST', '/api/subscriptions/exchange-rates/refresh')).toHaveLength(0)
     expect(calls('GET', '/api/subscriptions/settings')).toHaveLength(1)
-    expect(screen.getByLabelText('最远提前天数')).toHaveValue(45)
+    expect(screen.getByLabelText('最远提前天数')).toHaveValue('45')
   })
 })

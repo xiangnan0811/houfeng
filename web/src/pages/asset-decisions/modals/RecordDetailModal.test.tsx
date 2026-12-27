@@ -132,13 +132,14 @@ function modalProps(panel: 'execution' | 'members' | 'raw') {
 describe('RecordDetailModal', () => {
   it('owns execution presentation while emitting semantic status and review commands', () => {
     const props = modalProps('execution')
-    render(<MemoryRouter><RecordDetailModal {...props} /></MemoryRouter>)
+    const { rerender } = render(<MemoryRouter><RecordDetailModal {...props} /></MemoryRouter>)
 
     fireEvent.change(screen.getByLabelText('推进状态'), { target: { value: 'in_progress' } })
-    fireEvent.submit(screen.getByRole('button', { name: '更新状态' }).closest('form')!)
+    expect(props.onSetRecordPatchStatus).toHaveBeenCalledWith('in_progress')
+    rerender(<MemoryRouter><RecordDetailModal {...props} recordPatchStatus="in_progress" /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: '保存状态' }))
     fireEvent.click(screen.getByRole('button', { name: '复核记录' }))
 
-    expect(props.onSetRecordPatchStatus).toHaveBeenCalledWith('in_progress')
     expect(props.onPatchRecordStatus).toHaveBeenCalledOnce()
     expect(props.onReviewRecord).toHaveBeenCalledWith(props.recordDetailState.detail.members[0])
   })
@@ -146,8 +147,13 @@ describe('RecordDetailModal', () => {
   it('owns follow-up list and raw-table cell presentation without render callbacks', () => {
     const props = modalProps('members')
     const { rerender } = render(<MemoryRouter><RecordDetailModal {...props} /></MemoryRouter>)
-    fireEvent.click(screen.getByRole('button', { name: '编辑跟进' }))
-    expect(props.onEditFollowupMember).toHaveBeenCalledWith('vps_001')
+    fireEvent.click(screen.getByRole('button', { name: '受阻' }))
+    expect(props.onUpdateFollowupDraft).toHaveBeenCalledWith('vps_001', { status: 'blocked' })
+    fireEvent.change(screen.getByLabelText('Germany Primary 跟进备注'), { target: { value: '等待处理' } })
+    expect(props.onUpdateFollowupDraft).toHaveBeenCalledWith('vps_001', { note: '等待处理' })
+    rerender(<MemoryRouter><RecordDetailModal {...props} followupDrafts={{ vps_001: { status: 'blocked', note: '等待处理' } }} /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(props.onSaveFollowup).toHaveBeenCalledWith(props.recordDetailState.detail.members[0])
 
     const rawProps = { ...props, recordDetailPanel: 'raw' as const }
     rerender(<MemoryRouter><RecordDetailModal {...rawProps} /></MemoryRouter>)

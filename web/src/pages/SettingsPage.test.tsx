@@ -178,14 +178,27 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('tab', { name: label }))
   }
 
-  async function expandTelegram() {
+  async function openTelegram() {
     switchTab('通知')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram 通知设置' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram' })).toBeInTheDocument())
+  }
+
+  /** 规则在右侧抽屉里编辑，改动即时进入草稿，“完成”只是收起抽屉。 */
+  function editRule(name: string) {
+    fireEvent.click(screen.getByRole('button', { name: `编辑${name}` }))
+    return screen.getByRole('dialog', { name })
+  }
+
+  function finishRule() {
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+  }
+
+  function pickTier(name: string) {
+    fireEvent.click(screen.getByRole('radio', { name }))
   }
 
   async function enterTelegramOverride() {
-    await expandTelegram()
+    await openTelegram()
     fireEvent.click(screen.getByRole('button', { name: '页面覆盖' }))
   }
 
@@ -193,7 +206,7 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody)))
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    expect(screen.getByText(/选择后立即生效，无需保存/)).toBeInTheDocument()
+    expect(screen.getByText(/点选后立即生效/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
 
     switchTab('监控策略')
@@ -202,10 +215,12 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('button', { name: '保存设置' })).toBeInTheDocument()
     expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
 
-    // 在外观分区保存后，表单不再脏，但保存结果仍需可见。
-    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
-    await waitFor(() => expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument())
-    expect(document.querySelector('.settings-save-footer__message--success')).not.toBeNull()
+    // 保存并切到外观后，表单不再脏，但保存结果仍需可见。
+    fireEvent.click(screen.getByRole('button', { name: '保存并切换' }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: '外观' })).toHaveAttribute('aria-selected', 'true'))
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    expect(screen.getByText('设置已保存')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
   })
 
   it('loads persisted settings into the required sections and keeps Telegram and retention copy truthful', async () => {
@@ -217,44 +232,47 @@ describe('SettingsPage', () => {
     renderSettingsPage()
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    expect(screen.getByText(/本地浏览器偏好/)).toBeInTheDocument()
-    expect(screen.queryByText(/本分区保存在数据库中/)).not.toBeInTheDocument()
+    expect(screen.getByText(/只影响这台浏览器/)).toBeInTheDocument()
 
     // Switch to monitoring tab to check frequency
     switchTab('监控策略')
-    expect(screen.getByText(/本分区保存在数据库中/)).toBeInTheDocument()
-    expect(screen.getByLabelText('当前监控实例主机样本频率')).toHaveValue('5s')
-    expect(screen.getByLabelText('当前监控实例主机样本频率')).toHaveDisplayValue('3 秒')
-    expect(screen.getByLabelText('TCP 默认频率')).toHaveDisplayValue('5 秒')
-    expect(screen.getByText(/72 小时主机和心跳明细/)).toBeInTheDocument()
-    expect(screen.getByText(/主机历史按 5 分钟汇总至第 30 天/)).toHaveTextContent('心跳历史按小时长期保留')
+    // 已写入数据库时不提示“程序默认值”。
+    expect(screen.queryByText(/尚未写入数据库/)).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '主机样本频率 3 秒' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'TCP 默认频率 5 秒' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'TLS 默认频率 6 小时' })).toBeChecked()
+    expect(screen.getByText('主机历史')).toHaveTextContent('72 小时内保留明细，30 天内每 5 分钟汇总，1 年内每小时汇总，之后每 UTC 日长期保留')
+    expect(screen.getByText('心跳历史')).toHaveTextContent('72 小时内保留明细，之后每小时汇总并长期保留')
     expect(screen.getByRole('switch', { name: '启用 IP 质量采集' })).toBeChecked()
     expect(screen.getByLabelText('IP 质量采集周期秒数')).toHaveValue('86400')
     // 秒数旁给出换算，免去手算。
-    expect(screen.getByLabelText('IP 质量采集周期秒数').parentElement).toHaveTextContent('（1 天）')
-    expect(screen.getByLabelText('IP 质量采集服务集合')).toHaveValue('netflix, chatgpt, youtube-premium')
+    expect(screen.getByLabelText('IP 质量采集周期秒数').closest('label')).toHaveTextContent('每 1 天')
+    const services = screen.getByRole('group', { name: 'IP 质量采集服务集合' })
+    for (const name of ['Netflix', 'ChatGPT', 'YouTube Premium']) expect(within(services).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(services).getByRole('button', { name: 'TikTok' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByLabelText('探测原始层保留天数')).toHaveValue('30')
     expect(screen.getByLabelText('主机和探测日基线保留天数')).toHaveValue('365')
     for (const removed of ['事件层保留天数', '通知层保留天数', 'IP 质量原始 JSON 保留天数', 'IP 质量历史保留天数']) {
       expect(screen.queryByLabelText(removed)).not.toBeInTheDocument()
     }
-    expect(screen.getByText('IP 质量报告及脱敏后的原始结果长期保留。')).toBeInTheDocument()
+    expect(screen.getByText(/检测报告与脱敏后的原始结果长期保留/)).toBeInTheDocument()
 
     // Switch to notification tab to check Telegram. 编辑会进入覆盖草稿，这里只核对已生效摘要。
     switchTab('通知')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram 通知设置' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram' })).toBeInTheDocument())
 
     expect(screen.getByText(/当前生效：部署配置，已启用/)).toBeInTheDocument()
-    expect(screen.getByText(/部署基线：已配置/)).toBeInTheDocument()
-    expect(screen.getAllByText('****************oken').length).toBeGreaterThan(0)
+    // 继承且与部署一致时只列一组值，不重复显示基线。
+    expect(screen.getByRole('row', { name: /当前生效 chat-id \*+oken/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /部署基线/ })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '继承部署配置' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByLabelText('新的 Telegram Bot Token')).not.toBeInTheDocument()
 
     // Switch to advanced tab to check override rules
-    switchTab('高级')
-    expect(screen.getByLabelText('监控实例标签规则 1 标签')).toHaveValue('edge')
-    expect(screen.getByLabelText('目标类型规则 1 类型')).toHaveValue('service')
-    expect(screen.getByLabelText('目标标签规则 1 标签')).toHaveValue('external')
+    switchTab('覆盖规则')
+    expect(screen.getByRole('button', { name: '编辑监控实例标签规则 1' })).toHaveTextContent('edge')
+    expect(screen.getByRole('button', { name: '编辑目标类型规则 1' })).toHaveTextContent('服务')
+    expect(screen.getByRole('button', { name: '编辑目标标签规则 1' })).toHaveTextContent('external')
   })
 
   it('explains the default heartbeat incident boundaries and keeps a custom threshold unchanged in PUT', async () => {
@@ -284,9 +302,15 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
 
-    expect(screen.getByText(/默认 N = 12，5 秒 × 12 = 60 秒。计算周期只用于判定失联/)).toBeInTheDocument()
-    expect(screen.getByText('达到 2N 时升级为告警，达到 4N 时升级为严重；恢复需连续 3 次非回填实时心跳。')).toBeInTheDocument()
+    const stages = () => within(screen.getByRole('list', { name: '失联升级时间' })).getAllByRole('listitem').map((item) => item.textContent)
+    // 5 秒 × 20 次判定失联，2 倍升级为告警，4 倍升级为严重。
     expect(screen.getByLabelText('失联判定阈值')).toHaveValue('20')
+    expect(stages().slice(1)).toEqual(['1 分 40 秒判定失联 · 关注', '3 分 20 秒升级为告警', '6 分 40 秒升级为严重'])
+    expect(screen.getByText('连续 3 次实时心跳后恢复，回填的心跳不算')).toBeInTheDocument()
+    // 默认的 12 次对应 1 分钟；改回后不影响保存内容。
+    fireEvent.change(screen.getByLabelText('失联判定阈值'), { target: { value: '12' } })
+    expect(stages().slice(1)).toEqual(['1 分钟判定失联 · 关注', '2 分钟升级为告警', '4 分钟升级为严重'])
+    fireEvent.change(screen.getByLabelText('失联判定阈值'), { target: { value: '20' } })
 
     fireEvent.click(screen.getByRole('button', { name: '页面覆盖' }))
     fireEvent.change(screen.getByLabelText('扫描间隔秒数'), { target: { value: '10' } })
@@ -332,11 +356,10 @@ describe('SettingsPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
-    await expandTelegram()
+    await openTelegram()
     expect(screen.getByRole('button', { name: '停用' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText(/部署基线：已配置/)).toBeInTheDocument()
-    expect(screen.getByText(/deploy-chat/)).toBeInTheDocument()
-    expect(screen.getByText(/已停用/)).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /部署基线 deploy-chat \*+ploy/ })).toBeInTheDocument()
+    expect(screen.getByText(/已停用，当前不会通过 Telegram 推送/)).toBeInTheDocument()
     expect(screen.queryByLabelText('新的 Telegram Bot Token')).not.toBeInTheDocument()
   })
 
@@ -360,10 +383,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
     switchTab('通知')
-    await waitFor(() => expect(screen.getByRole('heading', { name: '飞书通知设置' })).toBeInTheDocument())
-    const feishuEditButton = screen.getAllByRole('button', { name: '编辑' })[1]
-    if (!feishuEditButton) throw new Error('notification settings must expose Feishu editing')
-    fireEvent.click(feishuEditButton)
+    await waitFor(() => expect(screen.getByRole('heading', { name: '飞书' })).toBeInTheDocument())
 
     expect(screen.getByText(/已配置飞书 Webhook/)).toHaveTextContent('https://open.feishu.cn/***abcd')
     expect(screen.getByLabelText('Webhook URL')).toHaveValue('')
@@ -399,9 +419,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('当前监控实例主机样本频率'), {
-      target: { value: '1m' },
-    })
+    pickTier('主机样本频率 1 分钟')
     fireEvent.change(screen.getByLabelText('探测原始层保留天数'), {
       target: { value: '45' },
     })
@@ -489,10 +507,11 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('switch', { name: '启用 IP 质量采集' }))
     fireEvent.change(screen.getByLabelText('IP 质量采集周期秒数'), { target: { value: '259200' } })
     fireEvent.change(screen.getByLabelText('IP 质量过期窗口秒数'), { target: { value: '864000' } })
-    expect(screen.getByLabelText('IP 质量过期窗口秒数').parentElement).toHaveTextContent('（10 天）')
+    expect(screen.getByLabelText('IP 质量过期窗口秒数').closest('label')).toHaveTextContent('10 天')
     fireEvent.change(screen.getByLabelText('IP 质量请求超时秒数'), { target: { value: '20' } })
-    fireEvent.change(screen.getByLabelText('IP 质量采集服务集合'), { target: { value: 'netflix, chatgpt' } })
-    fireEvent.click(screen.getByRole('switch', { name: '检测邮局 25 端口连通性' }))
+    fireEvent.click(screen.getByRole('button', { name: 'YouTube Premium' }))
+    fireEvent.click(screen.getByRole('button', { name: '检测邮局 25 端口连通性' }))
+    fireEvent.click(screen.getByRole('button', { name: '配置 AbuseIPDB' }))
     fireEvent.change(screen.getByLabelText('AbuseIPDB API Key'), { target: { value: 'abuse-secret-value' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
 
@@ -510,6 +529,9 @@ describe('SettingsPage', () => {
     })
     expect(String(fetchMock.mock.calls[1]?.[1]?.body)).not.toContain('****f00d')
     await waitFor(() => expect(screen.getByText('已配置 · ****beef')).toBeInTheDocument())
+    // 保存后收起输入框，再次更换时从空白开始。
+    expect(screen.queryByLabelText('AbuseIPDB API Key')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更换 AbuseIPDB' }))
     expect(screen.getByLabelText('AbuseIPDB API Key')).toHaveValue('')
   })
 
@@ -531,18 +553,22 @@ describe('SettingsPage', () => {
     switchTab('监控策略')
 
     // 掩码不能作为新 Key 提交。
+    fireEvent.click(screen.getByRole('button', { name: '更换 ipapi.is' }))
     fireEvent.change(screen.getByLabelText('ipapi.is API Key'), { target: { value: '****f00d' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(screen.getByText('ipapi.is Key 不能使用掩码。')).toBeInTheDocument())
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: '清除 ipapi.is Key' }))
-    expect(screen.getByLabelText('ipapi.is API Key')).toBeDisabled()
+    expect(screen.queryByLabelText('ipapi.is API Key')).not.toBeInTheDocument()
+    expect(screen.getByText('保存后清除')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
     expect(body.ip_quality_settings.sources).toEqual({ ipapi_is_key: '' })
-    await waitFor(() => expect(screen.getByLabelText('ipapi.is API Key').parentElement).toHaveTextContent('未配置'))
+    const configure = await screen.findByRole('button', { name: '配置 ipapi.is' })
+    expect(configure.closest('li')).toHaveTextContent('未配置')
+    fireEvent.click(configure)
     expect(screen.getByLabelText('ipapi.is API Key')).toBeEnabled()
   })
 
@@ -566,6 +592,7 @@ describe('SettingsPage', () => {
 
     // 已保存的凭据只显示掩码，两个输入框都不预填。
     expect(screen.getByText('已配置 · 账号 ****21 · Key ****9abc')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更换 MaxMind GeoLite' }))
     expect(screen.getByLabelText('MaxMind GeoLite 账号 ID')).toHaveValue('')
     expect(screen.getByLabelText('MaxMind GeoLite License Key')).toHaveValue('')
 
@@ -583,8 +610,9 @@ describe('SettingsPage', () => {
     expect(String(fetchMock.mock.calls[1]?.[1]?.body)).not.toContain('****')
 
     fireEvent.click(screen.getByRole('button', { name: '清除 MaxMind GeoLite 账号 ID 与 License Key' }))
-    expect(screen.getByLabelText('MaxMind GeoLite 账号 ID')).toBeDisabled()
-    expect(screen.getByLabelText('MaxMind GeoLite License Key')).toBeDisabled()
+    expect(screen.queryByLabelText('MaxMind GeoLite 账号 ID')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('MaxMind GeoLite License Key')).not.toBeInTheDocument()
+    expect(screen.getByText('保存后清除')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     const cleared = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))
@@ -654,28 +682,34 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('最远提前天数'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: '保存订阅配置' }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => url === '/api/subscriptions/settings' && (init as RequestInit | undefined)?.method === 'PUT')).toBe(true))
-    await waitFor(() => expect(screen.getByLabelText('月预算 USD')).toBeInTheDocument())
+    expect(await screen.findByText('订阅成本设置已保存')).toBeInTheDocument()
     const settingsPuts = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/subscriptions/settings' && (init as RequestInit | undefined)?.method === 'PUT').length
     expect(settingsPuts()).toBe(1)
 
     // 新增月预算有自己的保存按钮，不再触发成本设置 PUT。
-    const addForm = screen.getByRole('form', { name: '新增月预算' })
+    const openAddForm = () => {
+      fireEvent.click(screen.getByRole('button', { name: '新增月预算' }))
+      return screen.getByRole('form', { name: '新增月预算' })
+    }
+    let addForm = openAddForm()
     fireEvent.change(within(addForm).getByLabelText('预算月份'), { target: { value: '2026-07' } })
     fireEvent.change(within(addForm).getByLabelText('月预算 USD'), { target: { value: '120' } })
     fireEvent.change(within(addForm).getByLabelText('备注'), { target: { value: '增长期' } })
-    fireEvent.click(within(addForm).getByRole('button', { name: '添加预算' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加预算' }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => url === '/api/subscription-monthly-budgets/2026-07' && (init as RequestInit | undefined)?.method === 'PUT')).toBe(true))
-    expect(await within(addForm).findByRole('status')).toHaveTextContent('预算已保存')
+    expect(await screen.findByText('2026-07 月预算已保存')).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(settingsPuts()).toBe(1)
     expect(screen.getByRole('heading', { name: '月预算' })).toBeInTheDocument()
 
+    addForm = openAddForm()
     fireEvent.change(within(addForm).getByLabelText('月预算 USD'), { target: { value: '200' } })
     fireEvent.change(within(addForm).getByLabelText('备注'), { target: { value: '首次基线' } })
-    fireEvent.click(within(addForm).getByRole('checkbox', { name: '批量覆盖历史月份' }))
+    fireEvent.click(within(addForm).getByRole('button', { name: '批量覆盖历史月份' }))
     // 批量覆盖按范围写入，不需要单个月份。
     expect(within(addForm).queryByLabelText('预算月份')).not.toBeInTheDocument()
     fireEvent.change(within(addForm).getByLabelText('覆盖范围'), { target: { value: 'current_year' } })
-    fireEvent.click(within(addForm).getByRole('button', { name: '添加预算' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加预算' }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => url === '/api/subscription-monthly-budgets/bulk' && (init as RequestInit | undefined)?.method === 'POST')).toBe(true))
     const bulkCall = fetchMock.mock.calls.find(([url, init]) => url === '/api/subscription-monthly-budgets/bulk' && (init as RequestInit | undefined)?.method === 'POST')
     expect(JSON.parse(String((bulkCall?.[1] as RequestInit | undefined)?.body))).toEqual({
@@ -685,7 +719,7 @@ describe('SettingsPage', () => {
       warning_pct: 80,
       note: '首次基线',
     })
-    expect(await within(addForm).findByRole('status')).toHaveTextContent('今年月预算已保存，共覆盖 2 个月')
+    expect(await screen.findByText('今年月预算已保存，共覆盖 2 个月')).toHaveAttribute('role', 'status')
     expect(settingsPuts()).toBe(1)
 
     fireEvent.click(screen.getByRole('button', { name: '刷新汇率' }))
@@ -720,14 +754,21 @@ describe('SettingsPage', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: '成本基准与汇率' })).toBeInTheDocument())
     expect(screen.getByText('尚未配置月预算')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '新增月预算' }))
     const addForm = screen.getByRole('form', { name: '新增月预算' })
-    // 负数由原生 min 约束拦截；空金额走页面校验并给出中文提示。
-    fireEvent.click(within(addForm).getByRole('button', { name: '添加预算' }))
+    // 空金额、负数和千分位都由页面校验拦下并给出中文提示。
+    fireEvent.click(screen.getByRole('button', { name: '添加预算' }))
     expect(await within(addForm).findByRole('alert')).toHaveTextContent('月预算不能为空。')
+    for (const value of ['-5', '1,000']) {
+      fireEvent.change(within(addForm).getByLabelText('月预算 CNY'), { target: { value } })
+      fireEvent.click(screen.getByRole('button', { name: '添加预算' }))
+      expect(within(addForm).getByRole('alert')).toHaveTextContent('月预算必须为非负数字')
+    }
     expect(writes()).toEqual([])
 
-    // 底部保存只提交成本设置，未提交的预算草稿不随之写入。
+    // 成本设置单独保存，放弃的预算草稿不随之写入。
     fireEvent.change(within(addForm).getByLabelText('月预算 CNY'), { target: { value: '120' } })
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
     fireEvent.click(screen.getByRole('button', { name: '保存订阅配置' }))
     await waitFor(() => expect(writes()).toEqual(['/api/subscriptions/settings']))
     expect(await screen.findByText('订阅成本设置已保存')).toBeInTheDocument()
@@ -787,28 +828,35 @@ describe('SettingsPage', () => {
     expect(within(presetGroup).getByRole('button', { name: '候风' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(modeGroup).getByRole('button', { name: '深色' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(presetGroup).queryByRole('tab')).not.toBeInTheDocument()
-    expect(screen.queryByText(/观测台仅提供深色/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/观测台只有深色/)).not.toBeInTheDocument()
 
     fireEvent.click(within(presetGroup).getByRole('button', { name: '精密' }))
     expect(within(presetGroup).getByRole('button', { name: '精密' })).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.click(within(presetGroup).getByRole('button', { name: '观测台' }))
     expect(within(presetGroup).getByRole('button', { name: '观测台' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText(/观测台仅提供深色/)).toBeInTheDocument()
+    // 深色下所见即所选；切到浅色才需要说明实际显示的是候风浅色。
+    expect(screen.queryByText(/观测台只有深色/)).not.toBeInTheDocument()
+    fireEvent.click(within(modeGroup).getByRole('button', { name: '浅色' }))
+    expect(screen.getByText(/观测台只有深色。当前为浅色，实际显示的是候风浅色/)).toBeInTheDocument()
   })
 
   it('saves updated settings with a replacement Telegram token and refreshed defaults', async () => {
+    const withToken = {
+      ...settingsResponseBody,
+      telegram: telegramResponse({
+        mode: 'override',
+        source: 'database',
+        token_masked_summary: '***************oken',
+      }),
+    }
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse(settingsResponseBody))
+      .mockResolvedValueOnce(mockJSONResponse(withToken))
       .mockResolvedValueOnce(
         mockJSONResponse({
-          ...settingsResponseBody,
-          telegram: telegramResponse({
-            mode: 'override',
-            source: 'database',
-            token_masked_summary: '***************oken',
-          }),
+          ...withToken,
           host_sample_frequency_tier: '1m',
           retention_policy: {
             ...settingsResponseBody.retention_policy,
@@ -839,9 +887,7 @@ describe('SettingsPage', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).telegram).not.toHaveProperty('chat_id')
 
     switchTab('监控策略')
-    fireEvent.change(screen.getByLabelText('当前监控实例主机样本频率'), {
-      target: { value: '1m' },
-    })
+    pickTier('主机样本频率 1 分钟')
     fireEvent.change(screen.getByLabelText('探测原始层保留天数'), {
       target: { value: '45' },
     })
@@ -904,12 +950,12 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
 
     switchTab('通知')
-    fireEvent.click(screen.getByRole('button', { name: '+ 新增通知渠道' }))
+    fireEvent.click(screen.getByRole('button', { name: '新增通知渠道' }))
     fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
     fireEvent.change(screen.getByLabelText('新的 Telegram Bot Token'), { target: { value: 'draft-token' } })
     fireEvent.change(screen.getByLabelText('Telegram Chat ID'), { target: { value: 'draft-chat' } })
     fireEvent.click(screen.getByRole('button', { name: '添加并编辑' }))
-    expect(screen.getByRole('heading', { name: 'Telegram 通知设置' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Telegram' })).toBeInTheDocument()
     expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
 
     switchTab('监控策略')
@@ -918,7 +964,7 @@ describe('SettingsPage', () => {
 
     switchTab('通知')
     await waitFor(() => expect(screen.getByRole('tab', { name: '通知' })).toHaveAttribute('aria-selected', 'true'))
-    expect(screen.queryByRole('heading', { name: 'Telegram 通知设置' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Telegram' })).not.toBeInTheDocument()
   })
 
   it('rejects raw retention below the 30 day monitoring window minimum', async () => {
@@ -1112,9 +1158,10 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
-    fireEvent.click(screen.getByRole('button', { name: '监控实例标签规则 1 主机采样' }))
-    fireEvent.change(screen.getByLabelText('监控实例标签规则 1 主机采样频率'), { target: { value: '5m' } })
+    switchTab('覆盖规则')
+    editRule('监控实例标签规则 1')
+    pickTier('监控实例标签规则 1 主机采样 5 分钟')
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).override_rules).toEqual({
@@ -1132,39 +1179,35 @@ describe('SettingsPage', () => {
     })
   })
 
-  it('keeps collapsed override controls out of the tab order and labels each probe kind', async () => {
+  it('keeps closed rule controls out of the tab order, labels each probe kind and returns focus', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody)))
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
 
-    const groups = screen.getAllByRole('button').filter((button) => button.getAttribute('aria-controls')?.endsWith('-panel'))
-    expect(groups.length).toBeGreaterThan(0)
-    for (const group of groups) {
-      expect(group).toHaveAttribute('aria-expanded', 'false')
-      expect(group).toHaveTextContent('展开')
-      const panel = document.getElementById(group.getAttribute('aria-controls') ?? '')
-      expect(panel?.querySelector('input, select, textarea, button')).toBeNull()
+    // 抽屉未打开时，规则控件不存在，也就不在 Tab 顺序里。
+    expect(screen.queryByRole('radio', { name: /监控实例标签规则 1/, hidden: true })).not.toBeInTheDocument()
+
+    const opener = screen.getByRole('button', { name: '编辑监控实例标签规则 1' })
+    opener.focus()
+    const sheet = editRule('监控实例标签规则 1')
+    const host = within(sheet).getByRole('region', { name: '主机采样' })
+    const probe = within(sheet).getByRole('region', { name: '探测频率' })
+    expect(host).not.toHaveTextContent('当前运行链路未应用')
+    expect(probe).toHaveTextContent('会保存，当前运行链路未应用')
+    expect(within(sheet).getByRole('region', { name: '异常判定' })).toHaveTextContent('会保存，当前运行链路未应用')
+    for (const kind of ['TCP', 'HTTP', 'TLS']) {
+      expect(within(probe).getByText(kind)).toBeVisible()
+      expect(within(probe).getByRole('radiogroup', { name: `监控实例标签规则 1 ${kind}` })).toBeInTheDocument()
     }
-    expect(screen.queryByRole('radio', { name: '监控实例标签规则 1 TCP 继承', hidden: true })).not.toBeInTheDocument()
-
-    const probe = screen.getByRole('button', { name: '监控实例标签规则 1 探测频率，当前运行链路未应用' })
-    fireEvent.click(probe)
-    expect(probe).toHaveAttribute('aria-expanded', 'true')
-    expect(probe).toHaveTextContent('收起')
-    const probePanel = document.getElementById(probe.getAttribute('aria-controls') ?? '')
-    expect(probePanel).not.toBeNull()
-    expect(within(probePanel as HTMLElement).getByText('TCP')).toBeVisible()
-    expect(within(probePanel as HTMLElement).getByText('HTTP')).toBeVisible()
-    expect(within(probePanel as HTMLElement).getByText('TLS')).toBeVisible()
-    const tcp = within(probePanel as HTMLElement).getByRole('radio', { name: '监控实例标签规则 1 TCP 继承' })
+    const tcp = within(probe).getByRole('radio', { name: '监控实例标签规则 1 TCP 继承' })
+    expect(tcp).toBeChecked()
     tcp.focus()
     expect(tcp).toHaveFocus()
 
-    fireEvent.click(probe)
-    expect(probe).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('radio', { name: '监控实例标签规则 1 TCP 继承', hidden: true })).not.toBeInTheDocument()
-    expect(tcp).not.toHaveFocus()
+    finishRule()
+    expect(screen.queryByRole('radio', { name: /监控实例标签规则 1/, hidden: true })).not.toBeInTheDocument()
+    expect(opener).toHaveFocus()
   })
 
   it('removes a probe object after its last kind is cleared and keeps the host override', async () => {
@@ -1175,9 +1218,10 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
-    fireEvent.click(screen.getByRole('button', { name: '监控实例标签规则 1 探测频率，当前运行链路未应用' }))
-    fireEvent.click(screen.getByRole('radio', { name: '监控实例标签规则 1 HTTP 继承' }))
+    switchTab('覆盖规则')
+    editRule('监控实例标签规则 1')
+    pickTier('监控实例标签规则 1 HTTP 继承')
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).override_rules.monitoring_instance_labels).toEqual([
@@ -1193,11 +1237,11 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
     fireEvent.click(screen.getByRole('button', { name: '新增目标标签规则' }))
     fireEvent.change(screen.getByLabelText('目标标签规则 2 标签'), { target: { value: 'later' } })
-    fireEvent.click(screen.getByRole('button', { name: '目标标签规则 2 探测频率' }))
-    fireEvent.click(screen.getByRole('radio', { name: '目标标签规则 2 TLS 覆盖' }))
+    pickTier('目标标签规则 2 TLS 6 小时')
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '上移目标标签规则 2' }))
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
@@ -1212,20 +1256,32 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
+    editRule('监控实例标签规则 1')
     fireEvent.change(screen.getByLabelText('监控实例标签规则 1 标签'), { target: { value: '   ' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     expect(screen.getByLabelText('监控实例标签规则 1 标签')).toHaveAttribute('aria-invalid', 'true')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(screen.getByLabelText('监控实例标签规则 1 标签')).toHaveValue('   ')
-
-    fireEvent.change(screen.getByLabelText('监控实例标签规则 1 标签'), { target: { value: 'edge' } })
-    fireEvent.click(screen.getByRole('button', { name: '目标类型规则 1 异常判定，当前运行链路未应用' }))
-    fireEvent.click(screen.getByRole('radio', { name: '目标类型规则 1 CPU 关注 覆盖' }))
-    fireEvent.change(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' }), { target: { value: '' } })
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' })).toHaveValue('')
+    // 焦点落到出错的规则，打开后草稿仍在。
+    expect(screen.getByRole('button', { name: '编辑监控实例标签规则 1' })).toHaveFocus()
+    editRule('监控实例标签规则 1')
+    expect(screen.getByLabelText('监控实例标签规则 1 标签')).toHaveValue('   ')
+    fireEvent.change(screen.getByLabelText('监控实例标签规则 1 标签'), { target: { value: 'edge' } })
+    finishRule()
+
+    editRule('目标类型规则 1')
+    fireEvent.change(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' }), { target: { value: '7x' } })
+    expect(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' })).toHaveAttribute('aria-invalid', 'true')
+    finishRule()
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    editRule('目标类型规则 1')
+    expect(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' })).toHaveValue('7x')
+    // 留空即继承全局值，不再是错误，也不留下改动。
+    fireEvent.change(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' }), { target: { value: '' } })
+    expect(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' })).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
   })
 
   it('keeps the override draft when the settings request fails', async () => {
@@ -1236,11 +1292,13 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
+    editRule('监控实例标签规则 1')
     fireEvent.change(screen.getByLabelText('监控实例标签规则 1 标签'), { target: { value: 'edge-2' } })
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('保存失败'))
-    expect(screen.getByLabelText('监控实例标签规则 1 标签')).toHaveValue('edge-2')
+    expect(screen.getByRole('button', { name: '编辑监控实例标签规则 1' })).toHaveTextContent('edge-2')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
@@ -1248,16 +1306,20 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody)))
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
     expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /高级 JSON/ }))
+    fireEvent.click(screen.getByRole('button', { name: '查看规则 JSON' }))
     const json = screen.getByLabelText('覆盖规则 JSON')
     expect(json).toHaveTextContent('"label": "edge"')
     expect(json).not.toHaveTextContent('touched')
     expect(json).not.toHaveTextContent('inherit')
     expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    editRule('监控实例标签规则 1')
     fireEvent.change(screen.getByLabelText('监控实例标签规则 1 标签'), { target: { value: 'edge-2' } })
-    expect(json).toHaveTextContent('"label": "edge-2"')
+    finishRule()
+    fireEvent.click(screen.getByRole('button', { name: '查看规则 JSON' }))
+    expect(screen.getByLabelText('覆盖规则 JSON')).toHaveTextContent('"label": "edge-2"')
     expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
   })
 
@@ -1265,25 +1327,24 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody)))
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
     const hostPreview = screen.getByRole('region', { name: '主机采样预览' })
     expect(within(hostPreview).getByText('3 秒')).toBeInTheDocument()
-    expect(within(hostPreview).getByText('全局')).toBeInTheDocument()
+    expect(within(hostPreview).getByText('全局设置')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('预览监控实例标签'), { target: { value: ' edge ' } })
     expect(within(hostPreview).getByText('1 分钟')).toBeInTheDocument()
-    expect(within(hostPreview).getByText('监控实例标签规则 1')).toBeInTheDocument()
-    expect(within(hostPreview).getByText('1')).toBeInTheDocument()
+    expect(within(hostPreview).getByText('监控实例标签规则 1，否则 3 秒（全局设置）')).toBeInTheDocument()
     expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '监控实例标签规则 1 主机采样' }))
-    fireEvent.change(screen.getByLabelText('监控实例标签规则 1 主机采样频率'), { target: { value: '15m' } })
+    editRule('监控实例标签规则 1')
+    pickTier('监控实例标签规则 1 主机采样 15 分钟')
+    finishRule()
     expect(within(hostPreview).getByText('15 分钟')).toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText('预览探测类型'), { target: { value: 'tls' } })
+    fireEvent.click(within(screen.getByRole('group', { name: '预览探测类型' })).getByRole('button', { name: 'TLS' }))
     fireEvent.change(screen.getByLabelText('预览目标标签'), { target: { value: 'external' } })
     const probePreview = screen.getByRole('region', { name: '探测频率预览' })
-    expect(within(probePreview).getByText('15 分钟')).toBeInTheDocument()
-    expect(within(probePreview).getByText('目标标签规则 1')).toBeInTheDocument()
-    expect(within(probePreview).getByText(/探测项已存频率/)).toBeInTheDocument()
+    expect(within(probePreview).getByText('15 分钟', { selector: 'b' })).toBeInTheDocument()
+    expect(within(probePreview).getByText('目标标签规则 1，否则 6 小时（探测项已存频率）')).toBeInTheDocument()
   })
 
   it('checks override threshold order against the current global draft', async () => {
@@ -1320,10 +1381,10 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
 
-    switchTab('高级')
-    fireEvent.click(screen.getByRole('button', { name: '目标类型规则 1 异常判定，当前运行链路未应用' }))
-    fireEvent.click(screen.getByRole('radio', { name: '目标类型规则 1 CPU 关注 覆盖' }))
+    switchTab('覆盖规则')
+    editRule('目标类型规则 1')
     fireEvent.change(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' }), { target: { value: '96' } })
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     const saved = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))
@@ -1333,9 +1394,12 @@ describe('SettingsPage', () => {
       cpu_warning_pct: 96,
     })
 
+    editRule('目标类型规则 1')
     fireEvent.change(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' }), { target: { value: '99' } })
+    finishRule()
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     expect(fetchMock).toHaveBeenCalledTimes(3)
+    editRule('目标类型规则 1')
     expect(screen.getByRole('textbox', { name: '目标类型规则 1 CPU 关注' })).toHaveValue('99')
   })
 
@@ -1353,7 +1417,8 @@ describe('SettingsPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
-    switchTab('高级')
+    switchTab('覆盖规则')
+    editRule('监控实例标签规则 1')
     fireEvent.focus(screen.getByLabelText('监控实例标签规则 1 标签'))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/api/monitoring-instances'),
@@ -1363,11 +1428,43 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('监控实例标签规则 1 标签'), { target: { value: 'future-label' } })
     expect(screen.getByLabelText('监控实例标签规则 1 标签')).toHaveValue('future-label')
 
+    finishRule()
+    editRule('目标标签规则 1')
     fireEvent.focus(screen.getByLabelText('目标标签规则 1 标签'))
     expect(await screen.findByRole('button', { name: 'from-target' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'executor-only' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'from-target' }))
     expect(screen.getByLabelText('目标标签规则 1 标签')).toHaveValue('from-target')
+  })
+
+  it('says defaults are not persisted yet and lets them be saved without an edit', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockJSONResponse({ ...settingsResponseBody, settings_source: 'default' }))
+      .mockResolvedValueOnce(mockJSONResponse(settingsResponseBody))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    expect(await screen.findByText('当前为程序默认值，尚未写入数据库')).toBeInTheDocument()
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    expect(await screen.findByText('设置已保存')).toBeInTheDocument()
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: 'PUT' })
+    expect(screen.queryByText(/尚未写入数据库/)).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the offending field when validation stops a save', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockJSONResponse(settingsResponseBody))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    fireEvent.change(await screen.findByLabelText('内存 告警阈值'), { target: { value: '10' } })
+    // 从离开确认里保存同样要落到出错的字段，而不是回到标签。
+    switchTab('外观')
+    fireEvent.click(screen.getByRole('button', { name: '保存并切换' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('内存 阈值必须满足 关注 < 告警 < 严重。')
+    expect(screen.getByRole('tab', { name: '监控策略' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(screen.getByLabelText('内存 关注阈值')).toHaveFocus())
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('rejects malformed integer text instead of silently coercing it', async () => {
@@ -1438,7 +1535,7 @@ describe('SettingsPage', () => {
     )
 
     switchTab('通知')
-    fireEvent.click(screen.getByRole('button', { name: '+ 新增通知渠道' }))
+    fireEvent.click(screen.getByRole('button', { name: '新增通知渠道' }))
     fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
     fireEvent.change(screen.getByLabelText('新的 Telegram Bot Token'), {
       target: { value: 'draft-token' },
@@ -1447,6 +1544,10 @@ describe('SettingsPage', () => {
       target: { value: 'draft-chat' },
     })
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    // 关闭弹窗即放弃：渠道没有出现，也没有可保存的改动。
+    expect(screen.queryByRole('heading', { name: 'Telegram' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('switch', { name: '恢复' }))
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
@@ -1498,7 +1599,7 @@ describe('SettingsPage', () => {
     expect(await screen.findByRole('heading', { name: '账号' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '用户与权限' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('当前监控实例主机样本频率')).not.toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: '主机样本频率' })).not.toBeInTheDocument()
     await waitFor(() => {
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
         '/api/admin/users',
@@ -1600,15 +1701,15 @@ describe('SettingsPage', () => {
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('通知')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram 通知设置' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Telegram' })).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '恢复部署配置' }))
+    fireEvent.click(screen.getByRole('button', { name: '继承部署配置' }))
     expect(screen.getByRole('alertdialog', { name: '恢复部署配置' })).toHaveTextContent('保存后清除页面覆盖，重新使用部署配置。')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     expect(screen.getByRole('button', { name: '页面覆盖' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText(/当前生效：页面设置，已启用/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '恢复部署配置' }))
+    fireEvent.click(screen.getByRole('button', { name: '继承部署配置' }))
     fireEvent.click(screen.getByRole('button', { name: '确认恢复' }))
     expect(screen.getByRole('button', { name: '继承部署配置' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText(/当前生效：页面设置，已启用/)).toBeInTheDocument()
@@ -1735,11 +1836,11 @@ describe('SettingsPage', () => {
     renderSettingsPage()
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('通知')
-    fireEvent.click(screen.getByRole('button', { name: '恢复部署配置' }))
+    fireEvent.click(screen.getByRole('button', { name: '继承部署配置' }))
     fireEvent.click(screen.getByRole('button', { name: '确认恢复' }))
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Telegram 通知设置' })).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '+ 新增通知渠道' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Telegram' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '新增通知渠道' })).toBeInTheDocument()
   })
 
   it('keeps inherited sweep seconds read-only until the page overrides them', async () => {
@@ -1778,7 +1879,7 @@ describe('SettingsPage', () => {
     })
     await waitFor(() => expect(screen.getByText('当前来源：页面设置')).toBeInTheDocument())
 
-    fireEvent.click(screen.getByRole('button', { name: '恢复部署配置' }))
+    fireEvent.click(screen.getByRole('button', { name: '继承部署' }))
     expect(screen.getByLabelText('扫描间隔秒数')).toHaveValue('60')
     expect(screen.getByLabelText('扫描间隔秒数')).toHaveAttribute('readonly')
     expect(screen.getByText('当前来源：页面设置')).toBeInTheDocument()
@@ -1815,6 +1916,9 @@ describe('SettingsPage', () => {
     expect(screen.getByLabelText('扫描间隔秒数')).toHaveValue('17')
     expect(screen.getByLabelText('扫描间隔秒数')).not.toHaveAttribute('readonly')
 
+    // 切回后与已保存的一致，不算改动；再保存其他字段时也不带上扫描方式。
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('探测原始层保留天数'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const saved = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
@@ -1842,7 +1946,7 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '系统设置' })).toBeInTheDocument())
     switchTab('监控策略')
     fireEvent.change(screen.getByLabelText('扫描间隔秒数'), { target: { value: invalidDraft } })
-    fireEvent.click(screen.getByRole('button', { name: '恢复部署配置' }))
+    fireEvent.click(screen.getByRole('button', { name: '继承部署' }))
     expect(screen.getByLabelText('扫描间隔秒数')).toHaveValue('60')
     expect(screen.getByLabelText('扫描间隔秒数')).toHaveAttribute('readonly')
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
@@ -1978,16 +2082,15 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('button', { name: '保存设置' })).not.toBeInTheDocument()
   })
 
-  it('expanding an inherited Telegram channel does not immediately dirty the form', async () => {
+  it('opening an inherited Telegram channel does not dirty the form until override is chosen', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody)))
     renderSettingsPage()
-    await expandTelegram()
+    await openTelegram()
 
     expect(screen.getByRole('button', { name: '继承部署配置' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByLabelText('新的 Telegram Bot Token')).not.toBeInTheDocument()
     expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
-    expect(screen.getByText(/在“配置方式”中选择“页面覆盖”/)).toBeInTheDocument()
-    expect(screen.queryByText(/点编辑/)).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'Telegram 配置方式' })).getByRole('button', { name: '页面覆盖' })).toBeEnabled()
 
     switchTab('监控策略')
     expect(screen.queryByRole('dialog', { name: '未保存的修改' })).not.toBeInTheDocument()
@@ -2037,7 +2140,7 @@ describe('SettingsPage', () => {
 
     failSettings = false
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(await screen.findByLabelText('当前监控实例主机样本频率')).toHaveValue('5s')
+    expect(await screen.findByRole('radio', { name: '主机样本频率 3 秒' })).toBeChecked()
   })
 
   it('renders loading state only inside settings-dependent tabs without blocking appearance', async () => {
@@ -2067,7 +2170,7 @@ describe('SettingsPage', () => {
 
     await waitFor(() => expect(settingsReads()).toBe(1))
     switchTab('通知')
-    switchTab('高级')
+    switchTab('覆盖规则')
     switchTab('部署配置')
     expect(await screen.findByText('监听地址')).toBeInTheDocument()
     switchTab('监控策略')
@@ -2075,7 +2178,7 @@ describe('SettingsPage', () => {
     expect(settingsReads()).toBe(1)
 
     await act(async () => { resolveSettings(mockJSONResponse(settingsResponseBody)) })
-    expect(await screen.findByLabelText('当前监控实例主机样本频率')).toHaveValue('5s')
+    expect(await screen.findByRole('radio', { name: '主机样本频率 3 秒' })).toBeChecked()
     expect(screen.getByRole('tab', { name: '监控策略' })).toHaveAttribute('aria-selected', 'true')
     expect(settingsReads()).toBe(1)
   })

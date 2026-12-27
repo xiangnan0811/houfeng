@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -40,6 +40,7 @@ vi.mock('../../lib/recordsApi', () => ({
     current: recordRevisionFixture({ revision_id: 'rrv_002', title: 'current' }),
   })),
   getRecordRevision: vi.fn().mockResolvedValue(recordRevisionFixture()),
+  listRecordRevisions: vi.fn().mockResolvedValue({ items: [recordRevisionFixture()] }),
   listRecordDrafts: vi.fn().mockResolvedValue({ items: [] }),
   getRecordDraft: vi.fn(),
   createRecordDraft: vi.fn(),
@@ -85,7 +86,8 @@ describe('RecordRevisionPage', () => {
     )
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '恢复为新修订' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '横向比较' })).toHaveAttribute(
+    fireEvent.click(screen.getByRole('button', { name: '更多修订操作' }))
+    expect(screen.getByRole('menuitem', { name: '横向比较' })).toHaveAttribute(
       'href',
       expect.stringMatching(/^\/records\/compare\?state=/),
     )

@@ -181,14 +181,13 @@ describe('RecordTrashPage', () => {
     await screen.findByRole('table', { name: '回收站记录' })
     expect(rowTitles()).toEqual(['受保护的历史记录', '最早的到期记录', '第二条建议记录', '最近的记录'])
     const safeRow = screen.getByRole('link', { name: '受保护的历史记录' }).closest('tr')!
-    expect(within(safeRow).getByText('受保护')).toBeInTheDocument()
-    expect(within(safeRow).getByText('不参与自动清理')).toBeInTheDocument()
+    expect(within(safeRow).getByText('受保护，不自动清理')).toBeInTheDocument()
     expect(within(safeRow).queryByText('建议处理')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '已到期 2' }))
+    fireEvent.click(screen.getByRole('button', { name: '已到期2' }))
     expect(rowTitles()).toEqual(['最早的到期记录', '第二条建议记录'])
 
-    fireEvent.click(screen.getByRole('button', { name: '全部' }))
+    fireEvent.click(screen.getByRole('button', { name: '全部4' }))
     fireEvent.change(screen.getByLabelText('排序'), { target: { value: 'size_desc' } })
     expect(rowTitles()).toEqual(['第二条建议记录', '最早的到期记录', '最近的记录', '受保护的历史记录'])
   })
@@ -203,11 +202,11 @@ describe('RecordTrashPage', () => {
     expect(screen.getByRole('checkbox', { name: '选择 受保护的历史记录' })).not.toBeChecked()
 
     fireEvent.click(screen.getByRole('checkbox', { name: '选择 受保护的历史记录' }))
-    expect(screen.getByText(/其中 1 条受保护，不会被删除/)).toBeInTheDocument()
+    expect(screen.getByText(/1 条受保护，不会被删除/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '永久删除所选…' }))
 
     const dialog = await screen.findByRole('alertdialog', { name: '确认永久删除' })
-    await within(dialog).findByText('2 条可永久删除。')
+    await within(dialog).findByText('2 条可永久删除')
     expect(writes(calls, /permanent-delete-preview$/).map((call) => [call.url, call.body])).toEqual([
       ['/api/records/rec_old/permanent-delete-preview', basis(ITEMS[0]!)],
       ['/api/records/rec_mid/permanent-delete-preview', basis(ITEMS[1]!)],
@@ -369,7 +368,7 @@ describe('RecordTrashPage', () => {
 
     const progress = await screen.findByRole('region', { name: '处理进度' })
     expect(await within(progress).findByText('正在在线删除')).toBeInTheDocument()
-    expect(within(progress).getByText(/关闭页面后仍由服务端继续完成/)).toBeInTheDocument()
+    expect(within(progress).getByText(/关闭页面后，已提交的删除仍会完成；尚未提交的不会发出/)).toBeInTheDocument()
     expect(await within(progress).findByText('已从在线系统删除', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(polled).toBe(1)
   })
@@ -481,8 +480,8 @@ describe('RecordTrashPage', () => {
     expect(screen.queryByText('最早可能自动清理')).not.toBeInTheDocument()
     expect(within(table).queryByText(/内清理$/)).not.toBeInTheDocument()
     const row = within(table).getByRole('link', { name: '最近的记录' }).closest('tr')!
-    expect(row.querySelector('[data-label="最早自动清理"]')).toHaveTextContent(/^—$/)
-    expect(row.querySelector('[data-label="宽限期至"]')).not.toHaveTextContent(/^—$/)
+    expect(within(row).getByText('未运行')).toBeInTheDocument()
+    expect(within(row).getByText(/宽限期至/)).toBeInTheDocument()
     // 暂停时也不提示容量可能让时间提前。
     expect(screen.queryByTestId('record-trash-capacity-note')).not.toBeInTheDocument()
   })
@@ -494,16 +493,16 @@ describe('RecordTrashPage', () => {
     renderPage()
 
     const table = await screen.findByRole('table', { name: '回收站记录' })
-    expect(await screen.findByTestId('record-trash-capacity-note')).toHaveTextContent('较早的记录被清理后如果仍超出上限，后面的记录可能接着被清理')
+    expect(await screen.findByTestId('record-trash-capacity-note')).toHaveTextContent('较早的记录清理后如果仍超出，后面的记录可能接着被清理')
     const unknownRow = within(table).getByRole('link', { name: '最近的记录' }).closest('tr')!
-    expect(unknownRow.querySelector('[data-label="最早自动清理"]')).toHaveTextContent(/^时间无法确定$/)
-    expect(unknownRow.querySelector('[data-label="最早自动清理"] .timestamp')).toBeNull()
+    expect(within(unknownRow).getByText('时间无法确定')).toBeInTheDocument()
+    expect(unknownRow.querySelector('[title^="最早 "]')).toBeNull()
     expect(within(unknownRow).queryByText(/内清理$/)).not.toBeInTheDocument()
     expect(unknownRow.className).not.toMatch(/record-trash-table__row--/)
     const knownRow = within(table).getByRole('link', { name: '最早的到期记录' }).closest('tr')!
-    expect(knownRow.querySelector('[data-label="最早自动清理"] .timestamp')).not.toBeNull()
+    expect(knownRow.querySelector('[title^="最早 "]')).not.toBeNull()
     const safeRow = within(table).getByRole('link', { name: '受保护的历史记录' }).closest('tr')!
-    expect(safeRow.querySelector('[data-label="最早自动清理"]')).toHaveTextContent('不参与自动清理')
+    expect(within(safeRow).getByText('受保护，不自动清理')).toBeInTheDocument()
   })
 
   it('keeps an unknown row uncertain without the capacity note when the trash is within capacity', async () => {
@@ -516,7 +515,7 @@ describe('RecordTrashPage', () => {
     const table = await screen.findByRole('table', { name: '回收站记录' })
     await screen.findByText('未超出')
     const row = within(table).getByRole('link', { name: '最近的记录' }).closest('tr')!
-    expect(row.querySelector('[data-label="最早自动清理"]')).toHaveTextContent(/^时间无法确定$/)
+    expect(within(row).getByText('时间无法确定')).toBeInTheDocument()
     expect(screen.queryByTestId('record-trash-capacity-note')).not.toBeInTheDocument()
   })
 

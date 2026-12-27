@@ -236,14 +236,14 @@ describe('VPSDetailPage readonly preview workbench', () => {
       expect(screen.queryByRole('textbox', { name: '监控实例名称' })).not.toBeInTheDocument()
       expect(screen.queryByRole('textbox', { name: '原因' })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: '复制IPv4' })).toBeEnabled()
-      await waitFor(() => expect(api.getVPSAsset).not.toHaveBeenCalled())
+      await waitFor(() => expect(api.getVPSAsset).toHaveBeenCalledWith('vps_001'))
     },
   )
 
   it.each([
-    { button: '查看服务', dialog: '已关联服务', forbidden: '新增服务' },
-    { button: '查看域名', dialog: '已关联域名', forbidden: '新增域名' },
-    { button: '查看实例', dialog: '已关联监控实例', forbidden: /接入\/升级 agent/ },
+    { button: '查看服务', dialog: '服务', forbidden: '新增服务' },
+    { button: '查看域名', dialog: '域名', forbidden: '新增域名' },
+    { button: '查看实例', dialog: '监控实例', forbidden: /接入\/升级 agent/ },
   ] as const)('opens $button as a read-only relation panel', async ({ button, dialog, forbidden }) => {
     render(
       <MemoryRouter initialEntries={['/vps/vps_001']}>

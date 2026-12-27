@@ -431,7 +431,7 @@ describe('VPSOverviewMonitoringOnboarding', () => {
 
     await openZeroLinkForm()
     expect(screen.getByRole('textbox', { name: '关联备注' })).toHaveValue('')
-    expect(screen.getByText('区域、城市和服务商复制自当前 VPS。创建后为独立副本，之后修改 VPS 不会更新此监控实例。')).toBeInTheDocument()
+    expect(screen.getByText('已从 东京边缘 复制，之后修改 VPS 不会同步到这里。')).toBeInTheDocument()
     await submitCreate()
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1))

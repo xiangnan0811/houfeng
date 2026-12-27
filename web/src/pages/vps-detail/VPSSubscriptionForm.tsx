@@ -1,3 +1,4 @@
+import { visualAttrs } from '../../ui/visualAttrs'
 import { type FormEvent } from 'react'
 
 import { Input, Select } from '../../components/atoms'
@@ -42,23 +43,21 @@ export function VPSSubscriptionForm({
   const vpsExpiry = detail.validity_mode === 'fixed' && detail.expires_at ? detail.expires_at.slice(0, 10) : ''
 
   return (
-    <form id={formId} className="vps-form" onSubmit={onSubmit} aria-busy={submitting}>
-      <p className="vps-context">{detail.display_name}</p>
-
+    <form id={formId} className="as-form" onSubmit={onSubmit} aria-busy={submitting}>
       <VPSFormSection title="名称">
-        <div className="vps-wide">
+        <div className="is-wide">
           {/* 未改过时沿用 VPS 名称；清空表示不命名，不会被再次填回。 */}
           <Input
             label="订阅名称"
+            placeholder="套餐或账单名"
             value={draft.displayName ?? detail.display_name}
             onChange={(event) => update('displayName', event.target.value)}
           />
         </div>
-        <p className="vps-form-hint">默认使用 VPS 名称，可改为套餐或账单名，例如“东京 2C4G 年付”。</p>
       </VPSFormSection>
 
       <VPSFormSection title="金额">
-        <div className="vps-inline">
+        <>
           <Input
             label="价格"
             type="number"
@@ -74,9 +73,9 @@ export function VPSSubscriptionForm({
             ))}
             <option value={CUSTOM_OPTION_VALUE}>自定义币种</option>
           </Select>
-        </div>
+        </>
         {draft.currency === CUSTOM_OPTION_VALUE ? (
-          <div className="vps-wide">
+          <div>
             <Input
               label="自定义币种"
               value={draft.customCurrency}
@@ -89,9 +88,9 @@ export function VPSSubscriptionForm({
       </VPSFormSection>
 
       <VPSFormSection title="计费周期">
-        <div className="vps-inline">
+        <div className="as-period is-wide">
           <span>每</span>
-          <div className="vps-short">
+          <div>
             <Input
               aria-label="计费周期长度"
               type="number"
@@ -101,7 +100,7 @@ export function VPSSubscriptionForm({
               required
             />
           </div>
-          <div className="vps-short">
+          <div>
             <Select
               aria-label="计费周期单位"
               value={draft.billingPeriodUnit}
@@ -116,7 +115,7 @@ export function VPSSubscriptionForm({
       </VPSFormSection>
 
       <VPSFormSection title="日期">
-        <div className="vps-form-grid">
+        <>
           <Input
             label="开始日期"
             type="date"
@@ -129,18 +128,18 @@ export function VPSSubscriptionForm({
             value={draft.renewAt}
             onChange={(event) => update('renewAt', event.target.value)}
           />
-        </div>
+        </>
         {/* 未知日期保持为空，不替用户写入猜测值；VPS 已登记到期日时只提供一键填入。 */}
         {/* 开始日期决定成本趋势入哪个月，补录时默认今天会把成本挤进当月，所以只在用户点击时填入。 */}
         {!draft.startedAt ? (
-          <p className="vps-form-hint">
+          <p className="as-form__fill">
             <button type="button" className="text-link" disabled={submitting} onClick={() => update('startedAt', localDateInputValue(new Date()))}>
               开始日期填今天
             </button>
           </p>
         ) : null}
         {vpsExpiry && draft.renewAt !== vpsExpiry ? (
-          <p className="vps-form-hint">
+          <p className="as-form__fill" {...visualAttrs({ gridColumn: 2 })}>
             <button type="button" className="text-link" disabled={submitting} onClick={() => update('renewAt', vpsExpiry)}>
               使用 VPS 到期日 {vpsExpiry}
             </button>
@@ -149,7 +148,7 @@ export function VPSSubscriptionForm({
       </VPSFormSection>
 
       <VPSFormSection title="支付">
-        <div className="vps-form-grid">
+        <>
           <Select label="支付方式" value={draft.paymentMethod} onChange={(event) => update('paymentMethod', event.target.value)}>
             <option value="">未记录</option>
             {COMMON_PAYMENT_METHOD_OPTIONS.map((option) => (
@@ -164,10 +163,10 @@ export function VPSSubscriptionForm({
               onChange={(event) => update('customPaymentMethod', event.target.value)}
             />
           ) : null}
-        </div>
-        <fieldset className="vps-fieldset">
+        </>
+        <fieldset className="as-segment is-wide">
           <legend className="input-field__label">续费方式</legend>
-          <div className="vps-inline" role="radiogroup" aria-label="续费方式">
+          <div role="radiogroup" aria-label="续费方式">
             {RENEWAL_MODE_OPTIONS.map((option) => (
               <label key={option.value}>
                 <input
@@ -183,13 +182,10 @@ export function VPSSubscriptionForm({
             ))}
           </div>
         </fieldset>
+        <div className="is-wide">
+          <Input label="备注" value={draft.note} onChange={(event) => update('note', event.target.value)} />
+        </div>
       </VPSFormSection>
-
-      <Input
-        label="备注"
-        value={draft.note}
-        onChange={(event) => update('note', event.target.value)}
-      />
     </form>
   )
 }

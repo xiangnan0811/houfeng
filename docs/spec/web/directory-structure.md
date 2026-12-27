@@ -56,7 +56,7 @@ web/
 └── src/
     ├── main.tsx                # createRoot + Provider 嵌套
     ├── app/                    # 路由 / 布局壳 / 路由级 metadata
-    │   ├── router.tsx          # createBrowserRouter；所有路由集中注册；页面模块用 React.lazy 按路由拆包
+    │   ├── router.tsx          # createBrowserRouter；所有路由集中注册；会话确认后加载控制台，页面由 React.lazy 按路由拆包
     │   ├── RequireAuth.tsx     # 受保护路由壳；未登录跳 /login
     │   ├── RequireAuth.test.tsx
     │   ├── metadata.ts         # PRODUCT_FULL_NAME_ZH 等路由级常量

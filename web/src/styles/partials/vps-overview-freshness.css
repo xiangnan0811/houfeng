@@ -1,3 +1,4 @@
+@layer foundations {
 /* Route-private freshness presentation for the VPS overview decision surface. */
 .vps-overview-freshness {
   display: grid;
@@ -66,4 +67,5 @@
 
 .vps-overview-freshness__retry {
   flex: 0 0 auto;
+}
 }

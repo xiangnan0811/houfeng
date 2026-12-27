@@ -1,8 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SubscriptionCostRow, SubscriptionOverview, SubscriptionRenewalQueueItem } from '../../lib/types'
 import { SubscriptionInsights } from './SubscriptionInsights'
+import { knownMonthlyAmount } from './exchangeRatePresentation'
+import type { SubscriptionBreakdownKind } from './SpendBreakdown'
 
 function overviewWith(patch: Partial<SubscriptionOverview>): SubscriptionOverview {
   return {
@@ -17,7 +20,12 @@ function overviewWith(patch: Partial<SubscriptionOverview>): SubscriptionOvervie
 }
 
 function renderInsights(overview: SubscriptionOverview, onSelectVPS = vi.fn()) {
-  render(<MemoryRouter><SubscriptionInsights overview={overview} overviewLoading={false} overviewError={null} statistics={null} statisticsLoading={false} statisticsError={null} onRetryStatistics={vi.fn()} baseCurrency="CNY" breakdownKind="provider" onBreakdownKindChange={vi.fn()} onSelectVPS={onSelectVPS} /></MemoryRouter>)
+  const knownAmount = knownMonthlyAmount({ activeSubscriptionCount: overview.active_subscription_count, totalMonthlyCost: overview.total_monthly_cost ?? 0, unknownCount: overview.current_unknown_amount_count ?? 0, rows: overview.vps_costs })
+  function Insights() {
+    const [kind, setKind] = useState<SubscriptionBreakdownKind>('provider')
+    return <SubscriptionInsights summary={null} knownAmount={knownAmount} overview={overview} overviewLoading={false} overviewError={null} statistics={null} statisticsLoading={false} statisticsError={null} onRetryStatistics={vi.fn()} baseCurrency="CNY" breakdownKind={kind} onBreakdownKindChange={setKind} onOpenDetails={(filter) => onSelectVPS(filter.vps_id)} />
+  }
+  render(<MemoryRouter><Insights /></MemoryRouter>)
   return onSelectVPS
 }
 
@@ -38,9 +46,10 @@ describe('archived potential charges', () => {
     }))
     const charges = screen.getByRole('region', { name: '已归档资产潜在扣费' })
     expect(within(charges).getByText('1 项金额未知，未按零费用处理。')).toBeInTheDocument()
-    expect(within(charges).getByText('缺少账单 · 金额待核对')).toBeInTheDocument()
+    expect(charges).toHaveTextContent('缺少账单')
+    expect(charges).toHaveTextContent('金额待核对')
     expect(within(charges).getByRole('link', { name: '核对扣费' })).toHaveAttribute('href', '/archive/vps_old')
-    expect(charges).toHaveTextContent('不计入当前成本 · 金额待核对')
+    expect(charges).toHaveTextContent('不计入当前成本')
     expect(charges).not.toHaveTextContent('¥0.00')
   })
 })
@@ -64,7 +73,8 @@ describe('renewal queue', () => {
       ],
     }))
     const rows = within(screen.getByRole('region', { name: '续费队列' })).getAllByRole('button')
-    expect(rows.map((row) => row.getAttribute('data-urgency'))).toEqual(['overdue', 'soon', 'later', 'later'])
+    expect(rows).toHaveLength(4)
+    expect(rows.map((row) => row.getAttribute('data-tone'))).toEqual(['critical', 'alert', 'maintenance', 'maintenance'])
     expect(rows[0]).toHaveTextContent('已逾期 2 天')
     expect(rows[0]).toHaveTextContent('待决定')
     expect(rows[1]).toHaveTextContent('4 天后')
@@ -88,7 +98,8 @@ describe('renewal queue', () => {
       upcoming_renewals: [renewal('soon', '2026-10-20', 'keep')],
     }))
     const rows = within(screen.getByRole('region', { name: '续费队列' })).getAllByRole('button')
-    expect(rows.map((row) => row.getAttribute('data-urgency'))).toEqual(['overdue', 'soon'])
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => row.getAttribute('data-tone'))).toEqual(['critical', 'alert'])
     expect(rows[0]).toHaveTextContent('已逾期 8 天')
     expect(screen.getByText('已逾期 13 项 · 90 天内 1 项')).toBeInTheDocument()
   })
@@ -110,7 +121,8 @@ describe('renewal queue', () => {
         upcoming_renewals: [],
       }))
       const rows = within(screen.getByRole('region', { name: '续费队列' })).getAllByRole('button')
-      expect(rows[0]).toHaveAttribute('data-urgency', 'overdue')
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toHaveAttribute('data-tone', 'critical')
       expect(rows[0]).toHaveTextContent('已逾期 1 天')
     } finally {
       if (originalTZ === undefined) delete process.env.TZ
@@ -131,7 +143,7 @@ describe('renewal queue', () => {
 
   it('collapses an empty queue into a single compact line', () => {
     renderInsights(overviewWith({}))
-    expect(screen.queryByRole('region', { name: '续费队列' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '续费队列' })).toBeInTheDocument()
     expect(screen.getByText('暂无临近续费')).toBeInTheDocument()
   })
 })
@@ -172,8 +184,8 @@ describe('known amount charts', () => {
       current_unknown_amount_count: 0,
       vps_costs: [costRow({ display_name: 'Zero plan', price: 0, monthly_price: 0, monthly_price_base: 0, yearly_price_base: 0, exchange_rate_status: 'identity' })],
     }))
-    fireEvent.click(screen.getByRole('tab', { name: '排行' }))
-    const ranking = screen.getByRole('region', { name: '月成本排行' })
+    fireEvent.click(screen.getByRole('button', { name: '订阅' }))
+    const ranking = screen.getByRole('list', { name: '成本构成明细' })
     expect(within(ranking).getByText('Zero plan')).toBeInTheDocument()
     expect(ranking).toHaveTextContent('CNY 0.00')
     expect(ranking).not.toHaveTextContent('金额待核对')
@@ -190,10 +202,10 @@ describe('known amount charts', () => {
         costRow({ subscription_id: 'sub_missing', vps_id: 'vps_missing', display_name: 'Missing plan', monthly_price_base: null, yearly_price_base: null, exchange_rate_status: 'missing' }),
       ],
     }))
-    expect(screen.getAllByText('已知金额小计（另有 1 项待核对），占比仅指已知金额')).toHaveLength(2)
-    const pie = screen.getByRole('region', { name: '月成本饼图' })
-    expect(pie).toHaveTextContent('CNY 84.00')
-    expect(pie).not.toHaveTextContent('Missing plan')
+    fireEvent.click(screen.getByRole('button', { name: '订阅' }))
+    expect(screen.getByText('已知金额小计（另有 1 项待核对），占比仅指已知金额')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '月成本构成，总计 CNY 84.00' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: '成本构成明细' })).not.toHaveTextContent('Missing plan')
   })
 
   it('does not draw an all-unknown total as zero money', () => {
@@ -204,13 +216,11 @@ describe('known amount charts', () => {
       current_missing_rate_count: 1,
       vps_costs: [costRow({ monthly_price_base: null, yearly_price_base: null, exchange_rate_status: 'missing' })],
     }))
-    const month = screen.getByRole('heading', { name: '月成本' }).closest('.subscription-insight-panel')
-    const composition = screen.getByRole('heading', { name: '成本构成' }).closest('.subscription-insight-panel')
-    expect(month).toHaveTextContent('金额待核对')
-    expect(month).not.toHaveTextContent('0.00')
+    fireEvent.click(screen.getByRole('button', { name: '订阅' }))
+    const composition = screen.getByRole('region', { name: '成本构成' })
     expect(composition).toHaveTextContent('金额待核对')
     expect(composition).not.toHaveTextContent('0.00')
-    expect(screen.queryByRole('region', { name: '月成本饼图' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /月成本构成，总计/ })).not.toBeInTheDocument()
   })
 
   it('keeps a stale numeric amount in the ranking and on an archived charge', () => {
@@ -228,8 +238,8 @@ describe('known amount charts', () => {
       archived_potential_monthly_cost: 18,
       archived_unknown_amount_count: 0,
     }))
-    fireEvent.click(screen.getByRole('tab', { name: '排行' }))
-    const ranking = screen.getByRole('region', { name: '月成本排行' })
+    fireEvent.click(screen.getByRole('button', { name: '订阅' }))
+    const ranking = screen.getByRole('list', { name: '成本构成明细' })
     expect(ranking).toHaveTextContent('Stale plan')
     expect(ranking).toHaveTextContent('CNY 84.00')
     expect(ranking).toHaveTextContent('汇率过期')
@@ -244,7 +254,7 @@ describe('cost trend gap', () => {
   it('describes a missing history in Chinese without the bucket field name', () => {
     renderInsights(overviewWith({}))
     expect(screen.getByText('历史成本数据不足')).toBeInTheDocument()
-    expect(screen.getByText('后端未返回足够的历史月成本与月预算分档。')).toBeInTheDocument()
+    expect(screen.getByText('还没有足够的历史月成本与月预算。')).toBeInTheDocument()
     expect(screen.queryByText(/bucket/i)).not.toBeInTheDocument()
   })
 })
@@ -258,7 +268,7 @@ describe('cost trend estimation note', () => {
       cost_month_buckets: [bucket('2026-08', 70, true), bucket('2026-09', 70, true), bucket('2026-10', 80, false)],
       renewal_month_buckets: [], budget_statuses: [],
     }
-    render(<MemoryRouter><SubscriptionInsights overview={overviewWith({})} overviewLoading={false} overviewError={null} statistics={statistics} statisticsLoading={false} statisticsError={null} onRetryStatistics={vi.fn()} baseCurrency="CNY" breakdownKind="provider" onBreakdownKindChange={vi.fn()} onSelectVPS={vi.fn()} /></MemoryRouter>)
+    render(<MemoryRouter><SubscriptionInsights summary={null} knownAmount={{ allUnknown: false, completeZero: false, unknownCount: 0, total: 25 }} overview={overviewWith({})} overviewLoading={false} overviewError={null} statistics={statistics} statisticsLoading={false} statisticsError={null} onRetryStatistics={vi.fn()} baseCurrency="CNY" breakdownKind="provider" onBreakdownKindChange={vi.fn()} onOpenDetails={vi.fn()} /></MemoryRouter>)
     expect(screen.getByText(/部分月份缺少当时的汇率记录，按此后最早的汇率估算/)).toBeInTheDocument()
     expect(screen.queryByText('历史成本数据不足')).not.toBeInTheDocument()
   })

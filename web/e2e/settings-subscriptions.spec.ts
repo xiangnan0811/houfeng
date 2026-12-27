@@ -31,23 +31,14 @@ for (const width of [1440, 1024, 390] as const) {
 
     const rows = page.getByRole('list', { name: '月预算' }).getByRole('listitem')
     await expect(rows).toHaveCount(6)
-    await expect(rows.first()).toContainText('当前生效')
-    await expect(rows.first()).toContainText('CNY 360.00')
-    await expect(rows.first()).toContainText('预警 85%')
+    const effective = rows.filter({ hasText: '当前生效' })
+    await expect(effective).toHaveCount(1)
+    await expect(effective).toContainText('CNY 360.00')
+    await expect(effective).toContainText('预警 85%')
     await expect(page.getByRole('list', { name: '月预算' })).not.toContainText('全局月预算')
     await expect(page.getByText('当前生效')).toHaveCount(1)
 
-    if (width >= 1024) {
-      // 宽屏每条预算一行：月份、金额、预警与编辑按钮垂直居中在同一行。
-      const spreads = await rows.evaluateAll((items) => items.map((item) => {
-        const centers = [...item.children].map((child) => {
-          const rect = child.getBoundingClientRect()
-          return rect.top + rect.height / 2
-        })
-        return Math.max(...centers) - Math.min(...centers)
-      }))
-      for (const spread of spreads) expect(spread).toBeLessThanOrEqual(4)
-    }
+    for (const row of await rows.all()) await expect(row.getByRole('button', { name: /编辑 .* 月预算/ })).toHaveCount(1)
     // 三位币种完整可见，不被紧凑输入裁切。
     expect(await page.getByLabel('基准货币').evaluate((input) => input.scrollWidth <= input.clientWidth)).toBe(true)
     await expectNoDocumentOverflow(page)
@@ -69,18 +60,19 @@ test('subscription settings show the Fixer key only for Fixer and save budgets o
 
   await expect(page.getByLabel('Fixer key')).toBeVisible()
   await expect(page.getByLabel('Fixer key')).toHaveAttribute('placeholder', 'fx_****8a2c')
-  await page.getByLabel('汇率来源').selectOption('frankfurter')
+  await page.getByRole('group', { name: '汇率来源' }).getByRole('button', { name: 'Frankfurter', exact: true }).click()
   await expect(page.getByLabel('Fixer key')).toHaveCount(0)
 
   const writes: string[] = []
   page.on('request', (request) => {
     if (request.method() !== 'GET' && request.url().includes('/api/')) writes.push(`${request.method()} ${new URL(request.url()).pathname}`)
   })
+  await page.getByRole('button', { name: '新增月预算' }).click()
   const addForm = page.getByRole('form', { name: '新增月预算' })
   await addForm.getByLabel('预算月份').fill('2026-11')
   await addForm.getByLabel('月预算 CNY').fill('380')
-  await addForm.getByRole('button', { name: '添加预算' }).click()
-  await expect(addForm.getByRole('status')).toHaveText('预算已保存')
+  await page.getByRole('dialog', { name: '新增月预算' }).getByRole('button', { name: '添加预算' }).click()
+  await expect(page.getByRole('status').filter({ hasText: '2026-11 月预算已保存' })).toBeVisible()
   expect(writes).toEqual(['PUT /api/subscription-monthly-budgets/2026-11'])
 })
 
@@ -121,22 +113,27 @@ for (const theme of THEMES) {
     await expect(page.locator('html')).toHaveClass(`theme-${theme.preset}-${theme.mode}`)
     await expect(page.getByRole('list', { name: '月预算' }).getByRole('listitem')).toHaveCount(6)
     const scan = async (state: string) => {
-      const result = await new AxeBuilder({ page }).include('.subscription-settings').analyze()
+      const builder = new AxeBuilder({ page }).include('.st-stack')
+      if (await page.getByRole('dialog').count()) builder.include('.modal-content')
+      const result = await builder.analyze()
       return result.violations
         .filter((violation) => violation.impact === 'serious' || violation.impact === 'critical')
         .map((violation) => ({ state, id: violation.id, targets: violation.nodes.map((node) => node.target) }))
     }
     // 第一次在成功提示可见时扫描（再次编辑会清掉它）。
     await page.getByRole('button', { name: '编辑 2026-04 月预算' }).click()
-    await page.getByRole('form', { name: '编辑 2026-04 月预算' }).getByRole('button', { name: '保存预算' }).click()
+    await page.getByRole('dialog', { name: '2026-04 月预算' }).getByRole('button', { name: '保存预算' }).click()
     await expect(page.getByRole('status').filter({ hasText: '2026-04 月预算已保存' })).toBeVisible()
     const blocking = await scan('success notice')
     // 第二次覆盖失败提示、行内编辑与批量覆盖展开。
     await page.getByRole('button', { name: '刷新汇率' }).click()
     await expect(page.getByRole('alert').filter({ hasText: '补取失败：USD' })).toBeVisible()
     await page.getByRole('button', { name: '编辑 2026-07 月预算' }).click()
-    await page.getByRole('checkbox', { name: '批量覆盖历史月份' }).check()
-    blocking.push(...await scan('alert + editing + bulk'))
+    blocking.push(...await scan('alert + editing'))
+    await page.getByRole('dialog', { name: '2026-07 月预算' }).getByRole('button', { name: '取消' }).click()
+    await page.getByRole('button', { name: '新增月预算' }).click()
+    await page.getByRole('group', { name: '预算应用范围' }).getByRole('button', { name: '批量覆盖历史月份' }).click()
+    blocking.push(...await scan('alert + bulk'))
     expect(blocking, JSON.stringify(blocking, null, 2)).toEqual([])
   })
 }

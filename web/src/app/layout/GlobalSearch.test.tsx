@@ -153,6 +153,11 @@ function pressEnter(input: HTMLElement) {
   if (!event.defaultPrevented) fireEvent.submit(input.closest('form')!)
 }
 
+function openSearch() {
+  if (!screen.queryByRole('combobox', {name:'全局搜索'})) fireEvent.click(screen.getByRole('button',{name:'全局搜索'}))
+  return screen.getByRole('combobox', {name:'全局搜索'})
+}
+
 describe('GlobalSearch', () => {
   beforeEach(() => {
     vi.spyOn(api, 'listVPSAssets').mockResolvedValue(mockVPS)
@@ -175,13 +180,13 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = screen.getByRole('button',{name:'全局搜索'})
     expect(input).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K')
-    expect(container.querySelector('.global-search__kbd')).toHaveTextContent(/K$/)
-    expect(container.querySelector('.global-search__kbd')).toHaveAttribute('aria-hidden', 'true')
+    expect(container.querySelector('.hf-find kbd')).toHaveTextContent(/K$/)
+    expect(container.querySelector('.hf-find kbd')).toHaveAttribute('aria-hidden', 'true')
 
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
-    await waitFor(() => expect(input).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('combobox')).toHaveFocus())
   })
 
   it('reveals search capabilities via UI when focused with empty query', () => {
@@ -190,11 +195,11 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.focus(input)
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
-    expect(screen.getByText(/VPS · 监控实例 · 入口探测 · 服务商 · 订阅 · 运维记录/)).toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
+    expect(screen.getByText(/VPS · 监控 · 探测 · 服务商 · 订阅 · 记录/)).toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
   })
 
   it('does not import or describe record search when records are disabled', async () => {
@@ -203,17 +208,17 @@ describe('GlobalSearch', () => {
         <GlobalSearch recordsEnabled={false} />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
-    expect(input).toHaveAttribute('placeholder', '搜索 VPS、IP…')
+    const input = openSearch()
+    expect(input).toHaveAttribute('placeholder', '主机、IP、服务商或订阅')
     fireEvent.focus(input)
-    expect(screen.getByText('VPS · 监控实例 · 入口探测 · 服务商 · 订阅')).toBeInTheDocument()
+    expect(screen.getByText('支持 VPS · 监控 · 探测 · 服务商 · 订阅')).toBeInTheDocument()
     expect(screen.queryByText(/运维记录/)).not.toBeInTheDocument()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(screen.getByText('Tokyo VPS')).toBeInTheDocument())
     expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Escape' })
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('button',{name:'全局搜索'}), { key: 'ArrowDown' })
     expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
     expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
     expect(api.listVPSAssets).toHaveBeenCalledTimes(1)
@@ -225,7 +230,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -252,7 +257,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'blog.example' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -268,7 +273,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'hetzner' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -285,7 +290,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: ' Tokyo ' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -307,7 +312,7 @@ describe('GlobalSearch', () => {
         .mockResolvedValueOnce({ matches: [recordHit], error: null })
         .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve }))
       render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
-      const input = screen.getByRole('combobox', { name: '全局搜索' })
+      const input = openSearch()
       fireEvent.focus(input)
       fireEvent.change(input, { target: { value: 'tokyo' } })
       fireEvent.submit(input.closest('form')!)
@@ -316,16 +321,16 @@ describe('GlobalSearch', () => {
 
       if (method === 'focus') {
         fireEvent.blur(input, { relatedTarget: document.body })
-        fireEvent.focus(input)
+        openSearch()
       } else {
         fireEvent.keyDown(input, { key: 'Escape' })
         if (method === 'shortcut') fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
-        else fireEvent.keyDown(input, { key: method })
+        else fireEvent.keyDown(screen.getByRole('button',{name:'全局搜索'}), { key: method })
       }
 
       expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
       expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
-      expect(screen.getByText('正在加载…')).toBeInTheDocument()
+      expect(screen.getByText('正在搜索…')).toBeInTheDocument()
       await waitFor(() => expect(releaseRefresh).toEqual(expect.any(Function)))
       await act(async () => { releaseRefresh?.({ matches: [], error: null }) })
       expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
@@ -342,20 +347,20 @@ describe('GlobalSearch', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve }))
       .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve }))
     render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(releaseOld).toEqual(expect.any(Function)))
     await screen.findByText('Tokyo VPS')
     fireEvent.keyDown(input, { key: 'Escape' })
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('button',{name:'全局搜索'}), { key: 'ArrowDown' })
     await waitFor(() => expect(releaseRefresh).toEqual(expect.any(Function)))
     await act(async () => { releaseOld?.({ matches: [recordHit], error: null }) })
     expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
-    expect(screen.getByText('正在加载…')).toBeInTheDocument()
+    expect(screen.getByText('正在搜索…')).toBeInTheDocument()
     await act(async () => { releaseRefresh?.({ matches: [], error: null }) })
     expect(screen.queryByText(recordHit.label)).not.toBeInTheDocument()
-    expect(screen.queryByText('正在加载…')).not.toBeInTheDocument()
+    expect(screen.queryByText('正在搜索…')).not.toBeInTheDocument()
   })
 
   it('restarts an in-flight asset search when reopening invalidates its generation', async () => {
@@ -364,28 +369,28 @@ describe('GlobalSearch', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve }))
       .mockResolvedValue(mockVPS)
     render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(releaseOld).toEqual(expect.any(Function)))
     fireEvent.keyDown(input, { key: 'Escape' })
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('button',{name:'全局搜索'}), { key: 'ArrowDown' })
     await screen.findByText('Tokyo VPS')
     await act(async () => { releaseOld?.([]) })
     expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
     expect(api.listVPSAssets).toHaveBeenCalledTimes(2)
   })
 
-  it('does not search an unsubmitted query on reopening', () => {
+  it('restarts a cancelled debounce on reopening', async () => {
     render(<MemoryRouter><GlobalSearch /></MemoryRouter>)
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.keyDown(input, { key: 'Escape' })
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
-    expect(screen.getByText('按 Enter 搜索')).toBeInTheDocument()
-    expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
-    expect(api.listVPSAssets).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByRole('button',{name:'全局搜索'}), { key: 'ArrowDown' })
+    await screen.findByText('Tokyo VPS')
+    expect(searchRecordsForGlobalSearch).toHaveBeenCalledTimes(1)
+    expect(api.listVPSAssets).toHaveBeenCalledTimes(1)
   })
 
   it('offers the way through to the full records result set', async () => {
@@ -401,7 +406,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: '磁盘' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -417,12 +422,12 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: '磁盘' } })
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() => expect(screen.getByText('东京节点磁盘 IO 抖动')).toBeInTheDocument())
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
   })
 
   it('reports an asset failure without hiding the records that did answer', async () => {
@@ -433,14 +438,14 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() => expect(screen.getByText('东京节点磁盘 IO 抖动')).toBeInTheDocument())
     expect(screen.getByRole('alert')).toHaveTextContent('资产搜索暂不可用')
     expect(screen.queryByText('inventory unavailable')).not.toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
   })
 
   it('ignores an earlier search that resolves after a later one', async () => {
@@ -453,7 +458,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'blog.example' } })
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(releaseFirst).toBeTypeOf('function'))
@@ -473,12 +478,12 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'zzznever' } })
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() => {
-      expect(screen.getByText('没有匹配项')).toBeInTheDocument()
+      expect(screen.getByText(/没有匹配“/)).toBeInTheDocument()
     })
   })
 
@@ -488,7 +493,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     expect(input).toHaveAttribute('aria-expanded', 'false')
     expect(input).toHaveAttribute('aria-haspopup', 'listbox')
     expect(input).toHaveAttribute('aria-autocomplete', 'list')
@@ -504,8 +509,8 @@ describe('GlobalSearch', () => {
     const describedById = input.getAttribute('aria-describedby')
     expect(describedById).toBeTruthy()
     const helpElem = document.getElementById(describedById!)
-    expect(helpElem).toHaveTextContent('支持检索范围')
-    expect(helpElem).toHaveTextContent(/VPS · 监控实例 · 入口探测 · 服务商 · 订阅 · 运维记录/)
+    expect(helpElem).toHaveTextContent('前往')
+    expect(helpElem).toHaveTextContent(/VPS · 监控 · 探测 · 服务商 · 订阅 · 记录/)
   })
 
   it('keeps capabilities open with sensible guidance on empty submit instead of dismissing', () => {
@@ -514,16 +519,16 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
 
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.submit(input.closest('form')!)
     expect(input).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('请输入搜索关键词')
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
     expect(api.listVPSAssets).not.toHaveBeenCalled()
     expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
 
@@ -539,17 +544,17 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
 
-    const container = input.closest('.global-search')!
+    const container = input.closest('[role=dialog]')!
     const outsideElement = document.createElement('button')
     document.body.appendChild(outsideElement)
     try {
       fireEvent.blur(container, { relatedTarget: outsideElement })
       expect(input).toHaveAttribute('aria-expanded', 'false')
-      expect(screen.queryByText('支持检索范围')).not.toBeInTheDocument()
+      expect(screen.queryByText('前往')).not.toBeInTheDocument()
     } finally {
       document.body.removeChild(outsideElement)
     }
@@ -561,7 +566,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
 
@@ -593,7 +598,7 @@ describe('GlobalSearch', () => {
 
     // Press Enter to activate
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(input).not.toBeInTheDocument()
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 
@@ -604,7 +609,7 @@ describe('GlobalSearch', () => {
         <p>页面空白</p>
       </MemoryRouter>,
     )
-    const input = screen.getByLabelText('全局搜索')
+    const input = openSearch()
     input.focus()
     fireEvent.pointerDown(input)
     expect(input).toHaveFocus()
@@ -620,7 +625,7 @@ describe('GlobalSearch', () => {
         <Pathname />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'blog.example' } })
     fireEvent.submit(input.closest('form')!)
     const blog = await screen.findByRole('option', { name: /Blog/ })
@@ -631,11 +636,11 @@ describe('GlobalSearch', () => {
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
     expect(screen.queryByText('Blog')).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('按 Enter 搜索')
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
 
     pressEnter(input)
     expect(screen.getByTestId('pathname')).toHaveTextContent('/')
-    await waitFor(() => expect(screen.getByText('没有匹配项')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/没有匹配“/)).toBeInTheDocument())
     expect(screen.queryByText('Blog')).not.toBeInTheDocument()
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
     expect(screen.getByTestId('pathname')).toHaveTextContent('/')
@@ -648,7 +653,7 @@ describe('GlobalSearch', () => {
         <Pathname />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'blog.example' } })
     fireEvent.submit(input.closest('form')!)
     await screen.findByRole('option', { name: /Blog/ })
@@ -674,7 +679,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'blog.example' } })
     fireEvent.submit(input.closest('form')!)
@@ -700,19 +705,19 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('资产搜索暂不可用'))
     expect(screen.queryByText('inventory unavailable')).not.toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
     expect(screen.queryByText('东京节点磁盘 IO 抖动')).not.toBeInTheDocument()
 
     releaseRecords?.({ matches: [recordHit], error: null })
     await waitFor(() => expect(screen.getByText('东京节点磁盘 IO 抖动')).toBeInTheDocument())
     expect(screen.getByRole('alert')).toHaveTextContent('资产搜索暂不可用')
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
   })
 
   it('keeps asset matches when record search fails later', async () => {
@@ -725,19 +730,19 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() => expect(screen.getByText('Tokyo VPS')).toBeInTheDocument())
-    expect(screen.getByText('正在加载…')).toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.getByText('正在搜索…')).toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
 
     releaseRecords?.(new Error('index offline'))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('运维记录搜索暂不可用'))
     expect(screen.getByText('Tokyo VPS')).toBeInTheDocument()
     expect(screen.queryByText('index offline')).not.toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
   })
 
   it('does not treat a failed source with no rows as an empty successful search', async () => {
@@ -748,14 +753,14 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'zzznever' } })
     fireEvent.submit(input.closest('form')!)
 
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
     expect(screen.getByText('资产搜索暂不可用')).toBeInTheDocument()
     expect(screen.getByText('运维记录搜索暂不可用')).toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
     expect(screen.queryByText('inventory unavailable')).not.toBeInTheDocument()
     expect(screen.queryByText('index offline raw')).not.toBeInTheDocument()
   })
@@ -766,21 +771,21 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'zzznever' } })
     expect(screen.getByRole('status')).toHaveTextContent('按 Enter 搜索')
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
-    expect(screen.queryByText('支持检索范围')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
+    expect(screen.queryByText('前往')).not.toBeInTheDocument()
     expect(api.listVPSAssets).not.toHaveBeenCalled()
     expect(searchRecordsForGlobalSearch).not.toHaveBeenCalled()
 
     fireEvent.submit(input.closest('form')!)
-    await waitFor(() => expect(screen.getByText('没有匹配项')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/没有匹配“/)).toBeInTheDocument())
     expect(screen.queryByText('按 Enter 搜索')).not.toBeInTheDocument()
 
     fireEvent.change(input, { target: { value: 'zzznever!' } })
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('按 Enter 搜索')
   })
 
@@ -791,7 +796,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
@@ -802,33 +807,34 @@ describe('GlobalSearch', () => {
     expect(screen.queryByText('Tokyo VPS')).not.toBeInTheDocument()
     expect(screen.queryByText('东京节点磁盘 IO 抖动')).not.toBeInTheDocument()
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
-    expect(screen.queryByText('没有匹配项')).not.toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
+    expect(screen.queryByText(/没有匹配“/)).not.toBeInTheDocument()
 
-    const container = input.closest('.global-search')!
+    const container = input.closest('[role=dialog]')!
     const outside = document.createElement('button')
     document.body.appendChild(outside)
     try {
       fireEvent.blur(container, { relatedTarget: outside })
-      fireEvent.focus(input)
+      openSearch()
     } finally {
       document.body.removeChild(outside)
     }
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
     expect(screen.queryByText('Tokyo VPS')).not.toBeInTheDocument()
-    expect(input).toHaveValue('')
+    const reopened=screen.getByRole('combobox')
+    expect(reopened).toHaveValue('')
 
     let releaseAssets: ((value: Awaited<ReturnType<typeof api.listVPSAssets>>) => void) | undefined
     vi.spyOn(api, 'listVPSAssets').mockImplementationOnce(
       () => new Promise((resolve) => { releaseAssets = resolve }),
     )
-    fireEvent.change(input, { target: { value: 'blog.example' } })
-    fireEvent.submit(input.closest('form')!)
+    fireEvent.change(reopened, { target: { value: 'blog.example' } })
+    fireEvent.submit(reopened.closest('form')!)
     await waitFor(() => expect(releaseAssets).toEqual(expect.any(Function)))
-    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.change(reopened, { target: { value: '' } })
     await act(async () => { releaseAssets?.(mockVPS) })
     expect(screen.queryByText('Blog')).not.toBeInTheDocument()
-    expect(screen.getByText('支持检索范围')).toBeInTheDocument()
+    expect(screen.getByText('前往')).toBeInTheDocument()
   })
 
   it('invalidates visible results when record search is turned off and ignores the late response', async () => {
@@ -841,18 +847,18 @@ describe('GlobalSearch', () => {
         <GlobalSearch recordsEnabled />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.change(input, { target: { value: 'tokyo' } })
     fireEvent.submit(input.closest('form')!)
     await screen.findByText('Tokyo VPS')
-    expect(screen.getByText('正在加载…')).toBeInTheDocument()
+    expect(screen.getByText('正在搜索…')).toBeInTheDocument()
 
     view.rerender(
       <MemoryRouter>
         <GlobalSearch recordsEnabled={false} />
       </MemoryRouter>,
     )
-    expect(input).toHaveAttribute('placeholder', '搜索 VPS、IP…')
+    expect(input).toHaveAttribute('placeholder', '主机、IP、服务商或订阅')
     expect(screen.queryByText('Tokyo VPS')).not.toBeInTheDocument()
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('按 Enter 搜索')
@@ -876,7 +882,7 @@ describe('GlobalSearch', () => {
         <Pathname />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
 
     expect(input).toHaveAttribute('aria-expanded', 'false')
@@ -884,11 +890,13 @@ describe('GlobalSearch', () => {
     const links = within(quickNav).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ['工作台', '/'],
-      ['VPS', '/vps'],
-      ['订阅', '/subscriptions'],
       ['监控', '/monitoring'],
       ['入口探测', '/targets'],
       ['事件', '/events'],
+      ['VPS', '/vps'],
+      ['订阅', '/subscriptions'],
+      ['资产决策','/asset-decisions'],
+      ['服务商','/providers'],
       ['运维记录', '/records'],
       ['设置', '/settings'],
     ])
@@ -904,7 +912,7 @@ describe('GlobalSearch', () => {
         <GlobalSearch recordsEnabled={false} />
       </MemoryRouter>,
     )
-    fireEvent.focus(screen.getByRole('combobox', { name: '全局搜索' }))
+    fireEvent.focus(openSearch())
 
     const quickNav = screen.getByRole('navigation', { name: '快捷导航' })
     expect(within(quickNav).queryByRole('link', { name: '运维记录' })).not.toBeInTheDocument()
@@ -915,21 +923,21 @@ describe('GlobalSearch', () => {
   it.each([
     { label: 'Escape', init: { key: 'Escape' } },
     { label: 'Ctrl+K', init: { key: 'k', ctrlKey: true } },
-  ])('returns focus to the field when $label dismisses the palette from a quick link', ({ init }) => {
+  ])('returns focus to the trigger when $label dismisses the palette from a quick link', ({ init }) => {
     render(
       <MemoryRouter>
         <GlobalSearch />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     fireEvent.focus(input)
     const link = within(screen.getByRole('navigation', { name: '快捷导航' })).getByRole('link', { name: '监控' })
     act(() => link.focus())
     expect(link).toHaveFocus()
 
     expect(fireEvent.keyDown(link, init)).toBe(false)
-    expect(screen.queryByRole('region', { name: '搜索面板' })).not.toBeInTheDocument()
-    expect(input).toHaveFocus()
+    expect(screen.queryByRole('dialog', { name: '搜索面板' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button',{name:'全局搜索'})).toHaveFocus()
   })
 
   it('hands focus to the destination main content when a quick link is activated', () => {
@@ -940,13 +948,13 @@ describe('GlobalSearch', () => {
         <Pathname />
       </MemoryRouter>,
     )
-    const input = screen.getByRole('combobox', { name: '全局搜索' })
+    const input = openSearch()
     act(() => input.focus())
     fireEvent.focus(input)
 
     fireEvent.click(within(screen.getByRole('navigation', { name: '快捷导航' })).getByRole('link', { name: '监控' }))
     expect(screen.getByTestId('pathname')).toHaveTextContent('/monitoring')
-    expect(screen.queryByRole('region', { name: '搜索面板' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: '搜索面板' })).not.toBeInTheDocument()
     expect(input).not.toHaveFocus()
     expect(screen.getByRole('main')).toHaveFocus()
   })
@@ -958,10 +966,10 @@ describe('GlobalSearch', () => {
         <Pathname />
       </MemoryRouter>,
     )
-    fireEvent.focus(screen.getByRole('combobox', { name: '全局搜索' }))
+    fireEvent.focus(openSearch())
     fireEvent.click(within(screen.getByRole('navigation', { name: '快捷导航' })).getByRole('link', { name: '监控' }), { ctrlKey: true })
     expect(screen.getByTestId('pathname')).toHaveTextContent(/^\/$/)
-    expect(screen.getByRole('region', { name: '搜索面板' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '搜索面板' })).toBeInTheDocument()
   })
 
   it('leaves the shortcut to an open modal dialog', () => {
@@ -974,6 +982,6 @@ describe('GlobalSearch', () => {
       </MemoryRouter>,
     )
     expect(fireEvent.keyDown(screen.getByRole('button', { name: '弹窗按钮' }), { key: 'k', ctrlKey: true })).toBe(true)
-    expect(screen.queryByRole('region', { name: '搜索面板' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: '搜索面板' })).not.toBeInTheDocument()
   })
 })

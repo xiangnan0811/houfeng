@@ -185,8 +185,8 @@ function EvidenceBrowser({
   return (
     <div className="record-compare-picker">
       <div className="record-form-grid">
-        <Input label="证据开始" className="mono" value={from} onChange={(event) => onWindow(event.target.value, to)} />
-        <Input label="证据结束" className="mono" value={to} onChange={(event) => onWindow(from, event.target.value)} />
+        <Input label="证据开始" type="datetime-local" value={localInput(from)} onChange={(event) => { const at = utcInput(event.target.value); if (at) onWindow(at, to) }} />
+        <Input label="证据结束" type="datetime-local" value={localInput(to)} onChange={(event) => { const at = utcInput(event.target.value); if (at) onWindow(from, at) }} />
       </div>
       {evidenceNotice ? (
         <p className="record-compare-picker__source" role="status">
@@ -270,3 +270,7 @@ function EvidenceBrowser({
     </div>
   )
 }
+
+const two = (n: number) => String(n).padStart(2, '0')
+function localInput(iso: string) { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + 'T' + two(d.getHours()) + ':' + two(d.getMinutes()) }
+function utcInput(value: string) { const d = new Date(value); return Number.isNaN(d.getTime()) ? null : d.toISOString().replace('.000Z', 'Z') }

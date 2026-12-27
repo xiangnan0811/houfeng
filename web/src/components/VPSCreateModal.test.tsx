@@ -103,7 +103,7 @@ describe('VPSCreateModal', () => {
     fireEvent.change(within(modal).getByLabelText('IPv4'), { target: { value: '203.0.113.8' } })
     fireEvent.change(within(modal).getByRole('textbox', { name: '用途' }), { target: { value: '备用, 自定义应用' } })
     fireEvent.change(within(modal).getByRole('combobox', { name: '重要性' }), { target: { value: 'high' } })
-    fireEvent.change(within(modal).getByPlaceholderText('prod, edge'), { target: { value: 'edge, prod' } })
+    fireEvent.change(within(modal).getByLabelText('标签'), { target: { value: 'edge, prod' } })
     fireEvent.click(within(modal).getByRole('button', { name: '创建 VPS' }))
 
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1))

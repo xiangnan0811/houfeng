@@ -87,6 +87,6 @@ describe('RecordEditPage', () => {
     )
     expect(await screen.findByLabelText('标题')).toHaveValue('Database outage')
     expect(screen.getByLabelText('Markdown 源文')).toHaveValue('# Details\nRecovered.')
-    expect(screen.getByRole('button', { name: '发布修订' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '发布' })).toBeInTheDocument()
   })
 })

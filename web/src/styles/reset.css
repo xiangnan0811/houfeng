@@ -1,3 +1,5 @@
+@layer foundations, ui, pages, geometry;
+@layer foundations {
 *, *::before, *::after{box-sizing:border-box}
 html, body, #root{height:100%}
 html{scroll-behavior:smooth}
@@ -15,3 +17,4 @@ input, select, textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tnum{font-variant-numeric:tabular-nums;font-feature-settings:'tnum'}
 .mono{font-family:var(--font-mono)}
+}

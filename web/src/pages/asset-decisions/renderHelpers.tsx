@@ -310,6 +310,16 @@ export function previewItems<T>(items: T[]): { visible: T[]; hiddenCount: number
   }
 }
 
+export function manualIntentMismatch(
+  action: ComparisonMatrixMember['intendedAction'],
+  role: ComparisonMatrixMember['intendedRole'],
+  lane: AssetDecisionComparisonLane,
+): boolean {
+  return (action === 'cancel' || action === 'open_archive_preview') !== (lane === 'retire')
+    || (action === 'complete_evidence') !== (lane === 'evidence')
+    || (role === 'primary_candidate') !== (lane === 'primary')
+}
+
 export function memberComparisonTitle(member: ComparisonMatrixMember) {
   return <strong>{member.displayName}</strong>
 }
@@ -353,13 +363,8 @@ export function renderMemberDecisionRows(members: ComparisonMatrixMember[], opti
             const comparison = member.comparison
             const lane: AssetDecisionComparisonLane = comparison?.lane ?? 'review'
             const laneTone = comparisonLaneTone(lane)
-            const intentMismatch = options.showIntent
-              && comparison
-              && (
-                (member.intendedAction === 'cancel' || member.intendedAction === 'open_archive_preview') !== (lane === 'retire')
-                || (member.intendedAction === 'complete_evidence') !== (lane === 'evidence')
-                || (member.intendedRole === 'primary_candidate') !== (lane === 'primary')
-              )
+            const intentMismatch = options.showIntent && comparison
+              && manualIntentMismatch(member.intendedAction, member.intendedRole, lane)
             return (
               <article key={member.key} className={`asset-decision-member-row asset-decision-member-row--${laneTone}`}>
                 <div className="asset-decision-member-row__identity">

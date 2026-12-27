@@ -22,7 +22,7 @@ test('observation gaps are badges on a fixed 入口探测 item and keep one curr
   await page.goto('/targets')
 
   const observation = page.getByRole('group', { name: '观测' })
-  await expect(observation.locator('.nav-item .nav-text')).toHaveText(['监控', '入口探测', '事件'])
+  await expect(observation.locator('.hf-nav-row > a:first-child span')).toHaveText(['监控', '入口探测', '事件'])
   const targets = observation.getByRole('link', { name: '入口探测，4 个尚无观测，2 个观测过期' })
   const unobserved = observation.getByRole('link', { name: '尚无观测，4 个尚无观测' })
   const stale = observation.getByRole('link', { name: '观测过期，2 个观测过期' })
@@ -55,7 +55,7 @@ test('the icon rail hides the category badges and marks 入口探测 with a gap 
   })
   expect(dot).toEqual({ display: 'block', width: '6px' })
   // 窄栏里图标与其他导航项一样居中。
-  const offsets = await page.locator('nav .nav-item').evaluateAll((links) => links.map((link) => {
+  const offsets = await page.locator('nav .hf-nav-row > a:first-child').evaluateAll((links) => links.map((link) => {
     const box = link.getBoundingClientRect()
     const icon = link.querySelector('svg')!.getBoundingClientRect()
     return Math.round((icon.left + icon.width / 2) - (box.left + box.width / 2))
@@ -68,13 +68,13 @@ test('large counts on all three target badges stay inside the expanded sidebar r
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/targets')
 
-  const row = page.locator('.nav-item-row')
-  await expect(row.locator('.nav-badge')).toHaveText('99+')
-  await expect(row.locator('.nav-subbadge')).toHaveText(['99+', '99+'])
+  const row = page.locator('.hf-nav-row:has(.hf-gap-link)')
+  await expect(row.locator('b[data-tone=alert]')).toHaveText('99+')
+  await expect(row.locator('.hf-gap-link')).toHaveText(['99+', '99+'])
   const fit = await row.evaluate((element) => {
-    const link = element.querySelector<HTMLElement>('.nav-item')!
+    const link = element.querySelector<HTMLElement>('a:first-child')!
     const rowBox = element.getBoundingClientRect()
-    const badges = Array.from(element.querySelectorAll<HTMLElement>('.nav-badge, .nav-subbadge')).map((badge) => badge.getBoundingClientRect())
+    const badges = Array.from(element.querySelectorAll<HTMLElement>('b[data-tone=alert], .hf-gap-link')).map((badge) => badge.getBoundingClientRect())
     return {
       linkClipped: link.scrollWidth > link.clientWidth,
       badgesInside: badges.every((box) => box.left >= rowBox.left && box.right <= rowBox.right),

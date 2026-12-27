@@ -82,8 +82,8 @@ for (const viewport of [
     await page.setViewportSize(viewport)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/records/rec_e2e001/edit')
-    await page.getByRole('button', { name: '管理材料' }).click()
-    const dialog = page.getByRole('dialog', { name: '材料与引用' })
+    await page.getByRole('button', { name: '采集证据', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '材料与证据采集' })
     await dialog.getByRole('button', { name: '采集证据' }).click()
 
     // 记录主体只有 VPS：默认来源是它名下的监控实例。
@@ -110,9 +110,10 @@ for (const viewport of [
     expect(axe.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical')).toEqual([])
 
     await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '发布', exact: true }).click()
     await page.getByLabel('保存原因').fill('补充第三晚监控证据')
     const revisionRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/records/rec_e2e001/revisions')
-    await page.getByRole('button', { name: '发布修订' }).click()
+    await page.getByRole('button', { name: '确认发布', exact: true }).click()
     expect((await revisionRequest).postDataJSON()).toMatchObject({
       evidence_items: [{ existing_snapshot_id: 'evs_e2ethirdnight' }, { capture_intent_id: 'evi_e2ecapture01' }],
     })
@@ -187,9 +188,9 @@ test('a new record publishes captured evidence on the pre-allocated record id', 
   const previews = await routeCapturePreviews(page, 'rec_e2e001')
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto('/records/new')
-  await page.getByLabel('标题').fill('beta 对照观测')
-  await page.getByRole('button', { name: '管理材料' }).click()
-  const dialog = page.getByRole('dialog', { name: '材料与引用' })
+  await page.getByRole('textbox', { name: '标题', exact: true }).fill('beta 对照观测')
+  await page.getByRole('button', { name: '采集证据', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '材料与证据采集' })
   await dialog.getByRole('button', { name: '采集证据' }).click()
 
   // 新记录还没有主体：直接从其他 VPS 里选。
@@ -203,12 +204,12 @@ test('a new record publishes captured evidence on the pre-allocated record id', 
   await page.keyboard.press('Escape')
 
   // 采集时没有主体；发布前从授权目录选择另一台 VPS 作为主体。
-  await page.getByRole('button', { name: '更换主体' }).click()
+  await page.getByRole('button', { name: '主体', exact: true }).click()
   const subjectDialog = page.getByRole('dialog', { name: '更换主体' })
   await subjectDialog.getByLabel('主体类型').selectOption('vps')
   await subjectDialog.getByLabel('目标主体').selectOption(VPS_ID)
   await subjectDialog.getByRole('button', { name: '确认更换主体' }).click()
-  await expect(page.getByRole('button', { name: '发布修订' })).toHaveAttribute('aria-disabled', 'false')
+  await expect(page.getByRole('button', { name: '发布', exact: true })).toBeEnabled()
 
   const [savedDraft] = await Promise.all([
     page.waitForResponse((response) => {
@@ -225,7 +226,8 @@ test('a new record publishes captured evidence on the pre-allocated record id', 
   const savedETag = await savedDraft.headerValue('etag')
 
   const createRequest = page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/records')
-  await page.getByRole('button', { name: '发布修订' }).click()
+  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '确认发布', exact: true }).click()
   const publication = await createRequest
   expect(savedPayload).toMatchObject({
     title: 'beta 对照观测',

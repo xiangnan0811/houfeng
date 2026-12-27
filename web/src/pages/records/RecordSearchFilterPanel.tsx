@@ -1,148 +1,87 @@
-import { Button } from '../../components/atoms'
-import {
-  labelOptions,
-  RECORD_LIFECYCLE_LABELS,
-  RECORD_SORT_LABELS,
-  RECORD_STATUS_GROUP_LABELS,
-  RECORD_TYPE_LABELS,
-} from './recordLabels'
-import {
-  recordSearchFilterChips,
-  withFilter,
-  type RecordSearchFilterChip,
-  type RecordSearchFilters,
-} from './searchFilterModel'
+import { cx, Icon, SearchField, Views } from '../../ui'
 
-type ListFilterField = 'type' | 'status_group' | 'lifecycle'
+import { Button } from '../../components/atoms'
+import { FilterChip, FilterMultiSelect } from '../../components/filters'
+import type { RecordStatusGroup, RecordType } from '../../lib/types'
+import { labelOptions, RECORD_SORT_LABELS, RECORD_STATUS_GROUP_LABELS, RECORD_TYPE_LABELS } from './recordLabels'
+import { fullTime } from './recordSearchPresentation'
+import { recordSearchFilterChips, recordSearchFilterKey, withFilter, type RecordSearchFilterChip, type RecordSearchFilters } from './searchFilterModel'
+
+/* Named shortcuts over the same query the filters write, so a view is always a shareable link. */
+const VIEWS = {
+  all: ['全部', {}],
+  open: ['未完结', { status_group: ['pending', 'in_progress', 'waiting', 'verification'] }],
+  late: ['跟进逾期', { follow_up: 'overdue' }],
+  todo: ['有待办', { action: 'open' }],
+  archived: ['已归档', { lifecycle: ['archived'] }],
+} as const satisfies Record<string, readonly [string, unknown]>
+type View = keyof typeof VIEWS
+const viewFilters = (view: View) => VIEWS[view][1] as unknown as RecordSearchFilters
+
+function narrowingKey(filters: RecordSearchFilters) {
+  const rest = { ...filters }
+  delete rest.q
+  delete rest.sort
+  delete rest.limit
+  delete rest.subject
+  return recordSearchFilterKey(rest)
+}
+function activeView(filters: RecordSearchFilters): View | '' {
+  const key = narrowingKey(filters)
+  return (Object.keys(VIEWS) as View[]).find((view) => narrowingKey(viewFilters(view)) === key) ?? ''
+}
+
+const RANGE_WORDS = { occurred_from: ['发生于', '之后'], occurred_to: ['发生于', '之前'], updated_from: ['更新于', '之后'], updated_to: ['更新于', '之前'] } as const
+function chipLabel(chip: RecordSearchFilterChip, filters: RecordSearchFilters) {
+  const words = RANGE_WORDS[chip.key as keyof typeof RANGE_WORDS]
+  const at = words && filters[chip.key as keyof typeof RANGE_WORDS]
+  return at ? `${words[0]} ${fullTime(at)} ${words[1]}` : chip.label
+}
 
 type RecordSearchFilterPanelProps = {
   filters: RecordSearchFilters
+  keyword: string
+  onKeyword: (value: string) => void
+  onSubmit: () => void
+  onComposing: (composing: boolean) => void
   onChange: (next: RecordSearchFilters) => void
-  /** 移除一个可见条目；由页面判断它是否属于已应用查询，未提交的其他编辑保持待提交。 */
-  onRemoveChip: (chip: RecordSearchFilterChip) => void
-  onApply: () => void
   onClear: () => void
   onOpenAdvanced: () => void
 }
 
-/**
- * Repeated filters are additive: picking a value appends it as a chip instead of
- * replacing the previous one, so a link carrying several types stays intact when
- * the reader narrows it further. The options come from the same label maps the
- * filter model validates against, so the widened type here cannot admit a value
- * the server would reject.
- */
-function appendListValue(
-  filters: RecordSearchFilters,
-  field: ListFilterField,
-  value: string,
-): RecordSearchFilters {
-  const values: readonly string[] = filters[field] ?? []
-  if (values.includes(value)) return filters
-  const appended = [...values, value] as RecordSearchFilters[ListFilterField]
-  return withFilter(filters, field, appended)
-}
-
-export function RecordSearchFilterPanel({
-  filters,
-  onChange,
-  onRemoveChip,
-  onApply,
-  onClear,
-  onOpenAdvanced,
-}: RecordSearchFilterPanelProps) {
-  const chips = recordSearchFilterChips(filters)
-
-  // 追加式筛选：选中的值变成下方的已选条目，下拉随即复位。
-  function appendControl(label: string, field: ListFilterField, labels: Record<string, string>) {
-    const selected = filters[field]?.length ?? 0
-    return (
-      <label className={`filter-select${selected > 0 ? ' is-filtered' : ''}`}>
-        <span className="filter-select__label">{label}</span>
-        <select
-          className="filter-select__control"
-          value=""
-          onChange={(event) => {
-            if (!event.target.value) return
-            onChange(appendListValue(filters, field, event.target.value))
-          }}
-        >
-          <option value="">{selected > 0 ? `已选 ${selected}` : field === 'lifecycle' ? '在用和已归档' : '全部'}</option>
-          {labelOptions(labels).map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
-      </label>
-    )
-  }
+export function RecordSearchFilterPanel({ filters, keyword, onKeyword, onSubmit, onComposing, onChange, onClear, onOpenAdvanced }: RecordSearchFilterPanelProps) {
+  const view = activeView(filters)
+  // A view already names its own filters; repeating them as chips would say the same thing twice.
+  const chips = recordSearchFilterChips(filters).filter((chip) => !view || chip.key.startsWith('subject:'))
+  const hasAdvanced = !view && Boolean(
+    filters.lifecycle?.length || filters.status?.length || filters.follow_up || filters.action
+    || filters.tag?.length || filters.owner?.length || filters.participant?.length
+    || filters.occurred_from || filters.occurred_to || filters.updated_from || filters.updated_to,
+  )
+  const { q, sort, limit, subject } = filters
+  const ascending = sort === 'updated_at_asc'
 
   return (
-    <form
-      className="filter-bar record-search-filter"
-      aria-label="记录搜索筛选"
-      onSubmit={(event) => {
-        event.preventDefault()
-        onApply()
-      }}
-    >
-      <div className="filter-bar__controls">
-        <div className="filter-bar__controls-row">
-          <label className={`filter-select${filters.q ? ' is-filtered' : ''}`}>
-            <span className="filter-select__label">关键词</span>
-            <input
-              className="filter-select__control filter-select__control--text"
-              placeholder="标题或正文"
-              value={filters.q ?? ''}
-              onChange={(event) => onChange(withFilter(filters, 'q', event.target.value || undefined))}
-            />
-          </label>
-          {appendControl('记录类型', 'type', RECORD_TYPE_LABELS)}
-          {appendControl('状态分组', 'status_group', RECORD_STATUS_GROUP_LABELS)}
-          {appendControl('生命周期', 'lifecycle', RECORD_LIFECYCLE_LABELS)}
-          <label className="filter-select">
-            <span className="filter-select__label">排序</span>
-            <select
-              className="filter-select__control"
-              value={filters.sort ?? 'updated_at_desc'}
-              onChange={(event) => onChange(withFilter(
-                filters,
-                'sort',
-                event.target.value as RecordSearchFilters['sort'],
-              ))}
-            >
-              {labelOptions(RECORD_SORT_LABELS).map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-          <div className="section-heading__actions record-search-filter__actions">
-            <Button type="submit" size="sm">搜索</Button>
-            <Button type="button" size="sm" variant="secondary" onClick={onOpenAdvanced}>
-              高级筛选
-            </Button>
-          </div>
-        </div>
-        {chips.length ? (
-          <button type="button" className="filter-bar__clear" onClick={onClear}>清空所有</button>
-        ) : null}
+    <>
+      <div className="hf-toolbar rs-toolbar" role="search" aria-label="筛选运维记录" onCompositionStart={() => onComposing(true)} onCompositionEnd={() => onComposing(false)}>
+        <Views label="记录视图" value={view} items={(Object.keys(VIEWS) as View[]).map((value) => ({ value, label: VIEWS[value][0] }))}
+          onChange={(next) => next && onChange({ ...(q && { q }), ...(sort && { sort }), ...(limit && { limit }), ...(subject && { subject }), ...viewFilters(next) })} />
+        <span className="hf-spring" />
+        <SearchField label="关键词" placeholder="标题或正文" value={keyword} onChange={onKeyword} onSubmit={onSubmit} />
+        <FilterMultiSelect label="类型" values={filters.type ?? []} options={labelOptions(RECORD_TYPE_LABELS)}
+          onChange={(values) => onChange(withFilter(filters, 'type', values.length ? values as RecordType[] : undefined))} />
+        <FilterMultiSelect label="状态" values={filters.status_group ?? []} options={labelOptions(RECORD_STATUS_GROUP_LABELS)}
+          onChange={(values) => onChange(withFilter(filters, 'status_group', values.length ? values as RecordStatusGroup[] : undefined))} />
+        <Button variant="ghost" className={cx('is-icon', hasAdvanced && 'rs-filter-active')} aria-label="高级筛选" title="高级筛选" onClick={onOpenAdvanced}><Icon name="filter" /></Button>
+        <Button variant="ghost" className="is-icon" aria-label={`排序：${RECORD_SORT_LABELS[ascending ? 'updated_at_asc' : 'updated_at_desc']}`} title={RECORD_SORT_LABELS[ascending ? 'updated_at_asc' : 'updated_at_desc']}
+          onClick={() => onChange(withFilter(filters, 'sort', ascending ? undefined : 'updated_at_asc'))}><Icon name={ascending ? 'arrowUp' : 'arrowDown'} /></Button>
       </div>
       {chips.length ? (
-        <div className="filter-bar__chips" aria-label="已选筛选">
-          {chips.map((chip) => (
-            <span className="filter-chip" key={chip.key}>
-              <span className="filter-chip__label">{chip.label}</span>
-              <button
-                type="button"
-                className="filter-chip__remove"
-                aria-label={`移除筛选 ${chip.label}`}
-                onClick={() => onRemoveChip(chip)}
-              >
-                ×
-              </button>
-            </span>
-          ))}
+        <div className="rs-chips" aria-label="已选筛选">
+          {chips.map((chip) => <FilterChip key={chip.key} label={chipLabel(chip, filters)} onRemove={() => onChange(chip.next)} />)}
+          <button type="button" className="filter-bar__clear" onClick={onClear}>清空所有</button>
         </div>
       ) : null}
-    </form>
+    </>
   )
 }

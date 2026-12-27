@@ -9,6 +9,7 @@ import {
   readUnsyncedDraft,
   discardUserDrafts,
   writeUnsyncedDraft,
+  DraftBufferClaimConflictError,
   DraftPublicationPendingError,
   DraftWriteInvalidatedError,
   type DraftCleanupEvent,
@@ -58,11 +59,107 @@ describe('draftBuffer', () => {
       primary: true,
     }])).toBe('new:vps:vps_001')
     expect(draftBufferKey('usr_1')).toBe('usr_1:new')
+    expect(draftBufferRecordId(undefined, [{ kind: 'vps', source_id: 'vps_001', primary: true }], 'rdf_b')).toBe('new:draft:rdf_b')
     expect(draftBufferKey('usr_1', draftBufferRecordId(undefined, [{
       kind: 'vps',
       source_id: 'vps_001',
       primary: true,
     }]))).toBe('usr_1:new:vps:vps_001')
+  })
+
+  it('atomically claims only the matching legacy draft and its proven reservation', async () => {
+    const store = memoryDraftBufferStore()
+    const scope = await store.captureScope('usr_1')
+    const legacy = { key: 'usr_1:new:vps:vps_001', userId: 'usr_1', draftId: 'rdf_b', etag: 'old-etag', payload: payload('B local'), updatedAt: Date.now(), publication: { version: 1 as const, phase: 'reserving' as const, allocationKey: 'allocation-b', requestDigest: 'digest-b', idempotencyKey: 'publish-b', request: { draft_id: 'rdf_b', draft_etag: 'old-etag' } } }
+    const reservation = { key: `${legacy.key}:evidence-reservation`, userId: 'usr_1', draftId: 'rdf_b', payload: payload('reservation'), updatedAt: Date.now(), evidenceReservation: { allocationKey: 'evidence-b', requestDigest: 'evidence-digest' } }
+    const ordinary = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_a', payload: payload('A local'), updatedAt: Date.now() }
+    await store.set(legacy, scope)
+    await store.set(reservation, scope)
+    await store.set(ordinary, scope)
+    const target = draftBufferKey('usr_1', draftBufferRecordId(undefined, undefined, 'rdf_b'))
+    await store.claimLegacyDraft('rdf_b', scope)
+    await store.claimLegacyDraft('rdf_b', scope)
+    expect(await store.get(target)).toEqual({ ...legacy, key: target })
+    expect(await store.get(`${target}:evidence-reservation`)).toEqual({ ...reservation, key: `${target}:evidence-reservation` })
+    expect(await store.get(legacy.key)).toBeUndefined()
+    expect(await store.get(reservation.key)).toBeUndefined()
+    expect(await store.get(ordinary.key)).toEqual(ordinary)
+  })
+
+  it('claims a bound legacy evidence reservation when the complete allocation proves ownership', async () => {
+    const store = memoryDraftBufferStore()
+    const scope = await store.captureScope('usr_1')
+    const allocation = recordAllocationFixture('legacyproof', { purpose: 'evidence_preview' })
+    const request = { draft_id: 'rdf_b', draft_etag: 'etag-b', record_id: allocation.record_id, allocation, evidence_items: [{ capture_intent_id: 'eci_original' }] }
+    const legacy = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_b', etag: 'etag-b', payload: payload('B local'), updatedAt: Date.now(), publication: { version: 1 as const, phase: 'bound' as const, idempotencyKey: 'publish-b', publicationDigest: 'digest-b', request } }
+    const reservation = { key: 'usr_1:new:evidence-reservation', userId: 'usr_1', payload: payload('reservation'), updatedAt: Date.now(), evidenceReservation: { allocationKey: allocation.idempotency_key, requestDigest: allocation.request_digest, allocation: { ...allocation } } }
+    await store.set(legacy, scope)
+    await store.set(reservation, scope)
+    await store.claimLegacyDraft('rdf_b', scope)
+    expect(await store.get('usr_1:new:draft:rdf_b')).toEqual({ ...legacy, key: 'usr_1:new:draft:rdf_b' })
+    expect(await store.get('usr_1:new:draft:rdf_b:evidence-reservation')).toEqual({ ...reservation, key: 'usr_1:new:draft:rdf_b:evidence-reservation' })
+    expect(await store.get(legacy.key)).toBeUndefined()
+    expect(await store.get(reservation.key)).toBeUndefined()
+  })
+
+  it.each(['allocation_id', 'reservation_id', 'record_id', 'purpose', 'request_digest', 'generation', 'idempotency_key', 'reservation_key', 'reservation_digest', 'request_record', 'missing_request_record', 'request_draft', 'missing_allocation', 'different_draft', 'missing_publication', 'destination_collision'])('does not claim a legacy reservation when proof fails: %s', async (difference) => {
+    const store = memoryDraftBufferStore()
+    const scope = await store.captureScope('usr_1')
+    const allocation = recordAllocationFixture('legacyproof', { purpose: 'evidence_preview' })
+    const request = { draft_id: difference === 'request_draft' ? 'rdf_other' : 'rdf_b', draft_etag: 'etag-b', record_id: difference === 'request_record' ? recordAllocationFixture('other').record_id : allocation.record_id, allocation, evidence_items: [{ capture_intent_id: 'eci_original' }] }
+    if (difference === 'missing_request_record') Reflect.deleteProperty(request, 'record_id')
+    const publication = { version: 1 as const, phase: 'bound' as const, idempotencyKey: 'publish-b', publicationDigest: 'digest-b', request }
+    const legacy = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_b', etag: 'etag-b', payload: payload('B local'), updatedAt: Date.now(), ...(difference === 'missing_publication' ? {} : { publication }) }
+    const altered = { ...allocation }
+    if (difference === 'generation') altered.generation += 1
+    if (difference === 'purpose') altered.purpose = 'record_create'
+    if (difference === 'allocation_id') altered.allocation_id = recordAllocationFixture('other').allocation_id
+    if (difference === 'reservation_id') altered.reservation_id = recordAllocationFixture('other').reservation_id
+    if (difference === 'record_id') altered.record_id = recordAllocationFixture('other').record_id
+    if (difference === 'request_digest') altered.request_digest = 'f'.repeat(64)
+    if (difference === 'idempotency_key') altered.idempotency_key = 'other-key'
+    const reservation = { key: 'usr_1:new:evidence-reservation', userId: 'usr_1', ...(difference === 'different_draft' ? { draftId: 'rdf_other' } : {}), payload: payload('reservation'), updatedAt: Date.now(), evidenceReservation: { allocationKey: difference === 'reservation_key' ? 'other-key' : allocation.idempotency_key, requestDigest: difference === 'reservation_digest' ? 'f'.repeat(64) : allocation.request_digest, ...(difference === 'missing_allocation' ? {} : { allocation: altered }) } }
+    await store.set(legacy, scope)
+    await store.set(reservation, scope)
+    const collision = { key: 'usr_1:new:draft:rdf_b:evidence-reservation', userId: 'usr_1', payload: payload('existing'), updatedAt: Date.now() }
+    if (difference === 'destination_collision') await store.set(collision, scope)
+    await expect(store.claimLegacyDraft('rdf_b', scope)).rejects.toBeInstanceOf(DraftBufferClaimConflictError)
+    expect(await store.get(legacy.key)).toEqual(legacy)
+    expect(await store.get(reservation.key)).toEqual(reservation)
+    expect(await store.get('usr_1:new:draft:rdf_b')).toBeUndefined()
+    if (difference === 'destination_collision') expect(await store.get(collision.key)).toEqual(collision)
+  })
+
+  it('retains ambiguous reservations and colliding legacy copies without overwriting either', async () => {
+    const store = memoryDraftBufferStore()
+    const scope = await store.captureScope('usr_1')
+    const legacy = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_b', payload: payload('B local'), updatedAt: Date.now() }
+    const reservation = { key: `${legacy.key}:evidence-reservation`, userId: 'usr_1', payload: payload('unknown owner'), updatedAt: Date.now(), evidenceReservation: { allocationKey: 'unknown', requestDigest: 'unknown' } }
+    await store.set(legacy, scope)
+    await store.set(reservation, scope)
+    await expect(store.claimLegacyDraft('rdf_b', scope)).rejects.toBeInstanceOf(DraftBufferClaimConflictError)
+    expect(await store.get(legacy.key)).toEqual(legacy)
+    expect(await store.get(reservation.key)).toEqual(reservation)
+    expect(await store.get('usr_1:new:draft:rdf_b')).toBeUndefined()
+    await store.delete(reservation.key)
+    const target = { ...legacy, key: 'usr_1:new:draft:rdf_b', payload: payload('newer B') }
+    await store.set(target, scope)
+    await expect(store.claimLegacyDraft('rdf_b', scope)).rejects.toBeInstanceOf(DraftBufferClaimConflictError)
+    expect(await store.get(legacy.key)).toEqual(legacy)
+    expect(await store.get(target.key)).toEqual(target)
+  })
+
+  it('does not delete a newer buffer when an old save completes', async () => {
+    const store = memoryDraftBufferStore()
+    const scope = await store.captureScope('usr_1')
+    const old = { key: 'usr_1:new:draft:rdf_b', userId: 'usr_1', draftId: 'rdf_b', payload: payload('old'), updatedAt: 1 }
+    const newer = { ...old, payload: payload('newer'), updatedAt: 2 }
+    await store.set(old, scope)
+    await store.set(newer, scope)
+    await store.deleteIfUnchanged(old, scope)
+    expect(await store.get(old.key)).toEqual(newer)
+    await store.deleteIfUnchanged(newer, scope)
+    expect(await store.get(old.key)).toBeUndefined()
   })
 
   it('clears only the current user on logout', async () => {

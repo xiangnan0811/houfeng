@@ -38,8 +38,8 @@ describe('RecordConflictResolver', () => {
         onResolve={onResolve}
       />,
     )
-    const choices = screen.getByLabelText('逐字段选择')
-    fireEvent.click(within(choices).getByRole('radio', { name: /服务端：server/u }))
+    const choices = screen.getByRole('table', { name: '冲突字段三列对照' })
+    fireEvent.click(within(choices).getByRole('radio', { name: /选用线上\s*server/u }))
     fireEvent.click(screen.getByRole('button', { name: '应用所选合并' }))
     expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
       title: 'server',

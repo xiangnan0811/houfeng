@@ -20,7 +20,6 @@ import {
   expectAutomaticGroupMembersPanelIsCompact,
   expectAutomaticSavePanelIsBrief,
   openManualGroupMembers,
-  expectTaskPanelDensity,
   expectNoDetailCoverWhileInTaskPanel,
 } from './testFixtures'
 
@@ -44,7 +43,7 @@ describe('Asset Decisions automatic group workflows', () => {
       </MemoryRouter>,
     )
 
-    const trigger = await screen.findByRole('button', { name: '查看组' })
+    const trigger = within(await screen.findByLabelText('待决定的分组列表')).getAllByRole('button')[0]!
     trigger.focus()
     fireEvent.click(trigger)
 
@@ -53,7 +52,7 @@ describe('Asset Decisions automatic group workflows', () => {
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: '查看组' })).toHaveFocus()
+      expect(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!).toHaveFocus()
     })
   })
 
@@ -73,7 +72,7 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
 
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
     expect(within(dialog).queryByRole('heading', { name: '场景推进建议' })).not.toBeInTheDocument()
@@ -84,27 +83,24 @@ describe('Asset Decisions automatic group workflows', () => {
     expect(within(dialog).queryByText(/支撑 \d+ · 风险 \d+ · 缺口 \d+/)).not.toBeInTheDocument()
     expect(within(dialog).queryByText('判断与关键成员')).not.toBeInTheDocument()
     expect(within(dialog).queryByText('取舍卡片')).not.toBeInTheDocument()
-    const command = within(dialog).getByLabelText('决策组当前判断')
-    expect(within(command).queryByText('主力承载明确，备用仍需补齐订阅和监控证据')).not.toBeInTheDocument()
-    expect(within(command).getByRole('button', { name: '创建组合' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '转为自定义组合' })).toBeInTheDocument()
     expect(within(dialog).queryByLabelText('决策组成员对比')).not.toBeInTheDocument()
     expect(within(dialog).queryByLabelText('续费决策')).not.toBeInTheDocument()
     expect(within(dialog).queryByText(/原始明细|继续查看原始明细/)).not.toBeInTheDocument()
     expectAutomaticGroupDefaultCover(dialog)
 
     // Tab navigation replaces detail directory
-    fireEvent.click(within(dialog).getByRole('tab', { name: '保存' }))
-    expect(within(dialog).getByRole('heading', { name: '保存组合决策记录' })).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('tab', { name: '取舍与保存' }))
+    expect(within(dialog).getByLabelText('决定标题')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
 
     // Tab navigation replaces detail directory
     const memberDecisions = openAutomaticGroupMembers(dialog)
-    expect(within(dialog).getByRole('heading', { name: '成员取舍' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('tab', { name: /^成员(?:\s|$)/ })).toHaveAttribute('aria-selected', 'true')
     expect(within(memberDecisions).getByText('主力候选：承载服务且监控证据可用')).toBeInTheDocument()
     expect(within(memberDecisions).getByText(/补证据候选：缺订阅和监控关联后再判断/)).toBeInTheDocument()
     expectAutomaticGroupMembersPanelIsCompact(dialog, memberDecisions)
     expectNoDetailCoverWhileInTaskPanel(dialog)
-    expectTaskPanelDensity(dialog, { textMax: 180, interactiveMax: 7, memberRowsMax: 3 })
     expectFetchCalledWith(fetchMock, '/api/asset-decisions/groups/adg_auto_001?renew_within_days=30')
 
     const firstMemberAction = within(dialog).getAllByRole('button', { name: '处理' })[0]
@@ -151,7 +147,7 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('预算压力与弱承载').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
 
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
     expectAutomaticGroupDefaultCover(dialog)
@@ -160,7 +156,6 @@ describe('Asset Decisions automatic group workflows', () => {
     const memberDecisions = openAutomaticGroupMembers(dialog)
     expectAutomaticGroupMembersPanelIsCompact(dialog, memberDecisions)
     expectNoDetailCoverWhileInTaskPanel(dialog)
-    expectTaskPanelDensity(dialog, { textMax: 180, interactiveMax: 7, memberRowsMax: 3 })
     expect(within(dialog).getAllByRole('button', { name: '处理' }).length).toBeGreaterThan(0)
   })
   it('caps automatic group member and save panels to preview rows for large groups', async () => {
@@ -181,26 +176,24 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
 
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
     const memberDecisions = openAutomaticGroupMembers(dialog)
-    expect(memberDecisions.querySelectorAll('.asset-decision-member-row')).toHaveLength(3)
+    expect(memberDecisions.querySelectorAll('.ad-member-row')).toHaveLength(8)
     expect(within(memberDecisions).getByText('Bulk Member 1')).toBeInTheDocument()
     expect(within(memberDecisions).getByText('Bulk Member 2')).toBeInTheDocument()
     expect(within(memberDecisions).getByText('Bulk Member 3')).toBeInTheDocument()
-    expect(within(memberDecisions).queryByText('Bulk Member 8')).not.toBeInTheDocument()
-    expect(within(memberDecisions).getByText('另有 5 台在完整明细中查看')).toBeInTheDocument()
-    fireEvent.click(within(memberDecisions).getByRole('button', { name: '查看完整明细' }))
+    expect(within(memberDecisions).getByText('Bulk Member 8')).toBeInTheDocument()
+    fireEvent.click(within(memberDecisions).getByRole('button', { name: '查看完整明细表' }))
     expect(within(dialog).getByLabelText('决策组成员对比')).toBeInTheDocument()
     expect(within(dialog).getByText('Bulk Member 8')).toBeInTheDocument()
 
-    fireEvent.click(within(dialog).getByRole('tab', { name: '保存' }))
-    const saveMembers = within(dialog).getByLabelText('保存决定前的成员复核')
-    expect(saveMembers.querySelectorAll('.asset-decision-save-member')).toHaveLength(3)
-    expect(within(saveMembers).getByRole('button', { name: '编辑 Bulk Member 1 成员理由' })).toBeInTheDocument()
-    expect(within(saveMembers).queryByRole('button', { name: '编辑 Bulk Member 8 成员理由' })).not.toBeInTheDocument()
-    expect(within(saveMembers).getByText('另有 5 台成员保留在完整明细中')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('tab', { name: '取舍与保存' }))
+    const saveMembers = within(dialog).getByLabelText('保存决定前的成员取舍')
+    expect(saveMembers.querySelectorAll('.ad-tradeoff-item')).toHaveLength(8)
+    expect(within(saveMembers).getByRole('button', { name: '编辑 Bulk Member 1 理由与细项' })).toBeInTheDocument()
+    expect(within(saveMembers).getByRole('button', { name: '编辑 Bulk Member 8 理由与细项' })).toBeInTheDocument()
   })
   it('keeps an automatic record draft aligned with group member changes before saving', async () => {
     const initialDetail = groupDetail()
@@ -245,10 +238,10 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
-    fireEvent.click(within(dialog).getByRole('tab', { name: '保存' }))
-    fireEvent.change(within(dialog).getByLabelText('组合目标'), { target: { value: '保留备用观察' } })
+    fireEvent.click(within(dialog).getByRole('tab', { name: '取舍与保存' }))
+    fireEvent.change(within(dialog).getByLabelText('组合结论 / 目标'), { target: { value: '保留备用观察' } })
     fireEvent.click(within(dialog).getByRole('tab', { name: /成员/ }))
     const firstChangedMemberAction = within(dialog).getAllByRole('button', { name: '处理' })[0]
     if (!firstChangedMemberAction) throw new Error('changed group must expose a member action')
@@ -259,7 +252,7 @@ describe('Asset Decisions automatic group workflows', () => {
 
     await waitFor(() => expect(screen.getByText(/续费决策已保存：Germany Primary ->/)).toBeInTheDocument())
     await waitFor(() => expect(within(dialog).queryByText('Germany Primary')).not.toBeInTheDocument())
-    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(renewalMutationStart + 12))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(renewalMutationStart + 13))
     expect(fetchRequestInventory(fetchMock, renewalMutationStart)).toEqual([
       'GET /api/asset-decisions/groups/adg_auto_001?renew_within_days=30',
       'GET /api/asset-decisions/groups?view=needs_decision&renew_within_days=30',
@@ -267,6 +260,7 @@ describe('Asset Decisions automatic group workflows', () => {
       'GET /api/asset-decisions/overview?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/records?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/scenario-templates',
+      'GET /api/monitoring-instances/sparklines?metrics=cpu_usage_pct%2Cmem_used_pct%2Cdisk_used_pct&window=24h&downsample=24',
       'GET /api/subscriptions?renew_within_days=30&sort=renew_at&order=asc',
       'GET /api/subscriptions?sort=renew_at&order=asc',
       'GET /api/vps',
@@ -274,9 +268,9 @@ describe('Asset Decisions automatic group workflows', () => {
       'GET /api/vps?renewal_decision=unreviewed',
       'PATCH /api/vps/vps_primary',
     ])
-    fireEvent.click(within(dialog).getByRole('tab', { name: '保存' }))
-    expect(within(dialog).queryByRole('button', { name: '编辑 Germany Primary 成员理由' })).not.toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: '编辑 Germany Standby 成员理由' })).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('tab', { name: '取舍与保存' }))
+    expect(within(dialog).queryByRole('button', { name: '编辑 Germany Primary 理由与细项' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '编辑 Germany Standby 理由与细项' })).toBeInTheDocument()
     expect(within(dialog).getByDisplayValue('保留备用观察')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: '保存决定' }))
 
@@ -321,14 +315,14 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
     // Tab navigation replaces detail directory
-    fireEvent.click(within(dialog).getByRole('tab', { name: '保存' }))
+    fireEvent.click(within(dialog).getByRole('tab', { name: '取舍与保存' }))
     expectAutomaticSavePanelIsBrief(dialog)
-    fireEvent.change(within(dialog).getByLabelText('标题'), { target: { value: '德国主备取舍' } })
+    fireEvent.change(within(dialog).getByLabelText('决定标题'), { target: { value: '德国主备取舍' } })
     fireEvent.change(within(dialog).getByLabelText('状态'), { target: { value: 'decided' } })
-    fireEvent.change(within(dialog).getByLabelText('组合目标'), { target: { value: '保留主力，补齐备用证据' } })
+    fireEvent.change(within(dialog).getByLabelText('组合结论 / 目标'), { target: { value: '保留主力，补齐备用证据' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '保存决定' }))
 
     await waitFor(() => expect(screen.getByText('已保存组合决策记录：德国主备取舍')).toBeInTheDocument())
@@ -392,11 +386,11 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
     const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(15))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(16))
     const mutationStart = fetchMock.mock.calls.length
-    fireEvent.click(within(dialog).getByRole('button', { name: '创建组合' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '转为自定义组合' }))
 
     await waitFor(() => expect(screen.getByText('已创建自定义组合：德国主力组合')).toBeInTheDocument())
     const manualDialog = await screen.findByRole('dialog', { name: '自定义资产组合详情' })
@@ -417,27 +411,17 @@ describe('Asset Decisions automatic group workflows', () => {
     expect(within(manualDialog).queryByText('SCENARIO DECISION')).not.toBeInTheDocument()
     expect(within(manualDialog).queryByLabelText('证据评估刻度')).not.toBeInTheDocument()
     expect(within(manualDialog).queryByText('判断与意图')).not.toBeInTheDocument()
-    const manualCommand = within(manualDialog).getByLabelText('自定义组合当前判断')
-    expect(within(manualCommand).getAllByText('自定义组合中主力证据清晰，可保存决定').length).toBeGreaterThan(0)
-    expect(within(manualCommand).getAllByText(/可保存决定 5\/5|接近可保存|继续整理/).length).toBeGreaterThan(0)
-    expect(within(manualDialog).queryByLabelText('自定义组合成员取舍')).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByRole('heading', { name: '组合场景' })).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByLabelText('自定义组合成员摘要')).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByText('Germany Primary')).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByText('意图匹配')).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByRole('button', { name: '另存为模板' })).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByRole('button', { name: '添加成员' })).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByRole('button', { name: '原始明细' })).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByRole('button', { name: '编辑组合' })).not.toBeInTheDocument()
-    expect(within(manualDialog).queryByRole('button', { name: '保存为决策记录' })).not.toBeInTheDocument()
+    expect(within(manualDialog).getByText('自定义组合中主力证据清晰，可保存决定')).toBeInTheDocument()
+    expect(within(manualDialog).getByText(/准备度/)).toBeInTheDocument()
+    expect(within(manualDialog).getByText('Germany Primary')).toBeInTheDocument()
     expect(within(manualDialog).getByRole('tab', { name: '概览' })).toBeInTheDocument()
     const manualMembers = openManualGroupMembers(manualDialog)
     expect(within(manualDialog).queryByText('人工意图和当前证据并排呈现。')).not.toBeInTheDocument()
-    expect(within(manualMembers).getByText('意图匹配')).toBeInTheDocument()
     expect(within(manualMembers).getByText('Germany Primary')).toBeInTheDocument()
+    expect(within(manualMembers).getByText('意图匹配')).toBeInTheDocument()
     expect(within(manualMembers).getByText('主力候选：承载服务且监控证据可用')).toBeInTheDocument()
     fireEvent.click(within(manualDialog).getByRole('tab', { name: /编辑/ }))
-    expect(within(manualDialog).getByRole('heading', { name: '组合场景' })).toBeInTheDocument()
+    expect(within(manualDialog).getByLabelText('场景')).toBeInTheDocument()
     expect(within(manualDialog).getByDisplayValue('德国主力组合')).toBeInTheDocument()
     expect(within(manualDialog).getByDisplayValue('保留主力，观察备用')).toBeInTheDocument()
     expect(within(manualDialog).getByDisplayValue('从自动组创建')).toBeInTheDocument()
@@ -485,13 +469,13 @@ describe('Asset Decisions automatic group workflows', () => {
     )
 
     await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-    fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+    fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
     const groupDialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
-    fireEvent.click(within(groupDialog).getByRole('button', { name: '创建组合' }))
+    fireEvent.click(within(groupDialog).getByRole('button', { name: '转为自定义组合' }))
 
     await waitFor(() => expect(screen.getByText('已创建自定义组合：德国主力组合')).toBeInTheDocument())
     const manualDialog = await screen.findByRole('dialog', { name: '自定义资产组合详情' })
-    expect(screen.getByRole('heading', { name: '自定义分组' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '自定义分组' })).not.toBeInTheDocument()
     fireEvent.click(within(manualDialog).getByRole('button', { name: '关闭' }))
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '自定义资产组合详情' })).not.toBeInTheDocument())
@@ -511,16 +495,16 @@ describe('Asset Decisions automatic group workflows', () => {
           fireEvent.click(within(dialog).getByRole('tab', { name: /成员/ }))
         },
         assertPanel: (dialog) => {
-          expect(within(dialog).getByRole('heading', { name: '成员取舍' })).toBeInTheDocument()
+          expect(within(dialog).getByRole('tab', { name: /^成员(?:\s|$)/ })).toHaveAttribute('aria-selected', 'true')
         },
       },
       {
         name: 'save',
         openPanel: (dialog) => {
-          fireEvent.click(within(dialog).getByRole('tab', { name: '保存' }))
+          fireEvent.click(within(dialog).getByRole('tab', { name: '取舍与保存' }))
         },
         assertPanel: (dialog) => {
-          expect(within(dialog).getByRole('heading', { name: '保存组合决策记录' })).toBeInTheDocument()
+          expect(within(dialog).getByLabelText('决定标题')).toBeInTheDocument()
         },
       },
       {
@@ -559,20 +543,21 @@ describe('Asset Decisions automatic group workflows', () => {
       )
 
       await waitFor(() => expect(screen.getAllByText('德国主力组合').length).toBeGreaterThan(0))
-      fireEvent.click(screen.getByRole('button', { name: '查看组' }))
+      fireEvent.click(within(screen.getByLabelText('待决定的分组列表')).getAllByRole('button')[0]!)
       const dialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
       taskPanel.openPanel(dialog)
 
       taskPanel.assertPanel(dialog)
       fireEvent.click(within(dialog).getByRole('tab', { name: '概览' }))
-      fireEvent.click(within(dialog).getByRole('button', { name: '创建组合' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: '转为自定义组合' }))
 
       await waitFor(() => expect(screen.getByText(`已创建自定义组合：德国主力组合 ${taskPanel.name}`)).toBeInTheDocument())
       expect(findFetchCall(fetchMock, '/api/asset-decisions/manual-groups', 'POST')).toBeDefined()
       expect(await screen.findByRole('dialog', { name: '自定义资产组合详情' })).toBeInTheDocument()
       expect(screen.queryByRole('dialog', { name: '资产决策组详情' })).not.toBeInTheDocument()
       expect(screen.queryAllByRole('dialog')).toHaveLength(1)
-      expect(screen.getByRole('heading', { name: '自定义分组' })).toBeInTheDocument()
+      fireEvent.click(within(await screen.findByRole('dialog', { name: '自定义资产组合详情' })).getByRole('button', { name: '关闭' }))
+      expect(await screen.findByRole('dialog', { name: '自定义组合与场景模板' })).toBeInTheDocument()
 
       unmount()
       vi.unstubAllGlobals()

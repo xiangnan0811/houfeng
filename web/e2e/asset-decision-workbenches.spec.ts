@@ -24,8 +24,17 @@ const PANELS = [
 ] as const
 
 async function openWorkbench(page: Page, entry: string): Promise<Locator> {
-  await page.getByRole('navigation', { name: '资产决策辅助入口' }).getByRole('button', { name: entry }).click()
-  const panel = page.getByRole('region', { name: entry })
+  const existing = page.getByRole('dialog')
+  if (await existing.isVisible()) await existing.getByRole('button', { name: '关闭' }).click()
+  if (entry === '已保存的决定') {
+    await page.getByRole('button', { name: /保存的决定/ }).click()
+  } else {
+    await page.getByRole('button', { name: '更多资产决策工具' }).click()
+    const menuLabel = entry === '自定义分组' ? '自定义组合' : entry === '续费窗口' ? '续费窗口明细' : '逐台处理队列'
+    await page.getByRole('menuitem', { name: new RegExp(menuLabel) }).click()
+  }
+  const title = entry === '自定义分组' ? '自定义组合与场景模板' : entry === '续费窗口' ? '续费窗口明细' : entry === '逐台处理' ? '逐台处理队列' : entry
+  const panel = page.getByRole('dialog', { name: title })
   await expect(panel).toBeVisible()
   return panel
 }
@@ -34,7 +43,7 @@ async function gotoDecisions(page: Page) {
   // 浏览器时钟与 fixture 共用同一个“今天”，剩余天数不随运行时刻漂移。
   await page.clock.setFixedTime(ASSET_DECISION_NOW)
   await page.goto('/asset-decisions')
-  await expect(page.getByRole('navigation', { name: '资产决策辅助入口' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '更多资产决策工具' })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
 }
 
@@ -53,6 +62,16 @@ for (const width of WIDTHS) {
     api.useProfile(assetDecisionWorkbenchesProfile())
     await page.setViewportSize({ width, height: 900 })
     await gotoDecisions(page)
+    if (width === 390) {
+      const label = page.locator('.ad-axis-label').first()
+      await expect(label).toBeVisible()
+      expect(await label.evaluate(node => Number.parseFloat(getComputedStyle(node).fontSize) * (node as SVGTextElement).getScreenCTM()!.a)).toBeGreaterThanOrEqual(10)
+      const canvas = page.locator('.ad-scatter__canvas')
+      await canvas.focus()
+      await expect(canvas).toBeFocused()
+      await canvas.press('ArrowRight')
+      await expect.poll(() => canvas.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+    }
 
     for (const panelSpec of PANELS) {
       const panel = await openWorkbench(page, panelSpec.entry)
@@ -64,7 +83,10 @@ for (const width of WIDTHS) {
       await expect(panel.locator('.section-heading__eyebrow')).toHaveCount(0)
       await expect(panel.locator('table')).toHaveCount(0)
 
-      // 宽屏一行排开；窄屏名称独占一行，其余信息在下方。
+      // 根据抽屉中实际卡片宽度，而不是视口宽度，验证折行。
+      const cardWidth = await panel.locator('.asset-workbench').evaluate((element) => element.getBoundingClientRect().width)
+      const rootFontSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+      const wrapWidth = (panelSpec.entry === '逐台处理' ? 52 : 36) * rootFontSize
       const { name, last } = await rows.first().evaluate((row) => {
         const visible = [...row.children].filter((child) => child.getBoundingClientRect().width > 0)
         const box = (element: Element) => {
@@ -73,7 +95,7 @@ for (const width of WIDTHS) {
         }
         return { name: box(row.querySelector('.asset-scan-row__name')!), last: box(visible[visible.length - 1]!) }
       })
-      if (width >= 1024) {
+      if (cardWidth > wrapWidth) {
         expect(Math.abs(name.y + name.height / 2 - (last.y + last.height / 2)), panelSpec.entry).toBeLessThanOrEqual(6)
       } else {
         expect(last.y, panelSpec.entry).toBeGreaterThanOrEqual(name.y + name.height - 2)

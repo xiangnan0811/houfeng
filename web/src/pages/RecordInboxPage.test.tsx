@@ -3,9 +3,13 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../lib/apiRequest'
+import { broadcastRecordInvalidation } from '../lib/recordSecurity'
 import * as unreadApi from '../lib/recordInboxUnreadApi'
+import * as recordsApi from '../lib/recordsApi'
+import { recordDetailFixture } from './records/testFixtures'
 import type { RecordNotification } from '../lib/types'
 import { RecordInboxPage } from './RecordInboxPage'
+import type * as DraftBufferModule from './records/draftBuffer'
 
 const api = vi.hoisted(() => ({
   list: vi.fn(),
@@ -14,6 +18,15 @@ const api = vi.hoisted(() => ({
   unread: vi.fn(),
   dismiss: vi.fn(),
 }))
+
+vi.mock('../lib/auth-context', () => ({
+  useAuth: () => ({ user: { user_id: 'usr_inbox' } }),
+}))
+vi.mock('./records/draftBuffer', async (importOriginal) => {
+  const actual = await importOriginal<typeof DraftBufferModule>()
+  return { ...actual, openIndexedDBDraftBuffer: () => actual.memoryDraftBufferStore() }
+})
+vi.mock('../lib/recordsApi', () => ({ getRecord: vi.fn() }))
 
 vi.mock('../lib/recordCollaborationApi', () => ({
   listRecordNotifications: api.list,
@@ -63,10 +76,22 @@ function renderPage() {
 describe('RecordInboxPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    Object.values(api).forEach((mock) => mock.mockReset())
+    vi.mocked(recordsApi.getRecord).mockResolvedValue(recordDetailFixture())
     api.target.mockResolvedValue({ record_id: 'rec_001', subject_kind: 'comment', subject_id: 'rcm_001' })
     api.read.mockImplementation(async () => ({ ...unreadNotification, read_at: '2026-08-17T10:00:00Z' }))
     api.unread.mockImplementation(async () => ({ ...unreadNotification, read_at: null }))
     api.dismiss.mockImplementation(async () => ({ ...unreadNotification, dismissed_at: '2026-08-17T10:01:00Z' }))
+  })
+
+  it('clears an authorized record title when access is revoked', async () => {
+    api.list.mockResolvedValue({ items: [unreadNotification] })
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
+    act(() => broadcastRecordInvalidation('usr_inbox', 'rec_001'))
+    expect(screen.queryByText('Database outage')).not.toBeInTheDocument()
+    expect(screen.getAllByText('无法读取这条记录').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('link', { name: '打开记录' })).not.toBeInTheDocument()
   })
 
   it('renders a dense closed inbox and resolves only the selected safe target', async () => {
@@ -74,17 +99,17 @@ describe('RecordInboxPage', () => {
     renderPage()
 
     expect(screen.getByText('正在读取记录通知')).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { name: '记录协作收件箱' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '返回运维记录' })).toHaveAttribute('href', '/records')
+    expect(await screen.findByRole('heading', { name: /运维记录.*协作通知/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '记录' })).toHaveAttribute('href', '/records')
     expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument()
-    expect(screen.getByText('评论提及')).toBeInTheDocument()
-    expect(screen.getByText('必要送达')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^评论提及/ })).toBeInTheDocument()
+    expect(screen.getByText(/必要送达/)).toBeInTheDocument()
     expect(screen.getByText('rec_001')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
-    expect(await screen.findByText('目标：评论 rcm_001')).toBeInTheDocument()
+    expect(await screen.findByText('rcm_001')).toBeInTheDocument()
     expect(api.target).toHaveBeenCalledWith('rnt_001')
-    expect(screen.getByRole('link', { name: '打开记录' })).toHaveAttribute('href', '/records/rec_001')
+    expect(await screen.findByRole('link', { name: '打开记录' })).toHaveAttribute('href', '/records/rec_001')
   })
 
   it('updates read state and removes a dismissed item without exposing mutable record content', async () => {
@@ -94,10 +119,10 @@ describe('RecordInboxPage', () => {
       .mockResolvedValueOnce({ items: [unreadNotification] })
       .mockResolvedValueOnce({ items: [] })
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '标记“评论提及”为已读' }))
-    await waitFor(() => expect(screen.getByText('已读')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: '标记“评论提及”为未读' })).toBeInTheDocument())
     expect(api.read).toHaveBeenCalledWith('rnt_001')
     expect(invalidated).toHaveBeenCalledTimes(1)
 
@@ -133,14 +158,15 @@ describe('RecordInboxPage', () => {
     api.list.mockResolvedValue({ items: [unreadNotification, actionNotification] })
     api.target.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
+    fireEvent.click(screen.getByRole('button', { name: /^行动指派/ }))
     fireEvent.click(screen.getByRole('button', { name: '查看“行动指派”的对象' }))
     await act(async () => second.resolve({ record_id: 'rec_001', subject_kind: 'action', subject_id: 'ract_002' }))
-    expect(await screen.findByText('目标：行动 ract_002')).toBeInTheDocument()
+    expect(await screen.findByText('ract_002')).toBeInTheDocument()
     await act(async () => first.resolve({ record_id: 'rec_001', subject_kind: 'comment', subject_id: 'rcm_001' }))
-    expect(screen.queryByText('目标：评论 rcm_001')).not.toBeInTheDocument()
+    expect(screen.queryByText('rcm_001')).not.toBeInTheDocument()
   })
 
 	it('does not expose a pending target after a same-item dismiss supersedes it', async () => {
@@ -152,7 +178,7 @@ describe('RecordInboxPage', () => {
 		api.target.mockReturnValue(pendingTarget.promise)
 		api.dismiss.mockReturnValue(pendingDismiss.promise)
 		renderPage()
-		await screen.findByText('评论提及')
+		await screen.findByRole('button', { name: /^评论提及/ })
 
 		const viewButton = screen.getByRole('button', { name: '查看“评论提及”的对象' })
 		const dismissButton = screen.getByRole('button', { name: '移除“评论提及”' })
@@ -163,7 +189,7 @@ describe('RecordInboxPage', () => {
 		expect(api.target).toHaveBeenCalledTimes(1)
 		expect(api.dismiss).toHaveBeenCalledTimes(1)
 		await act(async () => pendingTarget.resolve({ record_id: 'rec_001', subject_kind: 'comment', subject_id: 'rcm_001' }))
-		expect(screen.queryByText('目标：评论 rcm_001')).not.toBeInTheDocument()
+		expect(screen.queryByText('rcm_001')).not.toBeInTheDocument()
 		await act(async () => pendingDismiss.resolve({ ...unreadNotification, dismissed_at: '2026-08-17T10:01:00Z' }))
 		expect(await screen.findByText('当前没有待处理通知')).toBeInTheDocument()
 	})
@@ -177,7 +203,7 @@ describe('RecordInboxPage', () => {
 		api.target.mockReturnValue(pendingTarget.promise)
 		api.dismiss.mockReturnValue(pendingDismiss.promise)
 		renderPage()
-		await screen.findByText('评论提及')
+		await screen.findByRole('button', { name: /^评论提及/ })
 
 		act(() => {
 			screen.getByRole('button', { name: '查看“评论提及”的对象' }).click()
@@ -199,7 +225,7 @@ describe('RecordInboxPage', () => {
     api.target.mockReturnValue(pendingTarget.promise)
     api.dismiss.mockResolvedValue({ ...actionNotification, dismissed_at: '2026-08-17T10:01:00Z' })
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
     fireEvent.click(screen.getByRole('button', { name: '移除“行动指派”' }))
@@ -207,7 +233,7 @@ describe('RecordInboxPage', () => {
     await act(async () => pendingTarget.reject(new ApiError(status, 'private target failure')))
 
     expect(await screen.findByText(expectedState)).toBeInTheDocument()
-    expect(screen.getByLabelText('通知摘要')).toHaveTextContent('0')
+    expect(screen.queryByRole('group', { name: '记录通知' })).not.toBeInTheDocument()
   })
 
   it('does not suppress target A failure after selecting unrelated target B', async () => {
@@ -217,15 +243,16 @@ describe('RecordInboxPage', () => {
       .mockReturnValueOnce(pendingTargetA.promise)
       .mockResolvedValueOnce({ record_id: 'rec_001', subject_kind: 'action', subject_id: 'ract_002' })
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
+    fireEvent.click(screen.getByRole('button', { name: /^行动指派/ }))
     fireEvent.click(screen.getByRole('button', { name: '查看“行动指派”的对象' }))
-    expect(await screen.findByText('目标：行动 ract_002')).toBeInTheDocument()
+    expect(await screen.findByText('ract_002')).toBeInTheDocument()
     await act(async () => pendingTargetA.reject(new ApiError(404, 'private target failure')))
 
     expect(await screen.findByText('收件箱访问已撤销')).toBeInTheDocument()
-    expect(screen.getByLabelText('通知摘要')).toHaveTextContent('0')
+    expect(screen.queryByRole('group', { name: '记录通知' })).not.toBeInTheDocument()
   })
 
   it('keeps a newer item busy when an older operation settles', async () => {
@@ -234,7 +261,7 @@ describe('RecordInboxPage', () => {
     api.list.mockResolvedValue({ items: [unreadNotification, actionNotification] })
     api.read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     const firstButton = screen.getByRole('button', { name: '标记“评论提及”为已读' })
     const secondButton = screen.getByRole('button', { name: '标记“行动指派”为已读' })
@@ -251,24 +278,24 @@ describe('RecordInboxPage', () => {
     api.list.mockResolvedValue({ items: [unreadNotification] })
     api.read.mockRejectedValue(new ApiError(404, 'private target'))
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
-    expect(await screen.findByText('目标：评论 rcm_001')).toBeInTheDocument()
+    expect(await screen.findByText('rcm_001')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '标记“评论提及”为已读' }))
 
     expect(await screen.findByText('收件箱访问已撤销')).toBeInTheDocument()
-    expect(screen.getByLabelText('通知摘要')).toHaveTextContent('0')
+    expect(screen.queryByRole('group', { name: '记录通知' })).not.toBeInTheDocument()
   })
 
   it('fails closed when a target response does not match the selected notification', async () => {
     api.list.mockResolvedValue({ items: [unreadNotification] })
     api.target.mockResolvedValue({ record_id: 'rec_other', subject_kind: 'comment', subject_id: 'rcm_001' })
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
 
     expect(await screen.findByText('记录通知暂不可用')).toBeInTheDocument()
-    expect(screen.getByLabelText('通知摘要')).toHaveTextContent('0')
+    expect(screen.queryByRole('group', { name: '记录通知' })).not.toBeInTheDocument()
   })
 
   it('refetches notifications after dismissing all loaded items and avoids false empty when more remain', async () => {
@@ -276,11 +303,11 @@ describe('RecordInboxPage', () => {
       .mockResolvedValueOnce({ items: [unreadNotification] })
       .mockResolvedValueOnce({ items: [actionNotification] })
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '移除“评论提及”' }))
 
-    expect(await screen.findByText('行动指派')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^行动指派/ })).toBeInTheDocument()
     expect(screen.queryByText('当前没有待处理通知')).not.toBeInTheDocument()
     expect(api.list).toHaveBeenCalledTimes(2)
   })
@@ -294,7 +321,7 @@ describe('RecordInboxPage', () => {
       .mockReturnValueOnce(manualRefresh.promise)
 
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '移除“评论提及”' }))
     expect(await screen.findByText('正在读取记录通知')).toBeInTheDocument()
@@ -307,7 +334,7 @@ describe('RecordInboxPage', () => {
     expect(screen.queryByText('当前没有待处理通知')).not.toBeInTheDocument()
 
     await act(async () => manualRefresh.resolve({ items: [actionNotification] }))
-    expect(await screen.findByText('行动指派')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^行动指派/ })).toBeInTheDocument()
   })
 
   it('serializes manual refresh after in-flight writes and preserves unread badge invalidation', async () => {
@@ -320,7 +347,7 @@ describe('RecordInboxPage', () => {
     api.read.mockReturnValueOnce(readDeferred.promise)
 
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '标记“评论提及”为已读' }))
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
@@ -334,7 +361,7 @@ describe('RecordInboxPage', () => {
 
     await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2))
     expect(invalidateSpy).toHaveBeenCalledTimes(1)
-    expect(await screen.findByText('已读')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '标记“评论提及”为未读' })).toBeInTheDocument()
   })
 
   it('ignores a stale target lookup error after a manual refresh completes', async () => {
@@ -345,14 +372,14 @@ describe('RecordInboxPage', () => {
     api.target.mockReturnValueOnce(staleTarget.promise)
 
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
-    expect(await screen.findByText('行动指派')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^行动指派/ })).toBeInTheDocument()
 
     await act(async () => staleTarget.reject(new ApiError(503, 'stale target failure')))
-    expect(screen.getByText('行动指派')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^行动指派/ })).toBeInTheDocument()
     expect(screen.queryByText('记录通知暂不可用')).not.toBeInTheDocument()
   })
 
@@ -365,21 +392,21 @@ describe('RecordInboxPage', () => {
     api.target.mockReturnValueOnce(staleTarget.promise)
 
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
     expect(screen.getByRole('button', { name: '标记“评论提及”为已读' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     expect(screen.getByRole('button', { name: '查看“评论提及”的对象' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '移除“评论提及”' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: '标记“评论提及”为已读' }))
-    expect(await screen.findByText('已读')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '标记“评论提及”为未读' })).toBeInTheDocument()
     expect(invalidateSpy).toHaveBeenCalledTimes(1)
 
     await act(async () => staleTarget.resolve({ record_id: 'rec_001', subject_kind: 'comment', subject_id: 'rcm_001' }))
-    expect(screen.queryByText(/目标：/)).not.toBeInTheDocument()
+    expect(screen.queryByText('rcm_001')).not.toBeInTheDocument()
     expect(screen.queryByText('记录通知暂不可用')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '标记“评论提及”为未读' })).toBeEnabled()
   })
@@ -392,15 +419,15 @@ describe('RecordInboxPage', () => {
     api.target.mockReturnValueOnce(staleTarget.promise)
 
     renderPage()
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
-    await screen.findByText('评论提及')
+    await screen.findByRole('button', { name: /^评论提及/ })
 
     fireEvent.click(screen.getByRole('button', { name: '查看“评论提及”的对象' }))
-    expect(await screen.findByText('目标：评论 rcm_001')).toBeInTheDocument()
+    expect(await screen.findByText('rcm_001')).toBeInTheDocument()
     await act(async () => staleTarget.reject(new ApiError(503, 'stale target failure')))
-    expect(screen.getByText('目标：评论 rcm_001')).toBeInTheDocument()
+    expect(screen.getByText('rcm_001')).toBeInTheDocument()
     expect(screen.queryByText('记录通知暂不可用')).not.toBeInTheDocument()
   })
 })

@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 
 import {
   EvidenceRendererRegistry,
@@ -10,6 +11,7 @@ import {
   type MonitoringEvidenceReadModel,
 } from './evidenceReadModels'
 import { createEvidenceRendererRegistry } from './evidenceRendererRegistryCore'
+import { decodeComparisonResultReadModel } from './evidenceReadModels'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -25,6 +27,25 @@ const quality = {
   peak_count: 0,
   data_point_count: 2,
 } satisfies EvidenceReadModelQuality
+
+it('renders registered comparison results using only declared fields and rejects malformed tuples', () => {
+  const readModel = {
+    version: 'comparison_result_read_model/v1', baseline_index: 0,
+    requested_from: '2026-08-16T01:00:00Z', requested_to: '2026-08-16T02:00:00Z',
+    items: [{ kind: 'monitoring.host/v1', copied_snapshot_id: 'evs_copy', title: 'forbidden-title', subject_name: 'forbidden-subject' }],
+    system_differences: [],
+  }
+  expect(decodeComparisonResultReadModel(readModel)?.items[0]).toEqual({ kind: 'monitoring.host/v1', copied_snapshot_id: 'evs_copy' })
+  const evidence = { kind: 'comparison.result', schema_version: 1, renderer_version: 'comparison_result_v1', read_model: readModel }
+  const { container, rerender } = render(<MemoryRouter><EvidenceRendererRegistry evidence={evidence} /></MemoryRouter>)
+  expect(screen.getByLabelText('比较结果对照')).toBeInTheDocument()
+  expect(container).not.toHaveTextContent('forbidden-title')
+  expect(container).not.toHaveTextContent('forbidden-subject')
+  rerender(<MemoryRouter><EvidenceRendererRegistry evidence={{ ...evidence, renderer_version: 'unknown' }} /></MemoryRouter>)
+  expect(container).toBeEmptyDOMElement()
+  rerender(<MemoryRouter><EvidenceRendererRegistry evidence={{ ...evidence, read_model: { ...readModel, items: [null] } }} /></MemoryRouter>)
+  expect(container).toBeEmptyDOMElement()
+})
 
 const baseEvidence = {
   record_id: 'rec_renderer',

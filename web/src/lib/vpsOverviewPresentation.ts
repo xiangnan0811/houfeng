@@ -164,15 +164,15 @@ export type OverallObservationPresentation = {
 function runningEvidenceGaps(summary: VPSOverview['summary']): string[] {
   const gaps: string[] = []
   if (summary.overall.section.state === 'unavailable') gaps.push('总体观测暂不可用')
-  else if (summary.overall.section.state === 'stale') gaps.push('总体观测数据陈旧')
+  else if (summary.overall.section.state === 'stale') gaps.push('总体观测过期')
   const monitoring = summary.monitoring
-  if (monitoring.section.state === 'stale') gaps.push('监控数据陈旧')
+  if (monitoring.section.state === 'stale') gaps.push('监控心跳过期')
   else if (monitoring.section.state === 'unavailable') gaps.push('监控暂不可用')
   else if (INCOMPLETE_MONITORING[monitoring.status]) {
     gaps.push(monitoring.status === 'unlinked' || monitoring.status === '未关联' ? '监控未关联' : '监控证据不完整')
   }
   const ipQuality = summary.ip_quality
-  if (ipQuality.section.state === 'stale') gaps.push('IP 质量数据陈旧')
+  if (ipQuality.section.state === 'stale') gaps.push('IP 质量观测过期')
   else if (ipQuality.section.state === 'unavailable') gaps.push('IP 质量暂不可用')
   else if (INCOMPLETE_IP[ipQuality.status]) gaps.push(`IP 质量${overviewIPLabel(ipQuality.status)}`)
   return gaps

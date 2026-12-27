@@ -1,0 +1,32 @@
+@layer pages {
+/* 资料编辑：左侧组名，右侧两列字段。新建与编辑共用，宽度由容器决定。 */
+.vps-facts-form { container-type: inline-size; display: grid }
+.vps-facts-form__group { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 0 24px; padding: 20px 0; border-top: 1px solid var(--line) } .vps-facts-form > .vps-facts-form__group:first-of-type { border-top: 0; padding-top: 6px }
+.vps-facts-form__group > h4 { padding-top: 1px; color: var(--text); font-size: 13px; line-height: 18px }
+.vps-facts-form__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start } .vps-facts-form .is-wide { grid-column: 1 / -1 }
+.vps-facts-form .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; position: relative }
+.vps-facts-form [hidden] { display: none }
+.vps-facts-form .input.mono { font-family: var(--font-mono); font-size: 13px } .vps-facts-form .input--name { font-size: 15px; font-weight: 500 }
+.vps-facts-form .field__hint.is-error { color: var(--red) }
+.vps-facts-form__chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px }
+.vps-facts-form__usage-chip { min-height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 13px; background: none; color: var(--sub); font-size: 12px; transition: background var(--quick), color var(--quick), border-color var(--quick) }
+.vps-facts-form__usage-chip:hover { color: var(--text); border-color: var(--dim) } .vps-facts-form__usage-chip[aria-pressed=true] { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--tint); color: var(--accent) } .vps-facts-form__usage-chip:disabled { opacity: .5 }
+.vps-facts-form .tg { display: flex; align-items: center; gap: 11px; width: fit-content; min-height: 24px; font-size: 14px; cursor: pointer }
+.vps-facts-form .tg input { position: static; opacity: 1; pointer-events: auto; clip-path: none; margin: 0; width: 34px; height: 20px; border: 0; border-radius: 10px; background: radial-gradient(circle at 10px 50%, var(--text) 6.5px, transparent 7px) var(--line-2); transition: background-color var(--quick) } .vps-facts-form .tg input:checked { background: radial-gradient(circle at 24px 50%, var(--on-accent) 6.5px, transparent 7px) var(--accent) } .vps-facts-form .tg input::after { display: none }
+.vps-facts-form .opt { margin: 0; border-top: 1px solid var(--line) }
+.vps-facts-form .opt > summary { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0; cursor: pointer; list-style: none; font-size: 13px; font-weight: 600 } .vps-facts-form .opt > summary::-webkit-details-marker { display: none }
+.vps-facts-form .opt > summary::before { content: ''; order: 3; width: 7px; height: 7px; margin: 0 6px 0 auto; border: solid var(--dim); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform var(--quick) } .vps-facts-form .opt[open] > summary::before { transform: translateY(3px) rotate(-135deg) }
+.vps-facts-form .opt > summary > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 12px; font-weight: 400 }
+
+/* 国家选择浮在表单上方，不再把后面的字段推走 */
+.vps-facts-form .combo-list { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(440px, 100cqw); max-height: 380px; overflow: auto; margin: 0; padding: 12px; border: 1px solid var(--line-2); border-radius: var(--r-l); background: var(--raised); box-shadow: var(--float); animation: hf-pop var(--quick) var(--ease); display: grid; gap: 12px }
+.vps-facts-form .combo-list[hidden] { display: none }
+.vps-facts-form .combo-section { display: grid; gap: 6px } .vps-facts-form .combo-group { color: var(--dim); font-size: 12px; font-weight: 400 } .vps-facts-form .combo-chips { display: flex; flex-wrap: wrap; gap: 4px }
+.vps-facts-form .combo-chip { padding: 4px 10px; border: 0; border-radius: var(--r-s); background: var(--press); font-size: 13px; line-height: 20px; cursor: pointer }
+.vps-facts-form .combo-option { display: flex; justify-content: space-between; gap: 12px; padding: 7px 10px; border-radius: var(--r-s); font-size: 13px; cursor: pointer } .vps-facts-form .combo-option__hint { color: var(--dim); font: 12px/18px var(--font-mono) }
+.vps-facts-form .combo-more__btn { padding: 8px 10px; border-radius: var(--r-s); background: none; color: var(--sub); font-size: 13px; cursor: pointer }
+.vps-facts-form :is(.combo-chip, .combo-option, .combo-more__btn).is-active { background: color-mix(in srgb, var(--text) 14%, transparent); color: var(--text) } .vps-facts-form :is(.combo-chip, .combo-option).is-selected { background: var(--tint); color: var(--accent) }
+.vps-facts-form :is(.combo-others, .combo-results) { display: grid; gap: 0; max-height: none; overflow: visible }
+@container (max-width: 560px) { .vps-facts-form__group { grid-template-columns: minmax(0, 1fr); gap: 12px } }
+@container (max-width: 400px) { .vps-facts-form__fields { grid-template-columns: minmax(0, 1fr) } }
+}

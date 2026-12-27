@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../../lib/apiRequest'
 import { applyRecordClientCleanup, type RecordCleanupAck } from '../../../lib/recordClientCleanup'
 import type { RecordAllocation, RecordDetail, RecordDraft, RecordMutationResult } from '../../../lib/types'
-import { boundPublication, discardUserDrafts, draftBufferKey, draftBufferRecordId, memoryDraftBufferStore, readUnsyncedDraft, writeUnsyncedDraft } from '../draftBuffer'
+import { boundPublication, discardUserDrafts, DraftWriteInvalidatedError, draftBufferKey, draftBufferRecordId, memoryDraftBufferStore, readUnsyncedDraft, writeUnsyncedDraft, type UnsyncedDraft } from '../draftBuffer'
 import { emptyRecordDraftPayload, recordAllocationFixture, recordDetailFixture, recordRevisionFixture } from '../testFixtures'
 import { useRecordDraft, type PublishEvidence } from './useRecordDraft'
 
@@ -55,6 +55,193 @@ describe('useRecordDraft', () => {
     vi.useRealTimers()
   })
 
+
+  it('loads a requested new-record draft and retains its completion time', async () => {
+    const completed = '2026-08-17T10:00:00Z'
+    api.getRecordDraft.mockResolvedValue(draftFixture({ draft_id: 'rdf_requested', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'requested draft', completed_at: completed } }))
+    const store = memoryDraftBufferStore()
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_requested', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    expect(api.getRecordDraft).toHaveBeenCalledWith('rdf_requested')
+    expect(result.current.state.draft?.draft_id).toBe('rdf_requested')
+    expect(result.current.state.payload.completed_at).toBe(completed)
+  })
+
+  it('closes the requested draft when authorization is denied', async () => {
+    api.getRecordDraft.mockRejectedValue(new ApiError(403, 'forbidden'))
+    const store = memoryDraftBufferStore()
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_denied', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('revoked'))
+    expect(result.current.state.draft).toBeNull()
+    expect(result.current.state.payload.body_markdown).toBe('')
+  })
+
+  it('does not let a late draft response replace a different selected draft', async () => {
+    const delayed = withResolvers<RecordDraft>()
+    api.getRecordDraft.mockImplementation((id: string) => id === 'rdf_first' ? delayed.promise : Promise.resolve(draftFixture({ draft_id: id, payload: { ...emptyRecordDraftPayload('usr_1'), title: 'second' } })))
+    const store = memoryDraftBufferStore()
+    const { result, rerender } = renderHook(({ id }) => useRecordDraft({ mode: 'new', draftId: id, userId: 'usr_1', store }), { initialProps: { id: 'rdf_first' } })
+    await waitFor(() => expect(api.getRecordDraft).toHaveBeenCalledWith('rdf_first'))
+    rerender({ id: 'rdf_second' })
+    await waitFor(() => expect(result.current.state.payload.title).toBe('second'))
+    await act(async () => delayed.resolve(draftFixture({ draft_id: 'rdf_first', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'first' } })))
+    expect(result.current.state.payload.title).toBe('second')
+  })
+
+  it('opens another draft without reading or overwriting the ordinary new-record buffer', async () => {
+    const store = memoryDraftBufferStore()
+    const key = draftBufferKey('usr_1')
+    await seedUnsyncedDraft(store, { key, userId: 'usr_1', draftId: 'rdf_other', etag: 'old-etag', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'local A' }, updatedAt: Date.now() })
+    api.getRecordDraft.mockResolvedValue(draftFixture({ draft_id: 'rdf_requested', etag: 'new-etag', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'server B' } }))
+    const { result, unmount } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_requested', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    expect(result.current.state.payload.title).toBe('server B')
+    expect(result.current.state.conflictServer).toBeNull()
+    unmount()
+    expect(await readUnsyncedDraft(store, key)).toMatchObject({ draftId: 'rdf_other', etag: 'old-etag', payload: { title: 'local A' } })
+  })
+
+  it.each([403, 404, 410])('denying selected draft B with %s preserves unrelated workspaces', async (status) => {
+    const store = memoryDraftBufferStore()
+    const a = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_a', etag: 'etag-a', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'ordinary A' }, updatedAt: Date.now() }
+    const p = { key: 'usr_1:new:vps:vps_001', userId: 'usr_1', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'subject P' }, updatedAt: Date.now() }
+    await seedUnsyncedDraft(store, a)
+    await seedUnsyncedDraft(store, p)
+    api.getRecordDraft.mockRejectedValue(new ApiError(status, 'forbidden'))
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('revoked'))
+    expect(await store.get(a.key)).toEqual(a)
+    expect(await store.get(p.key)).toEqual(p)
+  })
+
+  it('does not resume another draft’s unresolved publication while opening B', async () => {
+    const store = memoryDraftBufferStore()
+    const pending = { version: 1 as const, phase: 'reserving' as const, allocationKey: 'allocation-a', requestDigest: 'digest-a', idempotencyKey: 'publish-a', request: { draft_id: 'rdf_a', draft_etag: 'etag-a' } }
+    const a = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_a', etag: 'etag-a', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'unresolved A' }, updatedAt: Date.now(), publication: pending }
+    await seedUnsyncedDraft(store, a)
+    api.getRecordDraft.mockResolvedValue(draftFixture({ draft_id: 'rdf_b', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'B' } }))
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    expect(result.current.state.payload.title).toBe('B')
+    expect(api.createRecordAllocation).not.toHaveBeenCalled()
+    expect(api.createRecord).not.toHaveBeenCalled()
+    expect(await store.get(a.key)).toEqual(a)
+  })
+
+  it('opens B while an unrelated legacy A reservation remains untouched', async () => {
+    const store = memoryDraftBufferStore()
+    const reservation = { key: 'usr_1:new:evidence-reservation', userId: 'usr_1', payload: emptyRecordDraftPayload('usr_1'), updatedAt: Date.now(), evidenceReservation: { allocationKey: 'a-key', requestDigest: 'a-digest' } }
+    await seedUnsyncedDraft(store, reservation)
+    api.getRecordDraft.mockResolvedValue(draftFixture({ draft_id: 'rdf_b' }))
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    expect(result.current.state.draft?.draft_id).toBe('rdf_b')
+    expect(await store.get(reservation.key)).toEqual(reservation)
+  })
+
+  it('does not replay either publication when a legacy B claim collides with an existing B buffer', async () => {
+    const store = memoryDraftBufferStore()
+    const publication = { version: 1 as const, phase: 'reserving' as const, allocationKey: 'legacy-allocation', requestDigest: 'legacy-digest', idempotencyKey: 'legacy-publish', request: { draft_id: 'rdf_b', draft_etag: 'etag-b' } }
+    const legacy = { key: 'usr_1:new', userId: 'usr_1', draftId: 'rdf_b', etag: 'etag-b', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'legacy B' }, updatedAt: Date.now(), publication }
+    const selected = { ...legacy, key: 'usr_1:new:draft:rdf_b', payload: { ...legacy.payload, title: 'selected B' }, publication: { ...publication, idempotencyKey: 'selected-publish' } }
+    await seedUnsyncedDraft(store, legacy)
+    await seedUnsyncedDraft(store, selected)
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('error'))
+    expect(api.createRecordAllocation).not.toHaveBeenCalled()
+    expect(api.createRecord).not.toHaveBeenCalled()
+    expect(await store.get(legacy.key)).toEqual(legacy)
+    expect(await store.get(selected.key)).toEqual(selected)
+  })
+
+  it.each(['selected', 'legacy'])('replays the same %s draft publication before rechecking a consumed draft', async (location) => {
+    let store = memoryDraftBufferStore()
+    const selected = draftFixture({ draft_id: 'rdf_b' })
+    api.getRecordDraft.mockResolvedValueOnce(selected).mockRejectedValue(new ApiError(404, 'gone'))
+    api.patchRecordDraft.mockResolvedValue(selected)
+    api.createRecord.mockRejectedValue(new TypeError('response lost'))
+    const first = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(first.result.current.state.status).toBe('ready'))
+    act(() => first.result.current.commands.patchPayload({ title: 'B pending' }))
+    await act(async () => { expect(await first.result.current.commands.publish()).toBe(false) })
+    expect(first.result.current.state.publicationPending).toBe(true)
+    const original = api.createRecord.mock.calls[0]
+    expect(original).toBeDefined()
+    first.unmount()
+    if (location === 'legacy') {
+      const key = draftBufferKey('usr_1', draftBufferRecordId(undefined, undefined, 'rdf_b'))
+      const pending = await store.get(key)
+      expect(pending?.publication).toBeDefined()
+      store = memoryDraftBufferStore()
+      await store.set({ ...pending!, key: 'usr_1:new' }, await store.captureScope('usr_1'))
+    }
+    const second = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(api.createRecord).toHaveBeenCalledTimes(2))
+    expect(api.createRecord.mock.calls[1]).toEqual(original)
+    expect(api.getRecordDraft).toHaveBeenCalledTimes(1)
+    expect(second.result.current.state.payload.title).toBe('B pending')
+    expect(second.result.current.state.publicationPending).toBe(true)
+  })
+
+  it.each(['saved', 'denied'])('does not delete a newer same-draft buffer after a stale save is %s', async (outcome) => {
+    const store = memoryDraftBufferStore()
+    const key = draftBufferKey('usr_1', draftBufferRecordId(undefined, undefined, 'rdf_b'))
+    const original = { key, userId: 'usr_1', draftId: 'rdf_b', etag: 'etag-b', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'older B' }, updatedAt: Date.now() }
+    const newer = { ...original, payload: { ...original.payload, title: 'newer B' }, updatedAt: original.updatedAt + 1 }
+    await seedUnsyncedDraft(store, original)
+    const server = draftFixture({ draft_id: 'rdf_b', etag: 'etag-b' })
+    api.getRecordDraft.mockResolvedValue(server)
+    const response = withResolvers<RecordDraft>()
+    api.patchRecordDraft.mockReturnValue(response.promise)
+    const { result } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_b', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    let saving!: Promise<unknown>
+    act(() => { saving = result.current.commands.saveDraft() })
+    await waitFor(() => expect(api.patchRecordDraft).toHaveBeenCalled())
+    await seedUnsyncedDraft(store, newer)
+    await act(async () => {
+      if (outcome === 'saved') response.resolve(server)
+      else response.reject(new ApiError(403, 'forbidden'))
+      await saving
+    })
+    expect(await store.get(key)).toEqual(newer)
+  })
+
+  it('ignores a failed pageshow read from the previously selected draft', async () => {
+    const store = memoryDraftBufferStore()
+    api.getRecordDraft.mockImplementation((id: string) => Promise.resolve(draftFixture({ draft_id: id, payload: { ...emptyRecordDraftPayload('usr_1'), title: id } })))
+    const { result, rerender } = renderHook(({ id }) => useRecordDraft({ mode: 'new', draftId: id, userId: 'usr_1', store }), { initialProps: { id: 'rdf_b' } })
+    await waitFor(() => expect(result.current.state.payload.title).toBe('rdf_b'))
+    const pending = withResolvers<UnsyncedDraft | undefined>()
+    const read = vi.spyOn(store, 'readUnexpired').mockReturnValueOnce(pending.promise)
+    act(() => window.dispatchEvent(new Event('pageshow')))
+    await waitFor(() => expect(read).toHaveBeenCalled())
+    rerender({ id: 'rdf_c' })
+    await waitFor(() => expect(result.current.state.payload.title).toBe('rdf_c'))
+    await act(async () => { pending.reject(new DraftWriteInvalidatedError()); await Promise.resolve() })
+    expect(result.current.state.status).toBe('ready')
+    expect(result.current.state.payload.title).toBe('rdf_c')
+  })
+
+  it('preserves a selected draft’s own local version and ETag until conflict resolution', async () => {
+    const store = memoryDraftBufferStore()
+    const key = draftBufferKey('usr_1', draftBufferRecordId(undefined, undefined, 'rdf_requested'))
+    await seedUnsyncedDraft(store, { key, userId: 'usr_1', draftId: 'rdf_requested', etag: 'old-etag', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'local B' }, updatedAt: Date.now() })
+    api.getRecordDraft.mockResolvedValue(draftFixture({ draft_id: 'rdf_requested', etag: 'new-etag', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'server B' } }))
+    const { result, unmount } = renderHook(() => useRecordDraft({ mode: 'new', draftId: 'rdf_requested', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.status).toBe('conflict'))
+    expect(result.current.state.conflictServer?.title).toBe('server B')
+    await act(async () => {
+      result.current.commands.dismissConflict()
+      result.current.commands.patchPayload({ title: 'implicit overwrite' })
+      await result.current.commands.saveDraft()
+    })
+    expect(result.current.state.status).toBe('conflict')
+    expect(result.current.state.payload.title).toBe('local B')
+    expect(api.patchRecordDraft).not.toHaveBeenCalled()
+    unmount()
+    await waitFor(async () => expect(await readUnsyncedDraft(store, key)).toMatchObject({ draftId: 'rdf_requested', etag: 'old-etag', payload: { title: 'local B' } }))
+  })
 
   it('loads an existing record and maps it into the editor payload', async () => {
     api.getRecord.mockResolvedValue(recordDetailFixture())
@@ -839,7 +1026,18 @@ describe('useRecordDraft', () => {
   const bufferedAt = Date.now() - 60 * 60 * 1000
   const serverDraftAt = new Date(bufferedAt + 30 * 60 * 1000).toISOString()
 
-  it('lets a newer server draft win over a previously synced buffer', async () => {
+  it('keeps unsynced edits with the same ETag even when the server clock is ahead', async () => {
+    api.getRecord.mockResolvedValue(recordDetailFixture())
+    api.listRecordDrafts.mockResolvedValue({ items: [draftFixture({ record_id: 'rec_001', updated_at: serverDraftAt })] })
+    const store = memoryDraftBufferStore()
+    await seedUnsyncedDraft(store, { key: draftBufferKey('usr_1', 'rec_001'), userId: 'usr_1', recordId: 'rec_001', draftId: 'dft_001', etag: 'etag-1', payload: { ...emptyRecordDraftPayload('usr_1'), title: 'unsynced' }, updatedAt: bufferedAt })
+    const { result } = renderHook(() => useRecordDraft({ mode: 'edit', recordId: 'rec_001', userId: 'usr_1', store }))
+    await waitFor(() => expect(result.current.state.payload.title).toBe('unsynced'))
+    expect(result.current.state.dirty).toBe(true)
+    expect(result.current.state.status).toBe('ready')
+  })
+
+  it('preserves a local buffer with no draft identity when a server draft exists', async () => {
     api.getRecord.mockResolvedValue(recordDetailFixture())
     api.listRecordDrafts.mockResolvedValue({
       items: [draftFixture({
@@ -862,9 +1060,12 @@ describe('useRecordDraft', () => {
       userId: 'usr_1',
       store,
     }))
-    await waitFor(() => expect(result.current.state.payload.title).toBe('newer server draft'))
-    expect(result.current.state.dirty).toBe(false)
-    await expect(readUnsyncedDraft(store, draftBufferKey('usr_1', 'rec_001'))).resolves.toBeUndefined()
+    await waitFor(() => expect(result.current.state.status).toBe('conflict'))
+    expect(result.current.state.payload.title).toBe('stale local')
+    expect(result.current.state.conflictServer?.title).toBe('newer server draft')
+    expect(result.current.state.dirty).toBe(true)
+    expect((await readUnsyncedDraft(store, draftBufferKey('usr_1', 'rec_001')))?.payload.title).toBe('stale local')
+    expect(api.patchRecordDraft).not.toHaveBeenCalled()
   })
 
   it('fetches the open draft by id when the listed page omits it', async () => {
@@ -893,9 +1094,11 @@ describe('useRecordDraft', () => {
       userId: 'usr_1',
       store,
     }))
-    await waitFor(() => expect(result.current.state.payload.title).toBe('fetched draft'))
+    await waitFor(() => expect(result.current.state.status).toBe('conflict'))
+    expect(result.current.state.payload.title).toBe('stale local')
+    expect(result.current.state.conflictServer?.title).toBe('fetched draft')
     expect(api.getRecordDraft).toHaveBeenCalledWith('dft_hidden')
-    expect(result.current.state.dirty).toBe(false)
+    expect(result.current.state.dirty).toBe(true)
   })
 
   it('keeps buffering locally but pauses server autosave while a conflict resolver is open', async () => {

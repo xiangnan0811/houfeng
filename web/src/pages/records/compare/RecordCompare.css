@@ -1,0 +1,412 @@
+@layer pages {
+/* Record Horizontal Comparison (记录横向比较：84px 对象轨道 + 细带可比性 + 单行条件 + 偏移条矩阵主仪表) */
+.rc-page { gap: var(--gap) }
+.btn.rc-touch-target { min-height: 44px; min-width: 44px }
+
+.rc-state-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 88px;
+  padding: 20px 22px;
+  color: var(--sub);
+  font-size: 13.5px;
+}
+.rc-state-copy { display: flex; flex-direction: column; gap: 3px }
+.rc-state-copy strong { font-size: 14px; color: var(--text); font-weight: 600 }
+.rc-state-copy span { font-size: 12.5px; color: var(--dim) }
+.rc-state-actions { display: inline-flex; align-items: center; gap: 8px; flex: none }
+
+/* ---- Row 1: Horizontal Object Track (84px tall slots) ---- */
+.rc-track {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+.rc-slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 84px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  background: var(--panel);
+  min-width: 0;
+  transition: border-color var(--quick), background-color var(--quick);
+}
+.rc-slot.is-base {
+  border-color: color-mix(in srgb, var(--slot-color, var(--accent)) 55%, var(--line));
+}
+.rc-slot__top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.rc-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--slot-color, var(--chart-1));
+  flex: none;
+}
+.rc-base-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  flex: none;
+}
+.rc-slot__menu { margin-left: auto; flex: none }
+.rc-slot__name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-slot__meta {
+  font-size: 11.5px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-slot-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 84px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-l);
+  background: transparent;
+  color: var(--dim);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color var(--quick), color var(--quick), background-color var(--quick);
+}
+.rc-slot-add > span { display: inline-flex; align-items: center; gap: 5px; font-weight: 500 }
+.rc-slot-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--tint);
+}
+.rc-slot-add small { font-size: 11.5px; color: var(--text) }
+
+/* Candidate checklist panel when in candidate mode */
+.rc-candidates { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px }
+.rc-cand-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.rc-cand-list { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.rc-cand-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  cursor: pointer;
+}
+.rc-cand-item.is-on { border-color: var(--accent); background: var(--tint) }
+.rc-cand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.rc-cand-copy strong { font-size: 13px; color: var(--text); font-weight: 500 }
+.rc-cand-copy span { font-size: 11.5px; color: var(--dim) }
+
+/* ---- Row 2: Thin Comparability Strip (5 equal segments) ---- */
+.rc-compat-wrap { display: flex; flex-direction: column }
+.rc-compat-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--quick), background-color var(--quick);
+}
+.rc-compat-strip:hover { border-color: var(--line-2); background: var(--hover) }
+.rc-compat-cell { display: flex; flex-direction: column; gap: 5px; min-width: 0 }
+.rc-compat-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-2);
+}
+.rc-compat-cell.is-warn .rc-compat-bar { background: var(--t-alert) }
+.rc-compat-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rc-compat-cell.is-warn .rc-compat-label { color: var(--t-alert); font-weight: 500 }
+
+.rc-compat-drawer {
+  margin-top: 6px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--panel);
+}
+.rc-compat-list { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px }
+.rc-compat-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12.5px }
+.rc-compat-list strong { color: var(--t-alert); font-weight: 500 }
+
+/* ---- Row 3: Single-line Conditions Toolbar ---- */
+.rc-cond-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rc-cond-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--panel);
+  color: var(--sub);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--quick), color var(--quick);
+}
+.rc-cond-pill:hover { border-color: var(--line-2); color: var(--text) }
+.rc-cond-bar .hf-spring { flex: 1 }
+
+/* ---- Row 4: Main Deviation Matrix Instrument ---- */
+.rc-matrix-panel { overflow: hidden }
+.rc-matrix-scroll { overflow-x: auto }
+.rc-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  min-width: 660px;
+}
+.rc-matrix th,
+.rc-matrix td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.rc-matrix thead th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+  text-align: left;
+  background: color-mix(in srgb, var(--sunk) 50%, transparent);
+}
+.rc-matrix__th-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rc-matrix__th-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text) }
+
+.rc-matrix-row {
+  cursor: pointer;
+  transition: background-color var(--quick);
+}
+.rc-matrix-row:hover { background: var(--hover) }
+.rc-matrix-row.is-open { background: color-mix(in srgb, var(--tint) 55%, transparent) }
+
+.rc-metric-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rc-metric-cell strong { font-size: 13.5px; font-weight: 500; color: var(--text) }
+.rc-metric-cell .hf-icon { color: var(--dim); flex: none }
+
+.rc-base-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rc-base-cell strong { font-size: 14px; font-weight: 600; color: var(--text) }
+.rc-base-cell span { font-size: 11px; color: var(--dim) }
+
+/* Diverging offset bar cell (direction only: --chart-1 positive, --chart-4 negative) */
+.rc-dev-cell {
+  display: grid;
+  grid-template-columns: minmax(40px, 1fr) 106px;
+  align-items: center;
+  gap: 10px;
+}
+.rc-dev-track {
+  position: relative;
+  flex: 1;
+  height: 16px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--sunk) 75%, transparent);
+}
+.rc-dev-mid {
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  bottom: 1px;
+  width: 1px;
+  background: var(--line-2);
+}
+.rc-dev-fill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 2px;
+}
+.rc-dev-fill.is-pos { left: 50%; background: var(--chart-1) }
+.rc-dev-fill.is-neg { right: 50%; background: var(--chart-4) }
+.rc-dev-val {
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-align: right;
+}
+.rc-dev-val.is-pos { color: var(--chart-1) }
+.rc-dev-val.is-neg { color: var(--chart-4) }
+
+.rc-same-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+.rc-same-cell i { width: 6px; height: 6px; border-radius: 50%; background: var(--dim) }
+
+.rc-missing-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 28px;
+  border-radius: 4px;
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    color-mix(in srgb, var(--line-2) 40%, transparent) 5px,
+    color-mix(in srgb, var(--line-2) 40%, transparent) 7px
+  );
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+/* Inline expanded aligned overlapping trend chart inside matrix row */
+.rc-trend-row td {
+  padding: 16px 20px;
+  background: var(--sunk);
+}
+.rc-trend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.rc-trend-title { font-size: 13px; font-weight: 600; color: var(--text) }
+.rc-trend-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 12px; color: var(--sub) }
+.rc-trend-legend span { display: inline-flex; align-items: center; gap: 5px }
+.rc-trend-legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px }
+.rc-trend-legend i.is-base { height: 3px }
+
+.rc-trend-box { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; align-items: stretch }
+.rc-trend-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+  text-align: right;
+  padding: 2px 0;
+}
+.rc-trend-svg { width: 100%; height: 176px; display: block }
+.rc-trend-x {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+  margin-top: 4px;
+}
+
+/* Non-series pairwise rows */
+.rc-pair-list { margin: 0; padding: 0; display: flex; flex-direction: column }
+.rc-pair-row {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+}
+.rc-pair-row + .rc-pair-row { border-top: 1px solid var(--line) }
+.rc-pair-name { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text); font-weight: 500 }
+
+/* Technical footer */
+.rc-tech-foot { padding: 10px 18px; border-top: 1px solid var(--line); font-size: 12px; color: var(--dim) }
+.rc-tech-foot summary { cursor: pointer }
+.rc-tech-dl { margin: 8px 0 0; display: grid; gap: 4px; font-size: 11.5px }
+.rc-tech-dl div { display: flex; gap: 10px; flex-wrap: wrap }
+.rc-tech-dl dt { color: var(--dim); min-width: 68px }
+.rc-tech-dl dd { margin: 0; color: var(--sub); word-break: break-all }
+
+/* Object picker (production dialog): a two-column pick list, the technical id out of the way */
+.modal-content:has(.record-compare-picker__subjects) { width: min(100%, 820px) }
+.record-compare-picker__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 16px; padding: 10px 0; border: 0; border-top: 1px solid var(--line) }
+.record-compare-picker__row > details { grid-column: 1 / -1; margin: 0; color: var(--dim); font-size: 11.5px }
+.record-compare-picker__subjects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; margin: 0; padding: 0 }
+.record-compare-picker__subject { display: grid; grid-template-columns: 136px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 40px; padding: 0; border: 0 }
+.record-compare-picker__subject > .btn { justify-content: flex-start; overflow: hidden }
+.record-compare-picker__subject > .record-muted { overflow: hidden; color: var(--dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap }
+.record-compare-picker__subject details { margin: 0; color: var(--dim); font-size: 11.5px; opacity: .6 } .record-compare-picker__subject:hover details, .record-compare-picker__subject details:is([open], :focus-within) { opacity: 1 }
+.record-compare-picker__subject summary { cursor: pointer; white-space: nowrap }
+
+/* Conditions & Save modals */
+.rc-modal-form { display: flex; flex-direction: column; gap: 12px }
+.rc-modal-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.rc-save-preview {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sunk);
+  font-size: 12.5px;
+  color: var(--sub);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rc-save-textarea { min-height: 92px; font-size: 13.5px; resize: vertical }
+
+@media (max-width: 960px) {
+  .rc-cand-list { grid-template-columns: minmax(0, 1fr) }
+  .rc-compat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+}

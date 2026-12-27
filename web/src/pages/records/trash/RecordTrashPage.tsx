@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { visualAttrs } from '../../../ui/visualAttrs'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useBlocker, useLocation, useSearchParams, type BlockerFunction } from 'react-router-dom'
+import { Icon, Notice, PageHead, Panel, State, toneOf, Views } from '../../../ui'
 
-import { Badge, Button, SegmentedControl, Timestamp } from '../../../components/atoms'
+import { Button } from '../../../components/atoms'
+import { isInteractiveRowTarget } from '../../../components/atoms/rowInteraction'
 import { PageState } from '../../../components/PageState'
 import { managementAccessForSession, permanentDeleteSupportedForSession } from '../../../lib/auth-client'
 import { useAuth } from '../../../lib/auth-context'
@@ -12,7 +15,6 @@ import { RecordTrashDeleteReviewDialog, RecordTrashLeaveDialog, RecordTrashResto
 import {
   formatDecimalBytes,
   formatExactBytes,
-  RECORD_TRASH_CLEANUP_UNKNOWN,
   RECORD_TRASH_FILTER_LABELS,
   RECORD_TRASH_SORT_LABELS,
   RECORD_TRASH_STATE_COPY,
@@ -22,7 +24,6 @@ import {
   recordTrashCleanupUrgency,
   recordTrashEstimateUrgency,
   recordTrashFilterCounts,
-  recordTrashItemInGrace,
   recordTrashItemMatches,
   sortRecordTrashItems,
 } from './recordTrashPresentation'
@@ -42,6 +43,10 @@ import {
   useRecordTrashBatch,
 } from './useRecordTrashBatch'
 import { useRecordTrashPolicy } from './useRecordTrashPolicy'
+import { Ago, RecordSectionNav, RowSkeleton, SectionTitle } from '../RecordSearchParts'
+import { fullTime, shortDay } from '../recordSearchPresentation'
+import { CleanupCountdown } from './RecordTrashCountdown'
+import { RecordTrashPolicyFacts } from './RecordTrashPolicyFacts'
 import './RecordTrash.css'
 
 const PAGE_SIZE = 50
@@ -110,7 +115,6 @@ export function RecordTrashPage() {
     return (
       <PageState
         kind="empty"
-        eyebrow="运维记录"
         title="无权管理回收站"
         description="只有当前有效的主管理员可以查看回收站管理页。可在记录列表「生命周期 → 回收站」查看自己有权访问的记录。"
         action={<Link className="btn md secondary" to="/records">返回记录列表</Link>}
@@ -121,7 +125,6 @@ export function RecordTrashPage() {
 }
 
 function RecordTrashManager() {
-  const headingId = useId()
   const auth = useAuth()
   const deleteSupported = permanentDeleteSupportedForSession(auth)
   const location = useLocation()
@@ -281,7 +284,6 @@ function RecordTrashManager() {
     return (
       <PageState
         kind="empty"
-        eyebrow="运维记录"
         title="无权管理回收站"
         description="当前账号无权查看回收站管理页。"
         action={<Link className="btn md secondary" to="/records">返回记录列表</Link>}
@@ -300,197 +302,105 @@ function RecordTrashManager() {
   const earliestUrgency = cleanupActive && status ? recordTrashCleanupUrgency(status.earliest_cleanup_at, nowMs) : null
   const capacityPressure = recordTrashCapacityPressure(status)
   const inspectState = recordTrashInspectState(`${location.pathname}${location.search}`, location.key)
+  const largest = Math.max(1, ...(items ?? []).map((item) => item.logical_bytes))
+  const loadingItems = itemsLoad.phase === 'loading'
 
   return (
-    <div className="page record-trash-page">
-      <header className="page__head">
-        <div>
-          <h1 className="page__title" id={headingId}>回收站</h1>
-          <p className="page-sub">
-            {status?.observed_at ? <>统计读取于 <Timestamp value={status.observed_at} mode="both" /></> : '查看、恢复或永久删除回收站中的记录。'}
-          </p>
-        </div>
-        <div className="page__actions">
-          <Link className="btn md secondary" to="/settings?tab=record-trash">回收站规则</Link>
-          <Button size="md" variant="secondary" disabled={busy} onClick={refresh}>刷新</Button>
-        </div>
-      </header>
+    <div className="hf-page rs-page">
+      <PageHead title={<SectionTitle name="回收站" />} actions={(
+        <>
+          <Link className="btn md ghost" to="/settings?tab=record-trash"><Icon name="settings" size={15} />回收站规则</Link>
+          <Button variant="secondary" disabled={busy} onClick={refresh}><Icon name="refresh" size={14} />刷新</Button>
+        </>
+      )}><RecordSectionNav /></PageHead>
 
       {query.review === 'activation' ? (
-        <section className="record-trash-page__review" data-testid="record-trash-review-banner" aria-label="启用后的审阅">
+        <section className="rt-review" data-testid="record-trash-review-banner" aria-label="启用后的审阅">
+          <Icon name={status && !boundaryRemains(status) ? 'ok' : 'info'} size={18} />
           {!status ? (
-            <p className="record-trash-page__review-title">{policyLoad.phase === 'loading' ? '正在读取回收站状态…' : '暂时无法确认剩余记录。'}</p>
+            <p>{policyLoad.phase === 'loading' ? '正在读取回收站状态…' : '暂时无法确认剩余记录。'}</p>
           ) : boundaryRemains(status) ? (
-            <>
-              <p className="record-trash-page__review-title">自动清理已启用，现有记录获得完整宽限期</p>
-              <p className="record-trash-page__review-text">
-                {deleteSupported
-                  ? '宽限期内的记录在截止前不会被自动删除。你可以现在恢复需要保留的记录，或确认后永久删除不再需要的记录；勾选的建议只是起点，提交前可随时修改。'
-                  : '宽限期内的记录在截止前不会被自动删除。你可以现在恢复需要保留的记录；当前部署不支持在此永久删除。勾选的建议只是起点，提交前可随时修改。'}
-              </p>
-              {query.select === 'suggested' ? (
-                <p className="record-trash-page__review-text">已预选 {suggestedCount} 条建议处理的记录，可取消勾选。</p>
-              ) : null}
-            </>
+            <p>
+              <strong>自动清理已启用，现有记录获得完整宽限期</strong>
+              截止前不会自动删除。{deleteSupported ? '你可以现在恢复或永久删除' : '你可以现在恢复需要保留的记录，当前部署不支持在此永久删除'}
+              {query.select === 'suggested' ? `；已预选 ${suggestedCount} 条建议处理的记录，可取消勾选` : ''}。
+            </p>
           ) : (
-            <p className="record-trash-page__review-title">回收站已没有到期或超出容量的记录。</p>
+            <p><strong>回收站已没有到期或超出容量的记录。</strong></p>
           )}
         </section>
       ) : null}
 
-      <section className="record-trash-page__status" aria-label="回收站状态" aria-busy={policyLoad.phase === 'loading'}>
-        <div className="record-trash-summary__head">
-          {stateCopy ? <Badge variant="state" tone={stateCopy.tone} withDot>{stateCopy.label}</Badge> : null}
-          {status && !status.supported ? <Badge variant="info">当前部署不支持自动清理</Badge> : null}
-          {policyLoad.phase === 'loading' && !status ? <span className="record-muted" role="status">正在读取回收站状态…</span> : null}
-        </div>
-        {policyLoad.phase === 'error' ? (
-          <div className="record-trash-summary__error">
-            <p className="record-trash-summary__desc" role="alert">{policyLoad.message}</p>
-            <Button size="sm" variant="secondary" onClick={reloadPolicy}>重试</Button>
-          </div>
-        ) : null}
-        {stateCopy ? <p className="record-trash-summary__desc">{stateCopy.description}</p> : null}
-        {status ? (
-          <dl className="record-trash-facts" aria-label="回收站概况">
-            <div className="record-trash-facts__item">
-              <dt>记录</dt>
-              <dd>{status.total_count === null ? '未知' : `${status.total_count} 条`}</dd>
-            </div>
-            <div className="record-trash-facts__item">
-              <dt>已到期</dt>
-              <dd>{status.overdue_count === null ? '未知' : `${status.overdue_count} 条`}</dd>
-            </div>
-            <div className="record-trash-facts__item">
-              <dt>超出容量</dt>
-              <dd>{status.over_capacity_bytes === null ? '未知' : status.over_capacity_bytes === 0 ? '未超出' : formatDecimalBytes(status.over_capacity_bytes)}</dd>
-            </div>
-            <div className="record-trash-facts__item">
-              <dt>宽限期内</dt>
-              <dd>{status.grace_count === null ? '未知' : `${status.grace_count} 条`}</dd>
-            </div>
-            {cleanupActive ? (
-              <div className="record-trash-facts__item record-trash-facts__item--wide">
-                <dt>最早可能自动清理</dt>
-                <dd>
-                  {status.earliest_cleanup_at ? <Timestamp value={status.earliest_cleanup_at} mode="both" /> : '暂无'}
-                  {earliestUrgency ? (
-                    <Badge tone={earliestUrgency === 'imminent' ? 'critical' : 'alert'}>
-                      {earliestUrgency === 'imminent' ? '24 小时内' : '7 天内'}
-                    </Badge>
-                  ) : null}
-                </dd>
-              </div>
-            ) : null}
-          </dl>
-        ) : null}
-      </section>
-
       {batch.progress.length > 0 ? (
-        <section className="record-trash-page__progress" aria-label="处理进度">
-          <div className="record-trash-page__progress-head">
-            <p className="record-trash-page__progress-summary" role="status">
-              已完成 {done} 条，处理中 {pending} 条，未完成 {failed} 条
-            </p>
-            <div className="record-trash-page__progress-actions">
-              {retryable.length > 0 ? (
-                <Button size="sm" variant="secondary" disabled={busy} onClick={batch.retryUnresolved}>重试未完成项</Button>
-              ) : null}
-              <Button size="sm" variant="ghost" disabled={batch.running} onClick={batch.clearProgress}>清除结果</Button>
-            </div>
-          </div>
-          {pending > 0 ? (
-            <p className="record-muted">已提交的删除在关闭页面后仍由服务端继续完成；尚未提交的项不会在后台发出。</p>
-          ) : null}
-          <ol className="record-trash-page__progress-list">
+        <Panel className="rt-progress" flush aria-label="处理进度">
+          <header>
+            <p role="status">已完成 {done} 条，处理中 {pending} 条，未完成 {failed} 条</p>
+            <span className="rt-progress__bar" aria-hidden="true">
+              <i {...visualAttrs({ flex: done, background: 'var(--t-ok)' })} /><i {...visualAttrs({ flex: failed, background: 'var(--t-critical)' })} /><i {...visualAttrs({ flex: pending, background: 'var(--line-2)' })} />
+            </span>
+            {retryable.length > 0 ? (
+              <Button size="sm" variant="secondary" disabled={busy} onClick={batch.retryUnresolved}>重试未完成项</Button>
+            ) : null}
+            <Button size="sm" variant="ghost" disabled={batch.running} onClick={batch.clearProgress}>清除结果</Button>
+          </header>
+          <ol>
             {batch.progress.map((row) => (
-              <li key={row.record_id} className={`record-trash-page__progress-item record-trash-page__progress-item--${progressTone(row)}`}>
-                <span className="record-trash-page__progress-action">{row.action === 'restore' ? '恢复' : '永久删除'}</span>
-                <span className="record-trash-page__progress-title">{row.title || row.record_id}</span>
-                <span className="record-trash-page__progress-state">{progressText(row)}</span>
+              <li key={row.record_id} className={`is-${progressTone(row)}`}>
+                <Icon name={progressTone(row) === 'done' ? 'ok' : progressTone(row) === 'failed' ? 'critical' : 'clock'} size={14} />
+                <strong className="hf-clip">{row.title || row.record_id}</strong>
+                <span>{row.action === 'restore' ? '恢复' : '永久删除'}</span>
+                <em>{progressText(row)}</em>
               </li>
             ))}
           </ol>
-        </section>
+          {pending > 0 ? <p className="rt-progress__note">关闭页面后，已提交的删除仍会完成；尚未提交的不会发出。</p> : null}
+        </Panel>
       ) : null}
 
-      <section className="record-trash-page__list" aria-label="回收站记录列表">
-        <div className="record-trash-page__toolbar">
-          <SegmentedControl
-            label="筛选"
-            items={FILTERS.map((value) => ({ value, label: RECORD_TRASH_FILTER_LABELS[value], ...(value === 'all' ? {} : { count: counts[value] }) }))}
-            value={query.filter}
-            onChange={(filter) => updateQuery({ filter })}
-          />
-          <label className="record-trash-page__sort">
-            <span>排序</span>
-            <select
-              className="input input--compact"
-              value={query.sort}
-              onChange={(event) => updateQuery({ sort: event.target.value as RecordTrashSort })}
-            >
-              {SORTS.map((value) => <option key={value} value={value}>{RECORD_TRASH_SORT_LABELS[value]}</option>)}
-            </select>
-          </label>
-        </div>
-
-        <div className="record-trash-page__selection" role="toolbar" aria-label="批量操作">
-          <span className="record-trash-page__selection-count" aria-live="polite">
-            已选 {selectedItems.length} 条{deleteSupported && selectedProtected > 0 ? `（其中 ${selectedProtected} 条受保护，不会被删除）` : ''}
-          </span>
-          <Button size="sm" variant="secondary" disabled={busy || counts.overdue === 0} onClick={selectAllOverdue}>选择全部已到期</Button>
-          {selected.size > 0 ? (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setSelected(new Map())}>清除选择</Button>
-          ) : null}
-          <span className="record-trash-page__selection-spacer" />
-          <Button size="sm" variant="secondary" disabled={busy || selectedActionable.length === 0} onClick={() => batch.startRestore(selectedActionable)}>
-            恢复所选
-          </Button>
-          {deleteSupported ? (
-            <Button size="sm" variant="danger" disabled={busy || selectedDeletable.length === 0} onClick={() => void batch.startDeleteReview(selectedDeletable)}>
-              永久删除所选…
-            </Button>
-          ) : null}
-        </div>
-        {selectedHeld > 0 ? (
-          <p className="record-muted" role="status">
-            {selectedHeld} 条所选记录已在处理、结果未确认或已处理完，不会加入新的恢复或删除；请在处理进度中查看或重试。
-          </p>
-        ) : null}
-        {selectionChanged > 0 ? (
-          <p className="record-muted" role="status">
-            {selectionChanged} 条所选记录在选中后已被恢复或重新移入回收站，已取消选择；如仍需处理请重新勾选。
-          </p>
-        ) : null}
-        {deleteSupported ? null : (
-          <p className="record-muted">当前部署不支持在回收站永久删除记录；可以恢复所选记录。</p>
-        )}
-
-        {itemsLoad.phase === 'error' ? (
-          <div className="record-trash-summary__error">
-            <p className="record-trash-summary__desc" role="alert">{itemsLoad.message}</p>
-            <Button size="sm" variant="secondary" onClick={refresh}>重试</Button>
+      <div className="rt-cols">
+        <section className="hf-panel is-flush rt-list" aria-label="回收站记录列表">
+          <div className="hf-toolbar">
+            <Views
+              label="筛选"
+              value={query.filter}
+              items={FILTERS.map((value) => ({ value, label: RECORD_TRASH_FILTER_LABELS[value], count: items ? counts[value] : undefined }))}
+              onChange={(filter) => updateQuery({ filter })}
+            />
+            <span className="hf-spring" />
+            {counts.overdue > 0 ? <Button size="sm" variant="ghost" disabled={busy} onClick={selectAllOverdue}>选择全部已到期</Button> : null}
+            <label className="filter-select">
+              <span className="filter-select__label">排序</span>
+              <select className="filter-select__control" value={query.sort} onChange={(event) => updateQuery({ sort: event.target.value as RecordTrashSort })}>
+                {SORTS.map((value) => <option key={value} value={value}>{RECORD_TRASH_SORT_LABELS[value]}</option>)}
+              </select>
+            </label>
           </div>
-        ) : null}
-        {items === null ? (
-          itemsLoad.phase === 'loading' ? <PageState kind="loading" title="正在读取回收站记录" /> : null
-        ) : items.length === 0 ? (
-          <PageState kind="empty" surface="empty" title="回收站是空的" description="移入回收站的记录会出现在这里。" />
-        ) : visible.length === 0 ? (
-          <PageState kind="empty" surface="empty" title="没有符合筛选的记录" description="切换到“全部”查看回收站中的所有记录。" />
-        ) : (
-          <>
-            {capacityPressure ? (
-              <p className="record-muted" data-testid="record-trash-capacity-note">
-                {status?.over_capacity_bytes === null ? '暂时无法确认回收站占用。' : '回收站当前超出容量上限。'}
-                较早的记录被清理后如果仍超出上限，后面的记录可能接着被清理，具体时间无法确定。宽限期内的记录在截止前不会被自动删除。
-              </p>
-            ) : null}
-            <div className="record-trash-page__table-wrap">
-              <table className="record-trash-table" role="table" aria-label="回收站记录" aria-busy={itemsLoad.phase === 'loading'}>
-                <thead role="rowgroup">
-                  <tr role="row">
-                    <th role="columnheader" scope="col" className="record-trash-table__check">
+
+          {itemsLoad.phase === 'error' ? (
+            <div className="rt-message is-error"><p role="alert">{itemsLoad.message}</p><Button size="sm" variant="secondary" onClick={refresh}>重试</Button></div>
+          ) : null}
+          {selectionChanged > 0 ? (
+            <p className="rt-message" role="status">{selectionChanged} 条所选记录在选中后已被恢复或重新移入回收站，已取消选择；如仍需处理请重新勾选。</p>
+          ) : null}
+          {capacityPressure && visible.length > 0 ? (
+            <p className="rt-message" data-testid="record-trash-capacity-note">
+              {status?.over_capacity_bytes === null ? '暂时无法确认回收站占用。' : '回收站当前超出容量上限。'}
+              较早的记录清理后如果仍超出，后面的记录可能接着被清理，具体时间无法确定。宽限期内的记录在截止前不会自动删除。
+            </p>
+          ) : null}
+
+          {items === null ? (
+            loadingItems ? <RowSkeleton label="正在读取回收站记录" /> : null
+          ) : items.length === 0 ? (
+            <PageState kind="empty" title="回收站是空的" description="移入回收站的记录会出现在这里。" />
+          ) : visible.length === 0 ? (
+            <PageState kind="empty" title="没有符合筛选的记录" action={<Button size="sm" variant="secondary" onClick={() => updateQuery({ filter: 'all' })}>查看全部</Button>} />
+          ) : (
+            <>
+              <table className="rt-table" role="table" aria-label="回收站记录" aria-busy={loadingItems}>
+                <thead>
+                  <tr>
+                    <th scope="col" className="rt-check">
                       <input
                         ref={selectAllRef}
                         type="checkbox"
@@ -500,87 +410,116 @@ function RecordTrashManager() {
                         onChange={(event) => toggleAllVisible(event.target.checked)}
                       />
                     </th>
-                    <th role="columnheader" scope="col">标题</th>
-                    <th role="columnheader" scope="col">移入回收站</th>
-                    <th role="columnheader" scope="col" className="record-trash-table__num">占用</th>
-                    <th role="columnheader" scope="col">状态</th>
-                    <th role="columnheader" scope="col">宽限期至</th>
-                    <th role="columnheader" scope="col">最早自动清理</th>
+                    <th scope="col">记录</th>
+                    <th scope="col">占用</th>
+                    <th scope="col">{cleanupActive ? '距自动清理' : '自动清理'}</th>
+                    <th scope="col"><span className="visually-hidden">操作</span></th>
                   </tr>
                 </thead>
-                <tbody role="rowgroup">
+                <tbody>
                   {pageRows.map((item) => {
                     const estimate = recordTrashCleanupEstimate(status, item)
                     const urgency = recordTrashEstimateUrgency(estimate, nowMs)
-                    const inGrace = recordTrashItemInGrace(item, nowMs)
                     const rowProgress = progressById.get(item.record_id)
                     const title = item.title || item.record_id
+                    const checked = selectedIds.has(item.record_id)
+                    const locked = busy || heldIds.has(item.record_id)
                     return (
-                      <tr
-                        role="row"
-                        key={item.record_id}
-                        className={[
-                          'record-trash-table__row',
-                          selectedIds.has(item.record_id) ? 'is-selected' : '',
-                          urgency ? `record-trash-table__row--${urgency}` : '',
-                        ].filter(Boolean).join(' ')}
-                      >
-                        <td role="cell" className="record-trash-table__check">
+                      <Fragment key={item.record_id}>
+                      {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
+                      <tr className={checked ? 'is-selected' : undefined}
+                        onClick={(event) => { if (!busy && !isInteractiveRowTarget(event.target)) toggle(item, !checked) }}>
+                        <td className="rt-check">
                           <input
                             type="checkbox"
                             aria-label={`选择 ${title}`}
-                            checked={selectedIds.has(item.record_id)}
+                            checked={checked}
                             disabled={busy}
                             onChange={(event) => toggle(item, event.target.checked)}
                           />
                         </td>
-                        <td role="cell" data-label="标题" className="record-trash-table__title">
+                        <td className="rt-name">
                           <Link
-                            className="text-link"
                             to={`/records/${encodeURIComponent(item.record_id)}`}
                             state={inspectState}
+                            title={title}
                             onClick={() => { parkedReview = { key: location.key, review: { selected, reminded, page: currentPage } } }}
                           >
                             {title}
                           </Link>
-                          {rowProgress ? <span className="record-trash-table__progress">{progressText(rowProgress)}</span> : null}
-                        </td>
-                        <td role="cell" data-label="移入回收站"><Timestamp value={item.trashed_at} mode="both" /></td>
-                        <td role="cell" data-label="占用" className="record-trash-table__num">
-                          <span title={formatExactBytes(item.logical_bytes)}>{formatDecimalBytes(item.logical_bytes)}</span>
-                        </td>
-                        <td role="cell" data-label="状态">
-                          <span className="record-trash-table__badges">
-                            {item.protected ? <Badge tone="maintenance">受保护</Badge> : null}
-                            {item.overdue && !item.protected ? <Badge tone="alert">已到期</Badge> : null}
-                            {inGrace ? <Badge tone="notice">宽限期内</Badge> : null}
-                            {item.suggested ? <Badge tone="normal">建议处理</Badge> : null}
-                            {urgency === 'imminent' ? <Badge tone="critical">24 小时内清理</Badge> : null}
-                            {urgency === 'soon' ? <Badge tone="alert">7 天内清理</Badge> : null}
+                          <span>
+                            {rowProgress ? <em>{progressText(rowProgress)}</em> : <>
+                              <time dateTime={item.trashed_at} title={`移入回收站 ${fullTime(item.trashed_at)}`}>{shortDay(item.trashed_at)} 移入</time>
+                              {item.overdue && !item.protected ? <em className="is-alert">已到期</em> : null}
+                              {item.suggested ? <em>建议处理</em> : null}
+                            </>}
                           </span>
                         </td>
-                        <td role="cell" data-label="宽限期至">{item.grace_until ? <Timestamp value={item.grace_until} mode="absolute" /> : '—'}</td>
-                        <td role="cell" data-label="最早自动清理">
-                          {estimate.kind === 'protected'
-                            ? '不参与自动清理'
-                            : estimate.kind === 'known'
-                              ? <Timestamp value={estimate.at} mode="both" />
-                              : estimate.kind === 'unknown' ? RECORD_TRASH_CLEANUP_UNKNOWN : '—'}
+                        <td className="rt-size" title={formatExactBytes(item.logical_bytes)}>
+                          {formatDecimalBytes(item.logical_bytes)}
+                          <i aria-hidden="true"><b {...visualAttrs({ width: `${Math.max(2, item.logical_bytes / largest * 100)}%` })} /></i>
+                        </td>
+                        <td className="rt-when">
+                          <CleanupCountdown estimate={estimate} urgency={urgency} since={item.trashed_at} graceUntil={item.grace_until} nowMs={nowMs} />
+                        </td>
+                        <td className="rt-acts">
+                          <Button size="sm" variant="ghost" className="is-icon" disabled={locked} aria-label={`恢复 ${title}`} title="恢复" onClick={() => batch.startRestore([item])}><Icon name="history" size={15} /></Button>
+                          {deleteSupported ? (
+                            <Button size="sm" variant="ghost" className="is-icon" disabled={locked || item.protected} aria-label={`永久删除 ${title}`} title={item.protected ? '受保护，不能删除' : '永久删除'} onClick={() => void batch.startDeleteReview([item])}><Icon name="trash" size={15} /></Button>
+                          ) : null}
                         </td>
                       </tr>
+                      </Fragment>
                     )
                   })}
                 </tbody>
               </table>
+              <nav className="rt-pager" aria-label="回收站分页">
+                <span>共 {visible.length} 条{pageCount > 1 ? ` · 第 ${currentPage + 1} / ${pageCount} 页` : ''}</span>
+                {pageCount > 1 ? <>
+                  <Button size="sm" variant="secondary" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</Button>
+                  <Button size="sm" variant="secondary" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>下一页</Button>
+                </> : null}
+              </nav>
+            </>
+          )}
+          {selected.size > 0 ? (
+            <div className="rt-selection" role="toolbar" aria-label="批量操作">
+              <span aria-live="polite">
+                已选 <strong>{selectedItems.length}</strong> 条
+                {selectedItems.length ? <small>{formatDecimalBytes(selectedItems.reduce((sum, item) => sum + item.logical_bytes, 0))}</small> : null}
+                {deleteSupported && selectedProtected > 0 ? <small>{selectedProtected} 条受保护，不会被删除</small> : null}
+                {selectedHeld > 0 ? <small>{selectedHeld} 条所选记录已在处理、结果未确认或已处理完，不会加入</small> : null}
+              </span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setSelected(new Map())}>清除选择</Button>
+              <Button size="sm" variant="secondary" disabled={busy || selectedActionable.length === 0} onClick={() => batch.startRestore(selectedActionable)}>恢复所选</Button>
+              {deleteSupported ? (
+                <Button size="sm" variant="danger" disabled={busy || selectedDeletable.length === 0} onClick={() => void batch.startDeleteReview(selectedDeletable)}>永久删除所选…</Button>
+              ) : null}
             </div>
-            <nav className="record-trash-page__pager" aria-label="回收站分页">
-              <span>共 {visible.length} 条 · 第 {currentPage + 1} / {pageCount} 页</span>
-              <Button size="sm" variant="secondary" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</Button>
-              <Button size="sm" variant="secondary" disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>下一页</Button>
-            </nav>
-          </>
-        )}
-      </section>
+          ) : null}
+        </section>
+
+        <Panel className="rt-status" aria-label="回收站状态">
+          <div className="rt-status__head">
+            {stateCopy ? <State tone={toneOf(stateCopy.tone)} mark="icon">{stateCopy.label}</State> : null}
+            {policyLoad.phase === 'loading' && !status ? <span className="hf-dim" role="status">正在读取回收站状态…</span> : null}
+          </div>
+          {policyLoad.phase === 'error' ? (
+            <div className="rt-message is-error"><p role="alert">{policyLoad.message}</p><Button size="sm" variant="secondary" onClick={reloadPolicy}>重试</Button></div>
+          ) : null}
+          {status ? <>
+            <RecordTrashPolicyFacts status={status} items={items ?? undefined} />
+            {earliestUrgency ? (
+              <Notice tone={earliestUrgency === 'imminent' ? 'critical' : 'alert'}>{earliestUrgency === 'imminent' ? '24 小时内' : '7 天内'}有记录将被自动清理</Notice>
+            ) : null}
+            {cleanupActive ? null : <p className="hf-note">{stateCopy?.description}</p>}
+            {status.supported ? null : <p className="hf-note">当前部署不支持自动清理。</p>}
+            {deleteSupported ? null : <p className="hf-note">当前部署不支持在回收站永久删除记录；可以恢复所选记录。</p>}
+            {status.observed_at ? <p className="hf-note">统计于 <Ago value={status.observed_at} /></p> : null}
+          </> : null}
+        </Panel>
+      </div>
 
       {batch.review ? (
         <RecordTrashDeleteReviewDialog review={batch.review} onCancel={batch.cancelReview} onConfirm={batch.confirmDelete} />

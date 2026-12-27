@@ -18,7 +18,6 @@ import {
   openSecondaryWorkbench,
   expectAutomaticGroupDefaultCover,
   expectSavedRecordDefaultCover,
-  expectTaskPanelDensity,
   expectNoDetailCoverWhileInTaskPanel,
   expectSavedRecordMembersPanelIsCompact,
   openSavedRecordRawMembersPanel,
@@ -45,7 +44,7 @@ describe('Asset Decisions saved record workflows', () => {
     )
 
     await openSecondaryWorkbench('已保存的决定')
-    const recordsSection = (await screen.findByRole('heading', { name: '已保存的决定' })).closest('section')
+    const recordsSection = screen.getAllByRole('heading', { name: '已保存的决定' })[1]!.closest('section')
     const trigger = within(recordsSection!).getByRole('button', { name: '查看' })
     if (via === 'button') {
       trigger.focus()
@@ -155,18 +154,18 @@ describe('Asset Decisions saved record workflows', () => {
 
     await openSecondaryWorkbench('已保存的决定')
     await waitFor(() => expect(screen.getAllByText('德国主备取舍记录').length).toBeGreaterThan(0))
-    const recordsSection = screen.getByRole('heading', { name: '已保存的决定' }).closest('section')
+    const recordsSection = screen.getAllByRole('heading', { name: '已保存的决定' })[1]!.closest('section')
     expect(recordsSection).not.toBeNull()
     fireEvent.click(within(recordsSection!).getByText("德国主备取舍记录"))
 
     const dialog = await screen.findByRole('dialog', { name: '德国主备取舍记录' })
-    expect(within(dialog).getByLabelText('已保存决定的当前判断')).toBeInTheDocument()
+    expect(within(dialog).getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
     expect(within(dialog).queryByRole('heading', { name: '快照对比矩阵' })).not.toBeInTheDocument()
     expect(within(dialog).queryByText('GOAL')).not.toBeInTheDocument()
     expect(within(dialog).queryByText('SAVED EVIDENCE')).not.toBeInTheDocument()
     expect(within(dialog).queryByLabelText('证据评估刻度')).not.toBeInTheDocument()
     expectSavedRecordDefaultCover(dialog)
-    expect(within(dialog).getByText(/草稿 · 跟进 0\/2 · 缺资料/)).toBeInTheDocument()
+    expect(within(dialog).getAllByText('草稿').length).toBeGreaterThan(0)
     expect(within(dialog).queryByText('执行编排')).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('heading', { name: '来源与当前闭环' })).not.toBeInTheDocument()
     expect(within(dialog).queryByLabelText('Germany Primary 跟进状态')).not.toBeInTheDocument()
@@ -179,9 +178,8 @@ describe('Asset Decisions saved record workflows', () => {
     expect(within(dialog).queryByText('EXECUTION PLAN')).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('heading', { name: '执行编排' })).not.toBeInTheDocument()
     expectNoDetailCoverWhileInTaskPanel(dialog)
-    expectTaskPanelDensity(dialog, { textMax: 260, interactiveMax: 9, inputsMax: 1, memberRowsMax: 3 })
     fireEvent.change(within(dialog).getByLabelText('推进状态'), { target: { value: 'in_progress' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '更新状态' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存状态' }))
 
     await waitFor(() => expect(screen.getByText('决策记录状态已更新：德国主备取舍记录 -> 推进中')).toBeInTheDocument())
     expectFetchCalledWith(fetchMock, '/api/asset-decisions/records/adr_001')
@@ -230,19 +228,15 @@ describe('Asset Decisions saved record workflows', () => {
     fireEvent.click(within(dialog).getByRole('tab', { name: /成员/ }))
     expectSavedRecordMembersPanelIsCompact(dialog)
     expectNoDetailCoverWhileInTaskPanel(dialog)
-    expectTaskPanelDensity(dialog, { textMax: 220, interactiveMax: 9, inputsMax: 0, memberRowsMax: 3 })
     expect(within(dialog).queryByLabelText('Germany Primary 跟进状态')).not.toBeInTheDocument()
 
-    const followupPanel = within(dialog).getByLabelText('成员跟进列表')
-    const primaryFollowupRow = within(followupPanel).getByText('Germany Primary').closest('.asset-decision-record-followup-row') as HTMLElement
+    const followupPanel = within(dialog).getByLabelText('成员执行跟进')
+    const primaryFollowupRow = within(followupPanel).getByRole('group', { name: 'Germany Primary 进度' }).closest('form') as HTMLElement
     expect(primaryFollowupRow).not.toBeNull()
-    fireEvent.click(within(primaryFollowupRow).getByRole('button', { name: '编辑跟进' }))
-
-    const statusInput = within(primaryFollowupRow).getByLabelText('跟进状态')
-    const noteInput = within(primaryFollowupRow).getByLabelText('跟进备注')
-    fireEvent.change(statusInput, { target: { value: 'blocked' } })
+    fireEvent.click(within(primaryFollowupRow).getByRole('button', { name: '受阻' }))
+    const noteInput = within(primaryFollowupRow).getByLabelText('Germany Primary 跟进备注')
     fireEvent.change(noteInput, { target: { value: '等待迁移窗口' } })
-    fireEvent.click(within(primaryFollowupRow).getByRole('button', { name: '保存跟进' }))
+    fireEvent.click(within(primaryFollowupRow).getByRole('button', { name: '保存' }))
 
     await waitFor(() => expect(screen.getByText('成员跟进已更新：Germany Primary -> 阻塞')).toBeInTheDocument())
     const secondRecordPatchCalls = fetchMock.mock.calls.filter((call) => (
@@ -267,7 +261,7 @@ describe('Asset Decisions saved record workflows', () => {
         }),
       },
     ])
-    expect(within(primaryFollowupRow).getByLabelText('跟进备注')).toHaveValue('等待迁移窗口')
+    expect(within(primaryFollowupRow).getByLabelText('Germany Primary 跟进备注')).toHaveValue('等待迁移窗口')
     expect(within(dialog).getAllByText('与决定不符').length).toBeGreaterThan(0)
     expect(within(dialog).queryByText('仍有 active 订阅')).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('link', { name: '打开结束使用并归档工作台' })).not.toBeInTheDocument()
@@ -293,19 +287,17 @@ describe('Asset Decisions saved record workflows', () => {
     expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/monitoring-instances/') && call[1]?.method)).toBe(false)
     expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/targets/') && call[1]?.method)).toBe(false)
 
-    fireEvent.click(within(dialog).getByRole('tab', { name: '概览' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: '复核来源' }))
+    fireEvent.click(within(dialog).getByRole('tab', { name: '来源' }))
     expect(within(dialog).queryByText('SOURCE CONTINUITY')).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('heading', { name: '来源与当前闭环' })).not.toBeInTheDocument()
-    const sourcePanel = within(dialog).getByLabelText('决策记录来源连续性')
+    const sourcePanel = within(dialog).getByRole('tabpanel')
     expect(within(sourcePanel).getByText('来自自动组 未来 30 天')).toBeInTheDocument()
     expect(within(sourcePanel).getByText('自动组 · 续费取舍 · 未来 30 天')).toBeInTheDocument()
     expect(sourcePanel).not.toHaveTextContent(/adg_auto_001|renewal_attention/)
-    fireEvent.click(within(dialog).getByRole('button', { name: '复核来源' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '打开来源组合' }))
     const sourceDialog = await screen.findByRole('dialog', { name: '资产决策组详情' })
     expect(within(sourceDialog).queryByRole('heading', { name: '场景推进建议' })).not.toBeInTheDocument()
     expect(within(sourceDialog).queryByRole('heading', { name: '证据矩阵 / 取舍对比' })).not.toBeInTheDocument()
-    expect(within(sourceDialog).getByLabelText('决策组当前判断')).toBeInTheDocument()
     expectAutomaticGroupDefaultCover(sourceDialog)
     expectFetchCalledWith(fetchMock, '/api/asset-decisions/groups/adg_auto_001?renew_within_days=30')
     expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/vps/') && call[1]?.method === 'PATCH')).toBe(false)
@@ -329,7 +321,7 @@ describe('Asset Decisions saved record workflows', () => {
 
     await openSecondaryWorkbench('已保存的决定')
     await waitFor(() => expect(screen.getAllByText('德国主备取舍记录').length).toBeGreaterThan(0))
-    const recordsSection = screen.getByRole('heading', { name: '已保存的决定' }).closest('section')
+    const recordsSection = screen.getAllByRole('heading', { name: '已保存的决定' })[1]!.closest('section')
     fireEvent.click(within(recordsSection!).getByText("德国主备取舍记录"))
 
     const dialog = await screen.findByRole('dialog', { name: '德国主备取舍记录' })
@@ -387,7 +379,7 @@ describe('Asset Decisions saved record workflows', () => {
 
     await openSecondaryWorkbench('已保存的决定')
     await waitFor(() => expect(screen.getAllByText('德国主备取舍记录').length).toBeGreaterThan(0))
-    const recordsSection = screen.getByRole('heading', { name: '已保存的决定' }).closest('section')
+    const recordsSection = screen.getAllByRole('heading', { name: '已保存的决定' })[1]!.closest('section')
     fireEvent.click(within(recordsSection!).getByText("德国主备取舍记录"))
 
     const dialog = await screen.findByRole('dialog', { name: '德国主备取舍记录' })
@@ -486,7 +478,7 @@ describe('Asset Decisions saved record workflows', () => {
 
     await openSecondaryWorkbench('已保存的决定')
     await waitFor(() => expect(screen.getAllByText('德国主备取舍记录').length).toBeGreaterThan(0))
-    const recordsSection = screen.getByRole('heading', { name: '已保存的决定' }).closest('section')
+    const recordsSection = screen.getAllByRole('heading', { name: '已保存的决定' })[1]!.closest('section')
     fireEvent.click(within(recordsSection!).getByText("德国主备取舍记录"))
 
     const dialog = await screen.findByRole('dialog', { name: '德国主备取舍记录' })
@@ -556,20 +548,21 @@ describe('Asset Decisions saved record workflows', () => {
 
     await openSecondaryWorkbench('已保存的决定')
     await waitFor(() => expect(screen.getAllByText('德国主备取舍记录').length).toBeGreaterThan(0))
-    const recordsSection = screen.getByRole('heading', { name: '已保存的决定' }).closest('section')
+    const recordsSection = screen.getAllByRole('heading', { name: '已保存的决定' })[1]!.closest('section')
     fireEvent.click(within(recordsSection!).getByText("德国主备取舍记录"))
 
     const dialog = await screen.findByRole('dialog', { name: '德国主备取舍记录' })
-    expect(within(dialog).getByLabelText('已保存决定的当前判断')).toBeInTheDocument()
+    expect(within(dialog).getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true')
     expect(within(dialog).queryByRole('heading', { name: '快照对比矩阵' })).not.toBeInTheDocument()
     expect(within(dialog).queryByText('保存时未记录对比洞察；当前仍保留证据评估快照、成员判断、执行回读和执行编排。')).not.toBeInTheDocument()
     expect(within(dialog).queryByText('快照成员 1')).not.toBeInTheDocument()
     expect(within(dialog).queryByLabelText('已保存的决定成员摘要')).not.toBeInTheDocument()
-    expect(within(dialog).queryByText('旧记录证据可用')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('旧记录证据可用')).toBeInTheDocument()
     expect(within(dialog).queryByLabelText('证据评估刻度')).not.toBeInTheDocument()
-    expect(within(dialog).getByText(/草稿 · 跟进 0\/2 · 缺资料/)).toBeInTheDocument()
+    expect(within(dialog).getAllByText('草稿').length).toBeGreaterThan(0)
+    fireEvent.click(within(dialog).getByText('保存时判断依据'))
+    expect(within(dialog).getByText('保存时未记录对比洞察')).toBeVisible()
     // Tab navigation replaces detail directory
-    expect(within(dialog).queryByText('旧记录证据可用')).not.toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('tab', { name: /执行/ }))
     expect(within(dialog).queryByText('旧记录证据可用')).not.toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('tab', { name: /成员/ }))

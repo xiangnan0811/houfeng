@@ -1,0 +1,41 @@
+@layer pages {
+/* Providers: money above, machines below, one colour per provider all the way down the list. */
+.pv-balance__key { display: none }
+.pv-quiet { color: var(--dim); font-size: 13px }
+.pv-balance { display: grid; grid-template-columns: 148px minmax(0, 1fr); grid-template-rows: 44px 44px 36px; padding: 22px 24px 22px 20px }
+.pv-balance__read { display: grid; grid-template-columns: auto auto 1fr; align-content: center; align-items: baseline; gap: 0 5px } .pv-balance__read span { grid-column: 1 / -1; color: var(--dim); font-size: 12px; line-height: 16px } .pv-balance__read b { font: 500 20px/26px var(--font-mono); letter-spacing: -.04em } .pv-balance__read small { color: var(--dim); font-size: 12px }
+.pv-balance__read.is-machines { grid-row: 3 }
+.pv-balance__plot { grid-area: 1 / 2 / 4 / 3; position: relative }
+.pv-balance__plot svg { position: absolute; inset: 44px 0 36px; width: 100%; height: 44px; animation: hf-fade var(--calm) var(--ease) }
+.pv-balance__plot path { fill: var(--ink); opacity: .13; transition: opacity var(--quick) } .pv-balance__plot path.is-active { opacity: .34 } .pv-balance__plot path.is-faint { opacity: .05 }
+.pv-balance__bar { position: absolute; inset: 0 0 auto; display: flex; height: 44px } .pv-balance__bar.is-bottom { inset: auto 0 0; height: 36px }
+.pv-balance__bar button { position: relative; display: grid; align-content: center; min-width: 0; padding: 0 12px; border: 0; background: color-mix(in srgb, var(--ink) 24%, var(--panel)); color: var(--text); text-align: left; overflow: hidden; outline-offset: -3px; transition: background var(--quick), opacity var(--quick) }
+.pv-balance__bar button.is-slim { padding-inline: 5px } .is-slim span { font-size: 12px; letter-spacing: -.04em; text-overflow: clip }
+.pv-balance__bar button + button { box-shadow: -2px 0 var(--panel) } .is-top button::before { content: ''; position: absolute; inset: 0 0 auto; height: 3px; background: var(--ink) } .is-bottom button::before { content: ''; position: absolute; inset: auto 0 0; height: 3px; background: var(--ink) }
+.pv-balance__bar button.is-active { background: color-mix(in srgb, var(--ink) 40%, var(--panel)) } .pv-balance__bar button.is-faint { opacity: .55 }
+.pv-balance__bar span { overflow: hidden; font-size: 13px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap } .pv-balance__bar em { color: var(--sub); font: normal 12px/16px var(--font-mono); white-space: nowrap }
+
+.pv-row { display: grid; grid-template-columns: minmax(190px, 1.15fr) 148px 148px 100px minmax(150px, 1.2fr) 62px 146px; align-items: center; gap: 0 18px; min-height: 64px; padding: 8px 12px 8px 20px; border-top: 1px solid var(--line); transition: background var(--quick) } li.pv-row:is(:hover, .is-active) { background: var(--hover) }
+.pv-row--head { min-height: 36px; padding-block: 0; border: 0; color: var(--dim); font-size: 12px } .pv-row > * { min-width: 0 } .pv-row small { display: block; overflow: hidden; color: var(--dim); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap }
+.pv-who { display: flex; align-items: center; gap: 14px } .pv-who > i { flex: none; width: 4px; height: 32px; border-radius: 2px; background: var(--ink) } .pv-who > div { min-width: 0 }
+.pv-name { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--text); font-size: 15px; font-weight: 600; line-height: 22px } .pv-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .pv-name .hf-icon { color: var(--dim); opacity: 0; transition: opacity var(--quick) } .pv-row:hover .pv-name .hf-icon, .pv-name:focus-visible .hf-icon { opacity: 1 } .pv-name:hover { color: var(--accent) }
+.pv-machines { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap } .pv-machines > span { display: grid; grid-template-columns: repeat(6, 9px); gap: 3px } .pv-machines i { height: 9px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 72%, var(--panel)) } .pv-machines:hover { color: var(--accent) }
+.pv-cost { display: block } .pv-cost b { font: 500 15px/22px var(--font-mono); letter-spacing: -.03em } .pv-cost:hover b { color: var(--accent) }
+.pv-rating { display: inline-flex; gap: 4px } .pv-rating i { width: 11px; height: 11px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--line-2) } .pv-rating i.is-on { background: var(--sub); box-shadow: none } .pv-rating.is-low i.is-on { background: var(--t-alert) }
+.pv-note p { overflow: hidden; color: var(--sub); font-size: 13px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap } .pv-row > time { color: var(--dim); font: 13px var(--font-mono); white-space: nowrap }
+.pv-doors { display: flex; align-items: center; justify-content: flex-end; gap: 2px } .pv-doors a { padding: 4px 9px; border-radius: var(--r-s); color: var(--sub); font-size: 13px; line-height: 20px; white-space: nowrap } .pv-doors a:hover { background: var(--press); color: var(--text) } .pv-doors .btn { color: var(--dim) }
+.pv-empty { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 180px; color: var(--dim); font-size: 13px }
+
+.pv-form { display: grid; gap: 26px } .pv-form fieldset { display: grid; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0 } .pv-form legend { padding: 0 0 12px; font-size: 14px; font-weight: 600 } .pv-form__pair { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px }
+.pv-form__rating { display: grid; gap: 8px } .pv-form__rating > div { display: flex; align-items: center; gap: 4px; min-height: 28px } .pv-form__rating label { display: grid; place-items: center; width: 28px; height: 28px; cursor: pointer }
+.pv-form__rating input { width: 18px; height: 18px; border: 1px solid var(--line-2); background: var(--sunk) } .pv-form__rating input:checked { border-width: 1px; border-color: var(--line-2) } .pv-form__rating .is-on input, .pv-form__rating .is-on input:checked { border-color: transparent; background: var(--accent) } .pv-form__rating .is-on.is-low input { background: var(--t-alert) } .pv-form__rating output { margin: 0 8px; color: var(--sub); font: 13px var(--font-mono) }
+.pv-form__error { margin-right: auto; color: var(--red); font-size: 13px }
+
+@media (max-width: 1340px) { .pv-row { grid-template-columns: minmax(160px, 1.1fr) 132px 132px 86px minmax(110px, 1fr) 54px 146px; gap: 0 14px } }
+@media (max-width: 960px) { .pv-row--head { display: none } .pv-row { grid-template-columns: 1fr 1fr; gap: 10px 14px; padding-block: 14px } .pv-who, .pv-doors { grid-column: 1 / -1 } .pv-doors { justify-content: flex-start; flex-wrap: wrap } .pv-doors a { display: inline-flex; align-items: center; min-height: 44px } .pv-row > time { display: none } .pv-balance { grid-template-columns: 1fr; grid-template-rows: auto auto 124px; gap: 8px } .pv-balance__read.is-machines { grid-row: 2 } .pv-balance__plot { grid-area: 3 / 1 } }
+@media (min-width: 961px) and (max-width: 1240px) { .pv-row { grid-template-columns: minmax(140px, 1.1fr) 114px 112px 78px minmax(92px, 1fr) 46px 138px; gap: 0 12px; padding-inline: 16px 8px } .pv-machines { gap: 8px } .pv-doors a { padding-inline: 7px } }
+/* 色带太窄放不下名称时，改在下方列出名称。 */
+@media (max-width: 1240px) { .pv-balance__bar .is-slim > span { display: none } .pv-balance__bar.is-top > button.is-slim { padding-inline: 3px; letter-spacing: -.05em } .pv-balance__key { display: flex; flex-wrap: wrap; gap: 4px 18px; grid-column: 2; margin-top: 12px; color: var(--sub); font-size: 12px; line-height: 18px } .pv-balance__key li { display: inline-flex; align-items: center; gap: 6px } .pv-balance__key li.is-roomy { display: none } .pv-balance__key i { width: 8px; height: 8px; border-radius: 2px; background: var(--ink) } }
+@media (max-width: 960px) { .pv-balance__key { grid-column: 1; margin-top: 4px } }
+@media (max-width: 760px) { .pv-balance__bar button { padding-inline: 6px } .pv-balance__bar .is-slim > * { visibility: hidden } .pv-balance__bar.is-top > button > span { display: none } .pv-balance__key li.is-roomy { display: inline-flex } }
+}

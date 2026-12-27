@@ -106,7 +106,7 @@ describe('vpsOverviewPresentation', () => {
     const presented = overviewOverallPresentation(summary)
     expect(presented.label).toBe('观测不完整')
     expect(presented.tone).toBe('unknown')
-    expect(presented.explanation).toContain('陈旧')
+    expect(presented.explanation).toContain('过期')
     summary.overall.status = 'critical'
     expect(overviewOverallPresentation(summary)).toMatchObject({ label: '严重', tone: 'alert' })
   })

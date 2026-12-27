@@ -25,7 +25,7 @@ function stubSystemScheme(initialDark: boolean) {
 
 function previewOf(name: string) {
   const button = within(screen.getByRole('group', { name: '主题风格' })).getByRole('button', { name })
-  return button.querySelector('.theme-preset__preview')!
+  return button.querySelector('.st-theme__view')!
 }
 
 describe('ThemeSettingsSection', () => {
@@ -60,7 +60,7 @@ describe('ThemeSettingsSection', () => {
 
     expect(previewOf('候风')).toHaveClass('theme-houfeng-light')
     const group = screen.getByRole('group', { name: '主题风格' })
-    expect(within(group).getByRole('button', { name: '观测台' })).toHaveAccessibleDescription('仅深色')
-    expect(within(group).getByRole('button', { name: '候风' })).not.toHaveAttribute('aria-describedby')
+    expect(within(group).getByRole('button', { name: '观测台' })).toHaveAccessibleDescription(/仅深色/)
+    expect(within(group).getByRole('button', { name: '候风' })).not.toHaveAccessibleDescription(/仅深色/)
   })
 })

@@ -11,7 +11,7 @@ describe('VPS maintenance', () => {
     render(<VPSMaintenancePanel vpsId="v1" onChanged={vi.fn()} />)
     const shared = await screen.findByRole('checkbox', { name: '同时维护共享探测 公共入口' })
     expect(shared).not.toBeChecked()
-    expect(screen.getByText(/涉及 VPS：v2/)).toBeInTheDocument()
+    expect(screen.getByText('共享，涉及 v2')).toBeInTheDocument()
     fireEvent.click(shared)
     fireEvent.change(screen.getByLabelText('维护原因'), { target: { value: '硬件检查' } })
     fireEvent.click(screen.getByRole('button', { name: '开始维护' }))

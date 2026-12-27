@@ -322,6 +322,10 @@ function selectVpsFilter(optionName: string) {
   fireEvent.click(screen.getByRole('option', { name: new RegExp(optionName) }))
 }
 
+const amountText = (amount: string) => (_content: string, element: Element | null) =>
+  Boolean(element?.classList.contains('sub-amount') && element.textContent?.trim() === amount)
+const renewalTime = (date: string) => document.querySelector(`time[datetime="${date}"]`)
+
 function HistoryControls() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -350,15 +354,15 @@ describe('SubscriptionsPage', () => {
 
     await waitFor(() => expect(screen.getAllByText('Tokyo Edge').length).toBeGreaterThan(0))
     expect(screen.queryByRole('dialog', { name: '新建订阅表单' })).not.toBeInTheDocument()
-    expect(screen.getAllByText('USD 12.00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(amountText('USD 12.00')).length).toBeGreaterThan(0)
     expect(screen.getByText('自动续费')).toBeInTheDocument()
     expect(screen.queryByText('预算状态')).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: '预算/汇率' })).not.toBeInTheDocument()
-    expect(screen.getByRole('columnheader', { name: 'CNY 成本' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'CNY 月成本' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /预算风险/ })).toHaveAttribute('href', '/settings?tab=subscriptions')
     expect(screen.getByRole('link', { name: '需要资产判断' })).toHaveAttribute('href', '/vps/vps_001#vps-section-ops')
     const tableTitle = screen.getByRole('heading', { name: '订阅明细' })
-    const tableRegion = screen.getByRole('region', { name: '订阅明细' })
+    const tableRegion = within(tableTitle.closest('section')!).getByRole('region', { name: '订阅明细' })
     expect(tableTitle).toHaveAttribute('id', 'subscription-table-title')
     expect(tableTitle.closest('section')).not.toHaveClass('page-panel--scroll-x')
     expect(tableRegion).toHaveAttribute('tabindex', '0')
@@ -410,12 +414,12 @@ describe('SubscriptionsPage', () => {
           <SubscriptionsPage />
         </MemoryRouter>,
       )
-      await waitFor(() => expect(screen.getByText('2026-11-02')).toBeInTheDocument())
-      const cell = (date: string) => screen.getByText(date).closest('td')
-      expect(cell('2026-10-31')).toHaveClass('text-warn')
-      expect(cell('2026-11-01')).toHaveClass('text-warn')
+      await waitFor(() => expect(renewalTime('2026-11-02')).toBeInTheDocument())
+      const cell = (date: string) => renewalTime(date)?.closest('td')
+      expect(cell('2026-10-31')?.querySelector('.sub-due')).toHaveAttribute('data-tone', 'alert')
+      expect(cell('2026-11-01')?.querySelector('.sub-due')).toHaveAttribute('data-tone', 'alert')
       // 按页面时钟（10-05）11-02 只剩 28 天会被高亮；不高亮证明明细用的是摘要的 10-02。
-      expect(cell('2026-11-02')).not.toHaveClass('text-warn')
+      expect(cell('2026-11-02')?.querySelector('.sub-due')).toHaveAttribute('data-tone', 'maintenance')
       // 逾期在单元格里直接写出，不只靠颜色或悬停提示。
       expect(cell('2026-09-24')).toHaveTextContent('已逾期 8 天')
       expect(cell('2026-10-31')).not.toHaveTextContent('已逾期')
@@ -458,27 +462,27 @@ describe('SubscriptionsPage', () => {
         return original(url, init)
       })
       render(<MemoryRouter initialEntries={['/subscriptions?view=details']}><SubscriptionsPage /></MemoryRouter>)
-      await waitFor(() => expect(screen.getByText('2026-11-02')).toBeInTheDocument())
-      const cell = () => screen.getByText('2026-11-02').closest('td')
+      await waitFor(() => expect(renewalTime('2026-11-02')).toBeInTheDocument())
+      const cell = () => renewalTime('2026-11-02')?.closest('td')?.querySelector('.sub-due')
       // 相对摘要日 10-02 是 31 天，不高亮。
-      expect(cell()).not.toHaveClass('text-warn')
+      expect(cell()).toHaveAttribute('data-tone', 'maintenance')
 
       await waitFor(() => expect(screen.getByRole('button', { name: '刷新汇率' })).toBeEnabled())
       fireEvent.click(screen.getByRole('button', { name: '刷新汇率' }))
       await waitFor(() => expect(overviewRequests).toBe(2))
       // 重新加载中仍按旧摘要日计算，不跳动。
-      expect(cell()).not.toHaveClass('text-warn')
+      expect(cell()).toHaveAttribute('data-tone', 'maintenance')
 
       failReload()
       // 刷新失败后旧摘要不可用：退回页面打开日 10-05，只剩 28 天，进入 30 天高亮。
-      await waitFor(() => expect(cell()).toHaveClass('text-warn'))
+      await waitFor(() => expect(cell()).toHaveAttribute('data-tone', 'alert'))
 
       // 失败后重试：请求进行中仍按页面日，不提前恢复旧摘要；成功后才切回新摘要。
       let finishRetry!: () => void
       overviewResponder = () => new Promise<Response>((resolve) => {
         finishRetry = () => resolve(mockJSONResponse(overviewFor([{ ...subscription, renew_at: '2026-11-02' }], { snapshot_generated_at: '2026-10-04T04:00:00Z' })))
       })
-      const lateCell = () => screen.getByText('2026-10-01').closest('td')
+      const lateCell = () => renewalTime('2026-10-01')?.closest('td')
       // 逾期天数能区分三个候选“今天”：旧摘要 10-02 为 1 天，页面日 10-05 为 4 天，新摘要 10-04 为 3 天。
       expect(lateCell()).toHaveTextContent('已逾期 4 天')
       fireEvent.click(await screen.findByRole('button', { name: '重试概览' }))
@@ -504,8 +508,8 @@ describe('SubscriptionsPage', () => {
           <SubscriptionsPage />
         </MemoryRouter>,
       )
-      await waitFor(() => expect(screen.getByText('2026-11-02')).toBeInTheDocument())
-      expect(screen.getByText('2026-11-02').closest('td')).toHaveClass('text-warn')
+      await waitFor(() => expect(renewalTime('2026-11-02')).toBeInTheDocument())
+      expect(renewalTime('2026-11-02')?.closest('td')?.querySelector('.sub-due')).toHaveAttribute('data-tone', 'alert')
     } finally {
       vi.useRealTimers()
     }
@@ -573,7 +577,7 @@ describe('SubscriptionsPage', () => {
     fireEvent.click(within(createDialog).getByLabelText('自动续费'))
     fireEvent.click(within(createDialog).getByRole('button', { name: '创建订阅' }))
 
-    await waitFor(() => expect(screen.getByText('USD 24.00')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(amountText('USD 24.00'))).toBeInTheDocument())
     const createCall = findCall(fetchMock, '/api/subscriptions', 'POST')
     expect(createCall?.[0]).toBe('/api/subscriptions')
     const createInit = createCall?.[1] as RequestInit
@@ -640,7 +644,7 @@ describe('SubscriptionsPage', () => {
     fireEvent.click(within(createDialog).getByRole('button', { name: '创建订阅' }))
     expect(await screen.findByText('Failed to fetch')).toBeInTheDocument()
     fireEvent.click(within(createDialog).getByRole('button', { name: '创建订阅' }))
-    await waitFor(() => expect(screen.getByText('USD 24.00')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(amountText('USD 24.00'))).toBeInTheDocument())
 
     const postCalls = fetchMock.mock.calls.filter(([url, init]) => (
       url === '/api/subscriptions' && ((init as RequestInit | undefined)?.method ?? 'GET') === 'POST'
@@ -724,7 +728,7 @@ describe('SubscriptionsPage', () => {
     fireEvent.change(within(editDialog).getByLabelText('备注'), { target: { value: 'review' } })
     fireEvent.click(within(editDialog).getByRole('button', { name: '保存订阅' }))
 
-    await waitFor(() => expect(screen.getAllByText('USD 24.00').length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(amountText('USD 24.00')).length).toBeGreaterThan(0))
     expect(screen.getByText('已取消自动续费')).toBeInTheDocument()
     expect(findCall(fetchMock, '/api/subscriptions/sub_001', 'PATCH')).toEqual(['/api/subscriptions/sub_001', {
       method: 'PATCH',
@@ -851,31 +855,21 @@ describe('SubscriptionsPage', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Hetzner 月成本' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Tokyo Edge 月成本' })).toBeInTheDocument())
     const insights = screen.getByRole('region', { name: '订阅成本洞察' })
-    const monthTabs = within(insights).getByRole('tablist', { name: '月成本展示' })
-    const activeMonthTab = within(monthTabs).getByRole('tab', { selected: true })
-    const monthPanel = within(insights).getByRole('tabpanel')
-    expect(activeMonthTab).toHaveAttribute('aria-controls', monthPanel.id)
-    expect(monthPanel).toHaveAttribute('aria-labelledby', activeMonthTab.id)
     expect(within(insights).getByRole('heading', { name: '月成本与月预算' })).toBeInTheDocument()
-    expect(within(insights).getByRole('progressbar', { name: 'Hetzner 月成本' })).toHaveAttribute('value', '84')
-    expect(screen.getByLabelText('构成维度')).toHaveValue('provider')
-    fireEvent.change(screen.getByLabelText('构成维度'), { target: { value: 'payment' } })
-    expect(screen.getByText('card')).toBeInTheDocument()
-    expect(screen.queryByText('划过扇区查看明细')).not.toBeInTheDocument()
-    expect(screen.queryByText(/原始付费：/)).not.toBeInTheDocument()
-
-    const donutSegment = within(insights).getByRole('button', { name: /筛选 Tokyo Edge/ })
-    fireEvent.mouseEnter(donutSegment)
-    expect(screen.getByText('原始付费：USD 12.00')).toBeInTheDocument()
-    expect(screen.getByText('基准月成本：CNY 84.00')).toBeInTheDocument()
-    fireEvent.mouseLeave(donutSegment)
-    expect(screen.queryByText('原始付费：USD 12.00')).not.toBeInTheDocument()
-
-    fireEvent.click(within(insights).getByRole('tab', { name: '排行' }))
     expect(within(insights).getByRole('progressbar', { name: 'Tokyo Edge 月成本' })).toHaveAttribute('max', '84')
     expect(within(insights).getByRole('progressbar', { name: 'Osaka Backup 月成本' })).toHaveAttribute('value', '42')
+    const dimensions = within(insights).getByRole('group', { name: '构成维度' })
+    fireEvent.click(within(dimensions).getByRole('button', { name: '服务商' }))
+    expect(within(insights).getByRole('progressbar', { name: 'Hetzner 月成本' })).toHaveAttribute('value', '84')
+    fireEvent.click(within(dimensions).getByRole('button', { name: '支付方式' }))
+    expect(within(insights).getByRole('progressbar', { name: /月成本/ })).toHaveAttribute('value', '84')
+    fireEvent.click(within(dimensions).getByRole('button', { name: '订阅' }))
+    const row = within(insights).getByRole('button', { name: /Tokyo Edge.*USD 12\.00.*CNY\s*84\.00/ })
+    expect(row).toBeInTheDocument()
+    fireEvent.focus(row)
+    expect(within(insights).getByRole('img', { name: /月成本构成/ })).toBeInTheDocument()
   })
 
   it('renders monthly labels for the annual trend axis', async () => {
@@ -913,8 +907,8 @@ describe('SubscriptionsPage', () => {
 
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText('历史成本数据不足')).toBeInTheDocument())
-    expect(screen.getByText('部分历史月份缺少可用汇率或预算币种不一致，暂不绘制可能误导的趋势曲线。')).toBeInTheDocument()
-    expect(container.querySelector('.subscription-insight-panel--trend polyline')).toBeNull()
+    expect(screen.getByText('部分历史月份缺少可用汇率或预算币种不一致，暂不绘制可能误导的趋势。')).toBeInTheDocument()
+    expect(within(container).queryByRole('region', { name: /月度成本与预算图表/ })).not.toBeInTheDocument()
   })
 
   it('resets subscription edit draft and errors after drawer cancel', async () => {
@@ -1069,7 +1063,7 @@ describe('SubscriptionsPage', () => {
       return original(url, init)
     })
     render(<MemoryRouter initialEntries={['/subscriptions?view=details']}><SubscriptionsPage /></MemoryRouter>)
-    await waitFor(() => expect(screen.getAllByText('CNY 84.00').length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(amountText('CNY 84.00')).length).toBeGreaterThan(0))
     const statusGets = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/subscriptions/exchange-rates/status' && ((init as RequestInit | undefined)?.method ?? 'GET') === 'GET').length
     const refreshPosts = () => fetchMock.mock.calls.filter(([url, init]) => url === '/api/subscriptions/exchange-rates/refresh' && (init as RequestInit | undefined)?.method === 'POST').length
     const overviewCalls = () => fetchMock.mock.calls.filter(([url]) => String(url) === '/api/subscriptions/overview').length
@@ -1104,7 +1098,7 @@ describe('SubscriptionsPage', () => {
     render(<MemoryRouter initialEntries={['/subscriptions?view=details']}><SubscriptionsPage /></MemoryRouter>)
     const overviewCalls = () => fetchMock.mock.calls.filter(([url]) => String(url) === '/api/subscriptions/overview').length
     const statsCalls = () => fetchMock.mock.calls.filter(([url]) => String(url) === '/api/subscriptions/statistics?window=year').length
-    await waitFor(() => expect(screen.getAllByText('CNY 84.00').length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(amountText('CNY 84.00')).length).toBeGreaterThan(0))
     await waitFor(() => expect(screen.getByRole('button', { name: '刷新汇率' })).toBeEnabled())
     const overviewBefore = overviewCalls()
     fireEvent.click(screen.getByRole('button', { name: '刷新汇率' }))
@@ -1128,7 +1122,7 @@ describe('SubscriptionsPage', () => {
     })
     render(<MemoryRouter initialEntries={['/subscriptions?view=details']}><SubscriptionsPage /></MemoryRouter>)
     expect(await screen.findByRole('alert')).toHaveTextContent('汇率状态暂不可读')
-    await waitFor(() => expect(screen.getAllByText('CNY 84.00').length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getAllByText(amountText('CNY 84.00')).length).toBeGreaterThan(0))
     expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument()
     expect(document.body.textContent).not.toContain('super-secret-token')
     expect(document.body.textContent).not.toContain('fx.example')
@@ -1138,7 +1132,7 @@ describe('SubscriptionsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试读取' }))
     await waitFor(() => expect(screen.queryByText('汇率状态暂不可读')).not.toBeInTheDocument())
     expect(statusGets()).toBeGreaterThan(beforeRetry)
-    expect(screen.getAllByText('CNY 84.00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(amountText('CNY 84.00')).length).toBeGreaterThan(0)
     expect(document.body.textContent).not.toContain('super-secret-token')
   })
 
@@ -1277,7 +1271,7 @@ describe('SubscriptionsPage', () => {
       </MemoryRouter>,
     )
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: /筛选 Tokyo Edge/ }))
+    fireEvent.click(within(await screen.findByRole('list', { name: '成本构成明细' })).getByRole('button', { name: /Tokyo Edge/ }))
     await waitFor(() => expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: '移除筛选 VPS: Tokyo Edge' })).toBeInTheDocument()
     expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions?vps_id=vps_001&view=details')
@@ -1344,7 +1338,7 @@ describe('SubscriptionsPage', () => {
     )
     await waitFor(() => expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument())
     const main = document.getElementById('main-content')
-    const list = document.querySelector('.subscription-list-scroll')
+    const list = document.querySelector('.sub-table-scroll')
     if (!main || !(list instanceof HTMLElement)) throw new Error('scroll containers missing')
     main.scrollTop = 2000
     fireEvent.scroll(main)
@@ -1357,13 +1351,13 @@ describe('SubscriptionsPage', () => {
     fireEvent.click(screen.getByRole('tab', { name: '明细' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument())
     expect(main.scrollTop).toBe(2000)
-    expect(list.scrollLeft).toBe(200)
+    expect(document.querySelector('.sub-table-scroll')?.scrollLeft).toBe(200)
     openInsights()
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'history-back' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument())
     expect(main.scrollTop).toBe(2000)
-    expect(list.scrollLeft).toBe(200)
+    expect(document.querySelector('.sub-table-scroll')?.scrollLeft).toBe(200)
   }, 15_000)
 
   it('defaults naked /subscriptions to insights and supports tab navigation', async () => {
@@ -1376,18 +1370,18 @@ describe('SubscriptionsPage', () => {
     )
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
     expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions')
-    expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'insights')
+    expect(document.querySelector('.sub-page')).toHaveAttribute('data-view', 'insights')
     expect(fetchMock.mock.calls.filter(([url]) => url === '/api/providers')).toHaveLength(0)
 
     fireEvent.click(screen.getByRole('tab', { name: '明细' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: '订阅明细' })).toBeInTheDocument())
     expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions?view=details')
-    expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'details')
+    expect(document.querySelector('.sub-page')).toHaveAttribute('data-view', 'details')
 
     openInsights()
     await waitFor(() => expect(screen.getByRole('region', { name: '订阅成本洞察' })).toBeInTheDocument())
     expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions')
-    expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'insights')
+    expect(document.querySelector('.sub-page')).toHaveAttribute('data-view', 'insights')
     fireEvent.click(screen.getByRole('tab', { name: '明细' }))
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/providers')).toHaveLength(1))
   })
@@ -1412,7 +1406,7 @@ describe('SubscriptionsPage', () => {
     // Second click while already unfiltered on details switches to insights.
     fireEvent.click(screen.getByRole('button', { name: /当前预计月成本/ }))
     await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('/subscriptions'))
-    expect(document.querySelector('.subscription-page')).toHaveAttribute('data-view', 'insights')
+    expect(document.querySelector('.sub-page')).toHaveAttribute('data-view', 'insights')
   })
 
   it('provides provider FilterSelect, keeps full currency options, and debounces label URL updates', async () => {
@@ -1525,7 +1519,7 @@ describe('SubscriptionsPage', () => {
     expect(archivedLink).toHaveAttribute('href', '/archive/vps_archived')
     expect(matchRoutes(appRoutes, archivedLink.getAttribute('href')!)?.at(-1)?.route.path).toBe('archive/:vpsId')
 
-    fireEvent.click(within(calmRow).getByRole('button', { name: '编辑 Calm Sub' }))
+    fireEvent.click(within(calmRow).getByRole('button', { name: 'Calm Sub' }))
     expect(await screen.findByRole('dialog', { name: '编辑订阅表单' })).toBeInTheDocument()
   })
 

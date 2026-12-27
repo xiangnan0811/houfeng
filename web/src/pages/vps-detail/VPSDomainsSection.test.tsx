@@ -1,9 +1,12 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AssetDomainRecord, AssetServiceRecord } from '../../lib/types'
-import { VPSDomainsSection } from './VPSDomainsSection'
+import * as api from '../../lib/api'
+import { DomainDossier } from './VPSDomainsSection'
+import { VPSOverviewRelationPanels } from './VPSOverviewRelationPanels'
+import { useVPSManagementController } from './hooks/useVPSManagementController'
 
 function service(overrides: Partial<AssetServiceRecord> = {}): AssetServiceRecord {
   return {
@@ -39,16 +42,15 @@ function domain(overrides: Partial<AssetDomainRecord> = {}): AssetDomainRecord {
   }
 }
 
+function DomainPanelHarness() {
+  const management = useVPSManagementController()
+  return <><button type="button" onClick={() => management.openPanel('domains-detail')}>打开域名</button><VPSOverviewRelationPanels vpsId="vps_001" management={management} /></>
+}
+
 function renderSection(domains: AssetDomainRecord[], services: AssetServiceRecord[] = []) {
   return render(
     <MemoryRouter>
-      <VPSDomainsSection
-        domains={domains}
-        services={services}
-        error={null}
-        notice={null}
-        onCreate={vi.fn()}
-      />
+      <ul>{domains.map((item) => <DomainDossier key={item.domain_id} domain={item} services={services} />)}</ul>
     </MemoryRouter>,
   )
 }
@@ -93,40 +95,27 @@ describe('VPSDomainsSection', () => {
     expect(within(unused).queryByText('svc_001')).not.toBeInTheDocument()
   })
 
-  it('renders error message and service retry button when error and onRetryServices are provided', () => {
-    const onRetry = vi.fn()
-    render(
-      <MemoryRouter>
-        <VPSDomainsSection
-          domains={[domain({ service_id: 'svc_001' })]}
-          services={[]}
-          error="加载关联服务失败"
-          notice={null}
-          onCreate={vi.fn()}
-          onRetryServices={onRetry}
-        />
-      </MemoryRouter>,
-    )
-    expect(screen.getByRole('alert')).toHaveTextContent('加载关联服务失败')
-    const retryBtn = screen.getByRole('button', { name: '重试加载服务' })
-    expect(retryBtn).toBeInTheDocument()
-    retryBtn.click()
-    expect(onRetry).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('svc_001')).toBeInTheDocument()
+  it('retains the association ID and retries a failed service lookup', async () => {
+    vi.spyOn(api, 'listVPSDomains').mockResolvedValue([domain({ service_id: 'svc_001' })])
+    const services = vi.spyOn(api, 'listVPSServices').mockRejectedValueOnce(new Error('加载关联服务失败')).mockResolvedValue([service()])
+    vi.spyOn(api, 'listVPSAssociations').mockResolvedValue([])
+    vi.spyOn(api, 'listAssetDomains').mockResolvedValue([])
+    render(<MemoryRouter><DomainPanelHarness /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: '打开域名' }))
+    expect(await screen.findByText('加载关联服务失败')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('svc_001')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '重试加载服务' }))
+    expect(await screen.findByText('Gateway')).toBeInTheDocument()
+    expect(services).toHaveBeenCalledTimes(2)
+    vi.restoreAllMocks()
   })
 
-  it('renders notice status when notice is provided', () => {
-    render(
-      <MemoryRouter>
-        <VPSDomainsSection
-          domains={[domain()]}
-          services={[]}
-          error={null}
-          notice="正在加载关联服务…"
-          onCreate={vi.fn()}
-        />
-      </MemoryRouter>,
-    )
-    expect(screen.getByRole('status')).toHaveTextContent('正在加载关联服务…')
+  it('exposes a loading status while the domain request is pending', () => {
+    vi.spyOn(api, 'listVPSDomains').mockReturnValue(new Promise(() => {}))
+    vi.spyOn(api, 'listVPSServices').mockResolvedValue([])
+    render(<MemoryRouter><DomainPanelHarness /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('button', { name: '打开域名' }))
+    expect(screen.getByRole('status')).toHaveTextContent('正在加载域名')
+    vi.restoreAllMocks()
   })
 })

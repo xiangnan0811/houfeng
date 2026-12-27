@@ -14,11 +14,12 @@ import { apiRouteKey, type ApiFixtureProfile } from './fixtures/contracts'
 import {
   coreRouteProfile,
   monitoringInstanceDetailProfile,
+  recordDetailProfile,
   subjectActivityFixture,
   vpsOverviewFixture,
   vpsOverviewProfile,
 } from './fixtures/profiles'
-import { expectMinTouchTarget, expectNoDocumentOverflow } from './support/geometry'
+import { expectNoDocumentOverflow } from './support/geometry'
 
 const READY = {
   state: 'ready' as const,
@@ -270,7 +271,7 @@ for (const contract of PANEL_COMMANDS) {
 
     await page.getByRole('button', { name: contract.action.primary_action!.label }).click()
     await expect(page.getByRole('dialog', { name: contract.dialog })).toBeVisible()
-    expect(api.requestCount('GET', '/api/vps/vps_001')).toBe(1)
+    await expect.poll(() => api.requestCount('GET', '/api/vps/vps_001')).toBe(2)
     await expectLocation(page, '/vps/vps_001')
   })
 }
@@ -327,7 +328,7 @@ test('VPS overview creates the first monitoring instance and reaches its onboard
     && url.searchParams.get('window') === 'realtime'
     && !url.searchParams.has('onboarding')
   ))
-  await expect(page.getByText('已连接', { exact: true })).toBeVisible()
+  await expect(page.locator('.md-stream.is-connected')).toHaveText('实时流')
   await api.assertRuntimeStreamConnected('mi_created')
   expect(api.requestCount('GET', '/api/vps/vps_001/overview')).toBe(2)
   expect(api.requestCount('POST', '/api/vps/vps_001/monitoring-instances')).toBe(1)
@@ -465,7 +466,7 @@ const RELATION_PANELS = [
   {
     label: '监控实例',
     trigger: '查看实例',
-    dialog: '已关联监控实例',
+    dialog: '监控实例',
     content: 'Tokyo Monitor',
     apiPath: '/api/vps/vps_001/monitoring-instances?scope=all',
     offered: ['接入/升级 agent'] as const,
@@ -478,7 +479,7 @@ const RELATION_PANELS = [
   {
     label: '服务',
     trigger: '查看服务',
-    dialog: '已关联服务',
+    dialog: '服务',
     content: 'Overview Gateway',
     apiPath: '/api/vps/vps_001/services',
     offered: ['新增服务'] as const,
@@ -493,7 +494,7 @@ const RELATION_PANELS = [
   {
     label: '域名',
     trigger: '查看域名',
-    dialog: '已关联域名',
+    dialog: '域名',
     content: 'edge.example.com',
     apiPath: '/api/vps/vps_001/domains',
     offered: ['新增域名'] as const,
@@ -558,7 +559,7 @@ test('VPS overview resource row view affordance opens details and restores keybo
   await page.goto('/vps/vps_001')
   const trigger = page.getByRole('button', { name: '查看关联服务：Overview Gateway', exact: true })
   await trigger.click()
-  const dialog = page.getByRole('dialog', { name: '已关联服务', exact: true })
+  const dialog = page.getByRole('dialog', { name: '服务', exact: true })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Overview Gateway', exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: '新增服务', exact: true })).toBeVisible()
@@ -573,26 +574,18 @@ test('VPS overview runtime observation drops label-only slots at 390px', async (
   await page.setViewportSize({ width: 390, height: 900 })
   api.useProfile(vpsOverviewProfile())
   await page.goto('/vps/vps_001')
-  const table = page.getByRole('table', { name: '运行观测' })
-  await expect(table.getByRole('row').first()).toBeAttached()
-
-  const slots = await table.evaluate((root) => {
-    const headers = new Map(Array.from(root.querySelectorAll<HTMLElement>('[role="columnheader"]'))
-      .map((header) => [header.getAttribute('aria-colindex'), header.textContent?.trim() ?? '']))
-    return Array.from(root.querySelectorAll<HTMLElement>('[role="row"]:not(.vps-observation__secondary) > [role="cell"]'))
-      .filter((cell) => cell.getBoundingClientRect().height > 0)
-      .map((cell) => ({
-        label: cell.dataset.label ?? '',
-        header: headers.get(cell.getAttribute('aria-colindex')) ?? '',
-        filled: Boolean(cell.querySelector('.vps-observation__slot')?.childElementCount
-          || cell.querySelector('.vps-observation__slot')?.textContent?.trim()),
-      }))
-  })
-  expect(slots.length).toBeGreaterThan(0)
-  expect(slots.filter((slot) => !slot.filled)).toEqual([])
-  // 隐藏空单元后，剩余单元仍按固定列索引对应自己的表头。
-  expect(slots.filter((slot) => slot.header !== slot.label)).toEqual([])
-  await expect(table.locator('.vps-observation__cell--empty').first()).toBeHidden()
+  const list = page.getByRole('list', { name: '运行观测' })
+  await expect(list.getByRole('listitem').first()).toBeVisible()
+  const rows = await list.getByRole('listitem').evaluateAll((items) => items.map((item) => ({
+    label: item.getAttribute('aria-label'),
+    name: item.querySelector('.as-verdict__name')?.textContent?.trim(),
+    conclusion: item.querySelector('.hf-state')?.textContent?.trim(),
+    emptyParagraphs: Array.from(item.querySelectorAll('p')).filter((paragraph) => !paragraph.textContent?.trim()).length,
+    overflow: item.scrollWidth > item.clientWidth + 1,
+  })))
+  expect(rows.length).toBeGreaterThan(0)
+  expect(rows.filter((row) => !row.label || row.name !== row.label || !row.conclusion || row.emptyParagraphs || row.overflow)).toEqual([])
+  await expectNoDocumentOverflow(page)
 })
 
 test('VPS overview fails closed for malicious and mismatched destinations', async ({ api, page }) => {
@@ -638,7 +631,7 @@ test('VPS overview fails closed for malicious and mismatched destinations', asyn
     'command with route',
   ]
   for (const label of anomalyLabels) {
-    const text = page.locator('.vps-overview-anomalies__actions').getByText(label, { exact: true })
+    const text = page.locator('.as-alert__actions').getByText(label, { exact: true })
     await expect(text).toBeVisible()
     expect(await text.evaluate((element) => element.closest('a,button') === null)).toBe(true)
   }
@@ -665,13 +658,13 @@ test('VPS overview relation dialogs support keyboard navigation and focus return
   await trigger.scrollIntoViewIfNeeded()
   await trigger.focus()
   await page.keyboard.press('Enter')
-  const dialog = page.getByRole('dialog', { name: '已关联监控实例', exact: true })
+  const dialog = page.getByRole('dialog', { name: '监控实例', exact: true })
   await expect(dialog).toBeVisible()
   await expectNoDocumentOverflow(page)
 
   const backgroundScroll = await main.evaluate((element) => element.scrollTop)
   expect(backgroundScroll).toBeGreaterThan(0)
-  const hit = dialog.locator('.badge').first()
+  const hit = dialog.locator('.hf-state').first()
   await expect(hit).toBeVisible()
   const box = await hit.boundingBox()
   expect(box).toBeTruthy()
@@ -776,7 +769,11 @@ for (const workspace of ['workbench', 'ledger'] as const) {
     )]
     api.useProfile({
       ...coreRouteProfile('/vps'),
+      ...vpsOverviewProfile(),
+      [apiRouteKey('GET', '/api/records/rec_e2e001')]: recordDetailProfile()[apiRouteKey('GET', '/api/records/rec_e2e001')]!,
       [apiRouteKey('GET', '/api/vps')]: { status: 200, body: rows },
+      [apiRouteKey('GET', `/api/vps/${selected.vps_id}`)]: { status: 200, body: { ...selected, monitoring_instance_links: [] } },
+      [apiRouteKey('GET', `/api/vps/${selected.vps_id}/timeline`)]: { status: 200, body: { vps_id: selected.vps_id, renewal_decisions: [], price_histories: [], ip_histories: [], spec_snapshots: [], experience_logs: [] } },
       [apiRouteKey('GET', '/api/vps/' + selected.vps_id + '/overview')]: { status: 200, body: overview },
       [apiRouteKey('GET', `/api/subscriptions?vps_id=${selected.vps_id}&sort=renew_at&order=asc`)]: { status: 200, body: [] },
       [apiRouteKey('GET', `/api/vps/${selected.vps_id}/services`)]: { status: 200, body: [] },
@@ -828,7 +825,6 @@ for (const workspace of ['workbench', 'ledger'] as const) {
     await manage.click()
     await expect(page.getByRole('menu')).toHaveCount(0)
     const returnLink = page.getByRole('link', { name: '返回 VPS 列表', exact: true })
-    await expectMinTouchTarget(returnLink)
     const inventoryHref = await returnLink.getAttribute('href')
     const toc = page.getByRole('navigation', { name: '当前页分区' })
     await toc.getByText('页面目录').click()
@@ -839,20 +835,20 @@ for (const workspace of ['workbench', 'ledger'] as const) {
 
     await expect.poll(() => page.evaluate(() => {
       const target = document.getElementById('vps-section-monitoring')!.getBoundingClientRect()
-      return target.top >= document.querySelector('.topbar')!.getBoundingClientRect().bottom && target.top < innerHeight
+      return target.top >= document.querySelector('header.hf-head')!.getBoundingClientRect().bottom && target.top < innerHeight
     })).toBe(true)
     await page.goBack()
     await expect(page).toHaveURL(url => url.pathname === '/vps/' + selected.vps_id && url.hash === '')
     await expect(returnLink).toHaveAttribute('href', inventoryHref!)
     await page.getByRole('navigation', { name: '主体局部导航' }).getByRole('link', { name: '活动', exact: true }).click()
     await expect(page.getByRole('link', { name: '返回 VPS 列表', exact: true })).toHaveAttribute('href', inventoryHref!)
-    await page.getByRole('link', { name: '返回详情', exact: true }).click()
+    await page.getByRole('navigation', { name: '主体局部导航' }).getByRole('link', { name: '概览', exact: true }).click()
     await expect(page).toHaveURL(url => url.pathname === `/vps/${selected.vps_id}`)
     await expect(returnLink).toHaveAttribute('href', inventoryHref!)
     await page.locator('#vps-section-activity').getByRole('link', { name: '查看全部', exact: true }).click()
     await expect(page).toHaveURL(url => url.pathname === `/vps/${selected.vps_id}/activity`)
     await expect(returnLink).toHaveAttribute('href', inventoryHref!)
-    await page.getByRole('link', { name: '返回详情', exact: true }).click()
+    await page.getByRole('navigation', { name: '主体局部导航' }).getByRole('link', { name: '概览', exact: true }).click()
     await expect(page).toHaveURL(url => url.pathname === `/vps/${selected.vps_id}`)
     for (const reportEntry of [
       page.locator('#vps-section-monitoring a[href$="/ip-quality"]'),
@@ -861,11 +857,12 @@ for (const workspace of ['workbench', 'ledger'] as const) {
       await reportEntry.click()
       await expect(page).toHaveURL(url => url.pathname === `/vps/${selected.vps_id}/ip-quality`)
       await expect(returnLink).toHaveAttribute('href', inventoryHref!)
-      // 错误正文也提供返回动作；此处验证加载与错误状态都常驻的页头导航。
-      await page.locator('.ipq-header').getByRole('link', { name: '返回 VPS 详情', exact: true }).click()
+      // 报告上下文提供加载与错误状态都常驻的返回入口。
+      await page.getByRole('region', { name: '报告上下文' }).getByRole('link', { name: 'VPS 详情', exact: true }).click()
       await expect(page).toHaveURL(url => url.pathname === `/vps/${selected.vps_id}`)
       await expect(returnLink).toHaveAttribute('href', inventoryHref!)
     }
+    const returnLinkBox = await returnLink.boundingBox()
     await page.getByRole('link', { name: '返回 VPS 列表', exact: true }).click()
     await expect(page).toHaveURL(url => url.pathname === '/vps' && url.searchParams.get('workspace') === workspace && url.searchParams.get('q') === 'Tokyo' && url.searchParams.get('selected') === selected.vps_id && url.searchParams.get('source') === 'inventory-flow')
     await expect(pick).toHaveAttribute('aria-pressed', 'true')
@@ -874,5 +871,8 @@ for (const workspace of ['workbench', 'ledger'] as const) {
       await page.getByRole('button', { name: '选择 ' + rows[0]!.display_name, exact: true }).click()
       await expect(page.getByRole('region', { name: 'VPS 快速查看' }).getByRole('link', { name: '打开 VPS 详情', exact: true })).toBeInViewport({ ratio: 1 })
     }
+    expect(returnLinkBox).not.toBeNull()
+    expect(returnLinkBox!.width).toBeGreaterThanOrEqual(44)
+    expect(returnLinkBox!.height).toBeGreaterThanOrEqual(44)
   })
 }

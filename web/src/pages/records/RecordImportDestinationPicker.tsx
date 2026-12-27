@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useId, useMemo, useState } from 'react'
 
 import { Button, Select } from '../../components/atoms'
-import { PageState } from '../../components/PageState'
 import { listMonitoringInstances, listTargets, listVPSAssets } from '../../lib/api'
 import { ApiError } from '../../lib/apiRequest'
 import type {
@@ -11,6 +10,7 @@ import type {
   VPSAssetRecord,
 } from '../../lib/types'
 import { labelOptions, RECORD_SUBJECT_KIND_LABELS } from './recordLabels'
+import './RecordSearch.css'
 
 export type RecordImportCatalog = {
   kind: RecordSubjectKind
@@ -157,73 +157,51 @@ export function RecordImportDestinationPicker({
       : null)
   }, [visible, kind])
 
+  const retry = <Button size="sm" variant="secondary" disabled={disabled} onClick={() => { onCatalogChange(null); setAttempt((value) => value + 1) }}>重试</Button>
+
   return (
-    <div className="record-import-destination">
-      <p id={noticeId} className="record-import-destination__notice">{notice}</p>
-      <div className="record-tool__fields">
+    <div className="rs-dest">
+      <Select
+        label="主体类型"
+        aria-describedby={noticeId}
+        value={kind}
+        disabled={disabled}
+        onChange={(event) => onKindChange(parseKind(event.target.value))}
+      >
+        <option value="">请选择主体类型</option>
+        {labelOptions(RECORD_SUBJECT_KIND_LABELS).map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </Select>
+      {status === 'unreadable' || status === 'error' ? (
+        <div className="rs-dest__state is-error" role="alert"><span>{visible?.message}</span>{retry}</div>
+      ) : status === 'empty' ? (
+        <p className="rs-dest__state">{visible?.message}</p>
+      ) : (
         <Select
-          label="主体类型"
+          label="目标主体"
           aria-describedby={noticeId}
-          value={kind}
-          disabled={disabled}
-          onChange={(event) => onKindChange(parseKind(event.target.value))}
+          aria-busy={status === 'loading' || undefined}
+          value={selected ? selected.id : ''}
+          disabled={disabled || status !== 'ready'}
+          onChange={(event) => {
+            const id = event.target.value
+            if (!id) {
+              onSubjectChange(null)
+              return
+            }
+            const match = items.find((item) => item.id === id)
+            if (!match) return
+            onSubjectChange({ id: match.id, label: match.label })
+          }}
         >
-          <option value="">请选择主体类型</option>
-          {labelOptions(RECORD_SUBJECT_KIND_LABELS).map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
+          <option value="">{status === 'loading' ? '正在读取…' : status === 'idle' ? '先选择主体类型' : '请选择对象'}</option>
+          {items.map((item) => (
+            <option key={item.id} value={item.id}>{optionLabel(item, items)}</option>
           ))}
         </Select>
-        {status === 'ready' ? (
-          <Select
-            label="目标主体"
-            aria-describedby={noticeId}
-            value={selected ? selected.id : ''}
-            disabled={disabled}
-            onChange={(event) => {
-              const id = event.target.value
-              if (!id) {
-                onSubjectChange(null)
-                return
-              }
-              const match = items.find((item) => item.id === id)
-              if (!match) return
-              onSubjectChange({ id: match.id, label: match.label })
-            }}
-          >
-            <option value="">请选择对象</option>
-            {items.map((item) => (
-              <option key={item.id} value={item.id}>{optionLabel(item, items)}</option>
-            ))}
-          </Select>
-        ) : null}
-      </div>
-      {status === 'idle' ? <p className="record-tool__message">选择主体类型后列出可关联的对象。</p> : null}
-      {status === 'loading' ? <PageState compact kind="loading" title="正在读取资产" /> : null}
-      {status === 'empty' ? <PageState compact kind="empty" title={visible?.message ?? '暂无资产'} /> : null}
-      {status === 'unreadable' ? (
-        <PageState
-          compact
-          kind="error"
-          title="资产无法读取"
-          description={visible?.message ?? '这些资产无法读取。'}
-          action={<Button size="sm" variant="secondary" onClick={() => { onCatalogChange(null); setAttempt((value) => value + 1) }} disabled={disabled}>重试</Button>}
-        />
-      ) : null}
-      {status === 'error' ? (
-        <PageState
-          compact
-          kind="error"
-          title="无法读取资产"
-          description={visible?.message ?? undefined}
-          action={<Button size="sm" variant="secondary" onClick={() => { onCatalogChange(null); setAttempt((value) => value + 1) }} disabled={disabled}>重试</Button>}
-        />
-      ) : null}
-      {selected ? (
-        <p className="record-import-destination__id">
-          {selected.detail ? `${selected.detail} · ` : null}
-          技术标识 <code>{selected.id}</code>
-        </p>
-      ) : null}
+      )}
+      <p id={noticeId} className="rs-dest__note">{selected ? <><strong>{selected.label}</strong>{selected.detail ? <span>{selected.detail}</span> : null}<code>{selected.id}</code></> : notice}</p>
     </div>
   )
 }

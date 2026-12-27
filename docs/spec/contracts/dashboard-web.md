@@ -6,7 +6,7 @@
 
 #### 1. Scope / Trigger
 
-- Trigger: 修改 `DashboardPage`、`dashboardModel.ts`、`DashboardCommandSurface`、Dashboard 深链、三项数据加载或首屏状态文案时，必须遵守本合同。
+- Trigger: 修改 `DashboardPage`、`dashboardModel.ts`、`Workbench`、Dashboard 深链、三项数据加载或首屏状态文案时，必须遵守本合同。
 - 本节约束现有 wire shape 的消费方式；如果增删/改名 `/api/dashboard` 字段，还必须同步下方 `Dashboard Overview Contract`。
 
 #### 2. Signatures
@@ -40,13 +40,16 @@ buildDashboardModel(input: {
 - `abnormal_*_count` 已包含 `severe_*_count`。总异常只允许 `abnormal_monitoring_instance_count + abnormal_target_count`；严重只做优先级分层，禁止把 severe 再加进 abnormal。`stale_target_count` 与异常、无观测分别计数，重叠目标不得相加。
 - `unobserved_target_count` 使用后端全量计数并链接 `/targets?view=unobserved`。`stale_target_count` 使用后端全量计数并链接 `/targets?view=stale`。已知异常、无观测、观测过期都为零时，才使用零计数表述（可见“运行异常 0”，读屏完整句“当前运行异常计数为 0”）；任一非零都单独列出。资产待核对仍是独立事实。
 - `group_summaries` 中 `stale_target_count > 0` 的分组链接 `/targets?view=stale&group=<group>`，保留服务端分组名，空白分组的服务端名称 `未分组` 也原样进入 query。计数为零的分组不渲染，不得恢复按 Group 分布、第四张 KPI 或其它已删除的摘要 dump。
-- 下层证据 lane 保留来源、摘要生成/读取时间与金额完整性，不重复上层同组判断数字。未知目标使用中性状态，不由历史观测或摘要计数保证当前健康。顶栏 `SyncStatus` 作为全局唯一的“系统摘要生成于”时间展示，命令面头部不重复显示“摘要生成”。`观测证据` lane 直接展示标题、监控覆盖事实“监控覆盖：在用 VPS 中 N/M 台已关联监控实例”（只取 VPS 清单中 `lifecycle_status=active` 的条目与其 `active_monitoring_instance_link_count`，单独标注“来源：VPS 清单 · 读取于”时间，只表达关联、不代表在线或健康（见 assets-web）；未全部关联时链接 `/vps?workspace=workbench&view=unlinked`；VPS 清单读取中或失败时如实写读取中/暂不可用；onboarding 或没有在用 VPS 时不显示；它不是第四张 KPI）、尚无观测/观测过期链接与最高优先级异常对象列表（target `host:port` 展示中 `:port` 保持不换行，完整文本提供 `title`）；工作台摘要来源口吻（“来源：工作台摘要 · 摘要生成 …”与“已有历史观测不推断当前健康。”）连同 `资产与账单证据` 收进可折叠的 `数据来源与核对口径`（`<details>`），在概览刷新成功、资产可用且存在在用/已登记 VPS 且账单完整折算（`订阅摘要金额已完整折算`）时默认收起，概览刷新失败或任意来源仍在读取、失败（如 503）、无 VPS 或缺汇率/汇率过期/金额待核对时自动展开。
+- 工作台把观测缺口、异常对象与下一步操作放在「需要关注」区。目标的端口与主机名一起可读。未知目标用中性状态，历史观测不能证明当前健康。系统摘要时间由壳层提供。在用 VPS 的监控覆盖只统计 `lifecycle_status=active`，按 `active_monitoring_instance_link_count` 判断关联，不能推断在线或健康。覆盖不全时提供 `/vps?workspace=workbench&view=unlinked` 入口。
+- 「数据来源与核对口径」可展开查看摘要生成时间、VPS 清单读取时间及账单金额完整性。局部失败、通知缺口、清理期限等需要处理的状态在工作台提供提醒，按优先级展示，多个提醒可展开。
 - 每个 ready model 恰好一个 `primaryAction`。固定深链：critical → `/events?severity=严重`；abnormal → 有监控实例时 `/monitoring?abnormal=1`，否则 `/targets?abnormal=1`；maintenance → `/events?maintenance_only=1`；onboarding → `/vps`；stable → 真实资产 signal 的 `/asset-decisions?...`，无 signal 时 `/vps`。
-- 判断摘要固定三项（观测、资产、订阅），每项必须链接到其文案所指的承接工作流；不得出现“资产待核对”却固定跳 `/vps` 的链接漂移。资产卡大字与标题指同一件事：跟进待核对取自动续费待核对与跟进事项之和，决策待核对取待决定与决定不续费之和，续费窗口取 30 天内待续费 VPS 台数，证据待补齐取未关联与关联异常之和；没有资产信号时标题为“已登记 VPS”、大字为 VPS 台数；VPS 清单读取中或不可用时沿用台数或“待确认”。
-- stable 只表示没有观测异常/维护/首次接入条件，不等于所有来源健康。stable + 资产待办显示 `资产判断等待核对`；stable + 局部请求失败使用 notice tone、标题 `部分事实待确认` 和信号 `局部数据不可用`，不得显示 `摘要无异常` 或 `当前没有紧急处理项`。
+- 观测、资产、订阅的入口必须链接到文案所指的承接工作流；不得出现“资产待核对”却固定跳 `/vps` 的链接漂移。资产读数与标题指同一件事：跟进待核对取自动续费待核对与跟进事项之和，决策待核对取待决定与决定不续费之和，续费窗口取 30 天内待续费 VPS 台数，证据待补齐取未关联与关联异常之和；没有资产信号时标题为“已登记 VPS”、大字为 VPS 台数；VPS 清单读取中或不可用时沿用台数或“待确认”。
+- stable 只表示没有观测异常/维护/首次接入条件，不等于所有来源健康。stable + 资产待办显示 `资产判断等待核对`；stable + 局部请求失败使用 notice tone、「部分事实待确认」判断与具体读取失败提示，不得显示 `摘要无异常` 或 `当前没有紧急处理项`。
 - subscription 请求失败时可使用 `DashboardOverview.asset_summary.cost_by_currency` 作为较低精度 fallback，但必须同时展示来源、失败信息和 `snapshot_generated_at`；不能伪装成 subscription overview 同精度结果。
 - `snapshot_generated_at` 只能表达 `摘要生成`。VPS `loadedAt` 只能表达客户端完成读取的时间；两者都不是 Center health、agent heartbeat 或全链路同步证明。
-- 首屏保留一个 command surface、一个 `今日第一步`、三项判断摘要（以指标卡呈现，观测卡可在后端返回 24 个逐小时桶时附 `new_incident_trend_24h` 趋势，否则不画趋势）、`观测证据` lane 与 `数据来源与核对口径` 折叠区（内含 `资产与账单证据` lane）；桌面两栏布局中，右栏另有两块**有界预览**：`即将续费`（来自 subscription overview 的 `upcoming_renewals`，该队列由后端按 UTC 日窗口 `[当天, 当天+90]` 筛选且最多返回 12 条：按续费日升序最多预览 5 项，计数标注“未来 90 天 · N 项”（悬停说明“按 UTC 日计算”），达到 12 条上限时写“至少 12 项”而不是总数；剩余天数与窗口同源，按续费日期与订阅摘要 `snapshot_generated_at` 所在 UTC 日期的日历差计算（后端 `subscriptioncosts` 以同一时刻确定窗口与生成时间，不用浏览器接收时间，避免跨 UTC 午夜或客户端时钟偏差；该字段无效时才退回接收时间，并在计数旁标注“天数按接收时间估算”），当天为“今天”，早于当天的兜底显示“已过”；空队列写“未来 90 天内没有待续费的订阅”；缺折算金额时显示“金额待核对”，已有过期汇率数值可显示但必须标注“汇率过期”；链接订阅明细；续费日早于 UTC 当天的订阅不属于该窗口，改由 overview 的 `overdue_renewals`/`overdue_renewal_count`（已决定不续费的不计入）在列表之前单独显示“已逾期 N 项”，最多预览 3 项（按续费日升序，天数写“逾期 N 天”）并链接订阅页续费队列，90 天窗口的计数与空状态不变；旧版 center 缺这两个字段时视为没有逾期；subscription loading/error 时如实显示读取中/不可用，不得显示为“没有待续费”）和 `最近动态`（来自 `recent_events`，按时间倒序最多 5 项；`recent_events` 无时间下界，入口链接不带 `time_range`，避免旧事件点进后为空）。DOM 与阅读顺序为：判断摘要 → 即将续费 → 证据 lane → 最近动态；两栏布局由 grid 区域把即将续费与最近动态放回右栏（即将续费在顶部），单栏（≤1024px）时按 DOM 顺序排列，可行动的续费预览不再落在证据之后。异常对象最多展示前三项；完整事件、资产、订阅明细仍交给对应路由。不得恢复独立的第四张 KPI、Group 摘要、系统快捷入口、无上限的事件/订阅列表或第二套 Dashboard workbench。
+- 工作台页头保留一个主行动。首次接入单独展示引导。日常视图依次组织需要关注、主机状态、最近动态、即将续费四个区域，窄屏按阅读顺序排列。异常对象只取摘要提供的预览，分组、事件、资产与订阅明细由各自路由承接。
+- 主机状态另读实例清单、监控和目标趋势、设置。首次进入日常视图及显式刷新时取数，定时摘要刷新不重复全量拉取。风位盘按主机快照和全局心跳策略区分健康、过期、维护与暂停，主机清单与两类趋势各自记录读取时刻。较新的摘要异常覆盖旧清单上的维护和正常状态；新读到的维护状态不会被较旧的摘要覆盖。过期主机不保留正常计数和旧占用。页头提供手动刷新，重新读取摘要、清单、趋势与策略。侧栏按服务端异常严重度标色，不另设心跳阈值。风位盘按桶均值表达资源使用，显示实际采样口径。空桶、过期和未接入不得当作 0 或健康。最近动态按时间倒序最多 5 项，入口不带时间下界。近 24 小时新增、恢复趋势只使用服务端的小时桶。
+- 即将续费合并逾期和将到期明细，逾期优先，默认显示 3 项。可原位展开全部预览，最多显示 3 项逾期与 5 项即将续费的订阅，更多项目由订阅明细承接。逾期总数使用服务端计数，已决定不续费的项目不计入。待续费仍按 UTC 当天至未来 90 天取数，服务端最多返回 12 条，达到上限用下界表示。天数按订阅摘要生成时间所在 UTC 日期计算，缺失时标明按接收时间估算。缺折算金额、汇率过期、数据加载和失败须如实说明，不能当成没有待续费。
 - `abnormal_monitoring_instances` / `abnormal_targets` 只用于异常对象预览，不能推导全量 group/provider/region。`notification_status` 仍只能包含布尔配置摘要，不得暴露 token/chat id/webhook。
 - 当可见对象存在时，只有 `notification_status.telegram_configured` 与 `notification_status.feishu_configured` 两个**有效渠道布尔值**参与「未配置通知渠道」判断；不读取、不兼容旧 ownership wire。缺 singleton 时部署快照中的完整 Telegram 仍可使 `telegram_configured=true`，实际设置/事务错误则保留 Dashboard 错误状态，不能伪装成未配置。该提示只是配置摘要，不宣称已配置渠道一定送达；尚无观测对象时不显示。
 - 账单判断和成本证据消费 `current_unknown_amount_count`、`current_missing_rate_count`、`current_stale_rate_count`。金额不完整时称已知金额小计，全部未知时称金额待核对；预算风险零不能替代完整性事实。金额原价为零且换算可用仍为已知零。
@@ -88,7 +91,7 @@ buildDashboardModel(input: {
 - `dashboardPanels.test.ts`: 动态倒序与上限、状态色、续费 loading/error/ready、升序、窗口返回数与 12 条上限提示、以 `snapshot_generated_at` 为准的 UTC 日历剩余天数（用例内切换 `TZ` 覆盖东八区凌晨、美西傍晚与接收时间跨日）与日期截取、汇率过期金额、趋势长度校验。
 - `internal/center/subscriptioncosts/service_test.go`: 时钟在 UTC 午夜两侧交替时，续费窗口“今天”与 `snapshot_generated_at` 仍是同一天。
 - `internal/center/store/dashboard_test.go` 与 `internal/center/http/handlers/dashboard_test.go`: abnormal=2/severe=1，并断言 severe 不大于 abnormal。
-- 用户可见结构变化必须更新/运行 repository Playwright：`page-states.spec.ts` 固定五种 Dashboard fixture，`core-routes.spec.ts` 覆盖 `1440x1000`、`1024x768`、`390x900`，统一断言主行动、横向溢出、裁切和 console/page/CSP/network；带数据的 `dashboardPopulatedProfile` 在 `1440x1000`、`1100x800`（两栏布局的最窄视口；≤1100px 默认收起为图标栏，右栏随之变宽）与 `1024x768`（单栏）下断言有界预览、唯一主行动、面板内无横向溢出，超长续费名称与服务商不被裁切，以及两栏时即将续费位于右栏顶部、单栏时排在证据 lane 之前；`390x900` 另断言即将续费紧随判断摘要。该证据仍是 fixture frontend rendering，不代表后端或真实资产通过；真实数据只由 staging real lane 证明。
+- 浏览器回归用 `page-states.spec.ts` 验证五种状态和局部重试，`core-routes.spec.ts` 验证桌面、平板、手机的主行动、导航与浏览器诊断，`responsive-layout.spec.ts` 检查异常对象、原因和读数的排布。
 
 #### 7. Wrong vs Correct
 

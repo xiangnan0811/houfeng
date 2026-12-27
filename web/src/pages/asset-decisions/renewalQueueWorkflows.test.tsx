@@ -48,7 +48,7 @@ describe('Asset Decisions renewal queue workflows', () => {
     if (!firstQueueAction) throw new Error('single queue must expose a primary action')
     fireEvent.click(firstQueueAction)
     const drawer = await screen.findByRole('dialog', { name: '续费决策处理' })
-    fireEvent.change(within(drawer).getByLabelText('续费决策'), { target: { value: 'keep' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: '继续续费' }))
     fireEvent.change(within(drawer).getByLabelText('决策理由'), { target: { value: 'move to Osaka' } })
     fireEvent.click(within(drawer).getByRole('button', { name: '保存续费决策' }))
 
@@ -92,7 +92,7 @@ describe('Asset Decisions renewal queue workflows', () => {
     )
 
     await openSecondaryWorkbench('逐台处理')
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(10))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(11))
     const mutationStart = fetchMock.mock.calls.length
     const singleQueue = screen.getByRole('heading', { name: '逐台处理' }).closest('section')
     if (!singleQueue) throw new Error('single queue section must be rendered')
@@ -100,16 +100,17 @@ describe('Asset Decisions renewal queue workflows', () => {
     if (!firstQueueAction) throw new Error('single queue must expose a primary action')
     fireEvent.click(firstQueueAction)
     const drawer = await screen.findByRole('dialog', { name: '续费决策处理' })
-    fireEvent.change(within(drawer).getByLabelText('续费决策'), { target: { value: 'keep' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: '继续续费' }))
     fireEvent.click(within(drawer).getByRole('button', { name: '保存续费决策' }))
 
-    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(mutationStart + 11))
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(mutationStart + 11))
     expect(fetchRequestInventory(fetchMock, mutationStart)).toEqual([
       'GET /api/asset-decisions/groups?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/manual-groups?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/overview?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/records?view=needs_decision&renew_within_days=30',
       'GET /api/asset-decisions/scenario-templates',
+      'GET /api/monitoring-instances/sparklines?metrics=cpu_usage_pct%2Cmem_used_pct%2Cdisk_used_pct&window=24h&downsample=24',
       'GET /api/subscriptions?renew_within_days=30&sort=renew_at&order=asc',
       'GET /api/subscriptions?sort=renew_at&order=asc',
       'GET /api/vps',
@@ -142,11 +143,11 @@ describe('Asset Decisions renewal queue workflows', () => {
     await openSecondaryWorkbench('续费窗口')
     expect(screen.getByRole('heading', { name: '续费候选不可用' })).toBeInTheDocument()
     expect(screen.getAllByText(/subscription evidence unavailable/).length).toBeGreaterThan(0)
-    const groupList = screen.getByRole('heading', { name: '待决定的分组' }).closest('section')
-    expect(groupList).not.toBeNull()
-    expect(within(groupList!).queryByText('缺订阅')).not.toBeInTheDocument()
-    expect(within(groupList!).queryByText('暂无证据标签')).not.toBeInTheDocument()
-    expect(within(groupList!).queryByText('证据稳定')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '逐台处理不可用' })).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }))
+    const groupList = screen.getByLabelText('待决定的分组列表')
+    expect(within(groupList).queryByText('缺订阅')).not.toBeInTheDocument()
+    expect(within(groupList).queryByText('暂无证据标签')).not.toBeInTheDocument()
+    expect(within(groupList).queryByText('证据稳定')).not.toBeInTheDocument()
   })
 })

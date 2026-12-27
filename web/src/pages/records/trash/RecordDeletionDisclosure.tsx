@@ -1,4 +1,7 @@
-import { Timestamp } from '../../../components/atoms'
+import { Icon } from '../../../ui'
+
+import { Moment } from '../RecordSearchParts'
+import { fullTime } from '../recordSearchPresentation'
 import type { RecordDeletionPreview, RecordDeletionScope, RecordSurvivingCopyKind } from '../../../lib/types'
 import './RecordTrash.css'
 
@@ -25,55 +28,44 @@ const SURVIVING_COPY_LABELS: Record<RecordSurvivingCopyKind, string> = {
 /** 所有永久删除入口共用的“仅在线”说明：不承诺清除备份、下载、外部或离线副本，也不提供恢复期。 */
 export function RecordDeletionOnlineOnlyNotice() {
   return (
-    <p className="record-deletion-disclosure__warning">
-      永久删除只清除在线系统中的数据，无法撤销，也不能从回收站恢复。已下载的文件、已送达的通知、外部投递、浏览器离线副本和备份可能仍然保留。
-    </p>
+    <p className="rt-warning"><Icon name="alert" size={18} /><span>
+      <strong>无法撤销，也不能从回收站恢复。</strong>
+      只清除在线系统中的数据；已下载的文件、已送达的通知、外部投递、浏览器离线副本和备份可能仍然保留。
+    </span></p>
   )
 }
 
-/** 预览披露：在线删除范围、可能保留的副本与备份情况。未知数量如实显示“未知”。 */
+/** 预览披露：左侧会消失，右侧可能还在。未知数量如实显示“未知”。 */
 export function RecordDeletionDisclosure({ preview, title }: { preview: RecordDeletionPreview; title?: string }) {
   const backup = preview.backup_inventory
   const copies = preview.surviving_copies.filter((copy) => copy.count_status === 'unknown' || copy.copy_count > 0)
   return (
-    <div className="record-deletion-disclosure" aria-label={title ? `${title} 的删除预览` : '删除预览'} role="group">
-      <div className="record-deletion-disclosure__block">
-        <span className="record-deletion-disclosure__label">将在线删除</span>
-        <ul className="record-deletion-disclosure__scopes">
-          {preview.online_purge_scopes.map((scope) => <li key={scope}>{RECORD_DELETION_SCOPE_LABELS[scope]}</li>)}
+    <div className="rt-disclosure" aria-label={title ? `${title} 的删除预览` : '删除预览'} role="group">
+      <section>
+        <h4>将在线删除</h4>
+        <ul>{preview.online_purge_scopes.map((scope) => <li key={scope}><Icon name="x" size={12} />{RECORD_DELETION_SCOPE_LABELS[scope]}</li>)}</ul>
+      </section>
+      <section className="is-kept">
+        <h4>可能保留</h4>
+        <ul>
+          {copies.length === 0 ? <li>未发现其他在线副本。</li> : copies.map((copy) => (
+            <li key={`${copy.scope}:${copy.kind}`} title={RECORD_DELETION_SCOPE_LABELS[copy.scope]}>
+              <Icon name="copy" size={12} />{SURVIVING_COPY_LABELS[copy.kind]}（{RECORD_DELETION_SCOPE_LABELS[copy.scope]}）：<em>{copy.count_status === 'known' ? `${copy.copy_count} 份` : '数量未知'}</em>
+            </li>
+          ))}
+          {backup.availability === 'unavailable' ? (
+            <li><Icon name="archive" size={12} />无法确认备份中是否仍有副本</li>
+          ) : backup.managed_backup.retained_copy_count === 0 ? (
+            <li><Icon name="archive" size={12} />托管备份<em>没有副本</em></li>
+          ) : (
+            <li><Icon name="archive" size={12} />托管备份<em title={backup.managed_backup.latest_expires_at ? `最晚 ${fullTime(backup.managed_backup.latest_expires_at)} 过期` : undefined}>
+              {backup.managed_backup.retained_copy_count} 份，最长 {backup.managed_backup.maximum_retention_days} 天
+            </em></li>
+          )}
         </ul>
-      </div>
-      <div className="record-deletion-disclosure__block">
-        <span className="record-deletion-disclosure__label">可能保留</span>
-        {copies.length === 0 ? (
-          <p className="record-deletion-disclosure__text">未发现其他在线副本。</p>
-        ) : (
-          <ul className="record-deletion-disclosure__copies">
-            {copies.map((copy) => (
-              <li key={`${copy.scope}:${copy.kind}`}>
-                {SURVIVING_COPY_LABELS[copy.kind]}（{RECORD_DELETION_SCOPE_LABELS[copy.scope]}）：
-                {copy.count_status === 'known' ? `${copy.copy_count} 份` : '数量未知'}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div className="record-deletion-disclosure__block">
-        <span className="record-deletion-disclosure__label">备份</span>
-        {backup.availability === 'unavailable' ? (
-          <p className="record-deletion-disclosure__text">无法确认备份中是否仍有副本；备份不会因本次删除而清除。</p>
-        ) : (
-          <p className="record-deletion-disclosure__text">
-            {backup.managed_backup.retained_copy_count === 0
-              ? '托管备份中没有这条记录的副本。'
-              : <>托管备份中仍有 {backup.managed_backup.retained_copy_count} 份副本，最长保留 {backup.managed_backup.maximum_retention_days} 天
-                {backup.managed_backup.latest_expires_at ? <>，最晚 <Timestamp value={backup.managed_backup.latest_expires_at} mode="absolute" /> 过期</> : null}。</>}
-          </p>
-        )}
-      </div>
-      <p className="record-deletion-disclosure__expiry">
-        预览有效至 <Timestamp value={preview.expires_at} mode="absolute" />，过期后需重新获取预览。
-      </p>
+        <p>备份不会因本次删除而清除。</p>
+      </section>
+      <footer>预览有效至 <Moment value={preview.expires_at} />，过期后需重新获取。</footer>
     </div>
   )
 }

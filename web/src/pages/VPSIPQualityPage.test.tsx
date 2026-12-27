@@ -264,7 +264,8 @@ describe('VPSIPQualityPage', () => {
     expect(trigger).not.toHaveAttribute('aria-describedby')
     expect(screen.queryByText('分别检测 IPv4 / IPv6')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '返回 VPS 详情' })).toHaveAttribute('href', '/vps/vps_001')
-    expect(screen.getByRole('heading', { name: '采集诊断' }).closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByRole('dialog', { name: '采集诊断' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: '采集诊断' })[0]).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /保存|编辑|删除/ })).not.toBeInTheDocument()
   })
 
@@ -323,7 +324,7 @@ describe('VPSIPQualityPage', () => {
     expect(document.activeElement).toBe(ipv6Button)
     expect(currentLocation()).toBe('/vps/vps_001/ip-quality?ip_version=6')
     expect(document.querySelector('.ipq-page')).not.toHaveTextContent(IPV4)
-    const historyLink = screen.getAllByRole('link', { name: /^查看 .* 的报告$/ })[0]!
+    const historyLink = screen.getAllByRole('link', { name: /^查看 / })[0]!
     expect(historyLink).toHaveAttribute('href', '/vps/vps_001/ip-quality?ip_version=6&report_id=ipq_600')
     expect(callsTo(fetchMock, COLLECT, 'POST')).toHaveLength(0)
     expect(callsTo(fetchMock, BASE)).toHaveLength(0)
@@ -435,7 +436,8 @@ describe('VPSIPQualityPage', () => {
     expect(screen.getByLabelText('报告身份')).toHaveTextContent('IPv4')
     expect(screen.getByRole('link', { name: '查看最新报告' })).toHaveAttribute('href', '/vps/vps_001/ip-quality?ip_version=4')
     expect(screen.getByRole('button', { name: '立即采集' })).toBeInTheDocument()
-    expect(within(screen.getByLabelText('采集诊断')).getByText('ipq_000')).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: '采集诊断' })[0]!)
+    expect(within(screen.getByRole('dialog', { name: '采集诊断' })).getByText('ipq_000')).toBeInTheDocument()
     // detail API 只带 ID、只请求一次。
     expect(reportCalls(fetchMock).map(([input]) => String(input))).toEqual([`${BASE}/reports/ipq_000`])
   })
@@ -467,13 +469,10 @@ describe('VPSIPQualityPage', () => {
   // 历史行的可见事实（不含“查看/当前查看”动作列）与身份。
   function historyRows() {
     const section = screen.getByRole('heading', { name: '历史报告' }).closest('section') as HTMLElement
-    return within(section).getAllByRole('listitem').map((row) => ({
+    return within(section).getAllByRole('listitem').reverse().map((row) => ({
       linkedId: row.querySelector('a')?.getAttribute('href')?.match(/report_id=([^&]+)/)?.[1] ?? null,
       current: row.getAttribute('aria-current') === 'page',
-      facts: Array.from(row.children)
-        .filter((cell) => !cell.classList.contains('ipq-history__action'))
-        .map((cell) => cell.textContent)
-        .join('|'),
+      facts: (row.firstElementChild?.getAttribute('aria-label') ?? '').replace(/^查看 /, '').replace(/，当前查看$/, ''),
     }))
   }
 
@@ -496,7 +495,7 @@ describe('VPSIPQualityPage', () => {
     expect(rows.map((row) => row.linkedId)).toEqual([latestId, null])
     // 被选中的旧报告保持自己的观察时间和风险，不与最新报告混同。
     expect(rows[1]!.facts).not.toBe(rows[0]!.facts)
-    expect(screen.getByRole('link', { name: `查看 ${formatDateTime('2026-06-08T12:00:00Z')} 的报告` })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: new RegExp(`^查看 ${formatDateTime('2026-06-08T12:00:00Z')}`) })).toBeInTheDocument()
   })
 
   it('keeps history identities unique and stable after a newer report is prepended and an older one is opened', async () => {
@@ -517,7 +516,7 @@ describe('VPSIPQualityPage', () => {
     const olderFacts = latestRows[2]!.facts
     const newestFacts = latestRows[0]!.facts
 
-    fireEvent.click(screen.getByRole('link', { name: `查看 ${formatDateTime('2026-06-07T12:00:00Z')} 的报告` }))
+    fireEvent.click(screen.getByRole('link', { name: new RegExp(`^查看 ${formatDateTime('2026-06-07T12:00:00Z')}`) }))
 
     await waitFor(() => expect(currentLocation()).toBe('/vps/vps_001/ip-quality?ip_version=4&report_id=ipq_000'))
     await waitFor(() => expect(historyRows()[2]!.current).toBe(true))
@@ -639,7 +638,7 @@ describe('VPSIPQualityPage', () => {
 
     renderPage('/vps/vps_001/ip-quality?ip_version=4')
     await waitFor(() => expect(screen.getByRole('button', { name: /采集中/ })).toBeDisabled())
-    fireEvent.click(screen.getAllByRole('link', { name: /^查看 .* 的报告$/ })[0]!)
+    fireEvent.click(screen.getAllByRole('link', { name: /^查看 / })[0]!)
     await waitFor(() => expect(screen.getByRole('link', { name: '查看最新报告' })).toBeInTheDocument())
     expect(server.reads).toBe(1)
     expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('正在采集 IPv4 / IPv6')
@@ -673,7 +672,7 @@ describe('VPSIPQualityPage', () => {
     renderPage('/vps/vps_001/ip-quality?ip_version=4')
     await waitFor(() => expect(screen.getByRole('button', { name: '立即采集' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '立即采集' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '采集 IPv6' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^采集 IPv6/ }))
 
     await waitFor(() => expect(screen.getByRole('status', { name: 'IP 质量采集状态' })).toHaveTextContent('正在采集 IPv6'))
     expect(JSON.parse(String(callsTo(fetchMock, COLLECT, 'POST')[0]?.[1]?.body))).toEqual({ ip_versions: [6] })
@@ -706,7 +705,7 @@ describe('VPSIPQualityPage', () => {
     renderPage('/vps/vps_001/ip-quality?ip_version=4')
     await waitFor(() => expect(screen.getByRole('button', { name: '立即采集' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '立即采集' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '采集 IPv4' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^采集 IPv4(?!\s*\/)/ }))
 
     const status = () => screen.getByRole('status', { name: 'IP 质量采集状态' })
     // 先等 POST 落地、页面进入进行中，轮询计时器才被设置；之后再推进时钟。
@@ -964,7 +963,7 @@ describe('VPSIPQualityPage', () => {
     renderPage('/vps/vps_001/ip-quality?ip_version=4')
     await waitFor(() => expect(screen.getByRole('button', { name: '立即采集' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '立即采集' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '采集 IPv4' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^采集 IPv4(?!\s*\/)/ }))
 
     const status = () => screen.getByRole('status', { name: 'IP 质量采集状态' })
     await waitFor(() => expect(status()).toHaveTextContent('本次采集未能发起，当前状态读取失败，请稍后重试'))
@@ -976,7 +975,7 @@ describe('VPSIPQualityPage', () => {
     expect(callsTo(fetchMock, COLLECT, 'POST')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: '立即采集' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '采集 IPv4' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^采集 IPv4(?!\s*\/)/ }))
     await waitFor(() => expect(status()).toHaveTextContent('正在采集 IPv4'))
     expect(status()).not.toHaveTextContent('本次采集未能发起')
     expect(callsTo(fetchMock, COLLECT, 'POST')).toHaveLength(2)
@@ -1011,7 +1010,7 @@ describe('VPSIPQualityPage', () => {
     expect(screen.queryByText('旧版报告')).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '邮件连通性' }).closest('section')).toHaveTextContent('可连接 1/1')
 
-    const historyLink = screen.getAllByRole('link', { name: /^查看 .* 的报告$/ })
+    const historyLink = screen.getAllByRole('link', { name: /^查看 / })
       .find((link) => link.getAttribute('href')?.includes('report_id=ipq_000'))
     expect(historyLink).toHaveAttribute('href', '/vps/vps_001/ip-quality?ip_version=4&report_id=ipq_000')
     fireEvent.click(historyLink as HTMLAnchorElement)
@@ -1020,7 +1019,7 @@ describe('VPSIPQualityPage', () => {
     await waitFor(() => expect(screen.getByRole('link', { name: '查看最新报告' })).toBeInTheDocument())
     // 历史报告用它自己的事实：没有 product 就是旧版报告，不借最新报告的邮件或摘要。
     expect(screen.getByText('旧版报告')).toBeInTheDocument()
-    expect(screen.getByText('探测已停用')).toBeInTheDocument()
+    expect(screen.getByLabelText('服务状态统计')).toHaveTextContent('探测已停用')
     expect(screen.getByRole('heading', { name: '邮件连通性' }).closest('section')).toHaveTextContent('旧版报告无此项')
     expect(screen.getByRole('group', { name: '风险命中' })).toHaveTextContent('旧版评级 · 中风险')
   })

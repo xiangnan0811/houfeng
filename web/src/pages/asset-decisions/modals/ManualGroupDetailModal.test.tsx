@@ -103,13 +103,13 @@ describe('ManualGroupDetailModal', () => {
       />,
     )
 
-    fireEvent.change(screen.getByLabelText('VPS'), { target: { value: 'vps_002' } })
+    fireEvent.change(screen.getByLabelText('选择 VPS'), { target: { value: 'vps_002' } })
     expect(updateMemberAddDraft).toHaveBeenCalledWith({ vpsID: 'vps_002' })
 
-    fireEvent.click(screen.getByRole('button', { name: '高级选项' }))
+    fireEvent.click(screen.getByRole('button', { name: /高级选项/ }))
     expect(setMemberAddAdvanced).toHaveBeenCalledWith(true)
 
-    fireEvent.submit(screen.getByRole('button', { name: '加入组合' }).closest('form')!)
+    fireEvent.submit(screen.getByLabelText('选择 VPS').closest('form')!)
     expect(submitMemberAdd).toHaveBeenCalledOnce()
   })
 })

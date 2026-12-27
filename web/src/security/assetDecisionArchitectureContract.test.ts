@@ -47,7 +47,7 @@ const CONTROLLER_CONFIG = [
   {
     path: DOMAIN_ROOT + 'hooks/useAssetDecisionPortfolio.ts',
     owner: 'portfolio',
-    api: ['getAssetDecisionOverview'],
+    api: ['getAssetDecisionOverview', 'listMonitoringInstanceSparklines'],
   },
   {
     path: DOMAIN_ROOT + 'hooks/useAssetDecisionRecords.ts',

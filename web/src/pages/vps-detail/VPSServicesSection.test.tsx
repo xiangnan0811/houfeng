@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AssetServiceRecord } from '../../lib/types'
-import { VPSServicesSection } from './VPSServicesSection'
+import { ServiceDossier } from './VPSServicesSection'
 
 const ORIGINAL_CLIPBOARD = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard')
 const ORIGINAL_SECURE_CONTEXT = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
@@ -27,12 +27,7 @@ function service(overrides: Partial<AssetServiceRecord> = {}): AssetServiceRecor
 function renderSection(services: AssetServiceRecord[]) {
   return render(
     <MemoryRouter>
-      <VPSServicesSection
-        services={services}
-        error={null}
-        notice={null}
-        onCreate={vi.fn()}
-      />
+      <ul>{services.map((item) => <ServiceDossier key={item.service_id} service={item} />)}</ul>
     </MemoryRouter>,
   )
 }

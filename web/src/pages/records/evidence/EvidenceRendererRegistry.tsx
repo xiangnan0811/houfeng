@@ -1,5 +1,7 @@
 import {
   decodeCommandAuditEvidenceReadModel,
+  decodeComparisonResultReadModel,
+  type ComparisonResultReadModel,
   decodeIPQualityEvidenceReadModel,
   decodeMonitoringEventEvidenceReadModel,
   decodeMonitoringEvidenceReadModel,
@@ -16,6 +18,7 @@ import {
   type EvidenceRenderDecision,
   type EvidenceRendererRegistration,
 } from './evidenceRendererRegistryCore'
+import { ComparisonResultBlueprint } from './EvidenceBlueprintVisual'
 import { CommandAuditEvidenceRenderer } from './renderers/CommandAuditEvidenceRenderer'
 import { IPQualityEvidenceRenderer } from './renderers/IPQualityEvidenceRenderer'
 import { MonitoringEventEvidenceRenderer } from './renderers/MonitoringEventEvidenceRenderer'
@@ -24,6 +27,14 @@ import { MonitoringProbeEvidenceRenderer } from './renderers/MonitoringProbeEvid
 import { SubscriptionCostEvidenceRenderer } from './renderers/SubscriptionCostEvidenceRenderer'
 
 const EVIDENCE_RENDERER_REGISTRATIONS: readonly EvidenceRendererRegistration[] = [
+  {
+    kind: 'comparison.result',
+    schema_version: 1,
+    renderer_version: 'comparison_result_v1',
+    read_model_version: 'comparison_result_read_model/v1',
+    decode: decodeComparisonResultReadModel,
+    render: (model) => <ComparisonResultBlueprint model={model as ComparisonResultReadModel} />,
+  },
   {
     kind: 'ip_quality.report',
     schema_version: 1,

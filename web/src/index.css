@@ -12,13 +12,8 @@
 /* owner: app-shell */
 @import './styles/partials/layout.css';
 
-/* owner: dashboard */
-@import './styles/partials/dashboard.css';
-@import './styles/partials/dashboard-responsive.css';
-
 /* owner: assets */
 @import './styles/partials/legacy-assets.css';
-@import './styles/partials/legacy-provider.css';
 @import './styles/partials/legacy-archive.css';
 
 /* owner: vps */

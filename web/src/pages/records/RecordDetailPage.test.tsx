@@ -95,8 +95,13 @@ function deferred<T>() {
 
 const RETRY_MESSAGE = '上次请求结果未确认，记录未变化；再次确认会沿用同一请求重试'
 
+async function openArchive() {
+  fireEvent.click(await screen.findByRole('button', { name: '更多记录操作' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '归档' }))
+}
+
 async function confirmArchive() {
-  fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+  await openArchive()
   const dialog = screen.getByRole('alertdialog', { name: '归档记录' })
   fireEvent.click(within(dialog).getByRole('button', { name: '确认归档' }))
   return dialog
@@ -121,7 +126,7 @@ describe('RecordDetailPage', () => {
   it('renders the current revision body from the allowlisted model', async () => {
     api.getRecord.mockResolvedValue(recordDetailFixture())
     renderDetail()
-    expect(screen.getByText('正在读取运维记录')).toBeInTheDocument()
+    expect(screen.getByText('正在读取运维记录…')).toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Database outage' })).toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Details' })).toBeInTheDocument()
   })
@@ -129,7 +134,7 @@ describe('RecordDetailPage', () => {
   it('shows a revoked empty shell when authorization is closed', async () => {
     api.getRecord.mockRejectedValue(new ApiError(403, 'forbidden'))
     renderDetail()
-    await waitFor(() => expect(screen.getByText('记录访问已撤销')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('记录访问已撤销，当前内容已收起。')).toBeInTheDocument())
     expect(screen.queryByText('Database outage')).toBeNull()
   })
 
@@ -141,7 +146,7 @@ describe('RecordDetailPage', () => {
     api.archiveRecord.mockResolvedValue({})
     renderDetail()
 
-    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+    await openArchive()
     const confirm = within(screen.getByRole('alertdialog', { name: '归档记录' })).getByRole('button', { name: '确认归档' })
     fireEvent.click(confirm)
     fireEvent.click(confirm)
@@ -156,7 +161,7 @@ describe('RecordDetailPage', () => {
     expect(api.archiveRecord).toHaveBeenCalledTimes(1)
     expect(api.archiveRecord).toHaveBeenCalledWith('rec_001', expect.any(String))
     expect(api.getRecord).toHaveBeenCalledTimes(3)
-    await waitFor(() => expect(screen.getByRole('button', { name: '取消归档' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: '更多记录操作' })).toHaveFocus())
     expect(screen.queryByRole('link', { name: '编辑' })).toBeNull()
   })
 
@@ -173,7 +178,7 @@ describe('RecordDetailPage', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
 
-    fireEvent.click(screen.getByRole('button', { name: '归档' }))
+    await openArchive()
     const reopened = screen.getByRole('alertdialog', { name: '归档记录' })
     expect(within(reopened).getByText(RETRY_MESSAGE)).toBeInTheDocument()
     fireEvent.click(within(reopened).getByRole('button', { name: '确认归档' }))
@@ -200,7 +205,7 @@ describe('RecordDetailPage', () => {
     })
     await waitFor(() => expect(api.getRecord).toHaveBeenCalledTimes(3))
 
-    fireEvent.click(screen.getByRole('button', { name: '归档' }))
+    await openArchive()
     const reopened = screen.getByRole('alertdialog', { name: '归档记录' })
     expect(within(reopened).queryByText(RETRY_MESSAGE)).toBeNull()
     fireEvent.click(within(reopened).getByRole('button', { name: '确认归档' }))
@@ -240,13 +245,13 @@ describe('RecordDetailPage', () => {
 
     await confirmArchive()
     await waitFor(() => expect(screen.getByRole('button', { name: '重查状态' })).toHaveFocus())
-    expect(screen.getByRole('heading', { name: '记录访问待确认' })).toBeInTheDocument()
+    expect(screen.getByText(/记录访问待确认：/)).toBeInTheDocument()
     expect(screen.queryByText('Database outage')).toBeNull()
 
     await act(async () => {
       window.dispatchEvent(new Event('online'))
     })
-    expect(await screen.findByRole('heading', { name: '记录访问已撤销' })).toHaveFocus()
+    expect((await screen.findByText('记录访问已撤销，当前内容已收起。')).parentElement).toHaveFocus()
     expect(api.archiveRecord).toHaveBeenCalledTimes(1)
     expect(api.getRecord).toHaveBeenCalledTimes(3)
   })
@@ -261,7 +266,7 @@ describe('RecordDetailPage', () => {
     api.archiveRecord.mockReturnValueOnce(post.promise)
     renderDetail()
 
-    await screen.findByRole('button', { name: '归档' })
+    await screen.findByRole('button', { name: '更多记录操作' })
     await act(async () => {
       window.dispatchEvent(new Event('online'))
     })
@@ -281,7 +286,7 @@ describe('RecordDetailPage', () => {
     })
     expect(await screen.findByText('记录已归档')).toBeInTheDocument()
     expect(screen.queryByText('记录访问已撤销')).toBeNull()
-    expect(screen.getByRole('button', { name: '取消归档' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: '更多记录操作' })).toHaveFocus()
   })
 
   it('applies a newer background reading to the header and body together and drops the stale archive notice', async () => {
@@ -303,6 +308,7 @@ describe('RecordDetailPage', () => {
     })
     expect(await screen.findByRole('heading', { level: 1, name: 'Database outage follow-up' })).toBeInTheDocument()
     expect(screen.queryByText('记录已归档')).toBeNull()
-    expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '更多记录操作' }))
+    expect(screen.getByRole('menuitem', { name: '归档' })).toBeInTheDocument()
   })
 })

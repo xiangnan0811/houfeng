@@ -164,20 +164,18 @@ describe('EvidenceSnapshotPage', () => {
 
     renderPage()
 
-    expect(screen.getByText('正在加载证据快照')).toBeInTheDocument()
+    expect(screen.getByText('正在加载证据快照…')).toBeInTheDocument()
     expect(await screen.findByRole('heading', { level: 1, name: 'IP 质量报告' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 1, name: 'IP quality report' })).not.toBeInTheDocument()
     expect(getSnapshot).toHaveBeenCalledWith('evs_9', expect.any(AbortSignal))
-    const identity = screen.getByLabelText('证据身份')
-    expect(within(identity).getAllByRole('term').map((term) => term.textContent)).toEqual(['主体', '来源', '观测'])
-    expect(screen.getByText('IP 质量', { selector: '.badge' })).toBeInTheDocument()
-    expect(screen.getByText('数据完整')).toHaveClass('tone--normal')
-    // 捕获 / 引用时间与快照 ID 只在默认折叠的技术细节里。
-    for (const label of ['捕获时间', '引用时间']) {
-      expect(screen.getByText(label).closest('details')).not.toHaveAttribute('open')
-    }
+    const identity = screen.getByLabelText('快照图签')
+    expect(within(identity).getAllByRole('term').map((term) => term.textContent)).toEqual(expect.arrayContaining(['主体', '来源']))
+    expect(screen.getByText('IP 质量')).toBeInTheDocument()
+    expect(screen.getByText('数据完整')).toHaveAttribute('data-tone', 'ok')
+    expect(screen.getByText('捕获时间')).toBeInTheDocument()
+    expect(screen.getByText('引用时间').closest('details')).not.toHaveAttribute('open')
     expect(screen.getByRole('link', { name: '打开记录' })).toHaveAttribute('href', '/records/rec_renderer')
-    expect(screen.getByRole('link', { name: '返回主体证据' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'VPS · 边缘节点' })).toHaveAttribute(
       'href',
       '/vps/vps_renderer/evidence',
     )
@@ -194,7 +192,7 @@ describe('EvidenceSnapshotPage', () => {
 
     renderPage()
 
-    expect(await screen.findByText('未找到证据')).toBeInTheDocument()
+    expect(await screen.findByText('快照不存在，或当前账号无权查看。')).toBeInTheDocument()
     expect(screen.queryByText('IP 质量报告')).not.toBeInTheDocument()
   })
 
@@ -205,7 +203,7 @@ describe('EvidenceSnapshotPage', () => {
 
     renderPage()
 
-    expect(await screen.findByText('无法加载证据')).toBeInTheDocument()
+    expect(await screen.findByText(/无法加载证据：/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'IP 质量报告' })).toBeInTheDocument()
     expect(getSnapshot).toHaveBeenCalledTimes(2)
@@ -222,6 +220,22 @@ describe('EvidenceSnapshotPage', () => {
     expect(await screen.findByText('来源已不可用')).toBeInTheDocument()
     expect(screen.getByText('含回填样本')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'IP 质量报告' })).toBeInTheDocument()
+  })
+
+  it('renders a registered saved comparison and permits another comparison', async () => {
+    vi.spyOn(recordsApi, 'getEvidenceSnapshot').mockResolvedValue(ipQualitySnapshot({
+      kind: 'comparison.result', schema_version: 1, renderer_version: 'comparison_result_v1', title: 'Comparison result',
+      read_model: {
+        version: 'comparison_result_read_model/v1', baseline_index: 0,
+        requested_from: '2026-08-16T01:00:00Z', requested_to: '2026-08-16T02:00:00Z',
+        items: [{ kind: 'command.audit/v1', title: 'forbidden title' }, { kind: 'command.audit/v1' }],
+        system_differences: [{ item_index: 1, compatible: true, equal: true }],
+      },
+    }))
+    renderPage()
+    expect(await screen.findByLabelText('比较结果对照')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '加入比较' })).toHaveAttribute('href', expect.stringMatching(/^\/records\/compare\?state=/))
+    expect(screen.queryByText('forbidden title')).not.toBeInTheDocument()
   })
 
   it('fails closed for an unknown renderer tuple', async () => {
@@ -249,8 +263,7 @@ describe('EvidenceSnapshotPage', () => {
 
     renderPage()
 
-    expect(await screen.findByRole('heading', { name: '不支持的证据类型' })).toBeInTheDocument()
-    expect(screen.getByText('当前客户端无法安全展示这种证据，已隐藏原始内容。')).toBeInTheDocument()
+    expect(await screen.findByText('当前客户端无法安全展示这种证据（ip_quality.report），已隐藏原始内容。')).toBeInTheDocument()
     expect(screen.queryByText('unsupported-payload')).not.toBeInTheDocument()
   })
 })
@@ -268,6 +281,6 @@ it('closes a loaded evidence copy on exact owner cleanup without interpreting th
     version: 1, cursor: '9007199254740993', operation_id: 'rpo_reader', record_id: 'rec_renderer',
     cleanup_epoch: '9007199254740995', scopes: ['markdown_workspace'],
   }))
-  expect(await screen.findByText('未找到证据')).toBeInTheDocument()
+  expect(await screen.findByText('快照不存在，或当前账号无权查看。')).toBeInTheDocument()
   expect(screen.queryByRole('heading', { level: 1, name: 'IP 质量报告' })).not.toBeInTheDocument()
 })

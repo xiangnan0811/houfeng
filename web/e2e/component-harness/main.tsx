@@ -5,6 +5,12 @@ import '../../src/styles/reset.css'
 import '../../src/styles/tokens.css'
 import '../../src/index.css'
 import '../../src/styles/modernize.css'
+import '../../src/ui/tokens.css'
+import '../../src/ui/base.css'
+import '../../src/ui/controls.css'
+import '../../src/ui/kit.css'
+import '../../src/ui/shell.css'
+import '../../src/ui/geometry.css'
 import '../../src/pages/records/RecordWorkspace.css'
 
 import { RecordActionPanel } from '../../src/components/RecordActionPanel'
@@ -58,7 +64,7 @@ export function Harness() {
   const ready = state === 'ready'
 
   return (
-    <main className="page-stack" id="component-harness">
+    <main className="hf-scroll page-stack" tabIndex={0} id="component-harness">
       <div className="page-header">
         <div><div className="page-eyebrow">TEST-ONLY COMPONENT HARNESS</div><h1 className="page-title">记录协作值班台</h1></div>
         <span role="status" className="badge badge--info">{lastEvent}</span>

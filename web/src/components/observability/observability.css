@@ -1,0 +1,162 @@
+@layer pages {
+
+.observability-notice {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: color-mix(in srgb, var(--tone, var(--t-alert)) 5%, var(--panel));
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.observability-notice__icon {
+  color: var(--tone, var(--t-alert));
+  flex: none;
+}
+
+.observability-notice__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: none;
+}
+
+.observability-notice__mark {
+  flex: none;
+  color: var(--tone, var(--t-alert));
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.observability-notice__text {
+  min-width: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.observability-notice__detail {
+  min-width: 0;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.observability-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+
+.observability-notice-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  min-width: 0;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--panel);
+  transition: background var(--quick);
+}
+
+.observability-notice-row:hover {
+  background: var(--hover);
+}
+
+.observability-notice-row__copy {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.observability-notice-row__dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--tone, var(--t-alert));
+  flex: none;
+  align-self: flex-start;
+}
+
+.observability-notice-row__mark {
+  flex: none;
+  color: var(--tone, var(--t-alert));
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.observability-notice-row__title {
+  min-width: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.observability-notice-row__detail {
+  min-width: 0;
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.observability-notice-row__meta {
+  margin: 0;
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.observability-notice-row__meta a {
+  color: var(--sub);
+  font-weight: 500;
+}
+
+.observability-notice-row__meta a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  .observability-notice__actions {
+    margin-left: 0;
+    flex: 1 1 100%;
+  }
+
+  .observability-notice-row__meta {
+    white-space: normal;
+  }
+}
+}

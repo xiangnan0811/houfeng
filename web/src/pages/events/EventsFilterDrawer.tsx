@@ -1,6 +1,6 @@
-import { useId, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 
-import { Modal, SegmentedControl } from '../../components/atoms'
+import { Button, Input, Modal, SegmentedControl } from '../../components/atoms'
 import { FilterChip, FilterSelect, FilterToggle } from '../../components/filters'
 import type { StateChangeEventType } from '../../lib/types'
 import {
@@ -34,6 +34,15 @@ function isEventTypeValue(value: string | null): value is StateChangeEventType {
   return value !== null && ALLOWED_EVENT_TYPES.has(value as StateChangeEventType)
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0')
+function displayLocalTime(raw: string): string {
+  if (!raw) return '未设置'
+  const ms = Date.parse(raw)
+  if (!Number.isFinite(ms)) return raw
+  const d = new Date(ms)
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
 export function EventsFilterDrawer({
   open,
   filters,
@@ -51,10 +60,24 @@ export function EventsFilterDrawer({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="事件筛选" ariaLabel="事件高级筛选">
-      <form className="events-filter-drawer" onSubmit={handleSubmit}>
-        <div className="events-filter-drawer__group">
-          <span className="events-filter-drawer__label">时间范围</span>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="事件筛选"
+      ariaLabel="事件高级筛选"
+      contentClassName="hf-sheet"
+      size="md"
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={onReset}>重置筛选</Button>
+          <Button type="button" variant="secondary" onClick={onClose}>关闭</Button>
+          <Button type="submit" form="ev-filter-drawer-form" variant="primary">应用筛选</Button>
+        </>
+      }
+    >
+      <form id="ev-filter-drawer-form" className="ev-drawer-form" onSubmit={handleSubmit}>
+        <div className="ev-drawer-group">
+          <span className="ev-drawer-label">时间范围</span>
           <SegmentedControl<TimeRange>
             label="事件时间范围"
             value={filters.time_range}
@@ -63,7 +86,24 @@ export function EventsFilterDrawer({
           />
         </div>
 
-        <div className="events-filter-drawer__grid">
+        {customRange ? (
+          <div className="ev-drawer-dates">
+            <LocalDateTimeField
+              label="开始时间"
+              value={filters.created_from}
+              disabled={!customRange}
+              onChange={(value) => onFilterChange('created_from', value)}
+            />
+            <LocalDateTimeField
+              label="结束时间"
+              value={filters.created_to}
+              disabled={!customRange}
+              onChange={(value) => onFilterChange('created_to', value)}
+            />
+          </div>
+        ) : null}
+
+        <div className="ev-drawer-selects">
           <FilterSelect
             label="对象类型"
             value={filters.object_type || null}
@@ -72,14 +112,8 @@ export function EventsFilterDrawer({
               onFilterChange('object_type', value === 'monitoring_instance' || value === 'target' ? value : '')
             }
           />
-          {filters.object_id ? (
-            <FilterChip
-              label={`对象 ID: ${filters.object_id}`}
-              onRemove={() => onFilterChange('object_id', '')}
-            />
-          ) : null}
           <FilterSelect
-            label="严重程度"
+            label="严重度"
             value={filters.severity || null}
             options={SEVERITY_OPTIONS}
             onChange={(value) =>
@@ -101,6 +135,33 @@ export function EventsFilterDrawer({
             options={INCIDENT_CLASS_OPTIONS}
             onChange={(value) => onFilterChange('incident_class', value ?? '')}
           />
+        </div>
+
+        {filters.object_id ? (
+          <div className="ev-drawer-row">
+            <FilterChip
+              label={`对象 ID: ${filters.object_id}`}
+              onRemove={() => onFilterChange('object_id', '')}
+            />
+          </div>
+        ) : null}
+
+        <div className="ev-drawer-inputs">
+          <Input
+            label="关键词"
+            placeholder="搜索摘要或异常类别…"
+            value={filters.keyword}
+            onChange={(e) => onFilterChange('keyword', e.target.value)}
+          />
+          <Input
+            label="标签"
+            placeholder="例如 DE、核心"
+            value={filters.label}
+            onChange={(e) => onFilterChange('label', e.target.value)}
+          />
+        </div>
+
+        <div className="ev-drawer-toggles">
           <FilterToggle
             label="仅看通知事件"
             checked={filters.notification_only}
@@ -122,48 +183,6 @@ export function EventsFilterDrawer({
             onChange={(checked) => onFilterChange('include_backfilled', checked)}
           />
         </div>
-
-        <div className="events-filter-drawer__fields">
-          <label className="events-filter-drawer__field">
-            <span className="events-filter-drawer__label">关键词</span>
-            <input
-              aria-label="关键词"
-              placeholder="搜索摘要或异常类别…"
-              value={filters.keyword}
-              onChange={(e) => onFilterChange('keyword', e.target.value)}
-            />
-          </label>
-
-          <label className="events-filter-drawer__field">
-            <span className="events-filter-drawer__label">标签</span>
-            <input
-              aria-label="标签"
-              placeholder="edge"
-              value={filters.label}
-              onChange={(e) => onFilterChange('label', e.target.value)}
-            />
-          </label>
-
-          <LocalDateTimeField
-            label="开始时间"
-            value={filters.created_from}
-            disabled={!customRange}
-            onChange={(value) => onFilterChange('created_from', value)}
-          />
-
-          <LocalDateTimeField
-            label="结束时间"
-            value={filters.created_to}
-            disabled={!customRange}
-            onChange={(value) => onFilterChange('created_to', value)}
-          />
-        </div>
-
-        <div className="events-filter-drawer__actions">
-          <button type="submit" className="btn sm primary">应用筛选</button>
-          <button type="button" className="btn sm secondary" onClick={onReset}>重置筛选</button>
-          <button type="button" className="btn sm ghost" onClick={onClose}>关闭</button>
-        </div>
       </form>
     </Modal>
   )
@@ -183,38 +202,52 @@ function LocalDateTimeField({
   onChange: (value: string) => void
 }) {
   const inputId = useId()
+  const [editing, setEditing] = useState(Boolean(value))
   const localValue = toDatetimeLocalValue(value)
   const instants = disabled ? [] : localWallInstants(localValue)
   const [earlier, later] = instants
-  // A naive ambiguous value parses to the earlier instant, so only an exact later match selects it.
   const occurrence: Occurrence = later && Date.parse(value) === later.getTime() ? 'later' : 'earlier'
 
   return (
-    <div className="events-filter-drawer__field">
-      <label className="events-filter-drawer__label" htmlFor={inputId}>
+    <div className="input-field">
+      <label className="input-field__label" htmlFor={inputId}>
         {label}
       </label>
-      <input
-        id={inputId}
-        type="datetime-local"
-        step="0.001"
-        value={localValue}
-        disabled={disabled}
-        onChange={(e) => onChange(resolveEditedLocalValue(e.target.value, value))}
-      />
+      {editing ? (
+        <input
+          id={inputId}
+          className="input mono"
+          type="datetime-local"
+          step="0.001"
+          value={localValue}
+          disabled={disabled}
+          onBlur={() => { if (!value) setEditing(false) }}
+          onChange={(e) => onChange(resolveEditedLocalValue(e.target.value, value))}
+        />
+      ) : (
+        <button
+          id={inputId}
+          type="button"
+          className="input ev-date-trigger mono"
+          disabled={disabled}
+          onClick={() => setEditing(true)}
+        >
+          {displayLocalTime(value)}
+        </button>
+      )}
       {earlier && later ? (
-        <>
-          <span className="text-muted">该本地时间因夏令时切换出现两次，请选择对应时刻：</span>
+        <div className="ev-dst-pick">
+          <span className="hf-note">夏令时切换导致该时刻出现两次，请选择：</span>
           <SegmentedControl<Occurrence>
             label={`${label}对应时刻`}
             value={occurrence}
             onChange={(next) => onChange(formatWallWithOffset(localValue, next === 'later' ? later : earlier))}
             items={[
-              { value: 'earlier', label: `较早一次（${offsetLabel(earlier)}）` },
-              { value: 'later', label: `较晚一次（${offsetLabel(later)}）` },
+              { value: 'earlier', label: `较早（${offsetLabel(earlier)}）` },
+              { value: 'later', label: `较晚（${offsetLabel(later)}）` },
             ]}
           />
-        </>
+        </div>
       ) : null}
     </div>
   )

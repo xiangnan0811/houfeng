@@ -109,6 +109,20 @@ async function openGroup(name: string) {
   fireEvent.click(await screen.findByRole('button', { name }))
 }
 
+async function openCreateUser() {
+  fireEvent.click(await screen.findByRole('button', { name: '创建账号' }))
+  return screen.getByRole('dialog', { name: '创建账号' })
+}
+
+async function accountCommand(username: string, command: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `管理 ${username}` }))
+  fireEvent.click(screen.getByRole('menuitem', { name: command }))
+}
+
+function row(text: string, scope: HTMLElement = document.body) {
+  return within(scope).getByText(text).closest('li')!
+}
+
 describe('AccessManagementSection', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -135,6 +149,8 @@ describe('AccessManagementSection', () => {
     render(<AccessManagementSection />)
     await openGroup('值班组')
     await openGroup('网络组')
+    // 首次读取会自动打开网络组，切走再切回后那次响应已经作废。
+    directory.release('/api/admin/record-access-groups/rag_net/members', { items: [alpha] })
     directory.release('/api/admin/record-access-groups/rag_net/members', { items: [beta] })
 
     const members = await screen.findByRole('region', { name: '成员' })
@@ -161,10 +177,11 @@ describe('AccessManagementSection', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<AccessManagementSection />)
 
-    fireEvent.change(await screen.findByLabelText('用户名'), { target: { value: 'ops' } })
+    const dialog = await openCreateUser()
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'ops' } })
     fireEvent.change(screen.getByLabelText('显示名'), { target: { value: '值班员' } })
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: createPassword } })
-    fireEvent.click(screen.getByRole('button', { name: '创建账号' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建账号' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent ?? '').not.toMatch(/duplicate key|users_username_key/i)
@@ -194,12 +211,16 @@ describe('AccessManagementSection', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<AccessManagementSection />)
 
-    fireEvent.change(await screen.findByLabelText('用户名'), { target: { value: ' created-ops ' } })
+    const dialog = await openCreateUser()
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: ' created-ops ' } })
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: createPassword } })
-    fireEvent.click(screen.getByRole('button', { name: '创建账号' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建账号' }))
 
-    await waitFor(() => expect(screen.getByLabelText('密码')).toHaveValue(''))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await openCreateUser()
+    expect(screen.getByLabelText('密码')).toHaveValue('')
     expect(screen.getByLabelText('用户名')).toHaveValue('')
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     const post = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
     expect(JSON.parse(String(post?.[1] && (post[1] as RequestInit).body))).toEqual({
       username: 'created-ops',
@@ -207,23 +228,22 @@ describe('AccessManagementSection', () => {
       display_name: 'created-ops',
     })
     expect(document.body.textContent).not.toContain(createPassword)
-    const createdRow = await screen.findByRole('row', { name: /created-ops/ })
-    expect(within(createdRow).getByText('created-ops', { selector: 'span' })).toBeInTheDocument()
+    expect(await screen.findByText('created-ops', { selector: 'small' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '管理 created-ops' })).toBeInTheDocument()
   })
 
   it('clears a reset password when the dialog closes', async () => {
     installDirectory()
     render(<AccessManagementSection />)
 
-    const row = await screen.findByRole('row', { name: /ops/ })
-    fireEvent.click(within(row).getByRole('button', { name: '重置密码' }))
+    await accountCommand('ops', '重置密码')
     fireEvent.change(screen.getByLabelText('新密码'), { target: { value: resetPasswordValue } })
     fireEvent.change(screen.getByLabelText('再输入一次'), { target: { value: resetPasswordValue } })
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
     expect(screen.queryByLabelText('新密码')).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain(resetPasswordValue)
-    fireEvent.click(within(row).getByRole('button', { name: '重置密码' }))
+    await accountCommand('ops', '重置密码')
     expect(screen.getByLabelText('新密码')).toHaveValue('')
     expect(screen.getByLabelText('再输入一次')).toHaveValue('')
   })
@@ -232,10 +252,10 @@ describe('AccessManagementSection', () => {
     installDirectory()
     render(<AccessManagementSection />)
 
-    const row = await screen.findByRole('row', { name: /root/ })
-    expect(within(row).queryByRole('button', { name: '停用' })).not.toBeInTheDocument()
-    expect(within(row).queryByRole('button', { name: '重置密码' })).not.toBeInTheDocument()
-    fireEvent.click(within(row).getByRole('button', { name: '修改自己的密码' }))
+    // 主管理员没有管理菜单，因此无从停用或重置。
+    await screen.findByRole('button', { name: '管理 ops' })
+    expect(screen.queryByRole('button', { name: '管理 root' })).not.toBeInTheDocument()
+    fireEvent.click(within(row('root')).getByRole('button', { name: '修改自己的密码' }))
     expect(await screen.findByRole('dialog', { name: '修改密码' })).toBeInTheDocument()
     expect(screen.getByLabelText('当前密码')).toBeInTheDocument()
   })
@@ -259,7 +279,7 @@ describe('AccessManagementSection', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<AccessManagementSection />)
 
-    fireEvent.click(await screen.findByRole('button', { name: '停用' }))
+    await accountCommand('ops', '停用账号')
     expect(screen.getByRole('button', { name: '确认停用' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '确认停用' }))
     const pending = await screen.findByRole('button', { name: '正在提交…' })
@@ -302,16 +322,15 @@ describe('AccessManagementSection', () => {
     await openGroup('值班组')
 
     const members = await screen.findByRole('region', { name: '成员' })
-    const joinedRow = await within(members).findByRole('row', { name: /joined-ops/ })
-    const missingRow = within(members).getByRole('row', { name: /usr_missing/ })
-    fireEvent.click(within(joinedRow).getByRole('button', { name: '移出' }))
+    fireEvent.click(await within(members).findByRole('button', { name: '移出 joined-ops' }))
     const joinedDialog = screen.getByRole('alertdialog', { name: '移出成员' })
     expect(joinedDialog).toHaveTextContent('joined-ops')
     expect(joinedDialog).toHaveTextContent('值班组')
     expect(joinedDialog).not.toHaveTextContent('usr_missing')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
 
-    fireEvent.click(within(missingRow).getByRole('button', { name: '移出' }))
+    expect(row('usr_missing', members)).toHaveTextContent('账号不可用')
+    fireEvent.click(within(members).getByRole('button', { name: '移出 usr_missing' }))
     const missingDialog = screen.getByRole('alertdialog', { name: '移出成员' })
     expect(missingDialog).toHaveTextContent('usr_missing')
     expect(missingDialog).toHaveTextContent('值班组')

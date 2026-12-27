@@ -2,42 +2,63 @@
   "version": 1,
   "owners": {
     "app-shell": [
-      "src/styles/partials/layout.css"
+      "src/styles/partials/layout.css",
+      "src/ui/shell.css"
     ],
     "dashboard": [
-      "src/styles/partials/dashboard-responsive.css",
-      "src/styles/partials/dashboard.css"
+      "src/pages/dashboard/workbench.css"
     ],
     "assets": [
+      "src/pages/ProvidersPage.css",
+      "src/pages/archive/archive.css",
+      "src/pages/asset-decisions/decisions.css",
       "src/styles/partials/legacy-archive.css",
-      "src/styles/partials/legacy-assets.css",
-      "src/styles/partials/legacy-provider.css"
+      "src/styles/partials/legacy-assets.css"
     ],
     "vps": [
+      "src/components/VPSCreateModal.css",
+      "src/components/ip-quality/quality.css",
+      "src/pages/vps-detail/VPSAsset.css",
+      "src/pages/vps-detail/VPSCopyValueButton.css",
       "src/pages/vps-detail/VPSDetailWorkspace.css",
-      "src/pages/vps-detail/VPSLifecycleWorkspace.css",
+      "src/pages/vps-detail/VPSDialogs.css",
+      "src/pages/vps-detail/VPSFactsEditForm.css",
+      "src/pages/vps-inventory/inventory.css",
       "src/styles/partials/legacy-vps.css",
       "src/styles/partials/vps-overview-freshness.css"
     ],
     "observability": [
-      "src/pages/agent-upgrades/AgentUpgrade.css",
+      "src/components/observability/observability.css",
+      "src/pages/agent-upgrades/agent-upgrades.css",
+      "src/pages/command-audit/command-audit.css",
+      "src/pages/events/events.css",
+      "src/pages/monitoring-compare/compare.css",
       "src/pages/monitoring-detail/MonitoringDetailWorkspace.css",
-      "src/pages/target-detail/TargetDetailFreshness.css",
+      "src/pages/monitoring-detail/monitoring-detail.css",
+      "src/pages/monitoring-detail/trends.css",
+      "src/pages/monitoring/fleet.css",
+      "src/pages/target-detail/target-detail.css",
+      "src/pages/targets/targets.css",
       "src/styles/partials/legacy-events.css",
       "src/styles/partials/legacy-observability.css",
       "src/styles/partials/legacy-onboarding.css",
       "src/styles/partials/legacy-targets.css"
     ],
     "settings-subscriptions": [
-      "src/pages/settings/AccessManagementSection.css",
-      "src/pages/settings/BackupSettingsSection.css",
-      "src/pages/settings/OverrideRulesSection.css",
+      "src/pages/settings/settings.css",
+      "src/pages/subscriptions/subscriptions.css",
       "src/styles/partials/legacy-subscriptions.css"
     ],
     "shared-atoms-page": [
+      "src/components/shared.css",
       "src/index.css",
       "src/pages/LoginPage.css",
+      "src/pages/records/RecordDetailPage.css",
+      "src/pages/records/RecordSearch.css",
       "src/pages/records/RecordWorkspace.css",
+      "src/pages/records/compare/RecordCompare.css",
+      "src/pages/records/editor/RecordEditor.css",
+      "src/pages/records/evidence/SubjectWorkspace.css",
       "src/pages/records/trash/RecordTrash.css",
       "src/styles/modernize.css",
       "src/styles/partials/atoms.css",
@@ -46,7 +67,12 @@
       "src/styles/partials/motion.css",
       "src/styles/partials/page.css",
       "src/styles/reset.css",
-      "src/styles/tokens.css"
+      "src/styles/tokens.css",
+      "src/ui/base.css",
+      "src/ui/controls.css",
+      "src/ui/geometry.css",
+      "src/ui/kit.css",
+      "src/ui/tokens.css"
     ]
   }
 }

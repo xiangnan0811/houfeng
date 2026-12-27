@@ -1,0 +1,488 @@
+@layer pages {
+/* Subject Activity / Records / Evidence & Evidence Snapshot Blueprint */
+
+.ev-state-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 80px;
+  padding: 18px 20px;
+  color: var(--sub);
+  font-size: 13.5px;
+}
+
+/* Tabs + right-aligned FilterSelects on ONE single row right below PageHead */
+.ev-nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.ev-nav-row .subject-local-nav {
+  display: flex;
+  gap: 24px;
+  margin: 0 0 -1px;
+  padding: 0;
+  border: 0;
+}
+.ev-nav-row .subject-local-nav__link {
+  min-height: 0;
+  padding: 8px 1px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--dim);
+  font: 500 14px/20px var(--font-sans);
+  transition: color var(--quick), border-color var(--quick);
+}
+.ev-nav-row .subject-local-nav__link:hover { color: var(--text) }
+.ev-nav-row .subject-local-nav__link--active { border-color: var(--accent); color: var(--text) }
+
+.ev-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+.ev-filters .filter-bar__controls-row,
+.ev-filters .subject-activity-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+.ev-filters .filter-select {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* ---- Activity & Records: flush panel + day-grouped Spine ---- */
+.ev-spine-day + .ev-spine-day { border-top: 1px solid var(--line) }
+.ev-spine-day__head {
+  padding: 10px 18px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--sunk) 45%, transparent);
+  border-bottom: 1px solid var(--line);
+}
+.ev-spine-day__head span { margin-left: 8px; color: var(--dim); font-weight: 400 }
+.ev-spine-list { margin: 0; padding: 0; display: flex; flex-direction: column }
+.ev-spine-item + .ev-spine-item { border-top: 1px solid var(--line) }
+
+.ev-spine-row {
+  display: grid;
+  grid-template-columns: 52px 18px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 9px 18px;
+  color: var(--text);
+  transition: background-color var(--quick);
+}
+a.ev-spine-row:hover,
+button.ev-spine-row:hover { background: var(--hover) }
+button.ev-spine-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.ev-spine-time { align-self: start; line-height: 19px; font-size: 12px; color: var(--dim); white-space: nowrap }
+
+/* Shape channel marks: circle = human, square = evidence, diamond = system */
+.ev-mark { display: inline-grid; place-items: center; width: 16px; height: 16px }
+.ev-mark i { display: block; width: 8px; height: 8px }
+.ev-mark.is-human i { border-radius: 50%; background: var(--accent) }
+.ev-mark.is-evidence i { border-radius: 2px; background: var(--chart-2, var(--blue, #60a5fa)) }
+.ev-mark.is-system i {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  background: var(--dim);
+}
+
+.ev-spine-body { display: flex; flex-wrap: wrap; gap: 2px 0; min-width: 0 }
+.ev-spine-body > .ev-spine-title { flex: 1 0 100% }
+.ev-spine-replay { display: inline-block; margin-right: 6px; padding-inline: 5px; border-radius: var(--r-s); color: var(--sub); background: var(--sunk); font-size: 12px; font-weight: 400 }
+.ev-spine-title {
+  font-size: 13.5px;
+  line-height: 19px;
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ev-spine-sub {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ev-spine-arrow { color: var(--dim); justify-self: end }
+
+.ev-spine-fold {
+  display: grid;
+  grid-template-columns: 52px 18px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 18px;
+  border: 0;
+  background: color-mix(in srgb, var(--sunk) 35%, transparent);
+  color: var(--sub);
+  font-size: 12px;
+  text-align: left;
+  transition: background-color var(--quick), color var(--quick);
+}
+.ev-spine-fold:hover { background: var(--hover); color: var(--accent) }
+.ev-spine-fold__dots {
+  display: inline-block;
+  width: 4px;
+  height: 14px;
+  justify-self: center;
+  border-left: 2px dotted var(--line-2);
+}
+
+.ev-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+}
+
+/* ---- Evidence Wall: 2-column grid of 184px material cards ---- */
+.ev-wall {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.ev-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 184px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color var(--quick), background-color var(--quick);
+}
+.ev-card:hover { border-color: var(--line-2) }
+.ev-card.is-picked { border-color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent) }
+
+.ev-card__link {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  color: inherit;
+}
+.ev-card__vis {
+  position: relative;
+  flex: 1;
+  min-height: 98px;
+  padding: 10px 14px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.ev-card__partial {
+  position: absolute;
+  top: 7px;
+  right: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--t-alert) 16%, var(--panel));
+  color: var(--t-alert);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.ev-card__pick {
+  position: absolute;
+  top: 7px;
+  left: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-s);
+  background: var(--panel);
+  color: var(--sub);
+  font-size: 11.5px;
+  opacity: 0;
+  transition: opacity var(--quick), border-color var(--quick), color var(--quick), background-color var(--quick);
+}
+.ev-card:hover .ev-card__pick,
+.ev-card:focus-within .ev-card__pick,
+.ev-card.is-picked .ev-card__pick { opacity: 1 }
+.ev-card__pick:hover { border-color: var(--accent); color: var(--accent) }
+.ev-card__pick.is-picked {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 500;
+}
+
+.ev-card__foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  min-height: 58px;
+  justify-content: center;
+}
+.ev-card__title {
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ev-card__meta {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Miniature visuals inside Evidence Wall cards */
+.ev-mini-lines {
+  width: 100%;
+  height: 76px;
+  display: block;
+}
+.ev-mini-dots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ev-mini-dots__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ev-mini-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.ev-mini-dot.is-ok { background: var(--t-ok) }
+.ev-mini-dot.is-notice { background: var(--t-notice) }
+.ev-mini-dot.is-alert { background: var(--t-alert) }
+.ev-mini-dot.is-crit { background: var(--t-critical) }
+.ev-mini-dots__caption { font-size: 11.5px; color: var(--dim) }
+
+.ev-mini-budget { display: flex; flex-direction: column; gap: 7px }
+.ev-mini-budget__nums {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.ev-mini-budget__track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--raised);
+  overflow: hidden;
+}
+.ev-mini-budget__fill { height: 100%; border-radius: 4px; background: var(--accent) }
+.ev-mini-budget__fill.is-warn { background: var(--t-alert) }
+.ev-mini-budget__fill.is-over { background: var(--t-critical) }
+.ev-mini-budget__mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--text);
+  opacity: .5;
+}
+
+.ev-mini-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.ev-mini-fallback strong { font-size: 13px; color: var(--sub); font-weight: 500 }
+
+/* Floating bottom comparison basket bar on Evidence Wall */
+.ev-basket-bar {
+  position: sticky;
+  bottom: -24px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+  padding: 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: var(--r-l);
+  background: var(--panel);
+  box-shadow: var(--float);
+}
+.ev-basket-bar__copy { font-size: 13px; color: var(--text); font-weight: 500 }
+.ev-basket-bar__actions { display: inline-flex; align-items: center; gap: 8px }
+
+/* ---- Evidence Snapshot Blueprint Page (Left 1fr drawing | Right 280px Title Block) ---- */
+.ev-snap-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 18px;
+  align-items: start;
+}
+
+.ev-blueprint { overflow: hidden }
+.ev-bp-stack { display: flex; flex-direction: column }
+.ev-bp-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) 118px;
+  align-items: center;
+  gap: 14px;
+  height: 132px;
+  padding: 0 18px;
+}
+.ev-bp-row + .ev-bp-row { border-top: 1px solid var(--line) }
+.ev-bp-metric { display: flex; flex-direction: column; gap: 3px; min-width: 0 }
+.ev-bp-metric strong { font-size: 13.5px; font-weight: 600; color: var(--text) }
+.ev-bp-metric span { font-size: 11.5px; color: var(--dim) }
+.ev-bp-chart { height: 104px; min-width: 0 }
+.ev-bp-svg { width: 100%; height: 100%; display: block }
+.ev-bp-peak { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right }
+.ev-bp-peak strong { font-size: 15px; font-weight: 600; color: var(--text) }
+.ev-bp-peak span { font-size: 11px; color: var(--dim) }
+
+.ev-bp-axis {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) 118px;
+  gap: 14px;
+  padding: 8px 18px 10px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--sunk) 45%, transparent);
+}
+.ev-bp-axis__ticks {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+/* Comparison Result Snapshot dual-column alignment bars */
+.ev-cmp-res { display: flex; flex-direction: column }
+.ev-cmp-res__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--sub);
+}
+.ev-cmp-res__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) 112px;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+}
+.ev-cmp-res__row + .ev-cmp-res__row { border-top: 1px solid var(--line) }
+.ev-cmp-res__name { display: flex; flex-direction: column; gap: 3px; min-width: 0 }
+.ev-cmp-res__name strong { font-size: 13.5px; color: var(--text); font-weight: 500 }
+.ev-cmp-res__name span { font-size: 12px; color: var(--dim) }
+.ev-cmp-align { display: flex; flex-direction: column; gap: 6px }
+.ev-cmp-align__bar {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--raised);
+}
+.ev-cmp-align__seg.is-match { background: var(--accent) }
+.ev-cmp-align__seg.is-unmatch { background: var(--t-alert) }
+.ev-cmp-align__meta { font-size: 12px; color: var(--sub) }
+
+/* Right 280px Title Block (图签) */
+.ev-titleblock { position: sticky; top: 0; min-width: 0 }
+.ev-tb-sec { padding: 14px 16px }
+.ev-tb-sec + .ev-tb-sec { border-top: 1px solid var(--line) }
+.ev-tb-head { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: 10px; text-transform: uppercase; letter-spacing: .04em }
+.ev-tb-facts { margin: 0; display: flex; flex-direction: column; gap: 9px }
+.ev-tb-fact { display: flex; flex-direction: column; gap: 2px }
+.ev-tb-fact dt { font-size: 11.5px; color: var(--dim) }
+.ev-tb-fact dd { margin: 0; font-size: 13px; color: var(--text); word-break: break-word }
+.ev-tb-fact dd.is-warn { color: var(--t-alert); font-weight: 500 }
+.ev-tb-actions { display: flex; flex-direction: column; gap: 8px }
+.ev-tb-actions .btn { width: 100%; justify-content: center }
+
+.ev-tb-tech summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--sub);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ev-tb-tech summary::-webkit-details-marker { display: none }
+.ev-tb-tech__dl { margin: 10px 0 0; display: flex; flex-direction: column; gap: 6px }
+.ev-tb-tech__dl dt { font-size: 11px; color: var(--dim) }
+.ev-tb-tech__dl dd { margin: 0; font-size: 11.5px; color: var(--sub); word-break: break-all }
+.ev-tb-redaction { margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--dim) }
+.ev-tb-redaction li { display: flex; justify-content: space-between; gap: 6px }
+
+/* Other snapshot visual types inside blueprint left panel */
+.ev-bp-pad { padding: 16px 18px }
+.ev-bp-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px }
+.ev-bp-subhead { font-size: 12.5px; font-weight: 600; color: var(--dim); margin: 0 0 10px }
+.ev-bp-kvlist { margin: 0; padding: 0; display: flex; flex-direction: column }
+.ev-bp-kvlist li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  font-size: 13px;
+}
+.ev-bp-kvlist li + li { border-top: 1px solid var(--line) }
+
+.ev-cost-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px }
+.ev-cost-card { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--sunk); display: flex; flex-direction: column; gap: 4px }
+.ev-cost-card span { font-size: 12px; color: var(--dim) }
+.ev-cost-card strong { font-size: 18px; color: var(--text) }
+
+@media (max-width: 1020px) {
+  .ev-wall { grid-template-columns: minmax(0, 1fr) }
+  .ev-snap-grid { grid-template-columns: minmax(0, 1fr) }
+  .ev-titleblock { position: static }
+  .ev-bp-row { grid-template-columns: 104px minmax(0, 1fr) 92px }
+  .ev-bp-axis { grid-template-columns: 104px minmax(0, 1fr) 92px }
+}
+@media (max-width: 760px) { .ev-spine-title, .ev-spine-sub { white-space: normal; overflow-wrap: anywhere } }
+}

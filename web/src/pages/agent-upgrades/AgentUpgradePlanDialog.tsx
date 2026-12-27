@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import { Button, DataTable, Input, Modal, MonoDigits, type DataTableColumn } from '../../components/atoms'
+import { Button, Input, Modal, MonoDigits } from '../../components/atoms'
 import {
   classifyAgentUpgradeError,
   createAgentUpgradeBatch,
@@ -10,12 +10,14 @@ import {
   type AgentUpgradeBatch,
   type AgentUpgradeFailure,
   type AgentUpgradePreview,
-  type AgentUpgradePreviewTarget,
   type AgentUpgradeRelease,
   type AgentUpgradeSelection,
 } from '../../lib/agentUpgradeApi'
+import { cx, Notice } from '../../ui'
 import { agentUpgradeReasonLabel, groupByWave, shortDigest, waveLabel } from './agentUpgradePresentation'
-import './AgentUpgrade.css'
+import { WaveSquares } from './WaveTrack'
+import type { WaveSquareItem } from './waveTrackModel'
+import './agent-upgrades.css'
 
 export type AgentUpgradeSubject = { instance_id: string; name: string }
 
@@ -32,21 +34,6 @@ function releaseArchitectures(release: AgentUpgradeRelease): string {
   const architectures = (['amd64', 'arm64'] as const).filter((arch) => release.assets[arch])
   return architectures.length > 0 ? architectures.join(' / ') : '无已验证资产'
 }
-
-const PREVIEW_COLUMNS: DataTableColumn<AgentUpgradePreviewTarget>[] = [
-  { key: 'name', label: '主机', render: (row) => row.name || row.instance_id },
-  { key: 'current', label: '当前版本', cellClassName: 'mono', render: (row) => row.current_version || '—' },
-  { key: 'arch', label: '架构', cellClassName: 'mono', render: (row) => row.arch || '—' },
-  { key: 'wave', label: '波次', render: (row) => (row.eligible ? waveLabel(row.wave) : '—') },
-  { key: 'rollback', label: '回滚版本', cellClassName: 'mono', render: (row) => row.rollback_version || '—' },
-  {
-    key: 'eligible',
-    label: '资格',
-    render: (row) => (row.eligible
-      ? <span className="agent-upgrade-eligible">可升级</span>
-      : <span className="agent-upgrade-ineligible">{row.reason ? agentUpgradeReasonLabel(row.reason) : '不符合升级条件'}</span>),
-  },
-]
 
 export function AgentUpgradePlanDialog(props: Props) {
   if (!props.open) return null
@@ -67,16 +54,22 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
   const [lookupError, setLookupError] = useState<string | null>(null)
   const [scopeIds, setScopeIds] = useState(() => subjects.map((subject) => subject.instance_id))
   const [canaryIds, setCanaryIds] = useState(() => subjects.slice(0, 1).map((subject) => subject.instance_id))
-  const [waveSizeText, setWaveSizeText] = useState(() => String(Math.max(1, Math.min(DEFAULT_WAVE_SIZE, subjects.length - 1))))
+  const [waveSizeText, setWaveSizeText] = useState(() => String(Math.max(1, Math.min(DEFAULT_WAVE_SIZE, Math.max(1, subjects.length - 1)))))
   const [preview, setPreview] = useState<{ key: string; data: AgentUpgradePreview } | null>(null)
   const [pending, setPending] = useState<'lookup' | 'preview' | 'create' | null>(null)
   const [failure, setFailure] = useState<AgentUpgradeFailure | null>(null)
-
-  const names = new Map(subjects.map((subject) => [subject.instance_id, subject.name || subject.instance_id]))
-  const single = scopeIds.length === 1
   const [retryDigest, setRetryDigest] = useState<string | null>(null)
-  const scopeSet = new Set(scopeIds)
-  const effectiveCanaries = single ? scopeIds : canaryIds.filter((id) => scopeSet.has(id))
+
+  const names = useMemo(
+    () => new Map(subjects.map((subject) => [subject.instance_id, subject.name || subject.instance_id])),
+    [subjects],
+  )
+  const single = scopeIds.length === 1
+  const scopeSet = useMemo(() => new Set(scopeIds), [scopeIds])
+  const effectiveCanaries = useMemo(
+    () => (single ? scopeIds : canaryIds.filter((id) => scopeSet.has(id))),
+    [single, scopeIds, canaryIds, scopeSet],
+  )
   const waveSize = single ? 1 : Number(waveSizeText)
   const waveSizeValid = Number.isInteger(waveSize) && waveSize >= 1 && waveSize <= Math.max(1, scopeIds.length)
   const selection: AgentUpgradeSelection = {
@@ -88,11 +81,32 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
   const selectionKey = JSON.stringify(selection)
   const selectionReady = Boolean(version) && scopeIds.length > 0 && effectiveCanaries.length > 0 && waveSizeValid
   const currentPreview = preview?.key === selectionKey ? preview.data : null
-  const ineligible = currentPreview?.targets.filter((target) => !target.eligible) ?? []
+  const eligibleTargets = currentPreview?.targets.filter((target) => target.eligible) ?? []
+  const ineligibleTargets = currentPreview?.targets.filter((target) => !target.eligible) ?? []
   const releaseAccessBlocked = releaseFailure?.kind === 'unavailable' || releaseFailure?.kind === 'forbidden'
   const unavailable = releaseAccessBlocked || failure?.kind === 'unavailable' || failure?.kind === 'forbidden'
-  const canCreate = currentPreview !== null && currentPreview.targets.length > 0 && ineligible.length === 0 && pending === null && !unavailable
-  const createRetry = failure?.kind === 'network' && retryDigest !== null && retryDigest === currentPreview?.digest
+  const canCreate = currentPreview !== null && currentPreview.targets.length > 0 && ineligibleTargets.length === 0 && pending === null && !unavailable
+  const createRetry = failure?.kind === 'network' && currentPreview !== null && retryDigest === currentPreview.digest
+
+  // Live wave-track preview derived directly from scopeIds, effectiveCanaries, and waveSize.
+  const liveWavePreview: WaveSquareItem[] = useMemo(() => {
+    const canarySet = new Set(effectiveCanaries)
+    const size = waveSizeValid ? waveSize : 1
+    let restIdx = 0
+    return scopeIds.map((id) => {
+      const isCanary = canarySet.has(id)
+      const wave = isCanary ? 1 : 2 + Math.floor(restIdx++ / size)
+      const matched = currentPreview?.targets.find((t) => t.instance_id === id)
+      return {
+        instance_id: id,
+        name: names.get(id) ?? id,
+        wave: matched?.eligible ? matched.wave : wave,
+        state: matched ? (matched.eligible ? 'pending' : 'failed') : (isCanary ? 'authorized' : 'pending'),
+      }
+    })
+  }, [scopeIds, effectiveCanaries, waveSize, waveSizeValid, currentPreview, names])
+
+  const liveWaveCount = useMemo(() => groupByWave(liveWavePreview).length, [liveWavePreview])
 
   useEffect(() => {
     mountedRef.current = true
@@ -102,30 +116,31 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
   }, [])
 
   useEffect(() => {
-    let active = true
+    let cancelled = false
     getAgentUpgradeReleases()
       .then((result) => {
-        if (!active) return
+        if (cancelled) return
         setReleases(result.releases)
         setVersion((current) => current || result.releases[0]?.version || '')
+        setReleaseFailure(null)
       })
       .catch((error: unknown) => {
-        if (active) setReleaseFailure(classifyAgentUpgradeError(error))
+        if (!cancelled) setReleaseFailure(classifyAgentUpgradeError(error))
       })
       .finally(() => {
-        if (active) setReleasesLoading(false)
+        if (!cancelled) setReleasesLoading(false)
       })
     return () => {
-      active = false
+      cancelled = true
     }
   }, [releaseReload])
 
-  async function run<T>(kind: 'lookup' | 'preview' | 'create', task: () => Promise<T>): Promise<T | undefined> {
-    if (busyRef.current) return undefined
+  async function runExclusive(kind: 'lookup' | 'preview' | 'create', work: () => Promise<void>) {
+    if (busyRef.current) return
     busyRef.current = true
     setPending(kind)
     try {
-      return await task()
+      await work()
     } finally {
       busyRef.current = false
       if (mountedRef.current) setPending(null)
@@ -133,46 +148,47 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
   }
 
   async function lookupVersion() {
-    const wanted = lookup.trim()
-    if (!isAgentUpgradeVersion(wanted)) {
-      setLookupError('版本格式应为 v主.次.修订，例如 v1.30.0')
+    const target = lookup.trim()
+    if (!isAgentUpgradeVersion(target)) {
+      setLookupError('版本号格式应为 vX.Y.Z（如 v1.43.4）。')
       return
     }
     setLookupError(null)
-    await run('lookup', async () => {
+    setFailure(null)
+    await runExclusive('lookup', async () => {
       try {
-        const result = await getAgentUpgradeReleases(wanted)
+        const result = await getAgentUpgradeReleases(target)
         if (!mountedRef.current) return
-        const match = result.releases.find((release) => release.version === wanted)
-        if (!match) {
-          setLookupError(`Center 未返回 ${wanted} 的已验证发布`)
+        const found = result.releases.find((r) => r.version === target)
+        if (!found) {
+          setLookupError(`未找到版本 ${target}。`)
           return
         }
-        setReleases((current) => [match, ...current.filter((release) => release.version !== wanted)])
+        setReleases((curr) => (curr.some((r) => r.version === found.version) ? curr : [found, ...curr]))
+        setVersion(found.version)
         setReleaseFailure(null)
-        setVersion(wanted)
+        setLookup('')
       } catch (error) {
-        if (mountedRef.current) setLookupError(classifyAgentUpgradeError(error).message)
+        if (!mountedRef.current) return
+        setLookupError(classifyAgentUpgradeError(error).message)
       }
     })
   }
 
   async function requestPreview() {
-    if (!selectionReady) return
-    const key = selectionKey
-    const requested = selection
+    if (!selectionReady || unavailable) return
     setFailure(null)
-    await run('preview', async () => {
+    setRetryDigest(null)
+    const snap = selection
+    const snapKey = selectionKey
+    await runExclusive('preview', async () => {
       try {
-        const data = await previewAgentUpgrade(requested)
+        const data = await previewAgentUpgrade(snap)
         if (!mountedRef.current) return
-        if (data.version !== requested.version) {
-          setFailure({ kind: 'malformed', message: `预览版本 ${data.version} 与所选版本 ${requested.version} 不一致，未采用此预览。` })
-          return
-        }
-        setPreview({ key, data })
+        setPreview({ key: snapKey, data })
       } catch (error) {
-        if (mountedRef.current) setFailure(classifyAgentUpgradeError(error))
+        if (!mountedRef.current) return
+        setFailure(classifyAgentUpgradeError(error))
       }
     })
   }
@@ -180,13 +196,14 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
   async function createBatch() {
     if (!canCreate || !currentPreview) return
     const digest = currentPreview.digest
-    if (createKeyRef.current?.digest !== digest) createKeyRef.current = { digest, key: crypto.randomUUID() }
-    const idempotencyKey = createKeyRef.current.key
-    const requested = selection
+    const idempotencyKey = createKeyRef.current?.digest === digest
+      ? createKeyRef.current.key
+      : crypto.randomUUID()
+    createKeyRef.current = { digest, key: idempotencyKey }
     setFailure(null)
-    await run('create', async () => {
+    await runExclusive('create', async () => {
       try {
-        const batch = await createAgentUpgradeBatch(requested, digest, idempotencyKey)
+        const batch = await createAgentUpgradeBatch(selection, digest, idempotencyKey)
         if (!mountedRef.current) return
         createKeyRef.current = null
         setRetryDigest(null)
@@ -215,55 +232,54 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
   }
 
   function toggleCanary(id: string, checked: boolean) {
-    setCanaryIds((current) => (checked ? [...current.filter((value) => value !== id), id] : current.filter((value) => value !== id)))
+    setCanaryIds((current) => (checked ? [...current.filter((v) => v !== id), id] : current.filter((v) => v !== id)))
   }
-
-  const previewWaves = currentPreview ? groupByWave(currentPreview.targets.filter((target) => target.eligible)) : []
 
   return (
     <Modal
       open
       title={subjects.length === 1 ? `在线升级 agent · ${names.get(subjects[0]!.instance_id)}` : '在线升级 agent'}
       titleHeading="h2"
+      contentClassName="hf-sheet"
       size="lg"
       persistent={pending !== null}
-      onClose={() => {
-        if (!busyRef.current) onClose()
-      }}
+      onClose={() => { if (!busyRef.current) onClose() }}
+      footer={
+        <>
+          <Button variant="secondary" disabled={pending !== null} onClick={onClose}>取消</Button>
+          <Button variant="primary" disabled={!canCreate} onClick={() => void createBatch()}>
+            {pending === 'create' ? '正在创建…' : createRetry ? '重试创建' : '创建升级批次'}
+          </Button>
+        </>
+      }
     >
-      <div className="agent-upgrade-plan">
-        <p className="agent-upgrade-hint">
-          Center 签发许可后由主机 updater 校验并安装。{single ? '' : '试点全部确认后，逐波手动放行。失败或失联待对账会暂停后续波次。'}
-        </p>
-
-        <section className="agent-upgrade-plan__section" aria-labelledby={`${formId}-version`}>
-          <h3 id={`${formId}-version`} className="agent-upgrade-plan__heading">目标版本</h3>
+      <div className="up-plan">
+        {/* 1. Target version */}
+        <section className="up-plan__section" aria-labelledby={`${formId}-version`}>
+          <h3 id={`${formId}-version`} className="up-plan__title">目标版本</h3>
           {releasesLoading ? (
-            <p className="agent-upgrade-quiet" role="status">正在读取已验证的发布…</p>
-          ) : releaseFailure ? (
-            <p className="watchtower-runtime-error" role="alert">
-              {releaseFailure.message}
-              {releaseAccessBlocked ? null : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setReleasesLoading(true)
-                    setReleaseFailure(null)
-                    setReleaseReload((key) => key + 1)
-                  }}
-                >
-                  重试
-                </Button>
-              )}
-            </p>
-          ) : releases.length === 0 ? (
-            <p className="agent-upgrade-quiet">Center 当前没有可用的已验证发布，可按版本号查询。</p>
+            <p className="hf-dim" role="status">正在读取已验证的发布…</p>
           ) : (
-            <fieldset className="agent-upgrade-releases">
+            <>
+              {releaseFailure ? (
+                <Notice
+                  tone="critical"
+                  action={releaseAccessBlocked ? null : (
+                    <Button variant="ghost" size="sm" onClick={() => { setReleasesLoading(true); setReleaseFailure(null); setReleaseReload((k) => k + 1) }}>
+                      重试
+                    </Button>
+                  )}
+                >
+                  {releaseFailure.message}
+                </Notice>
+              ) : null}
+              {releases.length === 0 ? (
+                releaseFailure ? null : <p className="hf-dim">当前没有可用的已验证发布，可按版本号查询。</p>
+              ) : (
+                <fieldset className="up-plan__releases">
               <legend className="visually-hidden">选择目标版本</legend>
               {releases.map((release) => (
-                <label key={release.version} className="agent-upgrade-release">
+                <label key={release.version} className={cx('up-plan__release', version === release.version && 'is-checked')}>
                   <input
                     type="radio"
                     name={`${formId}-release`}
@@ -272,16 +288,18 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
                     disabled={pending !== null}
                     onChange={() => setVersion(release.version)}
                   />
-                  <span className="agent-upgrade-release__version mono">{release.version}</span>
-                  <span className="agent-upgrade-release__meta">
-                    兼容代 <MonoDigits>{release.compatibility}</MonoDigits> · 队列格式 <MonoDigits>{release.queue_format}</MonoDigits> · 最低 updater <MonoDigits>{release.min_updater}</MonoDigits> · {releaseArchitectures(release)}
+                  <span className="up-plan__release-ver mono">{release.version}</span>
+                  <span className="up-plan__release-meta">
+                    兼容代 <MonoDigits>{release.compatibility}</MonoDigits> · 队列 <MonoDigits>{release.queue_format}</MonoDigits> · 最低 updater <MonoDigits>{release.min_updater}</MonoDigits> · {releaseArchitectures(release)}
                   </span>
                 </label>
               ))}
-            </fieldset>
+                </fieldset>
+              )}
+            </>
           )}
-          {releaseAccessBlocked ? null : (
-            <div className="agent-upgrade-plan__lookup">
+          {!releaseAccessBlocked ? (
+            <div className="up-plan__lookup">
               <Input
                 label="按版本号查询"
                 value={lookup}
@@ -291,132 +309,155 @@ function AgentUpgradePlanDialogBody({ subjects, onClose, onCreated }: Props) {
                 spellCheck={false}
                 {...(lookupError ? { error: lookupError } : {})}
                 disabled={pending !== null}
-                onChange={(event) => {
-                  setLookup(event.target.value)
-                  setLookupError(null)
-                }}
+                onChange={(event) => { setLookup(event.target.value); setLookupError(null) }}
               />
-              <Button variant="secondary" size="sm" disabled={pending !== null || !lookup.trim()} onClick={() => void lookupVersion()}>
+              <Button variant="secondary" size="md" disabled={pending !== null || !lookup.trim()} onClick={() => void lookupVersion()}>
                 {pending === 'lookup' ? '正在查询…' : '查询'}
               </Button>
             </div>
-          )}
+          ) : null}
         </section>
 
-        <section className="agent-upgrade-plan__section" aria-labelledby={`${formId}-scope`}>
-          <h3 id={`${formId}-scope`} className="agent-upgrade-plan__heading">
-            范围与波次 <span className="agent-upgrade-quiet">{scopeIds.length} 台</span>
-          </h3>
-          {single ? (
-            <p className="agent-upgrade-quiet">{names.get(scopeIds[0]!)} 将在唯一一波中升级。</p>
+        {/* 2. Scope & Wave track live preview */}
+        <section className="up-plan__section" aria-labelledby={`${formId}-scope`}>
+          <div className="up-plan__head">
+            <h3 id={`${formId}-scope`} className="up-plan__title">范围与波次</h3>
+            <span className="hf-dim mono">{scopeIds.length} 台 · {liveWaveCount} 波</span>
+          </div>
+
+          {!single ? (
+            <ul className="up-plan__scope" aria-label="升级范围">
+              {scopeIds.map((id) => (
+                <li key={id} className="up-plan__scope-row">
+                  <span className="hf-clip">{names.get(id) ?? id}</span>
+                  <label className="up-plan__canary">
+                    <input
+                      type="checkbox"
+                      aria-label={`金丝雀 ${names.get(id) ?? id}`}
+                      checked={effectiveCanaries.includes(id)}
+                      disabled={pending !== null}
+                      onChange={(event) => toggleCanary(id, event.target.checked)}
+                    />
+                    <span>金丝雀</span>
+                  </label>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pending !== null || scopeIds.length <= 1}
+                    aria-label={`从范围移出 ${names.get(id) ?? id}`}
+                    onClick={() => removeFromScope([id])}
+                  >
+                    移出
+                  </Button>
+                </li>
+              ))}
+            </ul>
           ) : (
-            <>
-              <ul className="agent-upgrade-scope" aria-label="升级范围">
-                {scopeIds.map((id) => (
-                  <li key={id} className="agent-upgrade-scope__row">
-                    <span className="agent-upgrade-scope__name">{names.get(id) ?? id}</span>
-                    <label className="agent-upgrade-scope__canary">
-                      <input
-                        type="checkbox"
-                        aria-label={`金丝雀 ${names.get(id) ?? id}`}
-                        checked={effectiveCanaries.includes(id)}
-                        disabled={pending !== null}
-                        onChange={(event) => toggleCanary(id, event.target.checked)}
-                      />
-                      <span>金丝雀</span>
-                    </label>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={pending !== null || scopeIds.length <= 1}
-                      aria-label={`从范围移出 ${names.get(id) ?? id}`}
-                      onClick={() => removeFromScope([id])}
-                    >
-                      移出
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-              <div className="agent-upgrade-plan__wave">
+            <p className="hf-sub">{names.get(scopeIds[0]!)} 将在唯一一波中升级。</p>
+          )}
+
+          <div className="up-plan__wave-bar">
+            {!single ? (
+              <div className="up-plan__wave-input">
                 <Input
-                  label="金丝雀之后每波主机数"
+                  label="金丝雀后每波台数"
                   type="number"
                   inputMode="numeric"
                   min={1}
                   max={Math.max(1, scopeIds.length)}
                   value={waveSizeText}
                   disabled={pending !== null}
-                  {...(waveSizeValid ? {} : { error: `请输入 1–${Math.max(1, scopeIds.length)} 之间的整数` })}
+                  {...(waveSizeValid ? {} : { error: `1–${Math.max(1, scopeIds.length)} 的整数` })}
                   onChange={(event) => setWaveSizeText(event.target.value)}
                 />
-                {effectiveCanaries.length === 0 ? (
-                  <p className="agent-upgrade-ineligible" role="status">至少选择 1 台金丝雀主机。</p>
-                ) : (
-                  <p className="agent-upgrade-quiet">金丝雀 {effectiveCanaries.length} 台先行，其余按每波 {waveSizeValid ? waveSize : '—'} 台分批。</p>
-                )}
               </div>
-            </>
-          )}
+            ) : <span className="hf-dim">单机波次</span>}
+            <div className="up-plan__wave-preview">
+              <WaveSquares targets={liveWavePreview} />
+              <span className="hf-note">
+                {effectiveCanaries.length === 0
+                  ? '至少选择 1 台金丝雀主机'
+                  : `金丝雀 ${effectiveCanaries.length} 台先行，共 ${liveWaveCount} 波实时预览`}
+              </span>
+            </div>
+          </div>
         </section>
 
-        <section className="agent-upgrade-plan__section" aria-labelledby={`${formId}-preview`}>
-          <div className="agent-upgrade-plan__preview-head">
-            <h3 id={`${formId}-preview`} className="agent-upgrade-plan__heading">预览</h3>
+        {/* 3. Eligibility preview split into 可升级 / 不符合 */}
+        <section className="up-plan__section" aria-labelledby={`${formId}-preview`}>
+          <div className="up-plan__head">
+            <h3 id={`${formId}-preview`} className="up-plan__title">资格校验</h3>
             <Button
               variant="secondary"
               size="sm"
               disabled={!selectionReady || pending !== null || unavailable}
               onClick={() => void requestPreview()}
             >
-              {pending === 'preview' ? '正在预览…' : currentPreview ? '重新预览' : '生成预览'}
+              {pending === 'preview' ? '正在校验…' : currentPreview ? '重新预览' : '生成预览'}
             </Button>
           </div>
+
           {preview && !currentPreview ? (
-            <p className="agent-upgrade-ineligible" role="status">版本、范围或波次已修改，旧预览不再有效，请重新生成预览。</p>
+            <Notice tone="alert">版本、范围或波次已修改，旧预览不再有效，请重新生成预览。</Notice>
           ) : null}
+
           {currentPreview ? (
-            <>
-              <p className="agent-upgrade-plan__summary">
-                <span>{currentPreview.version}</span>
-                <span>共 <MonoDigits>{currentPreview.targets.length}</MonoDigits> 台</span>
-                <span>{previewWaves.length} 波</span>
-                <span>预览摘要 <code className="mono" title={currentPreview.digest}>{shortDigest(currentPreview.digest)}</code></span>
-              </p>
-              <div className="agent-upgrade-table" role="region" aria-label="升级预览主机" tabIndex={0}>
-                <DataTable
-                  columns={PREVIEW_COLUMNS}
-                  rows={[...currentPreview.targets].sort((a, b) => a.wave - b.wave)}
-                  rowKey={(row) => row.instance_id}
-                  rowClassName={(row) => (row.eligible ? undefined : 'agent-upgrade-row--blocked')}
-                />
+            <div className="up-plan__groups">
+              <div className="up-plan__group">
+                <div className="up-plan__group-head">
+                  <span>可升级 <MonoDigits>{eligibleTargets.length}</MonoDigits></span>
+                  <span className="hf-dim mono" title={currentPreview.digest}>
+                    摘要 {shortDigest(currentPreview.digest)}
+                  </span>
+                </div>
+                {eligibleTargets.length > 0 ? (
+                  <ul className="up-plan__group-list">
+                    {[...eligibleTargets].sort((a, b) => a.wave - b.wave).map((row) => (
+                      <li key={row.instance_id} className="up-plan__group-row">
+                        <span className="hf-clip">{row.name || row.instance_id}</span>
+                        <span className="mono hf-dim">{row.current_version || '—'}</span>
+                        <span className="mono hf-dim">{row.arch || '—'}</span>
+                        <span className="hf-sub">{waveLabel(row.wave)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="up-audit-empty">没有符合条件的主机。</p>
+                )}
               </div>
-              {ineligible.length > 0 ? (
-                <div className="agent-upgrade-plan__blocked" role="status">
-                  <span>{ineligible.length} 台不符合条件，Center 不会为包含它们的范围创建批次。</span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={pending !== null || ineligible.length >= scopeIds.length}
-                    onClick={() => removeFromScope(ineligible.map((target) => target.instance_id))}
-                  >
-                    移出不符合条件的 {ineligible.length} 台
-                  </Button>
+
+              {ineligibleTargets.length > 0 ? (
+                <div className="up-plan__group">
+                  <div className="up-plan__group-head">
+                    <span className="up-plan__reason">不符合 <MonoDigits>{ineligibleTargets.length}</MonoDigits></span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={pending !== null || ineligibleTargets.length >= scopeIds.length}
+                      onClick={() => removeFromScope(ineligibleTargets.map((t) => t.instance_id))}
+                    >
+                      移出不符合条件的 {ineligibleTargets.length} 台
+                    </Button>
+                  </div>
+                  <ul className="up-plan__group-list">
+                    {ineligibleTargets.map((row) => (
+                      <li key={row.instance_id} className="up-plan__group-row up-plan__group-row--blocked">
+                        <span className="hf-clip">{row.name || row.instance_id}</span>
+                        <span className="up-plan__reason">
+                          {row.reason ? agentUpgradeReasonLabel(row.reason) : '不符合升级条件'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ) : null}
-            </>
+            </div>
           ) : !preview ? (
-            <p className="agent-upgrade-quiet">确认版本与波次后生成预览；创建批次只接受当前有效的预览。</p>
+            <p className="hf-note">确认版本与波次后生成预览；创建批次只接受当前有效的预览。</p>
           ) : null}
         </section>
 
-        {failure ? <p className="watchtower-runtime-error" role="alert">{failure.message}</p> : null}
-
-        <div className="action-confirm__actions">
-          <Button variant="secondary" disabled={pending !== null} onClick={onClose}>取消</Button>
-          <Button variant="primary" disabled={!canCreate} onClick={() => void createBatch()}>
-            {pending === 'create' ? '正在创建…' : createRetry ? '重试创建' : '创建升级批次'}
-          </Button>
-        </div>
+        {failure ? <Notice tone="critical">{failure.message}</Notice> : null}
       </div>
     </Modal>
   )

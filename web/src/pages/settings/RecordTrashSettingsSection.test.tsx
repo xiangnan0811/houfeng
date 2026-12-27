@@ -65,8 +65,9 @@ describe('RecordTrashSettingsSection', () => {
     renderSection()
 
     expect(await screen.findByText('自动清理未启用')).toBeInTheDocument()
-    const facts = screen.getByLabelText('回收站规则与占用')
+    const facts = screen.getByRole('region', { name: '回收站' })
     expect(within(facts).queryByText('最早到期')).not.toBeInTheDocument()
+    expect(within(facts).queryByText('最早可能自动清理')).not.toBeInTheDocument()
     expect(within(facts).getByText('已物理释放').nextElementSibling).toHaveTextContent('未知')
     expect(screen.getByLabelText('保留天数')).toHaveValue('30')
     expect(screen.getByLabelText('容量上限')).toHaveValue('1000')
@@ -168,7 +169,8 @@ describe('RecordTrashSettingsSection', () => {
     expect(screen.getByLabelText('保留天数')).toBeDisabled()
     expect(screen.getByRole('button', { name: '保存规则' })).toBeDisabled()
     expect(screen.getByText('可管理占用').nextElementSibling).toHaveTextContent('未知')
-    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    // 占用未知时不给出进度读数。
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument()
   })
 
   it('enables an empty trash directly without a dialog and keeps unsaved rule edits', async () => {
@@ -179,7 +181,7 @@ describe('RecordTrashSettingsSection', () => {
     renderSection()
 
     fireEvent.change(await screen.findByLabelText('保留天数'), { target: { value: '45' } })
-    expect(screen.queryByTestId('record-trash-grace-note')).not.toBeInTheDocument()
+    expect(screen.queryByText(/条记录从启用时起获得完整/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('switch', { name: '自动清理回收站' }))
 
     expect(await screen.findByText('自动清理已启用')).toBeInTheDocument()
@@ -195,7 +197,8 @@ describe('RecordTrashSettingsSection', () => {
     stubFetch(() => jsonResponse(BASE))
     renderSection()
 
-    expect(await screen.findByTestId('record-trash-grace-note')).toHaveTextContent('现有的 3 条记录从启用时起获得完整 30 天保留期')
+    expect(await screen.findByText(/现有的 3 条记录从启用时起获得完整 30 天保留期/)).toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: '可管理占用比例' })).toHaveAttribute('aria-valuenow', '25')
   })
 
   it('asks before enabling across an overdue boundary and sends nothing on cancel', async () => {
@@ -270,7 +273,7 @@ describe('RecordTrashSettingsSection', () => {
 
     fireEvent.click(await screen.findByRole('switch', { name: '自动清理回收站' }))
 
-    await waitFor(() => expect(screen.getByTestId('record-trash-activation-unconfirmed')).toHaveTextContent('已重新读取已保存的状态：自动清理当前已启用'))
+    expect(await screen.findByText(/已重新读取已保存的状态：自动清理当前已启用/)).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: '自动清理回收站' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByText('自动清理运行中')).toBeInTheDocument()
     expect(screen.queryByText('切换自动清理失败，请重试。')).not.toBeInTheDocument()
@@ -294,7 +297,7 @@ describe('RecordTrashSettingsSection', () => {
     fireEvent.click(await screen.findByRole('switch', { name: '自动清理回收站' }))
 
     expect(await screen.findByText('回收站策略暂不可用。')).toBeInTheDocument()
-    expect(screen.getByTestId('record-trash-activation-unconfirmed')).toHaveTextContent('结果未确认，可能已经生效')
+    expect(screen.getByText(/切换自动清理的结果未确认，可能已经生效/)).toBeInTheDocument()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
     expect(screen.queryByText('自动清理运行中')).not.toBeInTheDocument()
 
@@ -318,7 +321,7 @@ describe('RecordTrashSettingsSection', () => {
     fireEvent.click(await screen.findByRole('switch', { name: '自动清理回收站' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('切换自动清理失败，请重试。')
-    expect(screen.queryByTestId('record-trash-activation-unconfirmed')).not.toBeInTheDocument()
+    expect(screen.queryByText(/结果未确认|已重新读取已保存的状态/)).not.toBeInTheDocument()
     expect(screen.getByRole('switch', { name: '自动清理回收站' })).toHaveAttribute('aria-checked', 'false')
     expect(reads).toBe(1)
   })
@@ -328,7 +331,7 @@ describe('RecordTrashSettingsSection', () => {
     stubFetch(() => jsonResponse({ ...BASE, ...dates, status: 'blocked', enabled: true, enabled_at: '2026-12-01T00:00:00Z' }))
     renderSection()
 
-    const facts = await screen.findByLabelText('回收站规则与占用')
+    const facts = await screen.findByRole('region', { name: '回收站' })
     expect(within(facts).queryByText('最早可能自动清理')).not.toBeInTheDocument()
     expect(within(facts).queryByText('最早到期')).not.toBeInTheDocument()
   })
@@ -344,7 +347,7 @@ describe('RecordTrashSettingsSection', () => {
     }))
     renderSection()
 
-    const facts = await screen.findByLabelText('回收站规则与占用')
+    const facts = await screen.findByRole('region', { name: '回收站' })
     const value = within(facts).getByText('最早可能自动清理').nextElementSibling
     expect(value?.querySelector('.timestamp')).not.toBeNull()
     expect(value).not.toHaveTextContent('暂无')

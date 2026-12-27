@@ -141,19 +141,19 @@ describe('MonitoringComparePage', () => {
     vi.restoreAllMocks()
   })
 
-  it('uses a PageState empty state when two monitoring instance IDs are not selected', () => {
+  it('renders an empty selection prompt when two monitoring instance IDs are not selected', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
     renderMonitoringCompare('/monitoring/compare?id=mi_a')
 
-    expect(screen.getByRole('heading', { name: '需要选择 2 个监控实例' })).toBeInTheDocument()
-    expect(screen.getByText('请先在监控实例列表勾选两个监控实例，再进入 A / B 指标对比。')).toBeInTheDocument()
+    expect(screen.getByText('需要选择两台监控实例，才能在同一时间轴上对比资源趋势与心跳。')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '去选择主机' })).toHaveAttribute('href', '/monitoring')
     expect(screen.getByRole('link', { name: '返回监控实例列表' })).toHaveAttribute('href', '/monitoring')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('renders named panes, notice wells, and compact tiles from monitoring instance/runtime facts', async () => {
+  it('renders unified dual-host comparison board from monitoring instance and runtime facts', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge')))
@@ -180,34 +180,27 @@ describe('MonitoringComparePage', () => {
         },
         host_metric_points: [],
       }))
+      .mockResolvedValueOnce(mockJSONResponse({ incident_defaults: {} }))
     vi.stubGlobal('fetch', fetchMock)
 
     renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
 
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument())
-    expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument()
+    const linkA = await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
+    const linkB = await screen.findByRole('link', { name: 'B Osaka Core，打开详情' })
+    expect(screen.getByRole('heading', { name: '监控对比' })).toBeInTheDocument()
     expect(screen.getByText('近 24h')).toBeInTheDocument()
-    expect(screen.queryByText('判断两个监控实例是否需要深入排查')).not.toBeInTheDocument()
-    expect(screen.queryByText('详细趋势仍使用 MonitoringInstanceWatchtowerMetrics')).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'A/B 摘要判断' })).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute('href', '/monitoring/mi_a')
-    expect(screen.getByRole('link', { name: 'Osaka Core' })).toHaveAttribute('href', '/monitoring/mi_b')
-    expect(screen.queryByRole('link', { name: '监控实例详情' })).not.toBeInTheDocument()
-    expect(document.querySelector('.page.monitoring-compare')).not.toBeNull()
-    expect(screen.getByText('Tokyo')).toBeInTheDocument()
-    expect(screen.getByText('Osaka')).toBeInTheDocument()
-    expect(screen.queryByText(/ap-northeast-1/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/ap-northeast-3/)).not.toBeInTheDocument()
-    expect(screen.queryByText('健康状态')).not.toBeInTheDocument()
+    expect(linkA).toHaveAttribute('href', '/monitoring/mi_a')
+    expect(linkB).toHaveAttribute('href', '/monitoring/mi_b')
+    expect(document.querySelector('.cmp-page')).not.toBeNull()
+    expect(linkA).toHaveTextContent('Tokyo')
+    expect(linkB).toHaveTextContent('Osaka')
     expect(screen.getByText('心跳超时')).toBeInTheDocument()
-    expect(document.querySelectorAll('.observability-notice')).toHaveLength(1)
-    expect(document.querySelector('.observability-notice__mark')).toHaveTextContent('告警')
-    expect(screen.getAllByRole('link', { name: '打开详情' })).toHaveLength(1)
-    expect(screen.getByText('该窗口没有样本')).toBeInTheDocument()
-    expect(screen.getAllByRole('heading', { name: 'CPU 使用率' })).toHaveLength(2)
-    expect(document.querySelectorAll('.monitoring-detail-chart')).toHaveLength(8)
-    expect(document.querySelector('.watchtower-metrics')).toBeNull()
-    expect(screen.queryByRole('heading', { name: '尚未收到主机样本' })).not.toBeInTheDocument()
+    expect(screen.getByText('告警')).toBeInTheDocument()
+    expect(screen.getByText('CPU 使用率')).toBeInTheDocument()
+    expect(screen.getByText('内存使用率')).toBeInTheDocument()
+    expect(screen.getByText('磁盘使用率')).toBeInTheDocument()
+    expect(screen.getByText('5 分钟负载')).toBeInTheDocument()
+    expect(screen.getByText('桶均值')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/monitoring-instances/mi_a', {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
@@ -230,24 +223,24 @@ describe('MonitoringComparePage', () => {
     })
   })
 
-  it('shows a PageState error when one side cannot be loaded', async () => {
+  it('shows an object error state when one side cannot be loaded', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge')))
       .mockResolvedValueOnce(mockJSONResponse(runtimeFacts('mi_a')))
       .mockResolvedValueOnce(mockJSONResponse({ error: 'monitoringInstance not found' }, 404))
       .mockResolvedValueOnce(mockJSONResponse({ error: 'monitoringInstance not found' }, 404))
+      .mockResolvedValueOnce(mockJSONResponse({ incident_defaults: {} }))
     vi.stubGlobal('fetch', fetchMock)
 
     renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_missing')
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'B 监控实例不可用' })).toBeInTheDocument())
-    expect(screen.getByRole('heading', { name: '监控实例对比' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '判断两个监控实例是否需要深入排查' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'B 摘要不可用' })).not.toBeInTheDocument()
-    expect(screen.getAllByText('监控实例不存在').length).toBeGreaterThan(0)
-    expect(screen.getByRole('link', { name: '返回监控实例列表重新选择' })).toHaveAttribute('href', '/monitoring')
+    const errBox = await screen.findByRole('alert', { name: 'B 监控实例不可用' })
+    expect(screen.getByRole('heading', { name: '监控对比' })).toBeInTheDocument()
+    expect(within(errBox).getByText('监控实例不存在')).toBeInTheDocument()
+    expect(within(errBox).getByRole('link', { name: '重选' })).toHaveAttribute('href', '/monitoring')
   })
+
   it('preserves listHref and location.state through compare return link', async () => {
     const navState = {
       monitoringListHref: '/monitoring?view=abnormal&selected=mi_a&selected=mi_b&q=Tokyo&sort=name_asc',
@@ -261,6 +254,7 @@ describe('MonitoringComparePage', () => {
       .mockResolvedValueOnce(mockJSONResponse(runtimeFacts('mi_a')))
       .mockResolvedValueOnce(mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core')))
       .mockResolvedValueOnce(mockJSONResponse(runtimeFacts('mi_b')))
+      .mockResolvedValueOnce(mockJSONResponse({ incident_defaults: {} }))
     vi.stubGlobal('fetch', fetchMock)
 
     function ListProbe() {
@@ -287,7 +281,7 @@ describe('MonitoringComparePage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument())
+    await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
     const returnLink = screen.getByRole('link', { name: '返回监控实例列表' })
     expect(returnLink).toHaveAttribute(
       'href',
@@ -361,20 +355,15 @@ describe('MonitoringComparePage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument())
+    const linkA = await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
+    const linkB = await screen.findByRole('link', { name: 'B Osaka Core，打开详情' })
 
-    expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute(
-      'href',
-      '/monitoring/mi_a?return_vps=vps_tokyo_origin',
-    )
-    expect(screen.getByRole('link', { name: 'Osaka Core' })).toHaveAttribute(
-      'href',
-      '/monitoring/mi_b?return_vps=vps_tokyo_origin',
-    )
-    expect(screen.getByRole('link', { name: 'Tokyo Edge' }).getAttribute('href')).not.toContain('id=')
-    expect(screen.getByRole('link', { name: 'Tokyo Edge' }).getAttribute('href')).not.toContain('window=')
+    expect(linkA).toHaveAttribute('href', '/monitoring/mi_a?return_vps=vps_tokyo_origin')
+    expect(linkB).toHaveAttribute('href', '/monitoring/mi_b?return_vps=vps_tokyo_origin')
+    expect(linkA.getAttribute('href')).not.toContain('id=')
+    expect(linkA.getAttribute('href')).not.toContain('window=')
 
-    fireEvent.click(screen.getByRole('link', { name: 'Tokyo Edge' }))
+    fireEvent.click(linkA)
 
     await waitFor(() => expect(screen.getByRole('link', { name: '返回来源 VPS' })).toBeInTheDocument())
     expect(screen.getByRole('link', { name: '返回来源 VPS' })).toHaveAttribute('href', '/vps/vps_tokyo_origin')
@@ -402,10 +391,11 @@ describe('MonitoringComparePage', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
     renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b&window=90d')
-    expect(await screen.findAllByRole('group', { name: '近 90d 资源趋势' })).toHaveLength(2)
+    expect(await screen.findByText('近 90d')).toBeInTheDocument()
+    await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
     fireEvent.click(screen.getByRole('button', { name: '全部' }))
-    expect(await screen.findAllByRole('group', { name: '全部历史 资源趋势' })).toHaveLength(2)
-    expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toHaveAttribute('href', '/monitoring/mi_a?window=all')
+    expect(await screen.findByText('全部历史')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'A Tokyo Edge，打开详情' })).toHaveAttribute('href', '/monitoring/mi_a?window=all')
     expect(fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/mi_a'))).toHaveLength(1)
     expect(fetchMock.mock.calls.filter(([path]) => String(path).endsWith('?window=all'))).toHaveLength(2)
   })
@@ -427,22 +417,36 @@ describe('MonitoringComparePage', () => {
       if (id) return mockJSONResponse(monitoringInstanceRecord(id, id))
       return mockJSONResponse({})
     }))
-    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b&window=1y')
-    const paneA = within(await screen.findByRole('region', { name: 'A mi_a' }))
-    const paneB = within(await screen.findByRole('region', { name: 'B mi_b' }))
-    const cpuA = await paneA.findByRole('article', { name: 'CPU 使用率' })
-    const cpuB = await paneB.findByRole('article', { name: 'CPU 使用率' })
-    expect(cpuA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('22.0%')
-    expect(paneA.getByRole('article', { name: '内存使用率' }).querySelector('.monitoring-detail-chart__current')).toHaveTextContent('48.0%')
-    expect(cpuB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(/^—$/)
-    const svg = within(cpuA).getByRole('img')
-    svg.getBoundingClientRect = () => new DOMRect(0, 0, 360, 160)
-    fireEvent.mouseMove(svg, { clientX: 359, clientY: 40 })
-    expect(cpuA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('98.0%')
-    expect(cpuB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('98.0%')
-    fireEvent.mouseLeave(svg)
-    expect(cpuA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('22.0%')
-    expect(cpuB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(/^—$/)
+    const { container } = render(
+      <MemoryRouter initialEntries={['/monitoring/compare?id=mi_a&id=mi_b&window=1y']}>
+        <Routes>
+          <Route path="/monitoring/compare" element={<MonitoringComparePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByRole('link', { name: 'A mi_a，打开详情' })
+    const cpuRow = container.querySelector('[aria-label="CPU 使用率"]') as HTMLElement
+    const memRow = container.querySelector('[aria-label="内存使用率"]') as HTMLElement
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent('22.0%')
+      expect(vals[1]).toHaveTextContent(/^—$/)
+    })
+    expect(memRow.querySelectorAll('.cmp-read-val')[0]).toHaveTextContent('48.0%')
+
+    const slider = within(cpuRow).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'End' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent('98.0%')
+      expect(vals[1]).toHaveTextContent('98.0%')
+    })
+    fireEvent.keyDown(slider, { key: 'Escape' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent('22.0%')
+      expect(vals[1]).toHaveTextContent(/^—$/)
+    })
   })
 
   it('chooses an actual archive sample from the shared bucket only', () => {
@@ -457,7 +461,7 @@ describe('MonitoringComparePage', () => {
     rerender(<MonitoringCompareMetrics metricPoints={points} window={window} hoveredAt="2026-05-15T08:30:00Z" />)
     expect(screen.getByRole('article', { name: 'CPU 使用率' })).toHaveTextContent('无对应数据')
   })
-  it('keeps local chart tooltips on compare hover', async () => {
+  it('shows aligned hover cursor and readout across the compare board', async () => {
     const factsA = runtimeFacts('mi_a')
     const first = factsA.host_metric_points[0]!
     factsA.host_metric_points = [
@@ -471,7 +475,8 @@ describe('MonitoringComparePage', () => {
         .mockResolvedValueOnce(mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge')))
         .mockResolvedValueOnce(mockJSONResponse(factsA))
         .mockResolvedValueOnce(mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core')))
-        .mockResolvedValueOnce(mockJSONResponse(runtimeFacts('mi_b'))),
+        .mockResolvedValueOnce(mockJSONResponse(runtimeFacts('mi_b')))
+        .mockResolvedValueOnce(mockJSONResponse({ incident_defaults: {} })),
     )
     const { container } = render(
       <MemoryRouter initialEntries={['/monitoring/compare?id=mi_a&id=mi_b']}>
@@ -480,14 +485,11 @@ describe('MonitoringComparePage', () => {
         </Routes>
       </MemoryRouter>,
     )
-    await waitFor(() => expect(screen.getAllByRole('heading', { name: 'CPU 使用率' }).length).toBeGreaterThan(0))
-    const svg = container.querySelector('.monitoring-compare-metrics svg')
-    expect(svg).toBeTruthy()
-    svg!.getBoundingClientRect = () => ({
-      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
-    })
-    fireEvent.mouseMove(svg!, { clientX: 180 })
-    expect(container.querySelector('.monitoring-compare-metrics .metric-chart__tooltip')).not.toBeNull()
+    await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
+    const slider = container.querySelector('.cmp-plot[role="slider"]') as HTMLElement
+    expect(slider).toBeTruthy()
+    fireEvent.keyDown(slider, { key: 'Home' })
+    expect(container.querySelector('.cmp-cursor')).not.toBeNull()
   })
 
   it('rejects self-comparison and deduplicates repeated ids cleanly', async () => {
@@ -503,14 +505,15 @@ describe('MonitoringComparePage', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_a')
-    expect(screen.getByRole('heading', { name: '请选择两个不同的监控实例' })).toBeInTheDocument()
+    expect(screen.getByText('不能将同一台监控实例与自身对比，请选择两台不同的主机。')).toBeInTheDocument()
     expect(fetchMock).not.toHaveBeenCalled()
 
     renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_a&id=mi_b')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument())
+    expect(await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'B Osaka Core，打开详情' })).toBeInTheDocument()
   })
 
-  it('retries identity and runtime independently and keeps loaded pane facts mounted', async () => {
+  it('retries identity and runtime independently and keeps loaded facts mounted', async () => {
     let runtimeAFails = true
     let identityBFails = true
     const pendingRuntimeA: { release?: () => void } = {}
@@ -536,33 +539,37 @@ describe('MonitoringComparePage', () => {
     vi.stubGlobal('fetch', fetchMock)
     const callCount = (path: string) => calls.filter((call) => call === path).length
 
-    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
+    const { container } = render(
+      <MemoryRouter initialEntries={['/monitoring/compare?id=mi_a&id=mi_b']}>
+        <Routes>
+          <Route path="/monitoring/compare" element={<MonitoringComparePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
 
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument()
-      expect(screen.getByRole('heading', { name: '指标不可用' })).toBeInTheDocument()
-      expect(screen.getByRole('heading', { name: 'B 监控实例不可用' })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'A Tokyo Edge，打开详情' })).toBeInTheDocument()
+      expect(screen.getByRole('alert', { name: 'B 监控实例不可用' })).toBeInTheDocument()
     })
-    const paneA = screen.getByRole('region', { name: 'A Tokyo Edge' })
-    const paneB = screen.getByRole('region', { name: 'B 监控实例' })
+    const cpuRow = container.querySelector('[aria-label="CPU 使用率"]') as HTMLElement
+    expect(within(cpuRow).getByText('读取失败')).toBeInTheDocument()
 
     // Runtime retry: the healthy identity stays mounted and is not re-read.
     runtimeAFails = false
-    fireEvent.click(within(paneA).getByRole('button', { name: '重试' }))
-    expect(await within(paneA).findByRole('heading', { name: '指标读取中' })).toBeInTheDocument()
-    expect(within(paneA).getByRole('link', { name: 'Tokyo Edge' })).toBeInTheDocument()
+    fireEvent.click(within(cpuRow).getByRole('button', { name: '重试' }))
+    expect(await within(cpuRow).findByText('读取中…')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'A Tokyo Edge，打开详情' })).toBeInTheDocument()
     await waitFor(() => expect(pendingRuntimeA.release).toBeDefined())
     await act(async () => { pendingRuntimeA.release?.() })
-    await waitFor(() => expect(within(paneA).getByRole('heading', { name: 'CPU 使用率' })).toBeInTheDocument())
+    await waitFor(() => expect(within(cpuRow).getAllByText('22.0%')).toHaveLength(2))
     expect(callCount('/api/monitoring-instances/mi_a')).toBe(1)
     expect(callCount('/api/monitoring-instances/mi_a/runtime-facts?window=24h')).toBe(2)
 
     // Identity retry: the already loaded runtime snapshot is reused, not re-read.
     identityBFails = false
-    fireEvent.click(within(paneB).getByRole('button', { name: '重试' }))
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument())
-    const loadedPaneB = screen.getByRole('region', { name: 'B Osaka Core' })
-    expect(within(loadedPaneB).getByRole('heading', { name: 'CPU 使用率' })).toBeInTheDocument()
+    const errB = screen.getByRole('alert', { name: 'B 监控实例不可用' })
+    fireEvent.click(within(errB).getByRole('button', { name: '重试' }))
+    expect(await screen.findByRole('link', { name: 'B Osaka Core，打开详情' })).toBeInTheDocument()
     expect(callCount('/api/monitoring-instances/mi_b')).toBe(2)
     expect(callCount('/api/monitoring-instances/mi_b/runtime-facts?window=24h')).toBe(1)
   })
@@ -609,24 +616,24 @@ describe('MonitoringComparePage', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(screen.getAllByRole('heading', { name: '负载' })).toHaveLength(2))
+    await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
 
-    // Both load charts share the same Y-axis scale derived from max(load_1/5/15) across both panes
-    const loadCharts = Array.from(container.querySelectorAll('[aria-label="负载"]'))
-    expect(loadCharts).toHaveLength(2)
-    const axisLabelsA = Array.from(loadCharts[0]!.querySelectorAll('.metric-chart__axis-text')).map((el) => el.textContent)
-    const axisLabelsB = Array.from(loadCharts[1]!.querySelectorAll('.metric-chart__axis-text')).map((el) => el.textContent)
-    expect(axisLabelsA).toEqual(axisLabelsB)
-    expect(axisLabelsA.length).toBeGreaterThan(0)
+    // Shared load row uses a single Y-axis scale derived from both hosts and updates when secondary lines are toggled.
+    const loadRow = container.querySelector('[aria-label="5 分钟负载"]') as HTMLElement
+    expect(loadRow).toBeTruthy()
+    const topTick = loadRow.querySelector('.cmp-y-tick--top')
+    expect(topTick?.textContent).toBeTruthy()
+    expect(Number(topTick!.textContent)).toBeGreaterThanOrEqual(10)
 
-    // Hovering pane A syncs tooltip/readout onto pane B
-    const cpuSvgA = container.querySelector('.monitoring-compare-pane svg')!
-    cpuSvgA.getBoundingClientRect = () => ({
-      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
-    })
-    fireEvent.mouseMove(cpuSvgA, { clientX: 0 })
+    // Moving the shared slider syncs both A and B readouts and applies user settings thresholds.
+    const cpuRow = container.querySelector('[aria-label="CPU 使用率"]') as HTMLElement
+    expect(within(cpuRow).getByText('告警 70% · 严重 90%')).toBeInTheDocument()
+    const slider = within(cpuRow).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
     await waitFor(() => {
-      expect(container.querySelectorAll('.monitoring-compare-pane .metric-chart__tooltip').length).toBeGreaterThanOrEqual(2)
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent('55.0%')
+      expect(vals[1]).toHaveTextContent('66.0%')
     })
   })
 
@@ -667,45 +674,51 @@ describe('MonitoringComparePage', () => {
       return mockJSONResponse({ error: `unexpected ${path}` }, 500)
     }))
 
-    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge · Osaka Core' })).toBeInTheDocument())
-
-    const paneA = screen.getByRole('region', { name: 'A Tokyo Edge' })
-    const paneB = screen.getByRole('region', { name: 'B Osaka Core' })
-    const cpuTileA = within(paneA).getByRole('article', { name: 'CPU 使用率' })
-    const cpuTileB = within(paneB).getByRole('article', { name: 'CPU 使用率' })
-    const svgA = cpuTileA.querySelector('svg')!
-    svgA.getBoundingClientRect = () => ({
-      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    const { container } = render(
+      <MemoryRouter initialEntries={['/monitoring/compare?id=mi_a&id=mi_b']}>
+        <Routes>
+          <Route path="/monitoring/compare" element={<MonitoringComparePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
+    const cpuRow = container.querySelector('[aria-label="CPU 使用率"]') as HTMLElement
+    const slider = within(cpuRow).getByRole('slider')
+    // Wait until both A and B runtime-facts settle so scopeKey does not reset pinnedAt mid-assertion.
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(22))
+      expect(vals[1]).toHaveTextContent(formatPercent(33))
     })
 
     // 08:00 is outside B's snapshot: B must not show its earliest bucket.
-    fireEvent.mouseMove(svgA, { clientX: 0 })
-    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(55)))
-    expect(cpuTileA).toHaveClass('monitoring-detail-chart--notice')
-    expect(cpuTileA.querySelector('.metric-chart__tooltip')).not.toBeNull()
-    expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('无对应数据')
-    expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).not.toHaveTextContent(formatPercent(66))
-    expect(cpuTileB.querySelector('.metric-chart__tooltip')).toBeNull()
-    expect(within(paneB).getAllByText('无对应数据')).toHaveLength(4)
+    fireEvent.keyDown(slider, { key: 'Home' })
+    await waitFor(() => {
+      expect(within(cpuRow).getByText(formatPercent(55))).toBeInTheDocument()
+      expect(within(cpuRow).getByText('无对应数据')).toBeInTheDocument()
+    })
+    expect(within(cpuRow).queryByText(formatPercent(66))).not.toBeInTheDocument()
+    expect(screen.getAllByText('无对应数据')).toHaveLength(4)
 
-    // 08:05 lies in B's 08:04 bucket: each pane reads its own bucket.
-    fireEvent.mouseMove(svgA, { clientX: 360 })
-    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22)))
-    expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(66))
-    expect(cpuTileB.querySelector('.metric-chart__tooltip')).not.toBeNull()
-    const tooltipTime = (iso: string) => {
-      const d = new Date(iso)
-      const pad = (value: number) => String(value).padStart(2, '0')
-      return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-    }
-    expect(cpuTileA.querySelector('.metric-chart__tooltip-time')).toHaveTextContent(tooltipTime('2026-05-15T08:05:00Z'))
-    expect(cpuTileB.querySelector('.metric-chart__tooltip-time')).toHaveTextContent(tooltipTime('2026-05-15T08:04:00Z'))
-    expect(within(paneB).queryByText('无对应数据')).not.toBeInTheDocument()
+    // Sorted union: 08:00 (A), 08:04 (B), 08:05 (A -> maps into B's 08:04 bucket), 08:09 (B)
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(22))
+      expect(vals[1]).toHaveTextContent(formatPercent(66))
+    })
+    const legend = container.querySelector('.cmp-head-legend')!
+    expect(legend.getAttribute('data-actual-a')).toBe('2026-05-15T08:05:00Z')
+    expect(legend.getAttribute('data-actual-b')).toBe('2026-05-15T08:04:00Z')
+    expect(screen.queryByText('无对应数据')).not.toBeInTheDocument()
 
-    fireEvent.mouseLeave(svgA)
-    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(33)))
-    expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22))
+    fireEvent.keyDown(slider, { key: 'Escape' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(22))
+      expect(vals[1]).toHaveTextContent(formatPercent(33))
+    })
   })
 
   it('uses sub-millisecond window boundaries and offsets for shared hover buckets', async () => {
@@ -733,32 +746,46 @@ describe('MonitoringComparePage', () => {
       return mockJSONResponse({ error: `unexpected ${path}` }, 500)
     }))
 
-    renderMonitoringCompare('/monitoring/compare?id=mi_a&id=mi_b')
-    const paneA = await screen.findByRole('region', { name: 'A Tokyo Edge' })
-    const paneB = await screen.findByRole('region', { name: 'B Osaka Core' })
-    const cpuTileA = await within(paneA).findByRole('article', { name: 'CPU 使用率' })
-    const cpuTileB = await within(paneB).findByRole('article', { name: 'CPU 使用率' })
-    const svgA = cpuTileA.querySelector('svg')!
-    svgA.getBoundingClientRect = () => ({
-      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    const { container } = render(
+      <MemoryRouter initialEntries={['/monitoring/compare?id=mi_a&id=mi_b']}>
+        <Routes>
+          <Route path="/monitoring/compare" element={<MonitoringComparePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
+    const cpuRow = container.querySelector('[aria-label="CPU 使用率"]') as HTMLElement
+    const slider = within(cpuRow).getByRole('slider')
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(22))
+      expect(vals[1]).toHaveTextContent(formatPercent(33))
     })
 
-    fireEvent.mouseMove(svgA, { clientX: 0 })
-    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(55)))
-    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent('无对应数据'))
-    fireEvent.mouseMove(svgA, { clientX: 360 })
-    await waitFor(() => expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22)))
-    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(66)))
-    const svgB = cpuTileB.querySelector('svg')!
-    svgB.getBoundingClientRect = () => ({
-      x: 0, y: 0, top: 0, left: 0, right: 360, bottom: 160, width: 360, height: 160, toJSON: () => ({}),
+    // Sorted union: 08:00:00.100100Z (A only), 08:00:00.100900Z (B+A), 08:05:00.100100Z (A+B), 08:05:00.100900Z (B+A)
+    fireEvent.keyDown(slider, { key: 'Home' })
+    await waitFor(() => {
+      expect(within(cpuRow).getByText(formatPercent(55))).toBeInTheDocument()
+      expect(within(cpuRow).getByText('无对应数据')).toBeInTheDocument()
     })
-    fireEvent.mouseMove(svgB, { clientX: 0 })
-    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(66)))
-    expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(55))
-    fireEvent.mouseMove(svgB, { clientX: 360 })
-    await waitFor(() => expect(cpuTileB.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(33)))
-    expect(cpuTileA.querySelector('.monitoring-detail-chart__current')).toHaveTextContent(formatPercent(22))
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(55))
+      expect(vals[1]).toHaveTextContent(formatPercent(66))
+    })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(22))
+      expect(vals[1]).toHaveTextContent(formatPercent(66))
+    })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    await waitFor(() => {
+      const vals = cpuRow.querySelectorAll('.cmp-read-val')
+      expect(vals[0]).toHaveTextContent(formatPercent(22))
+      expect(vals[1]).toHaveTextContent(formatPercent(33))
+    })
   })
 
   it('uses SQL bucket boundaries and the inclusive window end without inventing missing buckets', () => {
@@ -826,7 +853,8 @@ describe('MonitoringComparePage', () => {
     )
 
     fireEvent.click(screen.getByRole('link', { name: 'Switch Compare' }))
-    expect(await screen.findByRole('heading', { name: 'New Node C · New Node D' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'A New Node C，打开详情' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'B New Node D，打开详情' })).toBeInTheDocument()
 
     await act(async () => {
       resolveOldA?.(mockJSONResponse(monitoringInstanceRecord('mi_old_a', 'Stale Node A')))
@@ -835,7 +863,8 @@ describe('MonitoringComparePage', () => {
       resolveOldFactsB?.(mockJSONResponse(runtimeFacts('mi_old_b')))
     })
 
-    expect(screen.getByRole('heading', { name: 'New Node C · New Node D' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'A New Node C，打开详情' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'B New Node D，打开详情' })).toBeInTheDocument()
     expect(screen.queryByText(/Stale Node/)).not.toBeInTheDocument()
   })
 })

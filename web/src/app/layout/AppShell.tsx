@@ -11,6 +11,7 @@ import type { User } from '../../lib/auth-client'
 import { PRODUCT_FULL_NAME_ZH } from '../metadata'
 import { buildShellSummaryModel, SHELL_SUMMARY_FRESHNESS_MS } from './shellSummaryModel'
 import { Button } from '../../components/atoms/Button'
+import { HeadSlot } from '../../ui/tone'
 
 // 平板及以下宽度默认把侧栏收成图标栏，给内容让出宽度；跨过断点时回到该宽度的默认值，
 // 折叠按钮仍可手动展开。≤760px 的窄栏由 CSS 固定，不受这里影响。
@@ -118,25 +119,24 @@ function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
       }
     : { monitoring: 0, targets: 0, unobservedTargets: 0, staleTargets: 0 }
 
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+
   return (
     <>
       <a className="skip-link" href="#main-content">跳到主内容</a>
-      <div className={`layout${collapsed ? ' sidebar-collapsed' : ''}`}>
+      <div className={`hf-shell${collapsed ? ' is-narrow' : ''}`}>
         <Sidebar
           user={user}
           anomalyCounts={anomalyCounts}
+          overview={sync.showAnomalyCounts ? dashboardSummary.overview : null}
+          sync={sync}
           collapsed={collapsed}
           onToggle={() => setCollapsed((v) => !v)}
           onLogout={runLogout}
           onChangePassword={() => setChangePwOpen(true)}
         />
-        <div className="main-wrap">
-          <TopBar
-            sync={sync}
-            user={user}
-            onLogout={runLogout}
-            onChangePassword={() => setChangePwOpen(true)}
-          />
+        <div className="hf-main">
+          <TopBar user={user} slotRef={setSlot} />
           {logoutCommand.status !== 'idle' && (
             <div className="shell-cleanup-notice">
               {logoutCommand.status === 'error' ? (
@@ -153,25 +153,23 @@ function AuthenticatedAppShell({ user, logout }: AuthenticatedAppShellProps) {
               )}
             </div>
           )}
-          <main className="main" id="main-content" tabIndex={-1}>
+          <main className="hf-scroll" id="main-content" tabIndex={-1}>
             {authStatus === 'ready' && authError && (
               <div className="shell-cleanup-notice" role="status" aria-live="polite">
                 <span>{authError}</span>
                 <Button type="button" size="sm" onClick={() => { void retrySession() }}>重试同步</Button>
               </div>
             )}
-            <Suspense fallback={(
-              <p className="asset-operation-feedback asset-operation-feedback--notice" role="status" aria-live="polite">
-                正在加载页面…
-              </p>
-            )}>
+            <Suspense fallback={<p role="status">正在加载页面…</p>}>
               <LazyVPSWriteRegistryProvider>
                 <DashboardSummaryProvider
                   summary={dashboardSummary}
                   loadedAt={summaryLoadedAt}
                   retryOverview={retryOverview}
                 >
-                  <Outlet />
+                  <HeadSlot.Provider value={slot}>
+                    <Outlet />
+                  </HeadSlot.Provider>
                 </DashboardSummaryProvider>
               </LazyVPSWriteRegistryProvider>
             </Suspense>

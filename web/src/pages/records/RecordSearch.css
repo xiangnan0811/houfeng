@@ -1,0 +1,125 @@
+@layer pages {
+/* 运维记录：两栏阅读器，记录、草稿、通知共用；导入导出面板也在这里。前缀 rs-。 */
+.hf-head:has(.rs-nav) .hf-crumb { display: none }
+.rs-nav { margin-left: 6px; flex: none } .rs-nav a { text-decoration: none }
+
+/* ---- Reader ---- */
+.rs-reader { min-height: calc(100dvh - var(--head-h) - 46px); outline: none; display: flex; flex-direction: column; overflow: visible }
+.rs-reader:has(> .hf-toolbar) { --bar: 57px } .rs-reader:has(> .rs-chips) { --bar: 102px }
+.rs-toolbar .hf-views { flex-wrap: wrap }
+.rs-toolbar .hf-search { width: 216px; max-width: 100%; min-width: 0 }
+.rs-filter-active { position: relative; color: var(--accent) }
+.rs-filter-active::after { content: ''; position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
+.rs-inbox__cap { color: var(--dim); font-size: 12px; white-space: nowrap }
+.rs-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 9px 14px; border-bottom: 1px solid var(--line) }
+.rs-reader > .page-state { flex: 1 }
+.rs-split { flex: 1; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr) }
+.rs-split__list { min-width: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column }
+.rs-split__peek { min-width: 0 }
+.rs-day { position: sticky; top: -22px; z-index: 2; display: flex; align-items: baseline; gap: 8px; padding: 14px 20px 6px; background: var(--panel); font-size: 13px; font-weight: 600; line-height: 18px }
+.rs-day span { color: var(--dim); font-size: 12px; font-weight: 400 }
+
+.rs-row { position: relative; display: grid; grid-template-columns: 42px 16px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 58px; padding: 7px 18px 7px 20px; cursor: pointer; transition: background var(--quick) }
+.rs-row::after { content: ''; position: absolute; inset: auto 18px 0 102px; border-bottom: 1px solid var(--line); opacity: .7 } .rs-row:last-child::after { content: none }
+.rs-row:hover { background: var(--hover) } .rs-row.is-active { background: var(--tint) } .rs-row.is-active::after { opacity: 0 }
+.rs-row > time { color: var(--dim); font: 13px/18px var(--font-mono) }
+.rs-row__name { min-width: 0; display: grid; gap: 1px }
+.rs-row__name > :is(a, button) { justify-self: start; max-width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: 500 15px/22px var(--font-sans); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 3px } .rs-row__name > :is(a, button):hover { color: var(--accent) }
+.rs-row__name > span { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--dim); font-size: 12px; line-height: 18px; white-space: nowrap } .rs-row__name em { margin-left: 6px; font-style: normal; overflow: hidden; text-overflow: ellipsis }
+.rs-row__side { display: grid; justify-items: end; gap: 1px; color: var(--sub); font-size: 13px; line-height: 20px; white-space: nowrap }
+.rs-follow { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 12px; line-height: 18px } .rs-follow.is-late { color: var(--t-alert) }
+.rs-page mark { background: color-mix(in srgb, var(--accent) 26%, transparent); color: inherit; border-radius: 2px }
+.rs-more { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: auto; padding: 16px 20px; color: var(--dim); font-size: 12px } .rs-more [role=alert] { color: var(--red) }
+
+/* Progress ring */
+.rs-mark { display: block; flex: none; fill: none; stroke: var(--mark, var(--dim)); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+.rs-mark .rs-mark__fill { stroke-width: 4; stroke-linecap: butt }
+.rs-mark.is-pending { --mark: var(--sub) } .rs-mark.is-pending circle { stroke-dasharray: 2.4 2.470 } .rs-mark.is-in_progress, .rs-mark.is-verification { --mark: var(--blue) } .rs-mark.is-waiting { --mark: var(--amber) }
+.rs-mark.is-completed { --mark: var(--accent) } .rs-mark.is-completed circle { fill: color-mix(in srgb, var(--accent) 18%, transparent) }
+.rs-mark.is-plain { display: grid; place-items: center } .rs-mark.is-plain i { width: 5px; height: 5px; border-radius: 50%; background: var(--line-2) }
+
+/* Preview: a sheet of the notebook, readable without opening it */
+.rs-peek { position: sticky; top: 0; display: flex; flex-direction: column; max-height: calc(100dvh - var(--head-h) - 24px); min-height: calc(100dvh - var(--head-h) - 48px - var(--bar, 0px)); animation: hf-fade var(--calm) var(--ease) }
+.rs-peek > header { padding: 14px 24px 16px } .rs-peek h2 { margin: 14px 0 10px; font-size: 20px; line-height: 28px }
+.rs-peek__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 28px } .rs-peek__bar .btn + .btn { margin-left: -8px } .rs-peek__bar .btn.secondary { margin-left: -6px }
+.rs-kind { display: inline-flex; align-items: center; gap: 7px; color: var(--sub); font-size: 13px; white-space: nowrap } .rs-kind > .hf-icon { color: var(--dim) }
+.rs-subjects { display: flex; flex-wrap: wrap; gap: 4px 16px } .rs-subjects a { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px } .rs-subjects .is-primary a { color: var(--sub) } .rs-subjects a:hover { color: var(--accent) }
+.rs-body { flex: 1; min-height: 0; padding: 2px 24px 24px; overflow-y: auto; font-size: 14px; line-height: 1.8; color: var(--sub); overflow-wrap: anywhere }
+.rs-body h4 { margin: 18px 0 4px; color: var(--text); font-size: 14px } .rs-body h4:first-child { margin-top: 0 } .rs-body p { margin: 0 0 6px } .rs-body pre { margin: 6px 0 12px; padding: 10px 14px; border-radius: var(--r-m); background: var(--sunk); font-size: 12px; line-height: 20px; white-space: pre-wrap }
+.rs-body__table { margin: 6px 0 14px; overflow-x: auto } .rs-body table { border-collapse: collapse; font-size: 13px; line-height: 20px; white-space: nowrap } .rs-body :is(th, td) { padding: 6px 18px 6px 0; border-bottom: 1px solid var(--line); text-align: left } .rs-body th { color: var(--dim); font-size: 12px; font-weight: 500 }
+.rs-body .is-item { display: flex; gap: 10px } .rs-body .is-item i { flex: none; width: 4px; height: 4px; margin: 11px 5px 0; border-radius: 50%; background: var(--dim) }
+.rs-body .is-task i { display: grid; place-items: center; width: 14px; height: 14px; margin: 6px 0 0; border: 1px solid var(--line-2); border-radius: 4px; background: none; color: var(--accent) } .rs-body .is-done { color: var(--dim) } .rs-body .is-done i { border-color: var(--accent) }
+.rs-peek > footer { margin-top: auto; padding: 14px 24px 16px; border-top: 1px solid var(--line) } .rs-peek > footer .hf-facts dd { font-size: 13px }
+.rs-peek__tail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 12px; color: var(--dim); font-size: 12px } .rs-peek__tail > span { display: inline-flex; align-items: center; gap: 5px } .rs-peek__tail > .hf-spring { display: block }
+.rs-tag { padding: 0; border: 0; background: none; color: var(--sub); font-size: 13px } .rs-tag:hover { color: var(--accent) }
+.rs-peek__reason { margin-bottom: 10px; color: var(--sub); font-size: 13px }
+.rs-life { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; color: var(--dim); font-size: 12px }
+.rs-confirm { color: var(--sub); line-height: 1.7 }
+
+/* Loading rows share the geometry of real ones */
+.rs-skeleton { padding: 38px 20px 0 } .rs-skeleton > div { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 7px 40px; align-content: center; height: 58px; animation: hf-breathe 1.6s infinite var(--ease) } .rs-skeleton i, .rs-skeleton b { height: 10px; border-radius: 5px; background: var(--raised) } .rs-skeleton b { grid-column: 2 } .rs-skeleton i { grid-row: 1 } .rs-skeleton b + b { height: 8px }
+
+/* ---- Notifications ---- */
+.rs-note > .hf-icon { color: var(--dim) } .rs-note.is-unread > .hf-icon { color: var(--accent) }
+.rs-note:not(.is-unread) .rs-row__name > button { color: var(--sub); font-weight: 400 }
+.rs-note.is-unread > time::before { content: ''; position: absolute; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--accent) }
+.rs-row__name > .rs-note__title { display: block; color: var(--sub); overflow: hidden; text-overflow: ellipsis } .rs-note:not(.is-unread) .rs-note__title { color: var(--dim) } .rs-row__name > .rs-note__title.is-muted, .rs-peek h2.is-muted { color: var(--dim); font-weight: 400 } .rs-peek__reason .btn-text { margin-left: 8px }
+.rs-note__acts { display: flex; opacity: .55; transition: opacity var(--quick) } .rs-note:is(:hover, :focus-within, .is-active) .rs-note__acts { opacity: 1 }
+.rs-peek > header .hf-facts { margin-top: 16px } .rs-peek code { color: var(--sub); font-size: 13px }
+.rs-siblings { padding: 16px 12px 20px; border-top: 1px solid var(--line); overflow-y: auto } .rs-siblings h3 { padding: 0 12px 8px; color: var(--dim); font-size: 12px; font-weight: 500 }
+.rs-siblings button { display: grid; grid-template-columns: 86px 9px minmax(0, 1fr) auto; align-items: center; gap: 14px; width: 100%; height: 38px; padding: 0 12px; border: 0; border-radius: var(--r-s); background: linear-gradient(var(--line-2), var(--line-2)) 116px 0 / 1px 100% no-repeat; color: var(--sub); font-size: 13px; text-align: left } .rs-siblings li:first-child button { background-size: 1px 50%; background-position-y: 100% } .rs-siblings li:last-child button { background-size: 1px 50% } .rs-siblings li:only-child button { background-size: 0 }
+.rs-siblings button:hover { background-color: var(--hover) } .rs-siblings time { color: var(--dim); font: 12px var(--font-mono) } .rs-siblings small { color: var(--dim); font: 12px var(--font-mono) }
+.rs-siblings i { width: 9px; height: 9px; border: 2px solid var(--line-2); border-radius: 50%; background: var(--panel) } .rs-siblings .is-unread i { border-color: var(--accent) } .rs-siblings .is-active i { background: var(--accent); border-color: var(--accent) } .rs-siblings .is-active { color: var(--text) } .rs-siblings .is-active button { color: var(--text); font-weight: 500 }
+
+/* ---- Filter sheet ---- */
+.rs-sheet { display: grid; gap: 24px; align-content: start } .rs-sheet fieldset { min-width: 0; margin: 0; padding: 0; border: 0 } .rs-sheet legend { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 0; margin-bottom: 8px; color: var(--sub); font-size: 13px; font-weight: 500 }
+.rs-picks__hint { margin-left: auto; color: var(--dim); font-size: 12px; font-weight: 400 }
+.rs-sheet__pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px } .rs-sheet__reset { margin-right: auto; margin-left: -13px }
+.rs-picks > div { display: flex; flex-wrap: wrap; gap: 6px } .rs-picks label { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-m); color: var(--sub); font-size: 13px; white-space: nowrap; cursor: pointer; transition: border-color var(--quick), background var(--quick), color var(--quick) }
+.rs-picks label > .hf-icon { color: var(--dim) } .rs-picks label:hover { color: var(--text); background: var(--hover) } .rs-picks label:has(:checked) { border-color: color-mix(in srgb, var(--accent) 50%, var(--line-2)); background: var(--tint); color: var(--text) } .rs-picks label:has(:checked) > .hf-icon { color: var(--accent) } .rs-picks label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px }
+.rs-picks.is-single > div { display: grid; gap: 0; border: 1px solid var(--line-2); border-radius: var(--r-m); overflow: hidden } .rs-picks.is-single label { border: 0; border-radius: 0 } .rs-picks.is-single label + label { border-top: 1px solid var(--line) }
+.rs-range legend { display: flex; align-items: center; width: 100% } .rs-range legend span { display: flex; gap: 14px; margin-left: auto; font-size: 12px } .rs-range > div { display: grid; grid-template-columns: 1fr 1fr; gap: 16px } .rs-range .input-field__label { font-size: 12px; color: var(--dim) } .rs-range .input { font-size: 13px } .rs-range__warn { margin-top: 8px; color: var(--t-alert); font-size: 12px; line-height: 18px }
+
+/* ---- Export and import ---- */
+.rs-tool { display: grid; gap: 18px; min-width: 0 }
+.rs-tool__target { margin-top: -6px; color: var(--sub); font-size: 14px }
+.rs-formats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; padding: 0; border: 0 }
+.rs-formats label { display: flex; align-items: center; gap: 13px; min-height: 60px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: var(--r-m); cursor: pointer; transition: border-color var(--quick), background var(--quick) } .rs-formats label:hover { background: var(--hover) }
+.rs-formats label:has(:checked) { border-color: var(--accent); background: var(--tint) } .rs-formats label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px } .rs-formats:disabled label { cursor: default; opacity: .6 }
+.rs-formats b { display: grid; place-items: center; flex: none; width: 32px; height: 40px; border: 1px solid var(--line-2); border-radius: 4px 11px 4px 4px; background: var(--sunk); color: var(--dim); font: 500 10px var(--font-mono) } .rs-formats :checked ~ b { border-color: var(--accent); color: var(--accent) }
+.rs-formats span { font-size: 14px; line-height: 20px } .rs-formats small { display: block; color: var(--dim); font-size: 12px; line-height: 18px }
+.rs-files { border-radius: var(--r-m); background: var(--sunk); animation: hf-rise var(--calm) var(--ease) } .rs-files > div { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 12px 16px } .rs-files > div .hf-icon { grid-row: span 2; color: var(--accent) } .rs-files strong { font-size: 14px; font-weight: 500 } .rs-files span { color: var(--sub); font-size: 13px } .rs-files small { grid-column: 2; color: var(--dim); font-size: 12px }
+.rs-files ul { padding: 8px 16px 12px; border-top: 1px solid var(--line) } .rs-files li { display: grid; grid-template-columns: 13px minmax(0, 1fr); gap: 0 10px; align-items: center; padding: 4px 0; font-size: 13px } .rs-files li .hf-icon { color: var(--t-alert) } .rs-files li em { grid-column: 2; color: var(--dim); font-size: 12px; font-style: normal } .rs-files code { font-size: 12px; overflow-wrap: anywhere }
+.rs-tool__foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 34px } .rs-tool__foot p { flex: 1; color: var(--sub); font-size: 13px; line-height: 20px } .rs-tool__foot .is-error { color: var(--red) }
+
+.rs-import { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); column-gap: 28px } .rs-import .rs-tool__foot { grid-column: 1 / -1; margin-top: 4px }
+.rs-import__source { display: grid; gap: 20px; align-content: start; min-width: 0 }
+.rs-drop { display: flex; align-items: center; gap: 16px; min-height: 92px; padding: 14px 20px; border: 1px dashed var(--line-2); border-radius: var(--r-l); background: var(--sunk); cursor: pointer; transition: border-color var(--quick), background var(--quick) } .rs-drop > .hf-icon { color: var(--dim) } .rs-drop span { min-width: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere } .rs-drop small { display: block; color: var(--dim); font-size: 12px; font-weight: 400 }
+.rs-drop:is(:hover, .is-over) { border-color: var(--accent); background: var(--tint) } .rs-drop.has-file { border-style: solid } .rs-drop.has-file > .hf-icon { color: var(--accent) } .rs-drop:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px } .rs-drop.is-disabled { opacity: .6; cursor: default }
+.rs-import__plan { min-height: 236px; padding: 18px 20px; border-radius: var(--r-l); background: var(--sunk); min-width: 0; font-size: 13px; line-height: 20px } .rs-import__plan > p { color: var(--sub); overflow-wrap: anywhere }
+.rs-import__steps { display: grid; counter-reset: step } .rs-import__steps li { counter-increment: step; display: flex; align-items: center; gap: 14px; min-height: 50px; color: var(--dim); font-size: 14px; background: linear-gradient(var(--line-2), var(--line-2)) 11.5px 100% / 1px 14px no-repeat; position: relative } .rs-import__steps li:last-child { background: none }
+.rs-import__steps li::before { content: counter(step); display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line-2); border-radius: 50%; font: 12px var(--font-mono) } .rs-import__steps .is-done { color: var(--text) } .rs-import__steps .is-done::before { border-color: var(--accent); background: var(--tint); color: var(--accent) } .rs-import__steps .is-now { color: var(--accent) }
+.rs-import__counts { display: flex; flex-wrap: wrap; gap: 8px 26px; margin-bottom: 14px } .rs-import__counts small { font-family: var(--font-sans); letter-spacing: 0 }
+.rs-import__plan details { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line) } .rs-import__plan summary { color: var(--sub); cursor: pointer } .rs-import__plan details ul { max-height: 150px; margin-top: 8px; overflow: auto } .rs-import__plan details li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; padding: 6px 0; color: var(--dim); font-size: 12px; overflow-wrap: anywhere } .rs-import__plan details li code:first-of-type { grid-column: 2 } .rs-import__plan details li .hf-icon { justify-self: end; align-self: center }
+.rs-import__quarantine { margin-top: 12px; color: var(--dim); font-size: 12px } .rs-import__quarantine li { padding: 6px 0; border-top: 1px solid var(--line) } .rs-import__quarantine span { display: block; color: var(--text) }
+.rs-import__done { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 15px; font-weight: 500 } .rs-import__plan > .rs-import__done { color: var(--text) } .rs-import__done .hf-icon { color: var(--t-ok) } .rs-import__links a { display: flex; align-items: center; gap: 10px; min-height: 36px; border-top: 1px solid var(--line); color: var(--sub) } .rs-import__links a:hover { color: var(--accent) } .rs-import__links code { flex: 1 }
+@media (max-width: 760px) {
+  .rs-import { grid-template-columns: minmax(0, 1fr) }
+  .rs-tool select, .rs-tool .btn { min-height: 44px }
+}
+.modal-content:not(.modal-content--lg) .rs-import { grid-template-columns: minmax(0, 1fr) } .modal-content:not(.modal-content--lg) .rs-import__plan { min-height: 0 }
+
+.rs-dest { display: grid; grid-template-columns: 1fr 1.3fr; gap: 12px; align-items: end } .rs-dest__note { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-height: 20px; color: var(--dim); font-size: 12px; line-height: 20px } .rs-dest__note strong { color: var(--text); font-size: 13px; font-weight: 500 }
+.rs-dest__state { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; color: var(--dim); font-size: 13px } .rs-dest__state.is-error { color: var(--red) }
+
+@media (max-width: 1080px) { .rs-split { grid-template-columns: minmax(0, 1fr) } .rs-split__list { border-right: 0; border-bottom: 1px solid var(--line) } .rs-peek { position: static; max-height: none; min-height: 0 } .rs-nav { overflow-x: auto; flex: 0 1 auto } }
+@media (max-width: 760px) {
+  .rs-toolbar .hf-search { flex: 1 1 180px; width: auto }
+  .rs-row { gap: 8px; padding: 7px 14px }
+  .rs-row::after { inset: auto 14px 0 82px }
+  .rs-peek > header, .rs-body, .rs-peek > footer { padding-inline: 16px }
+  .rs-search-list .rs-row { grid-template-columns: 42px 16px minmax(0, 1fr) }
+  .rs-search-list .rs-row__name > a { white-space: normal; overflow-wrap: anywhere }
+  .rs-search-list .rs-row__side { grid-column: 3; justify-items: start; white-space: normal }
+}
+}

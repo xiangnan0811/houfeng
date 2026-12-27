@@ -8,6 +8,7 @@ import { listTargetSparklines } from '../lib/api'
 import { targetObservationFixture } from '../lib/targetObservationFixture'
 import { VISIBLE_REFRESH_INTERVAL_MS } from '../lib/useVisibleRefresh'
 import { TargetsPage } from './TargetsPage'
+import { clock, hourRange } from './targets/latency'
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof ApiModule>()
@@ -88,6 +89,15 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+function createChoice(drawer: HTMLElement, group: string, label: string) {
+  return within(within(drawer).getByRole('group', { name: group })).getByRole('button', { name: label })
+}
+
+function chooseFilter(dimension: string, value: string) {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${dimension} `) }))
+  fireEvent.click(screen.getByRole('menuitemradio', { name: value }))
+}
+
 function renderTargets(path = '/targets') {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -128,10 +138,60 @@ describe('TargetsPage', () => {
     })
   })
 
+  it('keeps trend bucket times anchored to the request when the response is slow', async () => {
+    let now = Date.parse('2026-05-01T12:00:00Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    vi.stubGlobal('fetch', listFetch([targetRecord()]))
+    const trends = deferred<TargetSparklinesResponse>()
+    vi.mocked(listTargetSparklines).mockReturnValueOnce(trends.promise)
+    renderTargets()
+    await screen.findByRole('link', { name: 'Existing API' })
+    expect(screen.getByText('正在加载趋势…')).toBeInTheDocument()
+    expect(screen.queryByText('近 24 小时无样本')).not.toBeInTheDocument()
+
+    now += 2 * 60 * 60 * 1000
+    await act(async () => trends.resolve({ targets: { tg_001: { latency: [...Array(22).fill(null), 42, null] } } }))
+    expect(screen.getByTitle(`最近一小时采样缺口；最后有样本 ${hourRange(now - 2 * 60 * 60 * 1000, 22)}（42.0 ms）`)).toBeInTheDocument()
+    expect(screen.getByTitle('趋势请求时间')).toHaveTextContent(clock(now - 2 * 60 * 60 * 1000))
+  })
+
+  it('reports unavailable and stale latency trends and recovers on retry', async () => {
+    vi.stubGlobal('fetch', listFetch([targetRecord()]))
+    vi.mocked(listTargetSparklines)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ targets: { tg_001: { latency: Array(24).fill(42) } } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ targets: { tg_001: { latency: Array(24).fill(43) } } })
+
+    renderTargets()
+    expect(await screen.findByText('延迟趋势不可用，暂时无法判断是否有样本。')).toBeInTheDocument()
+    expect(screen.getByText('趋势不可用')).toBeInTheDocument()
+    expect(screen.queryByText('近 24 小时无样本')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试趋势' }))
+    await waitFor(() => expect(screen.queryByText('延迟趋势不可用，暂时无法判断是否有样本。')).not.toBeInTheDocument())
+    expect(screen.getByText('42.0')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await screen.findByText('延迟趋势更新失败，显示上次结果', { exact: false })).toBeInTheDocument()
+    expect(screen.getByText('42.0')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试趋势' }))
+    await waitFor(() => expect(screen.queryByText('延迟趋势更新失败，显示上次结果', { exact: false })).not.toBeInTheDocument())
+    expect(screen.getByText('43.0')).toBeInTheDocument()
+  })
+
+  it('reports no samples after a successful empty trend response', async () => {
+    vi.stubGlobal('fetch', listFetch([targetRecord()]))
+    vi.mocked(listTargetSparklines).mockResolvedValueOnce({ targets: {} })
+    renderTargets()
+    expect(await screen.findByText('近 24 小时无样本')).toBeInTheDocument()
+    expect(screen.queryByText('趋势不可用')).not.toBeInTheDocument()
+  })
+
   it('creates the first target and navigates to its detail page', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse([])).mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
       .mockResolvedValueOnce(
         mockJSONResponse(
           {
@@ -189,20 +249,20 @@ describe('TargetsPage', () => {
     expect(within(createDrawer).queryByText('目标创建')).not.toBeInTheDocument()
     expect(within(createDrawer).queryByText('Group')).not.toBeInTheDocument()
     expect(createDrawer.querySelector('.target-create-drawer__eyebrow')).toBeNull()
-    expect(within(createDrawer).queryAllByRole('heading', { name: '创建目标' })).toHaveLength(1)
+    expect(within(createDrawer).getByRole('heading', { name: '新建入口' })).toBeInTheDocument()
     expect(within(createDrawer).getByLabelText('分组')).toBeInTheDocument()
     fireEvent.change(within(createDrawer).getByLabelText('目标名称'), { target: { value: 'Blog' } })
-    fireEvent.change(within(createDrawer).getByLabelText('目标类型'), { target: { value: 'service' } })
+    fireEvent.click(createChoice(createDrawer, '目标类型', '服务'))
     fireEvent.change(within(createDrawer).getByLabelText('主机地址'), { target: { value: 'blog.example.com' } })
     fireEvent.change(within(createDrawer).getByLabelText('基础端口'), { target: { value: '443' } })
     fireEvent.change(within(createDrawer).getByLabelText('执行监控实例标签'), { target: { value: 'edge, core' } })
-    fireEvent.change(within(createDrawer).getByLabelText('运行状态'), { target: { value: '启用' } })
+    fireEvent.click(createChoice(createDrawer, '运行状态', '启用'))
     fireEvent.change(within(createDrawer).getByLabelText('目标标签'), { target: { value: 'public' } })
     fireEvent.change(within(createDrawer).getByLabelText('备注'), { target: { value: 'primary blog' } })
     fireEvent.click(within(createDrawer).getByRole('button', { name: '创建目标' }))
 
     await waitFor(() => expect(screen.getByText('target detail route')).toBeInTheDocument())
-    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/targets', {
+    expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/targets', {
       method: 'POST',
       headers: {
         Accept: 'application/json',
@@ -247,7 +307,7 @@ describe('TargetsPage', () => {
     fireEvent.click(within(createDrawer).getByRole('button', { name: '创建目标' }))
 
     expect(within(createDrawer).getByText('执行监控实例标签至少需要填写一个。')).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
   })
 
   it('keeps the create form open when Enter is pressed inside a label field', async () => {
@@ -276,7 +336,7 @@ describe('TargetsPage', () => {
     fireEvent.change(targetLabels, { target: { value: 'public' } })
     expect(fireEvent.keyDown(targetLabels, { key: 'Enter' })).toBe(false)
     expect(screen.getByRole('dialog', { name: '创建目标' })).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
   })
 
   it('previews which monitoring instances will run the target and guides unlabeled setups', async () => {
@@ -305,7 +365,10 @@ describe('TargetsPage', () => {
     expect(await within(createDrawer).findByRole('button', { name: 'jp' })).toBeInTheDocument()
 
     fireEvent.change(executionLabels, { target: { value: 'edge, eu' } })
-    expect(within(createDrawer).getByText('将由 tokyo-edge-01、paris-01 执行。')).toBeInTheDocument()
+    expect(within(createDrawer).getByRole('status')).toHaveTextContent('将由 2 台实例执行')
+    const instancesList = within(createDrawer).getByRole('list', { name: '已有监控实例标签' })
+    expect(within(instancesList).getByText('tokyo-edge-01').closest('li')).toHaveClass('is-on')
+    expect(within(instancesList).getByText('paris-01').closest('li')).toHaveClass('is-on')
     fireEvent.change(executionLabels, { target: { value: 'us' } })
     expect(within(createDrawer).getByText('目前没有监控实例带这些标签，创建后暂时不会被探测。')).toBeInTheDocument()
     // 已有标签但都不匹配时，同样可以显式给某台实例加上第一个执行标签。
@@ -316,7 +379,7 @@ describe('TargetsPage', () => {
     ])
     // 暂停目标不会分配给任何实例。
     fireEvent.change(executionLabels, { target: { value: 'edge' } })
-    fireEvent.change(within(createDrawer).getByLabelText('运行状态'), { target: { value: '暂停' } })
+    fireEvent.click(createChoice(createDrawer, '运行状态', '暂停'))
     expect(within(createDrawer).getByText('运行状态为暂停，创建后暂时不会被探测。')).toBeInTheDocument()
     fireEvent.change(executionLabels, { target: { value: 'us' } })
     expect(within(createDrawer).queryByRole('group', { name: '给监控实例加标签' })).not.toBeInTheDocument()
@@ -346,7 +409,10 @@ describe('TargetsPage', () => {
     fireEvent.focus(executionLabels)
     await within(createDrawer).findByRole('button', { name: 'edge' })
     fireEvent.change(executionLabels, { target: { value: 'edge' } })
-    expect(within(createDrawer).getByText('将由 live-01 执行。')).toBeInTheDocument()
+    expect(within(createDrawer).getByRole('status')).toHaveTextContent('将由 1 台实例执行')
+    const instancesList = within(createDrawer).getByRole('list', { name: '已有监控实例标签' })
+    expect(within(instancesList).getByText('live-01').closest('li')).toHaveClass('is-on')
+    for (const name of ['paused-01', 'retired-01', 'archived-01']) expect(within(instancesList).queryByText(name)).not.toBeInTheDocument()
   })
 
   it('explains that existing monitoring instances still need labels', async () => {
@@ -441,7 +507,8 @@ describe('TargetsPage', () => {
 
     // 再次确认：第一次仍冲突，重读后用新令牌成功。
     fireEvent.click(within(assign).getByRole('button', { name: '确认添加' }))
-    expect(await within(createDrawer).findByText('将由 tokyo-edge-01 执行。')).toBeInTheDocument()
+    await waitFor(() => expect(within(createDrawer).getByRole('status')).toHaveTextContent('将由 1 台实例执行'))
+    expect(within(createDrawer).getByRole('list', { name: '已有监控实例标签' })).toHaveTextContent('tokyo-edge-01')
     expect(within(createDrawer).queryByRole('group', { name: '给监控实例加标签' })).not.toBeInTheDocument()
     expect(executionLabels).toHaveFocus()
     expect(reads).toHaveLength(4)
@@ -491,7 +558,7 @@ describe('TargetsPage', () => {
 
     // 请求进行中切换了标签或运行状态：确认态让位，但旧请求的失败仍要说清楚。
     if (_case === 'a paused target') {
-      fireEvent.change(within(createDrawer).getByLabelText('运行状态'), { target: { value: '暂停' } })
+      fireEvent.click(createChoice(createDrawer, '运行状态', '暂停'))
     } else {
       fireEvent.change(executionLabels, { target: { value: nextLabel } })
     }
@@ -503,7 +570,7 @@ describe('TargetsPage', () => {
     }
     // 切回原来的上下文也不恢复旧确认，需要重新选择实例。
     if (_case === 'a paused target') {
-      fireEvent.change(within(createDrawer).getByLabelText('运行状态'), { target: { value: '启用' } })
+      fireEvent.click(createChoice(createDrawer, '运行状态', '启用'))
     } else {
       fireEvent.change(executionLabels, { target: { value: 'jp' } })
     }
@@ -512,7 +579,7 @@ describe('TargetsPage', () => {
   })
 
   it.each([
-    ['run status', (drawer: HTMLElement) => fireEvent.change(within(drawer).getByLabelText('运行状态'), { target: { value: '维护中' } })],
+    ['run status', (drawer: HTMLElement) => fireEvent.click(createChoice(drawer, '运行状态', '维护中'))],
     ['another execution label', (drawer: HTMLElement) => fireEvent.change(within(drawer).getByLabelText('执行监控实例标签'), { target: { value: 'jp, kr' } })],
   ])('drops a pending confirmation when the %s changes', async (_field, change) => {
     const tokyo = { monitoring_instance_id: 'mi_tokyo', display_name: 'tokyo-edge-01', group: '', labels: [] as string[], note: '', updated_at: '2026-10-09T08:00:00Z' }
@@ -603,7 +670,7 @@ describe('TargetsPage', () => {
     fireEvent.click(within(createDrawer).getByRole('button', { name: '创建目标' }))
 
     expect(within(createDrawer).getByText('基础端口必须为正整数。')).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
   })
 
   it('resets stale create drawer state when cancelled from the drawer', async () => {
@@ -643,6 +710,7 @@ describe('TargetsPage', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse([targetRecord()])).mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
       .mockResolvedValueOnce(mockJSONResponse({ error: 'target already exists' }, 409))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -666,7 +734,7 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(within(createDrawer).getByText('target already exists')).toBeInTheDocument())
     expect(screen.getByText('Existing API')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '入口探测' })).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
   it('does not navigate from a late target creation response after leaving the page', async () => {
@@ -674,6 +742,7 @@ describe('TargetsPage', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse([])).mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
       .mockReturnValueOnce(createResponse.promise)
     vi.stubGlobal('fetch', fetchMock)
 
@@ -699,7 +768,7 @@ describe('TargetsPage', () => {
     fireEvent.change(within(createDrawer).getByLabelText('执行监控实例标签'), { target: { value: 'edge' } })
     fireEvent.click(within(createDrawer).getByRole('button', { name: '创建目标' }))
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
 
     fireEvent.click(screen.getByRole('link', { name: '离开目标页' }))
     await waitFor(() => expect(screen.getByText('left targets route')).toBeInTheDocument())
@@ -740,6 +809,7 @@ describe('TargetsPage', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(mockJSONResponse([])).mockResolvedValueOnce(mockJSONResponse([]))
+      .mockResolvedValueOnce(mockJSONResponse([]))
       .mockReturnValueOnce(createResponse.promise)
     vi.stubGlobal('fetch', fetchMock)
 
@@ -763,10 +833,10 @@ describe('TargetsPage', () => {
     fireEvent.change(within(createDrawer).getByLabelText('执行监控实例标签'), { target: { value: 'edge' } })
     fireEvent.click(within(createDrawer).getByRole('button', { name: '创建目标' }))
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
     expect(within(createDrawer).getByRole('button', { name: '正在创建…' })).toBeDisabled()
 
-    fireEvent.click(screen.getByRole('button', { name: '新建目标' }))
+    fireEvent.click(within(createDrawer).getByRole('button', { name: '关闭' }))
     expect(screen.queryByRole('dialog', { name: '创建目标' })).not.toBeInTheDocument()
 
     await act(async () => {
@@ -807,7 +877,7 @@ describe('TargetsPage', () => {
     expect(within(createDrawer).getByRole('button', { name: '创建目标' })).toBeEnabled()
   })
 
-  it('filters the list by target type via the FilterBar select', async () => {
+  it('filters the list by target type using the menu', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       mockJSONResponse([
         targetRecord({ target_id: 'tg_service', name: 'Service Blog', target_type: 'service' }),
@@ -830,13 +900,12 @@ describe('TargetsPage', () => {
 
     await waitFor(() => expect(screen.getByText('Service Blog')).toBeInTheDocument())
     expect(screen.getByText('China Reference')).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: '服务' })).toHaveValue('service')
-    expect(screen.getByRole('option', { name: '国内参考' })).toHaveValue('china_reference')
-    expect(screen.getAllByText('服务').some((node) => node.classList.contains('probe-kind'))).toBe(true)
-    expect(screen.getAllByText('国内参考').some((node) => node.classList.contains('probe-kind'))).toBe(true)
-    expect(document.querySelector('.probe-kind')?.textContent).not.toBe('service')
-
-    fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'service' } })
+    expect(screen.getByText('Service Blog').closest('tr')).toHaveTextContent('服务')
+    expect(screen.getByText('China Reference').closest('tr')).toHaveTextContent('国内参考')
+    fireEvent.click(screen.getByRole('button', { name: '类型 全部' }))
+    expect(screen.getByRole('menuitemradio', { name: '服务' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '国内参考' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '服务' }))
 
     await waitFor(() =>
       expect(screen.queryByText('China Reference')).not.toBeInTheDocument(),
@@ -925,10 +994,10 @@ describe('TargetsPage', () => {
     ]))
     renderTargets()
     await waitFor(() => expect(screen.getByText('Healthy API')).toBeInTheDocument())
-    fireEvent.change(screen.getByLabelText('健康'), { target: { value: '数据不可用' } })
+    chooseFilter('健康', '数据不可用')
     await waitFor(() => expect(screen.queryByText('Healthy API')).not.toBeInTheDocument())
     expect(screen.getByText('Unknown API')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /异常/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /异常/ }))
     await waitFor(() => expect(screen.queryByText('Unknown API')).not.toBeInTheDocument())
   })
 
@@ -949,7 +1018,7 @@ describe('TargetsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: '新建第一个目标' }))
     const dialog = await screen.findByRole('dialog', { name: '创建目标' })
     fireEvent.focus(within(dialog).getByLabelText('执行监控实例标签'))
-    fireEvent.click(await within(dialog).findByRole('button', { name: 'edge' }))
+    fireEvent.click((await within(dialog).findAllByRole('button', { name: 'edge' }))[0]!)
     const input = within(dialog).getByLabelText('执行监控实例标签')
     expect(input).toHaveValue('edge')
     fireEvent.change(input, { target: { value: 'edge, not-yet-used' } })
@@ -992,7 +1061,7 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Coverage Gap API')).toBeInTheDocument())
     expect(screen.getByText('Covered API')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /覆盖缺口/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /覆盖缺口/ }))
 
     await waitFor(() => expect(screen.queryByText('Covered API')).not.toBeInTheDocument())
     expect(screen.getByText('Coverage Gap API')).toBeInTheDocument()
@@ -1060,7 +1129,7 @@ describe('TargetsPage', () => {
 
     expect(screen.queryByText('Enabled API')).not.toBeInTheDocument()
     expect(screen.queryByText('Archived Carrier Only')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: /全部/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /全部/ }))
     await waitFor(() => expect(screen.getByText('Enabled API')).toBeInTheDocument())
     expect(screen.getByText('Archived API')).toBeInTheDocument()
     expect(screen.queryByText('Archived Carrier Only')).not.toBeInTheDocument()
@@ -1111,7 +1180,7 @@ describe('TargetsPage', () => {
 
     await waitFor(() => expect(screen.getByText('Healthy API')).toBeInTheDocument())
 
-    fireEvent.change(screen.getByLabelText('健康'), { target: { value: '告警' } })
+    chooseFilter('健康', '告警')
 
     await waitFor(() =>
       expect(screen.queryByText('Healthy API')).not.toBeInTheDocument(),
@@ -1199,7 +1268,7 @@ describe('TargetsPage', () => {
     expect(trigger).toHaveFocus()
   })
 
-  it('renders latency sparkline in trends column when sparklines data is loaded', async () => {
+  it('renders hourly latency bars when sparklines data is loaded', async () => {
     const make24 = (base: number, jitter: number) =>
       Array.from({ length: 24 }, (_, i) => base + Math.sin(i * 0.5) * jitter)
     const mocked = vi.mocked(listTargetSparklines)
@@ -1231,20 +1300,22 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('API A')).toBeInTheDocument())
     await waitFor(() => expect(screen.getByText('API B')).toBeInTheDocument())
 
-    const identity = screen.getByText('API A').closest('.targets-table__identity')
-    expect(identity).not.toBeNull()
-    expect(identity?.querySelector('.status-glyph')).toBeNull()
-    expect(within(identity as HTMLElement).queryByLabelText(/运行正常/)).not.toBeInTheDocument()
+    const firstRow = screen.getByText('API A').closest('tr') as HTMLElement
+    const secondRow = screen.getByText('API B').closest('tr') as HTMLElement
+    expect(within(firstRow).queryByLabelText(/运行正常/)).not.toBeInTheDocument()
     expect(screen.queryByText('运行正常')).not.toBeInTheDocument()
-
-    const polylines = document.querySelectorAll('polyline')
-    expect(polylines.length).toBe(2)
-
-    const trendCells = document.querySelectorAll('.targets-table__trends')
-    expect(trendCells.length).toBe(2)
-
-    const msValues = screen.getAllByText(/\.\d ms/)
-    expect(msValues.length).toBeGreaterThanOrEqual(2)
+    await waitFor(() => expect(within(firstRow).getByRole('img', { name: /近 24 小时延迟/ })).toBeInTheDocument())
+    expect(within(secondRow).getByRole('img', { name: /近 24 小时延迟/ })).toBeInTheDocument()
+    expect(firstRow.querySelectorAll('.tg-bars > i')).toHaveLength(24)
+    expect(secondRow.querySelectorAll('.tg-bars > i')).toHaveLength(24)
+    expect(firstRow.querySelector('.tg-cell-reading')).toHaveTextContent(/\d+\.\dms/)
+    expect(secondRow.querySelector('.tg-cell-reading')).toHaveTextContent(/\d+\.\dms/)
+    const bars = within(firstRow).getByRole('img', { name: /近 24 小时延迟/ })
+    vi.spyOn(bars, 'getBoundingClientRect').mockReturnValue({ left: 0, right: 240, width: 240, top: 0, bottom: 20, height: 20, x: 0, y: 0, toJSON: () => ({}) })
+    fireEvent.mouseMove(bars, { clientX: 85 })
+    expect(firstRow.querySelector('.tg-cell-reading')).toHaveTextContent(`${make24(25, 10)[8]!.toFixed(1)}ms`)
+    expect(secondRow.querySelector('.tg-cell-reading')).toHaveTextContent(`${make24(150, 30)[8]!.toFixed(1)}ms`)
+    expect(screen.getByLabelText('近 24 小时延迟').querySelector('b')).toBeInTheDocument()
   })
 
   it('shows placeholder dash in trends column when sparklines data is missing', async () => {
@@ -1267,11 +1338,9 @@ describe('TargetsPage', () => {
 
     await waitFor(() => expect(screen.getByText('New Target')).toBeInTheDocument())
 
-    const trendCells = document.querySelectorAll('.targets-table__trends')
-    expect(trendCells.length).toBe(1)
-    const firstTrendCell = trendCells[0]
-    if (!firstTrendCell) throw new Error('targets table must render the trend cell')
-    expect(firstTrendCell.textContent).toContain('—')
+    const row = screen.getByText('New Target').closest('tr') as HTMLElement
+    expect(within(row).getByText('近 24 小时无样本')).toBeInTheDocument()
+    expect(row.querySelector('.tg-cell-reading')).toHaveTextContent('—')
   })
 
   it('disables batch actions at zero selection and opens the action group after select-all', async () => {
@@ -1283,7 +1352,7 @@ describe('TargetsPage', () => {
 
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
-    expect(screen.getByRole('button', { name: '批量操作' })).toBeDisabled()
+    expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: '操作' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '快速编辑标签' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '进入维护' })).not.toBeInTheDocument()
@@ -1291,11 +1360,8 @@ describe('TargetsPage', () => {
     fireEvent.click(screen.getByLabelText('全选可见目标'))
     expect(screen.getByLabelText('选择 Blog')).toBeChecked()
     expect(screen.getByLabelText('选择 Cache')).toBeChecked()
-    expect(screen.getByRole('button', { name: '批量操作' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '批量操作' })).toHaveTextContent('(2)')
-
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     const actions = screen.getByRole('group', { name: '批量操作' })
+    expect(actions).toHaveTextContent('已选 2')
     expect(within(actions).getByRole('button', { name: '进入维护' })).toBeInTheDocument()
     expect(within(actions).getByRole('button', { name: '退出维护' })).toBeInTheDocument()
     expect(within(actions).getByRole('button', { name: '暂停' })).toBeInTheDocument()
@@ -1313,7 +1379,7 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
 
     await waitFor(() =>
@@ -1353,7 +1419,7 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Shared Target')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Shared Target'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
 
     await waitFor(() => expect(screen.getByText('1/1 个目标失败')).toBeInTheDocument())
@@ -1371,8 +1437,8 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '暂停' }))
 
     expect(screen.getByRole('alertdialog', { name: '确认批量暂停目标' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '确认批量暂停' }))
@@ -1393,8 +1459,8 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '退役' }))
 
     expect(screen.getByRole('alertdialog', { name: '确认批量退役目标' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '确认批量退役' }))
@@ -1419,12 +1485,12 @@ describe('TargetsPage', () => {
     fireEvent.click(screen.getByLabelText('选择 Blog'))
     expect(screen.getByLabelText('选择 Blog')).toBeChecked()
 
-    fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'china_reference' } })
+    chooseFilter('类型', '国内参考')
     await waitFor(() => expect(screen.queryByText('Blog')).not.toBeInTheDocument())
     expect(screen.getByText('Cache')).toBeInTheDocument()
     expect(screen.getByLabelText('选择 Cache')).not.toBeChecked()
 
-    fireEvent.change(screen.getByLabelText('类型'), { target: { value: '' } })
+    chooseFilter('类型', '全部')
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
     expect(screen.getByLabelText('选择 Blog')).not.toBeChecked()
     expect(screen.getByLabelText('选择 Cache')).not.toBeChecked()
@@ -1439,17 +1505,17 @@ describe('TargetsPage', () => {
 
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
-    fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'service' } })
+    chooseFilter('类型', '服务')
     await waitFor(() => expect(screen.queryByText('Cache')).not.toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('全选可见目标'))
     expect(screen.getByLabelText('选择 Blog')).toBeChecked()
 
-    fireEvent.change(screen.getByLabelText('类型'), { target: { value: '' } })
+    chooseFilter('类型', '全部')
     await waitFor(() => expect(screen.getByText('Cache')).toBeInTheDocument())
     expect(screen.getByLabelText('选择 Blog')).toBeChecked()
     expect(screen.getByLabelText('选择 Cache')).not.toBeChecked()
-    expect(screen.getByRole('button', { name: '批量操作' })).toHaveTextContent('(1)')
+    expect(screen.getByRole('group', { name: '批量操作' })).toHaveTextContent('已选 1')
   })
 
   it('keeps frozen batch ids while the confirmation dialog is open', async () => {
@@ -1463,12 +1529,12 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('全选可见目标'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '暂停' }))
 
     expect(screen.getByRole('alertdialog', { name: '确认批量暂停目标' })).toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText('类型'), { target: { value: 'service' } })
+    chooseFilter('类型', '服务')
     await waitFor(() => expect(screen.queryByText('Cache')).not.toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: '确认批量暂停' }))
@@ -1485,7 +1551,7 @@ describe('TargetsPage', () => {
     })
   })
 
-  it('does not reopen the action group after clearing and reselecting', async () => {
+  it('hides batch actions when selection clears and restores them when selected again', async () => {
     vi.stubGlobal('fetch', listFetch([
       targetRecord({ target_id: 'tg_001', name: 'Blog' }),
     ]))
@@ -1494,37 +1560,33 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
     expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
     expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '批量操作' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '进入维护' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    expect(screen.getByRole('button', { name: '批量操作' })).toBeEnabled()
-    expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '进入维护' })).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: '批量操作' })).toHaveTextContent('已选 1')
+    expect(screen.getByRole('button', { name: '进入维护' })).toBeEnabled()
   })
 
-  it('closes the action group on Escape and restores trigger focus', async () => {
+  it('clears the selection on Escape and restores focus to the select-all checkbox', async () => {
     vi.stubGlobal('fetch', listFetch([targetRecord({ target_id: 'tg_001', name: 'Blog' })]))
     renderTargets()
 
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    const trigger = screen.getByRole('button', { name: '批量操作' })
-    trigger.focus()
-    fireEvent.click(trigger)
     const enterMaintenance = within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', {
       name: '进入维护',
     })
+    enterMaintenance.focus()
     expect(enterMaintenance).not.toHaveAttribute('tabindex', '-1')
 
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
-    expect(trigger).toHaveFocus()
+    expect(screen.getByLabelText('全选可见目标')).toHaveFocus()
   })
 
   it('does not treat the action group as an arrow-key menu', async () => {
@@ -1534,10 +1596,11 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blog')).toBeInTheDocument())
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    const trigger = screen.getByRole('button', { name: '批量操作' })
-    trigger.focus()
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
-    expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
+    const action = within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '进入维护' })
+    action.focus()
+    fireEvent.keyDown(action, { key: 'ArrowDown' })
+    expect(action).toHaveFocus()
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
   })
 
   it('filters 异常, 暂停, 退役, and 覆盖缺口 from the quick-view tabs', async () => {
@@ -1573,27 +1636,27 @@ describe('TargetsPage', () => {
     expect(screen.getByText('Archived API')).toBeInTheDocument()
     expect(screen.getByText('Coverage Gap API')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /异常/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /异常/ }))
     await waitFor(() => expect(screen.queryByText('Healthy API')).not.toBeInTheDocument())
     expect(screen.getByText('Failing API')).toBeInTheDocument()
     expect(screen.queryByText('Paused API')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /暂停/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /暂停/ }))
     await waitFor(() => expect(screen.getByText('Paused API')).toBeInTheDocument())
     expect(screen.queryByText('Failing API')).not.toBeInTheDocument()
     expect(screen.queryByText('Archived API')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /退役/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /退役/ }))
     await waitFor(() => expect(screen.getByText('Archived API')).toBeInTheDocument())
     expect(screen.queryByText('Paused API')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /覆盖缺口/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /覆盖缺口/ }))
     await waitFor(() => expect(screen.getByText('Coverage Gap API')).toBeInTheDocument())
     expect(screen.getAllByText('未配置启用探测项').length).toBeGreaterThan(0)
     expect(screen.queryByText('Archived API')).not.toBeInTheDocument()
     expect(screen.queryByText('Healthy API')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /全部/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /全部/ }))
     await waitFor(() => expect(screen.getByText('Healthy API')).toBeInTheDocument())
     expect(screen.getByText('Failing API')).toBeInTheDocument()
     expect(screen.getByText('Paused API')).toBeInTheDocument()
@@ -1664,14 +1727,14 @@ describe('TargetsPage', () => {
     ]))
     renderTargets()
     await waitFor(() => expect(screen.getByText('Healthy API')).toBeInTheDocument())
-    expect(screen.getByRole('tab', { name: '异常 2' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '观测过期 2' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /异常\s*2/ })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /观测过期\s*2/ })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: '观测过期 2' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /观测过期\s*2/ }))
     await waitFor(() => expect(screen.getByText('Failing Stale')).toBeInTheDocument())
     expect(screen.getByText('Normal Stale')).toBeInTheDocument()
     expect(screen.getByText('HTTP 探测持续失败')).toBeInTheDocument()
-    expect(screen.getByText('最近已知健康')).toBeInTheDocument()
+    expect(screen.getByText('Failing Stale').closest('tr')?.querySelector('.tg-status')).toHaveAttribute('title', expect.stringContaining('最近已知健康'))
     expect(screen.getAllByText('观测已过期')).toHaveLength(2)
     expect(screen.getByText('最近一次正常，当前证据不足')).toBeInTheDocument()
     expect(screen.queryByText('当前正常')).not.toBeInTheDocument()
@@ -1682,7 +1745,7 @@ describe('TargetsPage', () => {
     expect(screen.queryByText('Paused Stale')).not.toBeInTheDocument()
     expect(screen.queryByText('Retired Stale')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: '异常 2' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /异常\s*2/ }))
     await waitFor(() => expect(screen.getByText('Failing Fresh')).toBeInTheDocument())
     expect(screen.getByText('Failing Stale')).toBeInTheDocument()
     expect(screen.getByText('TLS 证书即将过期')).toBeInTheDocument()
@@ -1708,19 +1771,19 @@ describe('TargetsPage', () => {
     ]))
     renderTargets('/targets?view=stale&group=edge')
     await waitFor(() => expect(screen.getByText('Edge Stale')).toBeInTheDocument())
-    expect(screen.getByText('分组: edge')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '分组 edge' })).toBeInTheDocument()
     expect(screen.queryByText('Healthy API')).not.toBeInTheDocument()
     expect(screen.queryByText('Core Stale')).not.toBeInTheDocument()
     expect(screen.queryByText('Paused API')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: '全部 4' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /全部\s*4/ }))
     await waitFor(() => expect(screen.getByText('Healthy API')).toBeInTheDocument())
-    expect(screen.getByText('分组: edge')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '分组 edge' })).toBeInTheDocument()
     expect(screen.getByText('Edge Stale')).toBeInTheDocument()
     expect(screen.getByText('Paused API')).toBeInTheDocument()
     expect(screen.queryByText('Core Stale')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: /观测过期/ }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /观测过期/ }))
     await waitFor(() => expect(screen.queryByText('Healthy API')).not.toBeInTheDocument())
     expect(screen.getByText('Edge Stale')).toBeInTheDocument()
     expect(screen.queryByText('Paused API')).not.toBeInTheDocument()
@@ -1746,9 +1809,9 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(screen.getByText('Blank Group Stale')).toBeInTheDocument())
     expect(screen.queryByText('Named Group Stale')).not.toBeInTheDocument()
     expect(screen.queryByText('Blank Fresh')).not.toBeInTheDocument()
-    expect(screen.getByText('分组: 未分组')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: '观测过期 2' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('tab', { name: /异常/, selected: true })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '分组 未分组' })).toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /观测过期\s*2/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /异常/ })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('shows the empty stale view without dropping the last list on a later empty filter', async () => {
@@ -1757,7 +1820,7 @@ describe('TargetsPage', () => {
     ]))
     renderTargets()
     await waitFor(() => expect(screen.getByText('Healthy API')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('tab', { name: '观测过期' }))
+    fireEvent.click(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: '观测过期' }))
     expect(await screen.findByText('没有匹配当前筛选的目标')).toBeInTheDocument()
     expect(screen.queryByText('Healthy API')).not.toBeInTheDocument()
   })
@@ -1792,10 +1855,10 @@ describe('TargetsPage', () => {
     expect(currentCalls).toBe(2)
     expect(retiredCalls()).toBe(1)
     expect(screen.getByText('Blog')).toBeInTheDocument()
-    const notice = screen.getByText(/更新失败，显示上次结果/)
-    expect(notice.closest('p')?.querySelector('.timestamp')).not.toBeNull()
-    expect(notice.closest('p')).not.toHaveTextContent('最新')
-    expect(screen.getByRole('tab', { name: /全部/ })).toBeInTheDocument()
+    const notice = screen.getByText(/^更新失败，显示上次结果/)
+    expect(notice.closest('[role="status"]')?.querySelector('.timestamp')).not.toBeNull()
+    expect(notice.closest('[role="status"]')).not.toHaveTextContent('最新')
+    expect(within(screen.getByRole('group', { name: '关注视图' })).getByRole('button', { name: /全部/ })).toBeInTheDocument()
   })
 
   it('does not refresh while hidden and refreshes the current list on focus', async () => {
@@ -1869,7 +1932,7 @@ describe('TargetsPage', () => {
       })
       expect(screen.getByRole('heading', { name: '目标列表不可用' })).toBeInTheDocument()
       expect(screen.queryByText('Blog')).not.toBeInTheDocument()
-      expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/^更新失败，显示上次结果/)).not.toBeInTheDocument()
       view.unmount()
     }
   })
@@ -1906,7 +1969,7 @@ describe('TargetsPage', () => {
     expect(currentCalls).toBe(2)
 
     fireEvent.click(screen.getByLabelText('选择 Before'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
     for (
       let attempt = 0;
@@ -1977,10 +2040,10 @@ describe('TargetsPage', () => {
     expect(retiredCalls).toBe(1)
 
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '退役' }))
     fireEvent.click(screen.getByRole('button', { name: '确认批量退役' }))
-    for (let attempt = 0; attempt < 20 && !screen.queryByText(/更新失败，显示上次结果/); attempt += 1) {
+    for (let attempt = 0; attempt < 20 && !screen.queryByText(/^更新失败，显示上次结果/); attempt += 1) {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0)
       })
@@ -1988,7 +2051,7 @@ describe('TargetsPage', () => {
 
     expect(screen.getByText('Blog')).toBeInTheDocument()
     expect(screen.queryByText('已退役')).not.toBeInTheDocument()
-    const notice = screen.getByText(/更新失败，显示上次结果/)
+    const notice = screen.getByText(/^更新失败，显示上次结果/)
     expect(notice.closest('p')?.querySelector('.timestamp')).not.toBeNull()
     expect(currentCalls).toBe(2)
     expect(retiredCalls).toBe(2)
@@ -2000,7 +2063,7 @@ describe('TargetsPage', () => {
     expect(retiredCalls).toBe(2)
     expect(screen.getByText('Blog')).toBeInTheDocument()
     expect(screen.queryByText('已退役')).not.toBeInTheDocument()
-    expect(screen.getByText(/更新失败，显示上次结果/)).toBeInTheDocument()
+    expect(screen.getByText(/^更新失败，显示上次结果/)).toBeInTheDocument()
 
     retiredMode = 'recovered'
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
@@ -2012,7 +2075,7 @@ describe('TargetsPage', () => {
     expect(retiredCalls).toBe(3)
     expect(screen.getByText('Blog')).toBeInTheDocument()
     expect(screen.getByText('已退役')).toBeInTheDocument()
-    expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^更新失败，显示上次结果/)).not.toBeInTheDocument()
   })
 
   it.each(['list', 'trend'] as const)('retries the paired list and trends independently while the %s is pending', async (pendingLane) => {
@@ -2049,9 +2112,9 @@ describe('TargetsPage', () => {
     renderTargets()
     await screen.findByRole('link', { name: 'Before' })
     fireEvent.click(screen.getByLabelText('选择 Before'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
-    await screen.findByText(/更新失败，显示上次结果/)
+    await screen.findByText(/^更新失败，显示上次结果/)
     await waitFor(() => expect(mockedSparklines).toHaveBeenCalledTimes(2))
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
@@ -2059,17 +2122,17 @@ describe('TargetsPage', () => {
     await waitFor(() => expect(currentCalls).toBe(3))
     await waitFor(() => expect(retiredCalls).toBe(3))
     if (pendingLane === 'list') {
-      await screen.findByText('12.0 ms')
+      await screen.findByText('12.0')
       expect(screen.getByRole('link', { name: 'Before' })).toBeInTheDocument()
       await act(async () => listGate.resolve(mockJSONResponse([recovered])))
     } else {
       await screen.findByRole('link', { name: 'Recovered' })
-      expect(screen.queryByText('12.0 ms')).not.toBeInTheDocument()
+      expect(screen.queryByText('12.0')).not.toBeInTheDocument()
       await act(async () => trendGate.resolve(trendData))
     }
     expect(await screen.findByRole('link', { name: 'Recovered' })).toBeInTheDocument()
-    expect(await screen.findByText('12.0 ms')).toBeInTheDocument()
-    expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+    expect(await screen.findByText('12.0')).toBeInTheDocument()
+    expect(screen.queryByText(/^更新失败，显示上次结果/)).not.toBeInTheDocument()
   })
 
   it('clears the list when a paired post-archive read is unauthorized', async () => {
@@ -2104,8 +2167,8 @@ describe('TargetsPage', () => {
       })
     }
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '退役' }))
     fireEvent.click(screen.getByRole('button', { name: '确认批量退役' }))
     for (let attempt = 0; attempt < 20 && !screen.queryByRole('heading', { name: '目标列表不可用' }); attempt += 1) {
       await act(async () => {
@@ -2114,7 +2177,7 @@ describe('TargetsPage', () => {
     }
     expect(screen.getByRole('heading', { name: '目标列表不可用' })).toBeInTheDocument()
     expect(screen.queryByText('Blog')).not.toBeInTheDocument()
-    expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^更新失败，显示上次结果/)).not.toBeInTheDocument()
   })
 
   it('keeps the last complete snapshot when the current read fails after archive', async () => {
@@ -2156,10 +2219,10 @@ describe('TargetsPage', () => {
       })
     }
     fireEvent.click(screen.getByLabelText('选择 Blog'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '退役' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '退役' }))
     fireEvent.click(screen.getByRole('button', { name: '确认批量退役' }))
-    for (let attempt = 0; attempt < 20 && !screen.queryByText(/更新失败，显示上次结果/); attempt += 1) {
+    for (let attempt = 0; attempt < 20 && !screen.queryByText(/^更新失败，显示上次结果/); attempt += 1) {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0)
       })
@@ -2173,7 +2236,7 @@ describe('TargetsPage', () => {
     })
     expect(retiredCalls).toBe(2)
     expect(screen.getByText('Blog')).toBeInTheDocument()
-    expect(screen.getByText(/更新失败，显示上次结果/)).toBeInTheDocument()
+    expect(screen.getByText(/^更新失败，显示上次结果/)).toBeInTheDocument()
 
     mode = 'recovered'
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
@@ -2184,7 +2247,7 @@ describe('TargetsPage', () => {
     }
     expect(retiredCalls).toBe(3)
     expect(screen.getByText('已退役')).toBeInTheDocument()
-    expect(screen.queryByText(/更新失败，显示上次结果/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^更新失败，显示上次结果/)).not.toBeInTheDocument()
   })
 
   it('supports keyword search q, label/execution_label chips, target name link, and manual refresh including sparklines', async () => {
@@ -2221,7 +2284,7 @@ describe('TargetsPage', () => {
     // Removable FilterChips for labels & execution_labels
     expect(screen.getByRole('button', { name: '移除筛选 标签: public' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '移除筛选 执行标签: edge' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '清空所有' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '清空所有筛选' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '移除筛选 标签: public' }))
     fireEvent.click(screen.getByRole('button', { name: '移除筛选 执行标签: edge' }))
@@ -2229,15 +2292,15 @@ describe('TargetsPage', () => {
 
     // Row class and target Link
     const row = screen.getByRole('link', { name: 'Primary API' }).closest('tr')
-    expect(row).toHaveClass('data-table__row')
+    expect(row).toHaveAttribute('tabindex', '0')
     expect(screen.getByRole('link', { name: 'Primary API' })).toHaveAttribute('href', '/targets/tg_1')
 
     // Sparkline thresholds (>150 notice, >400 alert) and gap preservation
-    const noticeSvg = row!.querySelector('svg.sparkline--notice')
-    expect(noticeSvg).not.toBeNull()
-    expect(noticeSvg).toHaveAttribute('aria-label', expect.stringContaining('1 个采样缺口'))
-    const row2 = screen.getByRole('link', { name: 'Backup Web' }).closest('tr')
-    expect(row2!.querySelector('svg.sparkline--alert')).not.toBeNull()
+    const noticeBars = within(row as HTMLElement).getByRole('img', { name: /1 个采样缺口/ })
+    expect(noticeBars.querySelector('.is-gap')).toBeInTheDocument()
+    expect(noticeBars.querySelector('.is-notice')).toBeInTheDocument()
+    const row2 = screen.getByRole('link', { name: 'Backup Web' }).closest('tr') as HTMLElement
+    expect(row2.querySelector('.tg-bars .is-alert')).toBeInTheDocument()
 
     // Keyword search matches name/host/labels/execution_monitoring_instance_labels
     const searchBox = screen.getByRole('searchbox', { name: '搜索目标' })
@@ -2277,8 +2340,8 @@ describe('TargetsPage', () => {
 
     await waitFor(() => expect(screen.getByRole('link', { name: 'Locked API' })).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('选择 Locked API'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('group', { name: '批量操作' })).getByRole('button', { name: '暂停' }))
     const confirmPauseBtn = await screen.findByRole('button', { name: '确认批量暂停' })
     fireEvent.click(confirmPauseBtn)
 
@@ -2369,7 +2432,7 @@ describe('TargetsPage', () => {
     expect(mockedSparklines).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByLabelText('选择 Before'))
-    fireEvent.click(screen.getByRole('button', { name: '批量操作' }))
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '进入维护' }))
     await waitFor(() => expect(screen.getByRole('link', { name: 'After Mutation' })).toBeInTheDocument())
     expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/targets?scope=retired')).toHaveLength(2)
@@ -2386,7 +2449,7 @@ describe('TargetsPage', () => {
         bucket_presence: { tg_slow: { latency: [false, true] } },
       })
     })
-    await waitFor(() => expect(screen.getByText('12.0 ms')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('12.0')).toBeInTheDocument())
 
     mockedSparklines.mockResolvedValueOnce({ targets: {}, bucket_presence: {} })
     const listCallsBeforeWake = currentCalls

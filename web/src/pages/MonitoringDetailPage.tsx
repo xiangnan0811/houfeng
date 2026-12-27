@@ -191,17 +191,21 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
     metadataRequestRef.current += 1
   }, [monitoringInstanceId])
 
+  const metadataSeedInstanceRef = useRef<string | null>(null)
+  const currentMonitoringInstance = state.monitoringInstance
   useEffect(() => {
-    if (!state.monitoringInstance) return
+    if (!currentMonitoringInstance) return
+    if (metadataSeedInstanceRef.current === currentMonitoringInstance.monitoring_instance_id) return
+    metadataSeedInstanceRef.current = currentMonitoringInstance.monitoring_instance_id
     setMetadataEditing(false)
     setMetadataSubmitting(false)
     setMetadataError(null)
     setMetadataForm({
-      group: state.monitoringInstance.group || '',
-      labels: state.monitoringInstance.labels.join(', '),
-      note: state.monitoringInstance.note,
+      group: currentMonitoringInstance.group || '',
+      labels: currentMonitoringInstance.labels.join(', '),
+      note: currentMonitoringInstance.note,
     })
-  }, [state.monitoringInstance?.monitoring_instance_id])
+  }, [currentMonitoringInstance])
 
   useEffect(() => {
     managementReviewRequestRef.current += 1
@@ -447,6 +451,8 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
   }, [
     bindingConflictState.loading,
     bindingConflictState.requestedMonitoringInstanceId,
+    currentRouteMonitoringInstanceIdRef,
+    isMountedRef,
     linkedVPSInteractionBusy,
     monitoringInstanceId,
     state.monitoringInstance,
@@ -602,7 +608,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
       cancelled = true
       clearInterval(interval)
     }
-  }, [commandOpen, state.monitoringInstance?.last_action?.status, monitoringInstanceId])
+  }, [commandOpen, state.monitoringInstance?.last_action?.status, monitoringInstanceId, setState])
 
   const missingMonitoringInstanceId = !monitoringInstanceId
   const isCurrentMonitoringInstance = state.requestedMonitoringInstanceId === monitoringInstanceId
@@ -692,6 +698,9 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
         setRuntimeError(MONITORING_MANAGEMENT_REVIEW_STALE_MESSAGE)
         const refreshed = await reloadAfterStaleManagementReview(actionMonitoringInstanceId)
         if (!isCurrentManagementReviewReload(actionMonitoringInstanceId, refreshed)) return
+        if (refreshed.status === 'failed') {
+          setRuntimeError('影响范围已变化，但审查刷新失败。请关闭后重新打开管理菜单。')
+        }
         return
       }
       setRuntimeError(describeError(error, '监控实例运行控制操作失败'))

@@ -14,7 +14,7 @@ describe('FilterMultiSelect', () => {
       <FilterMultiSelect label="标签" values={[]} options={OPTIONS} onChange={() => {}} />,
     )
     expect(screen.getByRole('button', { name: '标签 全部' })).toBeInTheDocument()
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('group',{name:'标签'})).not.toBeInTheDocument()
   })
 
   it('shows count summary when values are selected', () => {
@@ -40,7 +40,7 @@ describe('FilterMultiSelect', () => {
       />,
     )
     fireEvent.click(screen.getByRole('button', { name: '标签 全部' }))
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    expect(screen.getByRole('group',{name:'标签'})).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('edge'))
     expect(onChange).toHaveBeenCalledWith(['edge'])
   })

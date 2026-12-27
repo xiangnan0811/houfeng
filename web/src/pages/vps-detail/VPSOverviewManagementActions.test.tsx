@@ -52,12 +52,11 @@ function detailFixture(vpsId: string, displayName: string): VPSAssetDetail {
   }
 }
 
-// 归档弹窗先以加载态出现；等审查结果渲染（“会影响”区块）后再断言，
-// 避免 CI 负载下查不到审查文案，也避免否定断言在加载态下空转通过。
+// 等待审查完成，避免在加载态下误判归档状态。
 async function openArchiveDialog() {
   fireEvent.click(screen.getByRole('button', { name: '打开归档' }))
   const dialog = await screen.findByRole('alertdialog', { name: '结束使用并归档' })
-  await within(dialog).findByRole('heading', { name: '会影响' })
+  await waitFor(() => expect(within(dialog).queryByText('正在检查归档资格…')).not.toBeInTheDocument())
   return dialog
 }
 
@@ -269,7 +268,7 @@ describe('VPSOverviewManagementActions', () => {
     expect(screen.getByRole('button', { name: '结束使用并归档' })).toBeDisabled()
     expect(screen.queryByLabelText('输入 VPS 名称确认归档')).not.toBeInTheDocument()
     await act(async () => next.resolve(archiveReview('vps_b', '大阪边缘')))
-    expect(screen.getByLabelText('输入 VPS 名称确认归档')).not.toHaveAttribute('placeholder')
+    expect(screen.getByLabelText('输入 VPS 名称确认归档')).toHaveAttribute('placeholder', '大阪边缘')
     expect(screen.getByText('需要完整匹配：大阪边缘')).toBeInTheDocument()
   })
 
@@ -332,7 +331,7 @@ describe('VPSOverviewManagementActions', () => {
     fireEvent.change(screen.getByLabelText('归档原因'), { target: { value: '人工确认' } })
     expect(screen.getByRole('button', { name: '结束使用并归档' })).toBeDisabled()
     const checkbox = screen.getByRole('checkbox', { name: '这台 VPS 从未接入过 Agent。我已确认它不再使用。' })
-    expect(checkbox.closest('label')).toHaveClass('asset-archive-dialog__check')
+    expect(checkbox.closest('label')).toHaveClass('as-arch__attest')
     fireEvent.click(checkbox)
     fireEvent.click(screen.getByRole('button', { name: '结束使用并归档' }))
     expect(submit).toHaveBeenCalledWith('vps_a', expect.objectContaining({ never_connected_confirmation: true }))
@@ -589,7 +588,7 @@ describe('VPSOverviewManagementActions', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     fireEvent.click(screen.getByRole('button', { name: '打开续费' }))
     const reason = await screen.findByLabelText('决策理由')
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cancel' } })
+    fireEvent.click(screen.getByRole('radio', { name: '决定不续费' }))
     fireEvent.change(reason, { target: { value: '准备取消' } })
     fireEvent.click(screen.getByRole('button', { name: '保存续费决策' }))
 
@@ -634,9 +633,9 @@ describe('VPSOverviewManagementActions', () => {
     expect(screen.getByRole('textbox', { name: 'VPS 名称' })).toHaveValue('我的草稿')
     expect(screen.getByRole('textbox', { name: '产品名' })).toHaveValue('edge-large')
     expect(screen.getByRole('textbox', { name: '区域' })).toHaveValue('Osaka')
-    expect(screen.getByRole('status')).toHaveTextContent('名称')
-    expect(screen.getByRole('status')).not.toHaveTextContent('产品名')
-    expect(screen.getByRole('status')).not.toHaveTextContent('区域')
+    expect(screen.getByRole('table')).toHaveTextContent('名称')
+    expect(screen.getByRole('table')).not.toHaveTextContent('产品名')
+    expect(screen.getByRole('table')).not.toHaveTextContent('区域')
 
     fireEvent.click(screen.getByRole('button', { name: '保存基础信息' }))
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2))
@@ -872,9 +871,7 @@ describe('VPSOverviewManagementActions', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: '打开续费' }))
-    fireEvent.change(await screen.findByRole('combobox', { name: '续费决策' }), {
-      target: { value: 'cancel' },
-    })
+    fireEvent.click(await screen.findByRole('radio', { name: '决定不续费' }))
     fireEvent.change(screen.getByRole('textbox', { name: '决策理由' }), {
       target: { value: '准备取消' },
     })
@@ -911,13 +908,11 @@ describe('VPSOverviewManagementActions', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: '打开续费' }))
-    fireEvent.change(await screen.findByRole('combobox', { name: '续费决策' }), {
-      target: { value: 'cancel' },
-    })
+    fireEvent.click(await screen.findByRole('radio', { name: '决定不续费' }))
     fireEvent.click(screen.getByRole('button', { name: '保存续费决策' }))
     expect(await screen.findByRole('button', { name: '加载最新版本' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '加载最新版本' }))
-    expect(await screen.findByRole('combobox', { name: '续费决策' })).toHaveValue('cancel')
+    expect(await screen.findByRole('radio', { name: '决定不续费' })).toBeChecked()
   })
 
   it('routes to archive after a readonly race on a cancelled VPS', async () => {

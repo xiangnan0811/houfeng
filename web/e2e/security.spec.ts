@@ -57,7 +57,7 @@ fixtureTest('横向比较工作台 404 does not keep restricted identities', asy
     kind: 'monitoring.host/v1',
     metric: 'cpu_usage_pct',
   }))
-  await fixtureExpect(page.getByRole('heading', { name: '比较不可用' })).toBeVisible()
+  await fixtureExpect(page.getByText('比较不可用',{exact:true})).toBeVisible()
   await fixtureExpect(page.getByText('evs_restricted')).toHaveCount(0)
   await fixtureExpect(page.getByRole('heading', { name: '趋势' })).toHaveCount(0)
   await fixtureExpect(page.getByRole('button', { name: '另存为记录' })).toHaveCount(0)

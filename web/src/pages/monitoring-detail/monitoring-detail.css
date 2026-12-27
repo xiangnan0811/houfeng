@@ -1,0 +1,144 @@
+@layer pages {
+/* Monitoring instance detail page layout, below-the-fold panels, management popover, and drawers. */
+.md-page { gap: 14px }
+
+/* Head meta */
+.md-head-place { color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.md-head-readonly { padding: 1px 7px; border: 1px solid var(--line-2); border-radius: var(--r-s); color: var(--dim); font-size: 12px }
+
+/* Single-line notices */
+.md-notices { display: grid; gap: 6px }
+.md-notices b { font-weight: 600 }
+.md-notices__detail { margin-left: 10px; color: var(--sub) }
+.md-notices .hf-notice { min-height: 36px; padding: 3px 6px 3px 13px }
+
+/* Below-the-fold two-column grid */
+.md-cols { grid-template-columns: minmax(0, 1.45fr) minmax(360px, 1fr) }
+
+/* Recent events spine */
+.md-recent__links { display: flex; align-items: center; gap: 2px }
+.md-line-error { display: flex; align-items: center; gap: 12px; margin: 0; padding: 9px 20px; background: color-mix(in srgb, var(--red) 8%, transparent); color: var(--red); font-size: 13px }
+.md-line-error > span { flex: 1 }
+.md-quiet { padding: 28px 20px 36px; color: var(--dim); font-size: 13px; text-align: center }
+.md-event { display: grid; gap: 1px; min-width: 0 }
+.md-event small { color: var(--dim); font-size: 12px; line-height: 18px }
+.md-spine { padding-block: 0 8px }
+.md-spine > li > * { min-height: 52px }
+.md-spine.is-dated { --time: 92px }
+
+/* Instance profile & linked VPS */
+.md-vps { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding: 0 0 14px; border-bottom: 1px solid var(--line) }
+.md-vps > .hf-icon { color: var(--dim); flex: none }
+.md-vps > span { display: grid; flex: 1; min-width: 0; gap: 1px }
+.md-vps span a { justify-self: start; font-size: 15px; font-weight: 600 }
+.md-vps span a:hover { color: var(--accent) }
+.md-vps small { color: var(--dim); font-size: 12px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.md-vps__arrow { color: var(--dim); flex: none }
+.md-vps.is-none { color: var(--dim); font-size: 13px }
+.md-fact-inline { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.md-stale { color: var(--t-stale) }
+.md-page .hf-facts .timestamp { font-family: inherit; font-size: inherit }
+.md-page .hf-facts dd small { font-size: 12px }
+.md-copy { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font-size: 13px; cursor: pointer }
+.md-copy .hf-icon { color: var(--dim) }
+.md-copy:hover, .md-copy:hover .hf-icon { color: var(--accent) }
+.md-ver { font-size: 12.5px }
+.md-note { white-space: pre-wrap }
+
+/* Collapsible onboarding phases */
+.md-phases-wrap { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line) }
+.md-phases__trigger { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 4px; margin-left: -4px; border: 0; border-radius: var(--r-s); background: none; color: var(--sub); font: 500 13px/20px var(--font-sans); cursor: pointer; transition: background var(--quick), color var(--quick) }
+.md-phases__trigger:hover { background: var(--hover); color: var(--text) }
+.md-phases__body { margin-top: 10px }
+.md-phases__msg { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--dim); font-size: 13px }
+.md-phases__list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none }
+.md-phases__item { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--sunk) }
+.md-phases__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px }
+
+/* Management popover menu (reuses hf-menu visual surface) */
+.md-mgmt { position: relative }
+.md-mgmt__menu { list-style: none; margin: 0; min-width: min(224px, calc(100vw - var(--rail-w) - 24px)); max-width: calc(100vw - 24px) }
+@media (max-width:760px) {
+  .md-mgmt__menu { max-width:calc(100vw - 80px); min-width:min(224px,calc(100vw - 80px)) }
+  .md-mgmt__menu [role=menuitem] { white-space:normal; overflow-wrap:anywhere; min-height:44px }
+}
+.md-mgmt__group { list-style: none; margin: 0; padding: 0 }
+.md-mgmt__note { padding: 4px 10px 6px; color: var(--dim); font-size: 12px; line-height: 18px }
+.md-mgmt__note.is-err { color: var(--red); display: flex; align-items: center; gap: 6px }
+
+/* Retire confirmation details */
+.md-retire-review { display: grid; gap: 10px; margin-bottom: 12px }
+.md-retire-counts { padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--sunk); font-size: 12.5px }
+.md-retire-counts summary { cursor: pointer; color: var(--sub); font-weight: 500 }
+.md-retire-counts__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px 14px; margin-top: 10px; color: var(--dim); font-size: 12px }
+.md-retire-counts__grid > div { display: flex; justify-content: space-between; gap: 8px }
+.md-retire-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sub); cursor: pointer }
+.md-retire-list { margin: 0; padding-left: 18px; color: var(--t-alert); font-size: 12.5px; display: grid; gap: 4px }
+
+/* Sheets (metadata, history, commands) */
+.md-sheet .modal-body { padding-top: 8px }
+.md-sheet__subject { margin: 0; color: var(--dim); font-size: 13px }
+.md-form { display: grid; gap: 16px }
+.md-form__error { margin: 0; color: var(--red); font-size: 13px }
+
+.md-history .modal-body { padding-inline: 0 }
+.md-history__tabs { padding: 0 24px 8px }
+.md-history__foot { padding: 14px 24px 0 }
+.md-history [role=tabpanel] { outline: 0 }
+
+/* Command drawer & result */
+.md-cmd { display: grid; gap: 14px }
+.md-cmd__list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.md-cmd__item { display: grid; gap: 3px; width: 100%; padding: 10px 13px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--sunk); color: inherit; text-align: left; cursor: pointer; transition: border-color var(--quick), background var(--quick) }
+.md-cmd__item:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); background: var(--raised) }
+.md-cmd__item:disabled { opacity: .5; cursor: default }
+.md-cmd__head { display: flex; align-items: center; gap: 8px }
+.md-cmd__name { font-size: 13px; font-weight: 500; color: var(--text) }
+.md-cmd__sens { padding: 1px 6px; border-radius: var(--r-s); background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--t-alert); font-size: 11px; font-weight: 500 }
+.md-cmd__go { margin-left: auto; color: var(--dim) }
+.md-cmd__item:hover:not(:disabled) .md-cmd__go { color: var(--accent) }
+.md-cmd__desc { color: var(--dim); font-size: 12px; line-height: 17px }
+.md-cmd__error { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--red); font-size: 13px }
+
+.command-result { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line) }
+.command-result h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; color: var(--text) }
+.command-pending, .command-output-expired { margin: 0; color: var(--dim); font-size: 13px }
+.command-output-section { display: grid; gap: 6px }
+.command-output-section__label { margin: 0; color: var(--dim); font: 500 11.5px/16px var(--font-mono); text-transform: none }
+.command-output { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--sunk); color: var(--text); font: 12px/1.6 var(--font-mono); overflow: auto; max-height: 320px }
+.command-output--stderr { border-color: color-mix(in srgb, var(--red) 35%, var(--line)); color: var(--red) }
+.command-output__expand { justify-self: start; font-size: 12.5px }
+
+/* Binding conflict & onboarding dialogs (production components styled cleanly in V8) */
+.monitoring-detail-binding-dialog { display: grid; gap: 14px; font-size: 13.5px; color: var(--sub) }
+.monitoring-detail-binding-dialog__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 0 }
+.monitoring-detail-binding-dialog__facts dt { color: var(--dim); font-size: 12px }
+.monitoring-detail-binding-dialog__facts dd { margin: 2px 0 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere }
+.monitoring-detail-binding-dialog__actions { display: flex; flex-wrap: wrap; gap: 8px }
+.monitoring-detail-binding-dialog__hint, .monitoring-detail-binding-dialog__readonly { margin: 0; color: var(--dim); font-size: 12px }
+
+.monitoring-detail-onboarding { display: grid; gap: 14px; font-size: 13.5px }
+.monitoring-detail-onboarding__steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none }
+.monitoring-detail-onboarding__steps li { display: flex; align-items: center; gap: 10px; color: var(--text) }
+.monitoring-detail-onboarding__index { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--tint); color: var(--accent); font: 600 12px var(--font-mono); flex: none }
+.monitoring-detail-onboarding__secret, .monitoring-detail-onboarding__hint { margin: 0; color: var(--dim); font-size: 12.5px; line-height: 1.6 }
+.monitoring-detail-onboarding__status { margin: 0; padding: 9px 12px; border-radius: var(--r-m); background: var(--tint); color: var(--accent); font-size: 13px }
+.monitoring-detail-onboarding__status--error { background: color-mix(in srgb, var(--red) 10%, transparent); color: var(--red) }
+.monitoring-detail-onboarding__command { display: grid; gap: 12px }
+.monitoring-detail-onboarding__facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; margin: 0; padding: 10px 12px; border-radius: var(--r-m); background: var(--sunk) }
+.monitoring-detail-onboarding__facts dt { color: var(--dim); font-size: 11.5px }
+.monitoring-detail-onboarding__facts dd { margin: 2px 0 0; font-size: 12.5px; overflow-wrap: anywhere }
+.onboarding-snippet { display: grid; gap: 8px }
+.onboarding-snippet pre { margin: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--sunk); font: 12px/1.55 var(--font-mono); overflow: auto }
+.monitoring-detail-drawer__footer { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; width: 100% }
+.monitoring-detail-drawer__error { margin: 0 auto 0 0; color: var(--red); font-size: 12.5px }
+
+@media (max-width: 1100px) {
+  .md-cols { grid-template-columns: minmax(0, 1fr) }
+}
+@media (max-width: 760px) {
+  .md-head-place { display: none } .md-cols .hf-panel__head { flex-wrap: wrap }
+  .md-cmd__list { grid-template-columns: 1fr }
+  .monitoring-detail-onboarding__facts { grid-template-columns: 1fr }
+}
+}

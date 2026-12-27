@@ -18,7 +18,7 @@ function ruleContext(rule: Rule) {
   const contexts: string[] = []
   let parent: AnyNode | undefined = rule.parent
   while (parent) {
-    if (parent.type === 'atrule') {
+    if (parent.type === 'atrule' && parent.name !== 'layer') {
       const params = normalizeWhitespace(parent.params)
       contexts.unshift(`@${parent.name}${params === '' ? '' : ` ${params}`}`)
     }
@@ -151,7 +151,6 @@ describe('index.css modernization contracts', () => {
     const expectedManifestOrder = [
       'shared-atoms-page',
       'app-shell',
-      'dashboard',
       'assets',
       'vps',
       'observability',
@@ -202,6 +201,7 @@ describe('index.css modernization contracts', () => {
     ]
 
     expect(sectionOwners).toEqual(expectedManifestOrder)
+    expect(cssOwners.owners.dashboard).toContain('src/pages/dashboard/workbench.css')
     expect(importedPartials.sort()).toEqual(ownedPartials)
     expect(Object.values(cssOwners.owners).flat()).not.toEqual(
       expect.arrayContaining(retiredCatchAlls),
@@ -282,13 +282,10 @@ describe('index.css modernization contracts', () => {
   })
 
 
-  it('stacks the login card and footer vertically in both global and route CSS', () => {
-    expect(declaration(requireUniqueRule(indexCss, '.login-page'), 'flex-direction')).toBe(
-      'column',
-    )
-    expect(
-      declaration(requireUniqueRule(loginPageCss, '.login-page'), 'flex-direction'),
-    ).toBe('column')
+  it('keeps the sign-in form alongside the instrument on desktop', () => {
+    const login = requireUniqueRule(loginPageCss, '.login-page')
+    expect(declaration(login, 'display')).toBe('grid')
+    expect(declaration(login, 'grid-template-columns')).toContain('minmax(420px, 34vw)')
   })
 
   it('keeps responsive tabs readable within their unique owner rules', () => {
@@ -324,28 +321,11 @@ describe('index.css modernization contracts', () => {
     )
   })
 
-  it('isolates provider table overflow and keeps entry labels visible', () => {
-    const table = requireUniqueRule(indexCss, '.provider-directory-table')
-    const scrollRegion = requireUniqueRule(indexCss, '.provider-directory-table-scroll')
-    const focusRing = requireUniqueRule(
-      indexCss,
-      '.provider-directory-table-scroll:focus-visible',
-    )
-    const entryLinks = requireUniqueRule(indexCss, '.provider-directory-entry-links')
-    const entryLink = requireUniqueRule(indexCss, '.provider-directory-entry-link')
-
-    expect(declaration(table, 'min-width')).toBe('1000px')
-    expect(declaration(scrollRegion, 'max-width')).toBe('100%')
-    expect(declaration(scrollRegion, 'overflow-x')).toBe('auto')
-    expect(declaration(scrollRegion, 'scrollbar-gutter')).toBe('stable')
-    expect(declaration(focusRing, 'outline')).toBe(
-      'var(--border-w-strong) solid var(--accent)',
-    )
-    expect(declaration(entryLinks, 'flex-wrap')).toBe('wrap')
-    expect(declaration(entryLinks, 'overflow')).toBe('visible')
-    expect(declaration(entryLink, 'max-width')).toBe('none')
-    expect(declaration(entryLink, 'overflow')).toBe('visible')
-    expect(declaration(entryLink, 'text-overflow')).toBe('clip')
+  it('reflows the provider data grid at narrow widths', () => {
+    const providers=postcss.parse(readFileSync('src/pages/ProvidersPage.css','utf8'))
+    const rows = matchingRules(providers, '.pv-row')
+    expect(rows.some(row => declaration(row,'grid-template-columns') === '1fr 1fr')).toBe(true)
+    expect(rows.some(row => declaration(row,'grid-template-columns').includes('minmax('))).toBe(true)
   })
 
   it('keeps small state text readable on tinted surfaces', () => {

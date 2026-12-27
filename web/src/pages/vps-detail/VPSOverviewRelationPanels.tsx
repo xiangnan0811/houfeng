@@ -1,6 +1,7 @@
 import { VPSLifecycleWorkspace } from './VPSLifecycleWorkspace'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { Icon, Notice } from '../../ui'
 
 import { Button } from '../../components/atoms'
 import {
@@ -14,10 +15,10 @@ import type {
   VPSMonitoringInstanceSummary,
 } from '../../lib/types'
 import { VPSDetailDialog } from './VPSDetailDialog'
-import { VPSDomainsSection } from './VPSDomainsSection'
+import { DomainDossier } from './VPSDomainsSection'
 import type { VPSManagementController, VPSManagementPanel } from './hooks/useVPSManagementController'
 import { VPSMonitoringInstanceLinksSection } from './VPSMonitoringInstanceLinksSection'
-import { VPSServicesSection } from './VPSServicesSection'
+import { ServiceDossier } from './VPSServicesSection'
 import { describeManagementError } from './vpsManagementHelpers'
 
 type RelationPanel = Extract<
@@ -58,9 +59,9 @@ type Props = {
 }
 
 const PANEL_COPY: Record<RelationPanel, { title: string; subject: string }> = {
-  'monitoring-instance-evidence': { title: '已关联监控实例', subject: '监控实例' },
-  'services-detail': { title: '已关联服务', subject: '服务' },
-  'domains-detail': { title: '已关联域名', subject: '域名' },
+  'monitoring-instance-evidence': { title: '监控实例', subject: '监控实例' },
+  'services-detail': { title: '服务', subject: '服务' },
+  'domains-detail': { title: '域名', subject: '域名' },
 }
 
 export function VPSOverviewRelationPanels({
@@ -151,8 +152,9 @@ export function VPSOverviewRelationPanels({
   useEffect(() => {
     if (!panel) return
     const requestId = ++requestIdRef.current
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening a relation panel invalidates any prior panel data before its scoped request starts
-    setLoadState({ status: 'loading', panel, vpsId })
+    // 同一面板内的重读保留已有内容，避免每次写入后整列闪烁。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening a relation panel invalidates its previous scoped request
+    setLoadState((prev) => (prev.status === 'ready' && prev.data.panel === panel && prev.data.vpsId === vpsId ? prev : { status: 'loading', panel, vpsId }))
     if (panel !== 'domains-detail') {
       void loadPanel(panel, vpsId)
         .then((data) => {
@@ -255,50 +257,68 @@ export function VPSOverviewRelationPanels({
       && loadState.data.vpsId === vpsId
   )
 
-  return (
-    <VPSDetailDialog
-      open
-      onClose={management.closePanel}
-      title={copy.title}
-      ariaLabel={copy.title}
-      template="objects"
-      contentClassName={panel === 'services-detail' ? 'vps-dialog--services' : panel === 'domains-detail' ? 'vps-dialog--domains' : ''}
-    >
-      {panel === 'services-detail' || panel === 'domains-detail' ? <VPSLifecycleWorkspace vpsId={vpsId} kind={panel === 'services-detail' ? 'service' : 'domain'} archived={readOnly} onChanged={() => setLoadRevision((value) => value + 1)} /> : null}
-      {!stateIsCurrent || loadState.status === 'loading' ? (
-        <p role="status">正在加载{copy.subject}…</p>
-      ) : null}
-      {stateIsCurrent && loadState.status === 'error' ? (
-        <>
-          <p className="asset-operation-feedback asset-operation-feedback--error" role="alert">
-            {loadState.message}
-          </p>
-          <Button onClick={() => setLoadRevision((current) => current + 1)}>
-            重试加载{copy.subject}
-          </Button>
-        </>
-      ) : null}
-      {stateIsCurrent && loadState.status === 'ready' ? (
-        <RenderPanel
-          data={loadState.data}
-          options={{
-            readOnly,
-            writeBlocked,
-            onCreateMonitoringInstance: readOnly
-              ? () => {}
-              : (onCreateMonitoringInstance ?? (() => management.openPanel('monitoring-instance-create'))),
-            onUpgrade: handleUpgrade,
-            onOpenServiceCreate: readOnly
-              ? () => {}
-              : (onOpenServiceCreate ?? (() => management.openPanel('service'))),
-            onOpenDomainCreate: readOnly
-              ? () => {}
-              : (onOpenDomainCreate ?? (() => management.openPanel('domain'))),
-            onRetryServices: handleRetryServices,
-            onChanged: () => setLoadRevision((current) => current + 1),
+  const ready = stateIsCurrent && loadState.status === 'ready' ? loadState.data : null
+  const failed = stateIsCurrent && loadState.status === 'error' ? loadState.message : null
+  const reload = () => setLoadRevision((current) => current + 1)
+  const failure = failed ? (
+    <Notice tone="critical" action={<Button size="sm" variant="ghost" onClick={reload}>重试加载{copy.subject}</Button>}>{failed}</Notice>
+  ) : null
+
+  let body: ReactNode
+  if (panel === 'monitoring-instance-evidence') {
+    body = ready?.panel === panel ? (
+      <VPSMonitoringInstanceLinksSection
+        vpsId={vpsId}
+        monitoring={ready.records}
+        readOnly={readOnly}
+        writeBlocked={writeBlocked}
+        onCreateMonitoringInstance={onCreateMonitoringInstance ?? (() => management.openPanel('monitoring-instance-create'))}
+        onUpgradeMonitoringInstance={handleUpgrade}
+      />
+    ) : failed ? null : <p className="as-empty" role="status">正在加载{copy.subject}…</p>
+  } else if (!ready) {
+    body = failed ? null : <p className="as-empty" role="status">正在加载{copy.subject}…</p>
+  } else if (panel === 'services-detail') {
+    const records = ready.panel === panel ? ready.records : []
+    body = (
+      <VPSLifecycleWorkspace
+        vpsId={vpsId}
+        kind="service"
+        archived={readOnly}
+        onChanged={reload}
+        toolbar={<Button size="sm" variant="secondary" onClick={onOpenServiceCreate ?? (() => management.openPanel('service'))}><Icon name="plus" size={14} />新增服务</Button>}
+        objectIds={records.map((service) => service.service_id)}
+        renderObject={(id, slots) => {
+          const service = records.find((item) => item.service_id === id)
+          return service ? <ServiceDossier key={id} service={service} readOnly={readOnly} onChanged={reload} slots={slots} /> : null
+        }}
+      />
+    )
+  } else {
+    const data = ready?.panel === panel ? ready : null
+    body = (
+      <>
+        {data?.servicesError ? <Notice tone="alert" action={<Button size="sm" variant="ghost" onClick={handleRetryServices}>重试加载服务</Button>}>{data.servicesError}</Notice> : null}
+        <VPSLifecycleWorkspace
+          vpsId={vpsId}
+          kind="domain"
+          archived={readOnly}
+          onChanged={reload}
+          toolbar={<Button size="sm" variant="secondary" onClick={onOpenDomainCreate ?? (() => management.openPanel('domain'))}><Icon name="plus" size={14} />新增域名</Button>}
+          objectIds={data?.records.map((domain) => domain.domain_id) ?? []}
+          renderObject={(id, slots) => {
+            const domain = data?.records.find((item) => item.domain_id === id)
+            return domain ? <DomainDossier key={id} domain={domain} services={data?.services ?? []} readOnly={readOnly} onChanged={reload} slots={slots} /> : null
           }}
         />
-      ) : null}
+      </>
+    )
+  }
+
+  return (
+    <VPSDetailDialog open onClose={management.closePanel} title={copy.title} ariaLabel={copy.title} template="objects">
+      {failure}
+      {body}
     </VPSDetailDialog>
   )
 }
@@ -322,61 +342,5 @@ async function loadPanel(panel: RelationPanel, vpsId: string): Promise<RelationD
       return { panel, vpsId, records: await listVPSServices(vpsId) }
     case 'domains-detail':
       return { panel, vpsId, records: await listVPSDomains(vpsId), services: [] }
-  }
-}
-type RenderPanelOptions = {
-  readOnly: boolean
-  writeBlocked: boolean
-  onCreateMonitoringInstance: () => void
-  onUpgrade: (mi: VPSMonitoringInstanceSummary) => void
-  onOpenServiceCreate: () => void
-  onOpenDomainCreate: () => void
-  onRetryServices?: (() => void) | undefined
-  onChanged: () => void
-}
-
-function RenderPanel({
-  data,
-  options,
-}: {
-  data: RelationData
-  options: RenderPanelOptions
-}) {
-  switch (data.panel) {
-    case 'monitoring-instance-evidence':
-      return (
-        <VPSMonitoringInstanceLinksSection
-          vpsId={data.vpsId}
-          monitoring={data.records}
-          readOnly={options.readOnly}
-          writeBlocked={options.writeBlocked}
-          onCreateMonitoringInstance={options.onCreateMonitoringInstance}
-          onUpgradeMonitoringInstance={options.onUpgrade}
-        />
-      )
-    case 'services-detail':
-      return (
-        <VPSServicesSection
-          services={data.records}
-          error={null}
-          notice={null}
-          readOnly={options.readOnly}
-          onCreate={options.onOpenServiceCreate}
-          onChanged={options.onChanged}
-        />
-      )
-    case 'domains-detail':
-      return (
-        <VPSDomainsSection
-          domains={data.records}
-          services={data.services}
-          error={data.servicesError ?? null}
-          notice={data.servicesLoading ? '正在加载关联服务…' : null}
-          readOnly={options.readOnly}
-          onCreate={options.onOpenDomainCreate}
-          {...(options.onRetryServices ? { onRetryServices: options.onRetryServices } : {})}
-          onChanged={options.onChanged}
-        />
-      )
   }
 }

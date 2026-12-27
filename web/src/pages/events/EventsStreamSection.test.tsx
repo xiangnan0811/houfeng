@@ -25,11 +25,13 @@ function renderStream(
 ) {
   const onPageChange = vi.fn()
   const onLoadMore = vi.fn()
+  const onSelectEvent = vi.fn()
   render(
     <MemoryRouter>
       <h1 id="events-page-title">事件流</h1>
       <EventsStreamSection
         events={events}
+        allEvents={events}
         exhausted
         loadingMore={false}
         hasActiveFilters={false}
@@ -38,11 +40,12 @@ function renderStream(
         onPageChange={onPageChange}
         onLoadMore={onLoadMore}
         onClearFilters={vi.fn()}
+        onSelectEvent={onSelectEvent}
         {...overrides}
       />
     </MemoryRouter>,
   )
-  return { onPageChange, onLoadMore }
+  return { onPageChange, onLoadMore, onSelectEvent }
 }
 
 describe('EventsStreamSection', () => {
@@ -50,6 +53,7 @@ describe('EventsStreamSection', () => {
     const { container } = render(
       <EventsStreamSection
         events={[]}
+        allEvents={[]}
         exhausted
         loadingMore={false}
         hasActiveFilters
@@ -58,24 +62,28 @@ describe('EventsStreamSection', () => {
         onPageChange={vi.fn()}
         onLoadMore={vi.fn()}
         onClearFilters={vi.fn()}
+        onSelectEvent={vi.fn()}
       />,
     )
 
-    expect(screen.getByRole('heading', { name: '当前筛选没有匹配的事件' })).toBeInTheDocument()
+    expect(screen.getByText('当前筛选条件下没有匹配的事件。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '清空筛选' })).toBeInTheDocument()
     expect(container.querySelector('[style]')).not.toBeInTheDocument()
   })
 
-  it('renders notice-rail rows with Chinese type and class labels', () => {
-    renderStream([eventRecord(1)])
+  it('renders day-grouped event rows with Chinese type fallback, object names, and selection callback', () => {
+    const noSummary = { ...eventRecord(2), summary: '' }
+    const { onSelectEvent } = renderStream([eventRecord(1), noSummary])
 
-    expect(screen.getByRole('list', { name: '事件流' })).toHaveClass('events-stream__list')
-    expect(screen.getByText('告警')).toBeInTheDocument()
-    expect(screen.getByText('目标已暂停')).toBeInTheDocument()
+    const list = screen.getByRole('list')
+    expect(list).toHaveClass('ev-list')
     expect(screen.getByText('事件摘要 1')).toBeInTheDocument()
-    expect(screen.getByText('证书', { exact: false })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '目标 · 目标一' })).toHaveAttribute('href', '/targets/target-1')
+    expect(screen.getByText('目标已暂停')).toBeInTheDocument()
+    expect(screen.getAllByText('目标一')).toHaveLength(2)
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /事件摘要 1/ }))
+    expect(onSelectEvent).toHaveBeenCalledWith(eventRecord(1), null)
   })
 
   it('shows a count summary without pager buttons when a single exhausted page fits', () => {

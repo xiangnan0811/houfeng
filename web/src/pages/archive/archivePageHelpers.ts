@@ -37,10 +37,10 @@ export function subscriptionMonthlySummary(subscriptions: SubscriptionRecord[], 
 /** Local calendar day for either a plain `YYYY-MM-DD` fact or a full timestamp. */
 export function archiveDayLabel(value?: string | null): string {
   if (!value) return '—'
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value.replaceAll('-', '/')
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
+  return new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
 }
 
 /** Calendar span between service start and archive, e.g. `1 年 3 个月` or `10 个月 26 天`. */

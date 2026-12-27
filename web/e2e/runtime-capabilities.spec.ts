@@ -34,7 +34,7 @@ test('records off still loads independent asset decisions', async ({ api, page }
 
   await page.goto('/asset-decisions')
 
-  await expect(page.getByRole('heading', { name: '资产组合决策' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '资产决策' })).toBeVisible()
   await expect(page.getByRole('heading', { name: '记录平台未启用' })).toHaveCount(0)
   expect(api.requestCount(
     'GET',
@@ -95,7 +95,7 @@ test('a non-401 capability read stays on retry instead of the login page', async
   api.useProfile(dashboardProfile())
   await page.getByRole('button', { name: '重试' }).click()
 
-  await expect(page.getByRole('link', { name: '工作台' })).toBeVisible()
+  await expect(page.getByRole('link', { name: '工作台', exact:true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '能力读取错误' })).toHaveCount(0)
   await expect(page.getByLabel('用户名')).toHaveCount(0)
 })

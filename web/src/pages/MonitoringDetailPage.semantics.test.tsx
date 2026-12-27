@@ -300,10 +300,10 @@ describe('MonitoringDetailPage source semantics', () => {
     expect(screen.queryByText('66.0%')).not.toBeInTheDocument()
     expect(screen.queryByText(/近 24h/)).not.toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /近 7d · 0 个统计样本/ })).not.toBeInTheDocument()
-    expect(screen.getByText('运行指标不可用。')).toBeInTheDocument()
+    expect(screen.getAllByText(/运行指标不可用/).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: '重试运行指标' })).toBeInTheDocument()
     // No retained window means no fabricated sample either.
-    expect(container.querySelectorAll('.metric-chart__line--secondary').length).toBe(0)
+    expect(container.querySelectorAll('.tb-side').length).toBe(0)
   })
 
   it('keeps latest sample time after a successful 24h window then a failed 7d read', async () => {
@@ -319,10 +319,12 @@ describe('MonitoringDetailPage source semantics', () => {
     renderPage()
     await waitFor(() => expect(screen.getByText(/已运行 1小时 0分钟/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '7d' }))
-    await waitFor(() => expect(screen.getByText('运行指标不可用。')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByText(/运行指标不可用/).length).toBeGreaterThan(0))
     // The sample itself is independent of the failed window and stays readable.
     expect(screen.getByText(/已运行 1小时 0分钟/)).toBeInTheDocument()
-    expect(document.querySelector('.monitoring-detail-status__sample')).toHaveTextContent(/采样/)
+    const sampleFact = screen.getByText('最近采样 / 运行', { selector: 'dt' }).nextElementSibling
+    expect(sampleFact).toHaveTextContent(/2026\/04\/24/)
+    expect(sampleFact).toHaveTextContent(/1小时 0分钟/)
     expect(screen.getByRole('button', { name: '重试运行指标' })).toBeInTheDocument()
   })
 
@@ -350,14 +352,14 @@ describe('MonitoringDetailPage source semantics', () => {
       return mockJSONResponse([])
     })
     vi.stubGlobal('fetch', fetchMock)
-    const { container } = renderPage()
+    renderPage()
     await waitFor(() => expect(screen.getByText(/已运行 1小时 0分钟/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '7d' }))
-    await waitFor(() => expect(screen.getByText('当前样本 尚无')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('尚无样本')).toBeInTheDocument())
     expect(screen.queryByText(/已运行 1小时 0分钟/)).not.toBeInTheDocument()
     // The heartbeat is its own evidence and is never replaced by the sample time.
-    const heartbeat = container.querySelector('.monitoring-detail-status__heartbeat')?.textContent ?? ''
-    expect(heartbeat).toContain('在线证据')
+    const heartbeat = screen.getByText('在线证据', { selector: 'dt' }).nextElementSibling?.textContent ?? ''
+    expect(heartbeat).not.toBe('')
     expect(heartbeat).not.toContain('—')
   })
 
@@ -397,7 +399,7 @@ describe('MonitoringDetailPage source semantics', () => {
         received_at: '2026-04-24T10:00:21Z',
       })
     })
-    await waitFor(() => expect(screen.getAllByText('41.0%').length).toBeGreaterThan(0))
+    await waitFor(() => expect(document.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).toHaveTextContent('41.0%'))
     act(() => socket.emitClose())
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 2100))
@@ -405,8 +407,8 @@ describe('MonitoringDetailPage source semantics', () => {
     await waitFor(() => expect(MockRuntimeWebSocket.instances.length).toBe(2))
     act(() => MockRuntimeWebSocket.instances[1]?.emitOpen())
     await waitFor(() => expect(factsCalls).toBeGreaterThan(1))
-    expect(screen.getAllByText('41.0%').length).toBeGreaterThan(0)
-    expect(screen.queryByText('9.0%')).not.toBeInTheDocument()
+    expect(document.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).toHaveTextContent('41.0%')
+    expect(document.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).not.toHaveTextContent('9.0%')
   })
 
   it('surfaces policy failure without inventing heartbeat freshness', async () => {
@@ -419,15 +421,16 @@ describe('MonitoringDetailPage source semantics', () => {
     }))
     const { container } = renderPage()
     await waitFor(() => expect(screen.getByRole('button', { name: '重试策略' })).toBeInTheDocument())
-    expect(screen.getByText(/阈值策略不可用/)).toBeInTheDocument()
+    expect(screen.getByText(/阈值不可用/)).toBeInTheDocument()
     // Without a policy nothing is coloured by an invented threshold.
-    expect(container.querySelectorAll('.metric-chart__alert-band').length).toBe(0)
-    const heartbeat = container.querySelector('.monitoring-detail-status__heartbeat')?.textContent ?? ''
-    expect(heartbeat).toContain('在线证据')
+    expect(container.querySelectorAll('.tb-limit').length).toBe(0)
+    const heartbeat = screen.getByText('在线证据', { selector: 'dt' }).nextElementSibling?.textContent ?? ''
+    expect(heartbeat).toContain('2026/04/24')
+    expect(heartbeat).not.toContain('心跳过期')
     expect(heartbeat).not.toContain('数据陈旧')
   })
 
-  it('marks stale heartbeat copy in the status band', async () => {
+  it('marks stale heartbeat copy in the notice and profile', async () => {
     vi.stubGlobal('WebSocket', MockRuntimeWebSocket)
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
@@ -443,9 +446,9 @@ describe('MonitoringDetailPage source semantics', () => {
       MockRuntimeWebSocket.instances[0]?.emitOpen()
       MockRuntimeWebSocket.instances[0]?.emitMessage({ type: 'online_evidence', monitoring_instance_id: 'mi_001', last_trusted_online_at: '2026-04-24T09:00:00Z', read_at: '2026-04-24T10:00:05Z' })
     })
-    await waitFor(() => expect(screen.getByText('可信心跳已超时')).toBeInTheDocument())
-    expect(container.querySelector('.monitoring-detail-status__stale')).toHaveTextContent('心跳超时')
-    expect(container.querySelector('.observability-notice--notice')).toHaveTextContent('可信心跳已超时')
+    await waitFor(() => expect(container.querySelector('.hf-notice[data-tone="stale"]')).toHaveTextContent('心跳过期'))
+    expect(container.querySelector('.hf-notice[data-tone="stale"]')).toHaveTextContent('下方读数停在那一刻')
+    expect(screen.getByText('在线证据', { selector: 'dt' }).nextElementSibling).toHaveTextContent('心跳过期')
   })
 
   it('does not copy sample time onto heartbeat when heartbeat is missing', async () => {
@@ -457,10 +460,10 @@ describe('MonitoringDetailPage source semantics', () => {
       if (path.includes('/runtime-facts')) return mockJSONResponse(facts('24h'))
       return mockJSONResponse([])
     }))
-    const { container } = renderPage()
+    renderPage()
     await waitFor(() => expect(screen.getAllByText(/未收到心跳/).length).toBeGreaterThan(0))
     // The sample time is not copied onto the heartbeat.
-    const heartbeat = container.querySelector('.monitoring-detail-status__heartbeat')?.textContent ?? ''
+    const heartbeat = screen.getByText('在线证据', { selector: 'dt' }).nextElementSibling?.textContent ?? ''
     expect(heartbeat).toContain('未收到心跳')
     expect(heartbeat).not.toContain('10:00')
   })
@@ -496,8 +499,8 @@ describe('MonitoringDetailPage source semantics', () => {
         received_at: '2026-04-24T10:00:12Z',
       })
     })
-    await waitFor(() => expect(screen.getAllByText('41.0%').length).toBeGreaterThan(0))
-    expect(screen.queryByText('9.0%')).not.toBeInTheDocument()
+    await waitFor(() => expect(document.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).toHaveTextContent('41.0%'))
+    expect(document.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).not.toHaveTextContent('9.0%')
     expect(screen.queryByText(/未收到心跳/)).not.toBeInTheDocument()
   })
 })

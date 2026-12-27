@@ -303,7 +303,8 @@ export function buildDecisionQueue(
 
   return [...uniqueRows.values()]
     .map((vps) => {
-      const subscription = selectPrimarySubscription(subscriptionsByVPS, vps.vps_id)
+      const primary = selectPrimarySubscription(subscriptionsByVPS, vps.vps_id)
+      const subscription = primary?.status === 'active' ? primary : null
       const qualityIssues = buildVPSQualityIssues(vps, subscription)
       // 与后端 renewal_within_window 同口径：决定不续费后登记续费日只是到期日，不再算续费待办
       const renewalDue = vps.renewal_decision !== 'cancel'

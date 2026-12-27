@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { Modal, MonoDigits, Timestamp } from '../../components/atoms'
+import { Button, Modal, MonoDigits } from '../../components/atoms'
 import {
   classifyAgentUpgradeError,
   issueAgentUpgradeSetupCommand,
@@ -9,10 +9,11 @@ import {
 } from '../../lib/agentUpgradeApi'
 import { ApiError } from '../../lib/apiRequest'
 import { useCopyToClipboard } from '../../lib/useCopyToClipboard'
+import { Icon, Notice } from '../../ui'
 import { AgentReleaseSourceControl, type AgentReleaseSourcePending } from './AgentReleaseSourceControl'
 import { isCommandSuperseded } from './agentUpgradePresentation'
-import '../monitoring-detail/MonitoringDetailWorkspace.css'
-import './AgentUpgrade.css'
+import { formatFullTime, formatShortTime } from './waveTrackModel'
+import './agent-upgrades.css'
 
 export type AgentUpgradeSetupDialogProps = {
   open: boolean
@@ -22,8 +23,6 @@ export type AgentUpgradeSetupDialogProps = {
 }
 
 type SetupFailure = { message: string; retryable: boolean }
-
-/** `auto-*` reports the copy made on generation; the rest report the operator's own copy button. */
 type CopyStatus = 'idle' | 'auto-copied' | 'auto-failed' | 'copied' | 'select-to-copy'
 
 type SetupState = {
@@ -33,14 +32,9 @@ type SetupState = {
   expired: boolean
   hidden: boolean
   copyStatus: CopyStatus
-  /** Center reported a newer download source than the shown command was built from; the command was dropped. */
   sourceChanged: boolean
-  /** The dropped command had already reached the clipboard, so the operator must not paste it. */
   staleClipboard: boolean
 }
-
-/** Control that takes focus after the focused one is removed (hide, re-expand, expiry). */
-type FocusTarget = 'copy' | 'reveal' | 'regenerate'
 
 const INITIAL_STATE: SetupState = {
   issue: null,
@@ -53,11 +47,10 @@ const INITIAL_STATE: SetupState = {
   staleClipboard: false,
 }
 
-/** setTimeout clamps longer delays to 1 ms; a grant is short-lived, so chain in bounded steps. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
-const setupSteps = [
-  '生成准备命令',
+const SETUP_STEPS = [
+  '生成含短期授权的准备命令',
   '在该主机的 root 或 sudo shell 粘贴执行一次',
   '主机回报后，在“在线升级 agent…”中预览并创建批次',
 ]
@@ -65,7 +58,7 @@ const setupSteps = [
 function describeSetupError(error: unknown): SetupFailure {
   if (error instanceof ApiError && error.code === 'upgrade_setup_https_required') {
     return {
-      message: 'Center 公开地址不是 HTTPS，不能为主机自动授权在线升级，未生成命令。HTTP 接入的主机仍会正常同步，但不支持在线升级。',
+      message: 'Center 公开地址不是 HTTPS，不能为主机自动授权在线升级，未生成命令。',
       retryable: false,
     }
   }
@@ -89,7 +82,6 @@ function describeSetupError(error: unknown): SetupFailure {
 
 export function AgentUpgradeSetupDialog(props: AgentUpgradeSetupDialogProps) {
   if (!props.open) return null
-  // Keyed per instance and unmounted on close: the command (a live grant) lives only in this dialog's memory.
   return <AgentUpgradeSetupDialogBody key={props.instanceId} {...props} />
 }
 
@@ -97,17 +89,16 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
   const { copy, copied } = useCopyToClipboard()
   const [state, setState] = useState<SetupState>(INITIAL_STATE)
   const [sourcePending, setSourcePending] = useState<AgentReleaseSourcePending>('idle')
-  /** Highest policy revision Center has shown in this dialog; revisions only grow. */
   const policyRevisionRef = useRef(-1)
   const requestRef = useRef(0)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
-  const commandRegionRef = useRef<HTMLDivElement>(null)
   const commandTextRef = useRef<HTMLElement>(null)
+  const commandBoxRef = useRef<HTMLDivElement>(null)
   const copyButtonRef = useRef<HTMLButtonElement>(null)
   const revealButtonRef = useRef<HTMLButtonElement>(null)
-  const regenerateButtonRef = useRef<HTMLButtonElement>(null)
-  const pendingFocusRef = useRef<FocusTarget | null>(null)
+  const generateButtonRef = useRef<HTMLButtonElement>(null)
+  const pendingFocusRef = useRef<'reveal' | 'copy' | 'generate' | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -117,62 +108,73 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
     }
   }, [])
 
-  // Runs after every commit: only moves focus when the focused control was just removed.
   useEffect(() => {
     const target = pendingFocusRef.current
     if (!target) return
     pendingFocusRef.current = null
-    const active = document.activeElement
-    if (active && active !== document.body && active.isConnected) return
-    const control = { copy: copyButtonRef, reveal: revealButtonRef, regenerate: regenerateButtonRef }[target].current
-    if (control && !control.disabled) control.focus()
-    else regenerateButtonRef.current?.closest<HTMLElement>('[role="dialog"]')?.focus()
-  })
+    if (target === 'reveal') revealButtonRef.current?.focus()
+    else if (target === 'copy') copyButtonRef.current?.focus()
+    else if (target === 'generate') generateButtonRef.current?.focus()
+  }, [state.hidden, state.expired])
 
-  const expiresAt = state.expired ? null : state.issue?.expires_at ?? null
+  // Expiry timer for the live grant
   useEffect(() => {
-    if (!expiresAt) return
-    const deadline = Date.parse(expiresAt)
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const check = () => {
-      const remaining = deadline - Date.now()
+    const expiresAt = state.issue?.expires_at
+    if (!expiresAt || state.expired) return
+    const target = Date.parse(expiresAt)
+    if (!Number.isFinite(target)) return
+    let timer = 0
+    const schedule = () => {
+      const remaining = target - Date.now()
       if (remaining <= 0) {
-        const active = document.activeElement
-        if (commandRegionRef.current?.contains(active) || revealButtonRef.current === active) {
-          pendingFocusRef.current = 'regenerate'
+        if (commandBoxRef.current?.contains(document.activeElement)) {
+          pendingFocusRef.current = 'generate'
         }
         setState((current) => (current.issue?.expires_at === expiresAt ? { ...current, expired: true } : current))
         return
       }
-      timer = setTimeout(check, Math.min(remaining, MAX_TIMER_MS))
+      timer = window.setTimeout(schedule, Math.min(remaining, MAX_TIMER_MS))
     }
-    check()
-    return () => clearTimeout(timer)
-  }, [expiresAt])
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [state.issue?.expires_at, state.expired])
 
   async function generate() {
     if (busyRef.current || sourcePending !== 'idle') return
-    const requestId = requestRef.current + 1
-    requestRef.current = requestId
     busyRef.current = true
-    setState((current) => ({ ...current, busy: true, failure: null }))
+    const requestId = ++requestRef.current
+    setState((current) => ({ ...current, busy: true, failure: null, sourceChanged: false, staleClipboard: false }))
     const live = () => mountedRef.current && requestRef.current === requestId
     try {
-      const issue = await issueAgentUpgradeSetupCommand(instanceId)
+      const issued = await issueAgentUpgradeSetupCommand(instanceId)
       if (!live()) return
-      // A policy read that finished while this request was in flight may already be newer than the command.
-      if (isCommandSuperseded(issue.release_source_revision, policyRevisionRef.current, 'read')) {
-        setState((current) => ({ ...INITIAL_STATE, sourceChanged: true, staleClipboard: current.staleClipboard }))
+      if (
+        issued.release_source_revision !== null
+        && policyRevisionRef.current > issued.release_source_revision
+      ) {
+        setState({ ...INITIAL_STATE, sourceChanged: true })
         return
       }
-      const copiedNow = await copy(issue.command)
+      const alreadyExpired = Number.isFinite(Date.parse(issued.expires_at)) && Date.parse(issued.expires_at) <= Date.now()
+      const autoCopied = !alreadyExpired && (await copy(issued.command))
       if (!live()) return
-      // A newer read can also land while the clipboard write is pending; check again before showing it.
-      if (isCommandSuperseded(issue.release_source_revision, policyRevisionRef.current, 'read')) {
-        setState((current) => ({ ...INITIAL_STATE, sourceChanged: true, staleClipboard: current.staleClipboard || copiedNow }))
+      if (
+        issued.release_source_revision !== null
+        && policyRevisionRef.current > issued.release_source_revision
+      ) {
+        setState({ ...INITIAL_STATE, sourceChanged: true, staleClipboard: autoCopied })
         return
       }
-      setState({ ...INITIAL_STATE, issue, copyStatus: copiedNow ? 'auto-copied' : 'auto-failed' })
+      setState({
+        issue: issued,
+        busy: false,
+        failure: null,
+        expired: alreadyExpired,
+        hidden: false,
+        copyStatus: alreadyExpired ? 'idle' : autoCopied ? 'auto-copied' : 'auto-failed',
+        sourceChanged: false,
+        staleClipboard: false,
+      })
     } catch (error: unknown) {
       if (!live()) return
       setState((current) => ({ ...current, busy: false, failure: describeSetupError(error), copyStatus: 'idle' }))
@@ -181,10 +183,6 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
     }
   }
 
-  /**
-   * Selects the visible command (focus stays on the copy button) and tries the legacy copy command.
-   * On failure the selection is left in place so Ctrl+C / ⌘C copies it.
-   */
   function copySelectedCommand() {
     const node = commandTextRef.current
     const selection = window.getSelection()
@@ -193,39 +191,32 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
     range.selectNodeContents(node)
     selection.removeAllRanges()
     selection.addRange(range)
-    let copiedNow = false
+    let ok = false
     try {
-      copiedNow = typeof document.execCommand === 'function' && document.execCommand('copy')
+      ok = typeof document.execCommand === 'function' && document.execCommand('copy')
     } catch {
-      copiedNow = false
+      ok = false
     }
-    if (copiedNow) selection.removeAllRanges()
-    return copiedNow
+    if (ok) selection.removeAllRanges()
+    return ok
   }
 
   async function copyManually(command: string) {
-    const copiedNow = (await copy(command)) || copySelectedCommand()
+    const ok = (await copy(command)) || copySelectedCommand()
     if (!mountedRef.current) return
     setState((current) =>
       current.issue?.command === command && !current.expired && !current.hidden
-        ? { ...current, copyStatus: copiedNow ? 'copied' : 'select-to-copy' }
+        ? { ...current, copyStatus: ok ? 'copied' : 'select-to-copy' }
         : current,
     )
   }
 
-  function setHidden(hidden: boolean) {
-    pendingFocusRef.current = hidden ? 'reveal' : 'copy'
-    setState((current) => ({ ...current, hidden }))
-  }
-
-  /** The shown command carries the source saved when it was issued; drop it once Center shows a newer one. */
   function handlePolicy(next: AgentReleaseSourceState, cause: 'read' | 'save') {
     policyRevisionRef.current = Math.max(policyRevisionRef.current, next.revision)
     setState((current) => (
       current.issue && isCommandSuperseded(current.issue.release_source_revision, next.revision, cause)
         ? {
             ...INITIAL_STATE,
-            // A regeneration may be in flight; it still owns the busy state and will settle it.
             busy: current.busy,
             failure: current.failure,
             sourceChanged: true,
@@ -236,7 +227,6 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
   }
 
   const savingSource = sourcePending === 'saving'
-
   function requestClose() {
     if (!busyRef.current && !savingSource) onClose()
   }
@@ -250,49 +240,51 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
       open
       title={`准备在线升级 · ${displayName}`}
       titleHeading="h2"
+      contentClassName="hf-sheet"
       size="lg"
       persistent={busy || savingSource}
       onClose={requestClose}
       footer={
-        <div className="monitoring-detail-drawer__footer">
+        <div className="up-setup__footer">
           {failure ? (
-            <p role="alert" className="monitoring-detail-drawer__error">
+            <span role="alert" className="up-setup__footer-msg">
               <MonoDigits>{failure.message}</MonoDigits>
-            </p>
+            </span>
+          ) : sourcePending !== 'idle' ? (
+            <span className="up-setup__footer-note">
+              {savingSource ? '正在保存下载来源…' : '请先保存或撤销下载来源修改。'}
+            </span>
           ) : null}
-          {sourcePending !== 'idle' ? (
-            <p className="agent-upgrade-quiet">{savingSource ? '正在保存下载来源…' : '先保存或撤销下载来源修改。'}</p>
-          ) : null}
-          <button
-            ref={regenerateButtonRef}
-            type="button"
-            className={`btn md ${issue ? 'secondary' : 'primary'}`}
+          <Button
+            ref={generateButtonRef}
+            variant={issue ? 'secondary' : 'primary'}
+            size="md"
             disabled={busy || blocked || sourcePending !== 'idle'}
             onClick={() => void generate()}
           >
             {busy ? '正在生成…' : issue ? '重新生成准备命令' : '生成准备命令'}
-          </button>
+          </Button>
           {issue ? (
-            <button type="button" className="btn md primary" disabled={busy || savingSource} onClick={requestClose}>
+            <Button variant="primary" size="md" disabled={busy || savingSource} onClick={requestClose}>
               完成
-            </button>
+            </Button>
           ) : null}
         </div>
       }
     >
-      <div className="monitoring-detail-onboarding">
-        <ol className="monitoring-detail-onboarding__steps">
-          {setupSteps.map((step, index) => (
+      <div className="up-setup">
+        <ol className="up-setup__steps">
+          {SETUP_STEPS.map((step, idx) => (
             <li key={step}>
-              <span className="monitoring-detail-onboarding__index">{index + 1}</span>
-              {step}
+              <span className="up-setup__step-num">{idx + 1}</span>
+              <span>{step}</span>
             </li>
           ))}
         </ol>
-        <p className="monitoring-detail-onboarding__secret">
-          这是一次性准备：命令为这台已接入的主机安装在线升级助手，并以主机签名完成登记；保留现有接入绑定，不新建监控实例，也无需另行配置密钥或环境变量。
-          {' '}命令含短期授权，不要写入工单、聊天、日志或截图；过期后请重新生成。
-        </p>
+
+        <Notice tone="alert">
+          命令含短期授权，切勿写入工单、聊天、日志或截图；过期后重新生成。仅安装在线升级助手并保留现有绑定。
+        </Notice>
 
         <AgentReleaseSourceControl
           context="setup"
@@ -304,64 +296,72 @@ function AgentUpgradeSetupDialogBody({ instanceId, displayName, onClose }: Agent
         />
 
         {sourceChanged ? (
-          <p
-            className={`monitoring-detail-onboarding__${staleClipboard ? 'status monitoring-detail-onboarding__status--error' : 'hint'}`}
-            role={staleClipboard ? 'alert' : 'status'}
-          >
-            Center 的下载来源已比准备命令更新，旧命令已从页面移除；请重新生成，新命令将使用当前保存的来源。
-            {staleClipboard ? '剪贴板里已复制的旧命令已过时，请勿粘贴执行。' : null}
-          </p>
+          <Notice tone={staleClipboard ? 'critical' : 'alert'}>
+            下载来源已更新，旧命令已移除，请重新生成。
+            {staleClipboard ? '剪贴板中的旧命令已过时，请勿粘贴执行。' : null}
+          </Notice>
         ) : null}
 
         {expired && issue ? (
-          <p className="monitoring-detail-onboarding__status monitoring-detail-onboarding__status--error" role="alert">
-            准备命令已于 <Timestamp value={issue.expires_at} mode="both" /> 过期，已从页面移除。如主机尚未执行，请重新生成。
-          </p>
-        ) : issue ? (
-          <p className="monitoring-detail-onboarding__hint" role="status">
-            主机执行成功并发送签名回报后，Center 才会确认升级资格；结果以“在线升级 agent…”的预览为准。
-          </p>
+          <Notice tone="critical">
+            准备命令已于 <span className="mono">{formatShortTime(issue.expires_at)}</span> 过期并移除；如未执行请重新生成。
+          </Notice>
         ) : null}
 
         {showCommand ? (
-          <div ref={commandRegionRef} className="monitoring-detail-onboarding__command" aria-label="在线升级准备命令">
+          <div ref={commandBoxRef} className="up-setup__cmd" aria-label="在线升级准备命令">
             {copyStatus === 'auto-copied' || copyStatus === 'copied' ? (
-              <p className="monitoring-detail-onboarding__status" role="status">
-                {copyStatus === 'auto-copied' ? '准备命令已自动复制到剪贴板。' : '准备命令已复制到剪贴板。'}
-              </p>
+              <span className="hf-sub" role="status">
+                {copyStatus === 'auto-copied' ? '已自动复制到剪贴板。' : '已复制到剪贴板。'}
+              </span>
             ) : copyStatus === 'auto-failed' || copyStatus === 'select-to-copy' ? (
-              <p className="monitoring-detail-onboarding__status monitoring-detail-onboarding__status--error" role="alert">
-                {copyStatus === 'auto-failed'
-                  ? '自动复制失败，请使用手动复制按钮。'
-                  : '复制失败：命令已选中，请按 Ctrl+C（macOS 为 ⌘C）复制。'}
-              </p>
+              <span className="up-cache__err" role="alert">
+                {copyStatus === 'auto-failed' ? '自动复制失败，请手动复制。' : '命令已选中，请按 Ctrl+C / ⌘C 复制。'}
+              </span>
             ) : null}
-            <div className="onboarding-snippet">
-              <pre>
-                <code ref={commandTextRef}>{issue.command}</code>
-              </pre>
-              <button ref={copyButtonRef} type="button" className="btn md ghost" onClick={() => void copyManually(issue.command)}>
-                {copied ? '已复制' : '复制准备命令'}
-              </button>
-            </div>
-            <dl className="monitoring-detail-onboarding__facts">
-              <div>
-                <dt>过期时间</dt>
-                <dd>
-                  <Timestamp value={issue.expires_at} mode="both" />
-                </dd>
+
+            <pre>
+              <code ref={commandTextRef}>{issue.command}</code>
+            </pre>
+
+            <div className="up-setup__cmd-bar">
+              <span title={formatFullTime(issue.expires_at)}>
+                过期时间 <span className="mono">{formatShortTime(issue.expires_at)}</span>
+              </span>
+              <div className="hf-row">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    pendingFocusRef.current = 'reveal'
+                    setState((c) => ({ ...c, hidden: true }))
+                  }}
+                >
+                  已保存，隐藏命令
+                </Button>
+                <Button ref={copyButtonRef} variant="secondary" size="sm" onClick={() => void copyManually(issue.command)}>
+                  <Icon name={copied ? 'check' : 'copy'} size={13} />
+                  {copied ? '已复制' : '复制准备命令'}
+                </Button>
               </div>
-            </dl>
-            <button type="button" className="btn md ghost" onClick={() => setHidden(true)}>
-              已保存，隐藏命令
-            </button>
+            </div>
           </div>
         ) : issue && hidden && !expired ? (
-          <div className="monitoring-detail-onboarding__command">
-            <p className="monitoring-detail-onboarding__secret">准备命令已隐藏。关闭本窗口后不会保留，过期前可重新展开。</p>
-            <button ref={revealButtonRef} type="button" className="btn md secondary" onClick={() => setHidden(false)}>
-              重新展开命令
-            </button>
+          <div className="up-setup__cmd">
+            <div className="up-setup__cmd-bar">
+              <span>准备命令已隐藏，关闭窗口后不会保留。</span>
+              <Button
+                ref={revealButtonRef}
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  pendingFocusRef.current = 'copy'
+                  setState((c) => ({ ...c, hidden: false }))
+                }}
+              >
+                重新展开命令
+              </Button>
+            </div>
           </div>
         ) : null}
       </div>

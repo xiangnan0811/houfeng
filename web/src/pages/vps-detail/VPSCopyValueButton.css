@@ -1,0 +1,6 @@
+@layer pages {
+.vps-copy-value { display: inline-flex }
+.as-copy { display: inline-flex; align-items: center; gap: 4px; min-width: 26px; min-height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-s); background: none; color: var(--dim); font: 500 12px/18px var(--font-sans); transition: color var(--quick), background var(--quick) }
+.as-copy:hover { background: var(--press); color: var(--text) }
+.as-copy--copied, .as-copy--copied:hover { color: var(--accent) } .as-copy--failed { color: var(--red) }
+}

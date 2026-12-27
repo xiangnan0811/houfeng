@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
-import { TabPanel } from '../components/atoms'
 import { PageState } from '../components/PageState'
 import {
   ApiError,
@@ -13,6 +12,7 @@ import {
   postMonitoringInstanceBatch,
   getMonitoringInstanceManagementReview,
 } from '../lib/api'
+import { COMMAND_LABELS } from '../config/commands'
 import { resolveThresholds, type MetricThresholds } from '../config/thresholds'
 import type {
   GlobalActionConfirmation,
@@ -22,14 +22,15 @@ import type {
   MonitoringInstanceSparklinesResponse,
 } from '../lib/types'
 import { requiresSharedImpactConfirmation } from '../lib/assetLifecycle'
+import { cx, Icon, Notice, PageHead, Panel } from '../ui'
+import { hostReadings } from '../lib/hostReadings'
+import { FleetFilters } from './monitoring/FleetFilters'
+import { FleetTable } from './monitoring/FleetTable'
+import { QuickViews } from './monitoring/QuickViews'
+import { SelectionBar } from './monitoring/SelectionBar'
+import './monitoring/fleet.css'
 import { AgentUpgradePlanDialog } from './agent-upgrades/AgentUpgradePlanDialog'
 import { agentUpgradeBatchPath } from './agent-upgrades/agentUpgradeRoutes'
-import { MonitoringHero } from './monitoring/MonitoringHero'
-import { MonitoringInstancesBatchPanel } from './monitoring/MonitoringInstancesBatchPanel'
-import { MonitoringInstancesFilterPanel } from './monitoring/MonitoringInstancesFilterPanel'
-import { MonitoringInstancesListSection } from './monitoring/MonitoringInstancesListSection'
-import { buildMonitoringInstancesTableColumns } from './monitoring/MonitoringInstancesTableColumns'
-import { MonitoringToolbar } from './monitoring/MonitoringToolbar'
 import { classifyHeartbeatFreshness, HEARTBEAT_RECONNECT_DETAIL, readHeartbeatFreshnessPolicy } from './monitoring/heartbeatFreshness'
 import { useHeartbeatReconnect } from './monitoring/useHeartbeatReconnect'
 import {
@@ -55,6 +56,8 @@ import {
   parseMonitoringSearchQuery,
   parseMonitoringSelectedIds,
   parseMonitoringSortState,
+  quickViewPanelId,
+  quickViewTabId,
   writeMonitoringFilters,
   writeMonitoringQuickView,
   writeMonitoringSearchQuery,
@@ -69,6 +72,15 @@ import type {
   MonitoringInstanceSortKey,
   MonitoringInstanceSortState,
 } from './monitoring/types'
+
+const QUICK_VIEW_ID_BASE = 'monitoring-quick-view'
+
+const BATCH_ACTION_LABELS: Record<string, string> = {
+  'enter-maintenance': '进入维护',
+  'exit-maintenance': '退出维护',
+  pause: '暂停监控',
+  resume: '恢复监控',
+}
 
 function describeError(error: unknown, fallback: string) {
   if (error instanceof ApiError) return error.message
@@ -97,6 +109,7 @@ export function MonitoringPage() {
   const [pendingBatchAction, setPendingBatchAction] = useState<string | null>(null)
   const [frozenBatchIds, setFrozenBatchIds] = useState<string[] | null>(null)
   const [batchError, setBatchError] = useState<string | null>(null)
+  const [batchNotice, setBatchNotice] = useState<string | null>(null)
   const [batchPauseReviews, setBatchPauseReviews] = useState<MonitoringInstanceManagementReview[]>([])
   const [batchPauseConfirmations, setBatchPauseConfirmations] = useState<Record<string, GlobalActionConfirmation>>({})
   const [commandOpen, setCommandOpen] = useState(false)
@@ -124,8 +137,12 @@ export function MonitoringPage() {
   const waiting = useHeartbeatReconnect(records, () => {
     if (!refreshing) setListReloadKey((key) => key + 1)
   })
-  const monitoring = useMemo(() => waiting.size === 0 ? records : records.map((record) =>
-    waiting.has(record.monitoring_instance_id) ? { ...record, waitingForHeartbeat: true } : record,
+  const monitoring = useMemo(() => (
+    waiting.size === 0
+      ? records
+      : records.map((record) => (
+        waiting.has(record.monitoring_instance_id) ? { ...record, waitingForHeartbeat: true } : record
+      ))
   ), [records, waiting])
 
   useEffect(() => {
@@ -141,7 +158,14 @@ export function MonitoringPage() {
       .then((result) => {
         if (generation !== listGeneration.current) return
         loadedRef.current = true
-        setMonitoringInstances(result.filter((record) => !record.archived_at && record.lifecycle_status !== '已退役' && record.is_current !== false && record.vps_lifecycle_status !== 'archived'))
+        setMonitoringInstances(
+          result.filter((record) => (
+            !record.archived_at &&
+            record.lifecycle_status !== '已退役' &&
+            record.is_current !== false &&
+            record.vps_lifecycle_status !== 'archived'
+          )),
+        )
         setError(null)
         setSnapshotReadAt(new Date())
         setLoading(false)
@@ -175,6 +199,7 @@ export function MonitoringPage() {
       sparkGeneration.current += 1
     }
   }, [sparkReloadKey])
+
   useEffect(() => {
     const generation = ++runtimeSummariesGeneration.current
     listMonitoringInstanceRuntimeSummaries()
@@ -191,7 +216,6 @@ export function MonitoringPage() {
       runtimeSummariesGeneration.current += 1
     }
   }, [runtimeSummariesReloadKey])
-
 
   useEffect(() => {
     const generation = ++settingsGeneration.current
@@ -233,7 +257,21 @@ export function MonitoringPage() {
     return map
   }, [monitoring, heartbeatPolicy, snapshotReadAt, settingsResolved])
 
-  const abnormalMonitoringInstanceCount = useMemo(() => countAbnormalMonitoringInstances(monitoring), [monitoring])
+  const staleHeartbeatCount = useMemo(() => {
+    let count = 0
+    for (const monitoringInstance of monitoring) {
+      if (waiting.has(monitoringInstance.monitoring_instance_id)) continue
+      if (freshnessById.get(monitoringInstance.monitoring_instance_id)?.kind === 'stale') {
+        count += 1
+      }
+    }
+    return count
+  }, [monitoring, freshnessById, waiting])
+
+  const abnormalMonitoringInstanceCount = useMemo(
+    () => countAbnormalMonitoringInstances(monitoring),
+    [monitoring],
+  )
   const pendingOnboardingMonitoringInstanceCount = useMemo(
     () => countPendingOnboardingMonitoringInstances(monitoring),
     [monitoring],
@@ -259,6 +297,11 @@ export function MonitoringPage() {
     })
   }, [baseMonitoringInstances, filterState, searchQuery])
 
+  const readingsById = useMemo(
+    () => new Map(monitoring.map((m) => [m.monitoring_instance_id, hostReadings(sparklines, m.monitoring_instance_id, thresholds)])),
+    [monitoring, sparklines, thresholds],
+  )
+
   const sortedFilteredMonitoringInstances = useMemo(() => {
     if (!sortState) return filteredMonitoringInstances
     const sorted = [...filteredMonitoringInstances]
@@ -272,6 +315,13 @@ export function MonitoringPage() {
         cmp = monitoringLocationLine(a).localeCompare(monitoringLocationLine(b), 'zh-Hans-CN')
       } else if (sortState.key === 'health') {
         cmp = compareMonitoringHealth(a, b)
+      } else if (sortState.key === 'cpu' || sortState.key === 'mem' || sortState.key === 'disk') {
+        const av = readingsById.get(a.monitoring_instance_id)?.[sortState.key].latest
+        const bv = readingsById.get(b.monitoring_instance_id)?.[sortState.key].latest
+        if (av == null && bv == null) return 0
+        if (av == null) return 1
+        if (bv == null) return -1
+        cmp = av - bv
       } else if (sortState.key === 'heartbeat') {
         cmp = compareMonitoringHeartbeat(
           freshnessById.get(a.monitoring_instance_id) ?? { kind: 'missing' },
@@ -281,7 +331,7 @@ export function MonitoringPage() {
       return sortState.direction === 'desc' ? -cmp : cmp
     })
     return sorted
-  }, [filteredMonitoringInstances, sortState, freshnessById])
+  }, [filteredMonitoringInstances, sortState, freshnessById, readingsById])
 
   const visibleEligibleIds = useMemo(
     () => sortedFilteredMonitoringInstances
@@ -373,10 +423,18 @@ export function MonitoringPage() {
     if (sortState?.key === sortKey) {
       nextSort = { key: sortKey, direction: sortState.direction === 'asc' ? 'desc' : 'asc' }
     } else {
-      nextSort = { key: sortKey, direction: 'asc' }
+      nextSort = { key: sortKey, direction: ['cpu', 'mem', 'disk', 'health'].includes(sortKey) ? 'desc' : 'asc' }
     }
     const next = new URLSearchParams(searchParams)
     writeMonitoringSort(next, nextSort)
+    navigateQuery(next, true)
+  }
+
+  function sortOldestHeartbeat() {
+    if (navigationLocked) return
+    const next = new URLSearchParams(searchParams)
+    if (quickView !== 'all') writeMonitoringQuickView(next, 'all')
+    writeMonitoringSort(next, { key: 'heartbeat', direction: 'asc' })
     navigateQuery(next, true)
   }
 
@@ -428,11 +486,17 @@ export function MonitoringPage() {
     const monitoringInstanceIDs = batchTargetIds
     if (action === 'agent-upgrade') {
       if (monitoringInstanceIDs.length === 0) return
+      setBatchError(null)
+      setBatchNotice(null)
       setFrozenBatchIds([...monitoringInstanceIDs])
       setUpgradeOpen(true)
       return
     }
     if (action === 'pause') {
+      setBatchError(null)
+      setBatchNotice(null)
+      setBatchPauseReviews([])
+      setBatchPauseConfirmations({})
       setFrozenBatchIds([...monitoringInstanceIDs])
       setPendingBatchAction('pause')
       return
@@ -444,11 +508,21 @@ export function MonitoringPage() {
     setFrozenBatchIds([...monitoringInstanceIDs])
     setBatchSubmitting(true)
     setBatchError(null)
+    setBatchNotice(null)
     try {
       const res = await postMonitoringInstanceBatch(monitoringInstanceIDs, action)
       const failed = res.results.filter((result) => !result.ok)
       if (failed.length > 0) {
-        setBatchError(`${failed.length}/${monitoringInstanceIDs.length} 个监控实例失败`)
+        const succeeded = monitoringInstanceIDs.length - failed.length
+        const actionName = BATCH_ACTION_LABELS[action] ?? '批量操作'
+        setBatchError(
+          succeeded > 0
+            ? `${actionName}部分失败：${succeeded} 台已生效，${failed.length}/${monitoringInstanceIDs.length} 个监控实例失败`
+            : `${failed.length}/${monitoringInstanceIDs.length} 个监控实例失败`,
+        )
+      } else {
+        const actionName = BATCH_ACTION_LABELS[action] ?? '批量操作'
+        setBatchNotice(`已对 ${monitoringInstanceIDs.length} 台监控实例执行「${actionName}」`)
       }
     } catch (e) {
       setBatchError(describeError(e, '批量操作失败'))
@@ -471,6 +545,7 @@ export function MonitoringPage() {
     setFrozenBatchIds([...monitoringInstanceIDs])
     setBatchSubmitting(true)
     setBatchError(null)
+    setBatchNotice(null)
     try {
       const reviews = await Promise.all(monitoringInstanceIDs.map(async (id) => {
         try {
@@ -508,8 +583,12 @@ export function MonitoringPage() {
       const failed = res.results.filter((result) => !result.ok)
       if (failed.length > 0) {
         setBatchError(`${failed.length}/${monitoringInstanceIDs.length} 个监控实例失败`)
+      } else {
+        setBatchNotice(`已暂停 ${monitoringInstanceIDs.length} 台监控实例`)
       }
       setPendingBatchAction(null)
+      setBatchPauseReviews([])
+      setBatchPauseConfirmations({})
       replaceSelectedIds([])
       setFrozenBatchIds(null)
     } catch (e) {
@@ -533,6 +612,7 @@ export function MonitoringPage() {
     setFrozenBatchIds([...monitoringInstanceIDs])
     setBatchSubmitting(true)
     setBatchError(null)
+    setBatchNotice(null)
     let failCount = 0
     for (const monitoringInstanceID of monitoringInstanceIDs) {
       try {
@@ -548,127 +628,336 @@ export function MonitoringPage() {
     setCommandID('')
     if (failCount > 0) {
       setBatchError(`${monitoringInstanceIDs.length - failCount} 个监控实例已下发，${failCount} 个失败，等待 agent 执行`)
+    } else {
+      const commandName = COMMAND_LABELS[selectedCommandID] ?? selectedCommandID
+      setBatchNotice(`已向 ${monitoringInstanceIDs.length} 台监控实例下发 ${commandName}，等待 agent 执行`)
     }
     refreshAll()
   }
 
-  const columns = buildMonitoringInstancesTableColumns({
-    selectedIds: selectedIdsForView,
-    allVisibleSelected,
-    someVisibleSelected,
-    sparklines,
-    thresholds,
-    detailState,
-    freshnessById,
-    snapshotReadAt,
-    navigationLocked,
-    onToggleSelected: toggleSelected,
-    onToggleSelectAll: toggleSelectAll,
-    runtimeSummaries,
-  })
   const compareHref = selectedIdsForView.length === 2
     ? `/monitoring/compare?${selectedIdsForView.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`
     : ''
   const settingsFreshnessUnavailable = settingsResolved && heartbeatPolicy === null
   const summaryCountsReady = snapshotReadAt !== null
+  const empty = !hasActiveFilters && searchQuery.trim() === '' && baseMonitoringInstances.length === 0
+
+  type PageNotice = {
+    key: string
+    tone: 'critical' | 'alert' | 'stale' | 'ok'
+    text: string
+    action?: { label: string; onClick: () => void }
+  }
+
+  const notices: PageNotice[] = []
+  if (batchError && pendingBatchAction !== 'pause') {
+    notices.push({
+      key: 'batch-error',
+      tone: 'critical',
+      text: batchError,
+      action: { label: '关闭', onClick: () => setBatchError(null) },
+    })
+  } else if (batchNotice) {
+    notices.push({
+      key: 'batch-notice',
+      tone: 'ok',
+      text: batchNotice,
+      action: { label: '关闭', onClick: () => setBatchNotice(null) },
+    })
+  }
+  if (waiting.size > 0 && sortedFilteredMonitoringInstances.some((record) => waiting.has(record.monitoring_instance_id))) {
+    notices.push({ key: 'waiting', tone: 'stale', text: HEARTBEAT_RECONNECT_DETAIL })
+  }
+  if (error && monitoring.length > 0) {
+    notices.push({
+      key: 'list',
+      tone: 'critical',
+      text: `列表刷新失败，仍显示上次读取结果。${error}`,
+      action: { label: '重试', onClick: refreshAll },
+    })
+  }
+  if (sparklines?.history_bucket_alignment === 'may_be_approximate') {
+    notices.push({
+      key: 'approx',
+      tone: 'stale',
+      text: '历史趋势中的归档时间桶可能与图表刻度近似对齐。',
+    })
+  }
+  if (sparklinesError) {
+    notices.push({
+      key: 'spark',
+      tone: 'alert',
+      text: `24 小时历史趋势不可用。${sparklinesError}`,
+      action: { label: '重试趋势', onClick: () => setSparkReloadKey((key) => key + 1) },
+    })
+  }
+  if (runtimeSummariesError) {
+    notices.push({
+      key: 'runtime',
+      tone: 'alert',
+      text: `${runtimeSummaries ? '运行时长与网络速率刷新失败，仍显示上次读取结果。' : '运行时长与网络速率不可用。'}${runtimeSummariesError}`,
+      action: { label: '重试运行指标', onClick: () => setRuntimeSummariesReloadKey((key) => key + 1) },
+    })
+  }
+  if (settingsFreshnessUnavailable) {
+    notices.push({
+      key: 'policy',
+      tone: 'alert',
+      text: `新鲜度策略不可用，心跳时间仍保留。${thresholds ? '' : '指标颜色不按配置阈值着色。'}${settingsError && settingsError !== '新鲜度策略不可用' ? settingsError : ''}`,
+      action: { label: '重试策略', onClick: () => setSettingsReloadKey((key) => key + 1) },
+    })
+  }
 
   return (
-    <div className="page monitoring-page">
-      <MonitoringHero
-        snapshotReadAt={snapshotReadAt}
-        refreshing={refreshing || loading}
-        refreshLocked={navigationLocked}
-        onRefresh={refreshAll}
+    <div className="hf-page fl">
+      <PageHead
+        title="监控"
+        meta={
+          snapshotReadAt ? (
+            <span className="fl-head-meta">
+              <span title={snapshotReadAt.toLocaleString('zh-CN')}>
+                {monitoring.length} 台 · {snapshotReadAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 读取
+              </span>
+              {staleHeartbeatCount > 0 ? (
+                <>
+                  <span className="fl-head-sep" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    className={cx('fl-head-stale', sortState?.key === 'heartbeat' && sortState.direction === 'asc' && 'is-sorted')}
+                    disabled={navigationLocked}
+                    title="点击按最久未上报心跳排序"
+                    onClick={sortOldestHeartbeat}
+                  >
+                    <Icon name="clock" size={12} />
+                    {staleHeartbeatCount} 台数据陈旧
+                  </button>
+                </>
+              ) : null}
+            </span>
+          ) : null
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn md ghost"
+              onClick={refreshAll}
+              disabled={refreshing || loading || navigationLocked}
+            >
+              <Icon name="refresh" size={14} className={refreshing ? 'fl-turning' : ''} />
+              {refreshing ? '正在刷新…' : '刷新'}
+            </button>
+            <Link
+              className="btn md ghost"
+              to="/monitoring/upgrades"
+              aria-disabled={navigationLocked || undefined}
+              onClick={(event) => {
+                if (navigationLocked) event.preventDefault()
+              }}
+            >
+              Agent 升级记录
+            </Link>
+            <Link
+              className="btn md primary"
+              to="/vps?view=unlinked"
+              title="从尚未关联监控的 VPS 创建实例并接入 agent"
+              aria-disabled={navigationLocked || undefined}
+              onClick={(event) => {
+                if (navigationLocked) event.preventDefault()
+              }}
+            >
+              从未关联 VPS 接入
+            </Link>
+          </>
+        }
       />
 
-      <MonitoringToolbar
-        quickView={quickView}
-        quickViews={[
-          { value: 'all', label: '全部', ...(summaryCountsReady ? { count: monitoring.length } : {}) },
-          { value: 'abnormal', label: '异常', ...(summaryCountsReady ? { count: abnormalMonitoringInstanceCount } : {}) },
-          { value: 'onboarding', label: '待接入', ...(summaryCountsReady ? { count: pendingOnboardingMonitoringInstanceCount } : {}) },
-          { value: 'runtime-attention', label: '维护/暂停', ...(summaryCountsReady ? { count: maintenanceOrPausedMonitoringInstanceCount } : {}) },
-          { value: 'binding-conflict', label: '绑定异常', ...(summaryCountsReady ? { count: bindingConflictMonitoringInstanceCount } : {}) },
-        ]}
-        navigationLocked={navigationLocked}
-        onQuickViewChange={setQuickView}
-        filters={(
-          <MonitoringInstancesFilterPanel
-            searchQuery={searchQuery}
-            hasActiveFilters={hasActiveFilters}
-            filterState={filterState}
-            groupOptions={groupOptions}
-            regionOptions={regionOptions}
-            cityOptions={cityOptions}
-            providerOptions={providerOptions}
-            labelOptions={labelOptions}
+      {notices.map((notice) => (
+        <Notice
+          key={notice.key}
+          tone={notice.tone}
+          action={
+            notice.action ? (
+              <button type="button" className="btn sm ghost" onClick={notice.action.onClick}>
+                {notice.action.label}
+              </button>
+            ) : null
+          }
+        >
+          {notice.text}
+        </Notice>
+      ))}
+
+      <Panel flush className="fl-panel" aria-label="监控实例">
+        <div className="hf-toolbar">
+          <QuickViews
+            idBase={QUICK_VIEW_ID_BASE}
+            label="关注视图"
+            value={quickView}
             disabled={navigationLocked}
-            batch={(
-              <MonitoringInstancesBatchPanel
-                selectedCount={selectedIdsForView.length}
-                confirmedBatchCount={batchTargetIds.length}
-                batchSubmitting={batchSubmitting}
-                batchError={batchError}
-                commandOpen={commandOpen}
-                commandID={commandID}
-                pendingBatchAction={pendingBatchAction}
-                navigationLocked={navigationLocked}
-                compareHref={compareHref}
-                compareState={detailState}
-                onBatchAction={(action) => void executeBatchAction(action)}
-                onCommandOpenChange={(open) => {
-                  setCommandOpen(open)
-                  if (open) setFrozenBatchIds([...selectedIdsForView])
-                  else if (pendingBatchAction === null) setFrozenBatchIds(null)
-                }}
-                onCommandIDChange={setCommandID}
-                onExecuteBatchCommand={(commandId, options) => void executeBatchCommand(commandId, options)}
-                onConfirmBatchPause={() => void executeBatchPauseConfirmed()}
-                pauseSharedContent={batchPauseReviews.length > 0 ? (
-                  <div>
-                    {batchPauseReviews.map((review) => {
-                      const id = review.record.monitoring_instance_id
-                      if (!requiresSharedImpactConfirmation(review.dependency_impacts ?? [], 'monitoring_instance', id)) return null
-                      const checked = Boolean(batchPauseConfirmations[id]?.confirm_shared_impact)
-                      return (
-                        <label key={id}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(event) => {
-                              setBatchPauseConfirmations((current) => ({
-                                ...current,
-                                [id]: {
-                                  preview_digest: review.preview_digest,
-                                  confirm_shared_impact: event.target.checked,
-                                },
-                              }))
-                            }}
-                          />
-                          <span>确认 {review.record.display_name || id} 对多台 VPS 的影响。摘要 {review.preview_digest}</span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                ) : null}
-                onCancelBatchPause={() => {
-                  setPendingBatchAction(null)
-                  setFrozenBatchIds(null)
-                  setBatchPauseReviews([])
-                  setBatchPauseConfirmations({})
-                }}
-              />
-            )}
-            onSearchChange={setSearchQuery}
-            onClearAll={clearFilterFields}
-            onSingleFilterChange={(key, value) => {
-              if (key === 'run_status') applyFilters({ ...filterState, runStatus: value })
-              else applyFilters({ ...filterState, [key]: value })
-            }}
-            onMultiFilterChange={(_key, values) => applyFilters({ ...filterState, labels: values })}
+            onChange={setQuickView}
+            items={[
+              { value: 'all', label: '全部', count: summaryCountsReady ? monitoring.length : undefined },
+              { value: 'abnormal', label: '异常', tone: 'critical', count: summaryCountsReady ? abnormalMonitoringInstanceCount : undefined },
+              { value: 'onboarding', label: '待接入', tone: 'notice', count: summaryCountsReady ? pendingOnboardingMonitoringInstanceCount : undefined },
+              { value: 'runtime-attention', label: '维护/暂停', tone: 'maintenance', count: summaryCountsReady ? maintenanceOrPausedMonitoringInstanceCount : undefined },
+              { value: 'binding-conflict', label: '绑定异常', tone: 'alert', count: summaryCountsReady ? bindingConflictMonitoringInstanceCount : undefined },
+            ]}
           />
-        )}
+          <span className="hf-spring" />
+          <label className={cx('hf-search fl-search', navigationLocked && 'is-disabled')}>
+            <Icon name="search" size={15} />
+            <input
+              type="search"
+              value={searchQuery}
+              placeholder="名称、ID、位置或标签"
+              aria-label="搜索监控实例"
+              disabled={navigationLocked}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                disabled={navigationLocked}
+                onClick={() => setSearchQuery('')}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            ) : null}
+          </label>
+          <FleetFilters
+            value={filterState}
+            disabled={navigationLocked}
+            onChange={applyFilters}
+            onClear={clearFilterFields}
+            active={hasActiveFilters}
+            options={{
+              group: groupOptions,
+              region: regionOptions,
+              city: cityOptions,
+              provider: providerOptions,
+              labels: labelOptions,
+            }}
+          />
+        </div>
+
+        <div
+          id={quickViewPanelId(QUICK_VIEW_ID_BASE)}
+          role="tabpanel"
+          aria-labelledby={quickViewTabId(QUICK_VIEW_ID_BASE, quickView)}
+        >
+          {loading && monitoring.length === 0 ? (
+            <PageState kind="loading" title="正在加载监控实例列表…" />
+          ) : error && monitoring.length === 0 ? (
+            <PageState
+              kind="error"
+              title="监控实例列表不可用"
+              description={error}
+              action={
+                <button type="button" className="btn md secondary" onClick={refreshAll}>
+                  重试
+                </button>
+              }
+            />
+          ) : sortedFilteredMonitoringInstances.length === 0 ? (
+            <EmptyFleet
+              view={quickView}
+              scoped={empty}
+              onClear={clearAllFilters}
+              onOnboard={() => navigate('/vps?view=unlinked')}
+            />
+          ) : (
+            <FleetTable
+              rows={sortedFilteredMonitoringInstances}
+              readings={readingsById}
+              runtime={runtimeSummaries}
+              freshness={freshnessById}
+              readAt={snapshotReadAt}
+              selected={selectedSet}
+              allSelected={allVisibleSelected}
+              someSelected={someVisibleSelected}
+              locked={navigationLocked}
+              busy={refreshing}
+              sort={sortState}
+              onSort={handleSortChange}
+              onToggle={toggleSelected}
+              onToggleAll={toggleSelectAll}
+              detailState={detailState}
+              approximate={sparklines?.history_bucket_alignment === 'may_be_approximate'}
+            />
+          )}
+        </div>
+      </Panel>
+
+      <SelectionBar
+        onClear={() => replaceSelectedIds([])}
+        selectedCount={selectedIdsForView.length}
+        confirmedBatchCount={batchTargetIds.length}
+        batchSubmitting={batchSubmitting}
+        batchError={batchError}
+        commandOpen={commandOpen}
+        commandID={commandID}
+        pendingBatchAction={pendingBatchAction}
+        navigationLocked={navigationLocked}
+        compareHref={compareHref}
+        compareState={detailState}
+        onBatchAction={(action) => void executeBatchAction(action)}
+        onCommandOpenChange={(open) => {
+          setCommandOpen(open)
+          if (open) {
+            setBatchError(null)
+            setBatchNotice(null)
+            setFrozenBatchIds([...selectedIdsForView])
+          } else if (pendingBatchAction === null) {
+            setFrozenBatchIds(null)
+          }
+        }}
+        onCommandIDChange={setCommandID}
+        onExecuteBatchCommand={(commandId, options) => void executeBatchCommand(commandId, options)}
+        onConfirmBatchPause={() => void executeBatchPauseConfirmed()}
+        pauseSharedContent={
+          batchPauseReviews.length > 0 ? (
+            <div className="fl-shared-checks">
+              {batchPauseReviews.map((review) => {
+                const id = review.record.monitoring_instance_id
+                if (!requiresSharedImpactConfirmation(review.dependency_impacts ?? [], 'monitoring_instance', id)) return null
+                const checked = Boolean(batchPauseConfirmations[id]?.confirm_shared_impact)
+                return (
+                  <label key={id} className="hf-check">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={batchSubmitting}
+                      onChange={(event) => {
+                        setBatchPauseConfirmations((current) => ({
+                          ...current,
+                          [id]: {
+                            preview_digest: review.preview_digest,
+                            confirm_shared_impact: event.target.checked,
+                          },
+                        }))
+                      }}
+                    />
+                    <span>
+                      确认 {review.record.display_name || id} 对多台 VPS 的影响。摘要{' '}
+                      <code className="mono">{review.preview_digest}</code>
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+          ) : null
+        }
+        onCancelBatchPause={() => {
+          setPendingBatchAction(null)
+          setFrozenBatchIds(null)
+          setBatchPauseReviews([])
+          setBatchPauseConfirmations({})
+          setBatchError(null)
+        }}
       />
+
       <AgentUpgradePlanDialog
         open={upgradeOpen}
         subjects={batchTargetIds.map((id) => ({
@@ -685,80 +974,54 @@ export function MonitoringPage() {
           navigate(agentUpgradeBatchPath(batch.id))
         }}
       />
-
-      {waiting.size > 0 && sortedFilteredMonitoringInstances.some((record) => waiting.has(record.monitoring_instance_id)) ? (
-        <div className="text-muted" role="status">{HEARTBEAT_RECONNECT_DETAIL}</div>
-      ) : null}
-      {error && monitoring.length > 0 ? (
-        <p className="monitoring-page__source-error" role="alert">
-          列表刷新失败，仍显示上次读取结果。{error}
-          <button type="button" className="btn sm ghost" onClick={refreshAll}>重试</button>
-        </p>
-      ) : null}
-      {sparklines?.history_bucket_alignment === 'may_be_approximate' ? (
-        <div className="text-muted" role="status">历史趋势中的归档时间桶可能与图表刻度近似对齐。</div>
-      ) : null}
-      {sparklinesError ? (
-        <p className="monitoring-page__source-error" role="status">
-          24小时历史趋势不可用。{sparklinesError}
-          <button type="button" className="btn sm ghost" onClick={() => setSparkReloadKey((key) => key + 1)}>重试趋势</button>
-        </p>
-      ) : null}
-      {runtimeSummariesError ? (
-        <p className="monitoring-page__source-error" role="status">
-          {runtimeSummaries
-            ? `运行时长与网络速率刷新失败，仍显示上次读取结果。${runtimeSummariesError}`
-            : `运行时长与网络速率不可用。${runtimeSummariesError}`}
-          <button
-            type="button"
-            className="btn sm ghost"
-            onClick={() => setRuntimeSummariesReloadKey((key) => key + 1)}
-          >
-            重试运行指标
-          </button>
-        </p>
-      ) : null}
-      {settingsFreshnessUnavailable ? (
-        <p className="monitoring-page__source-error" role="status">
-          新鲜度策略不可用，心跳时间仍保留。
-          {thresholds ? null : '指标颜色不按配置阈值着色。'}
-          {settingsError && settingsError !== '新鲜度策略不可用' ? settingsError : null}
-          <button type="button" className="btn sm ghost" onClick={() => setSettingsReloadKey((key) => key + 1)}>重试策略</button>
-        </p>
-      ) : null}
-
-      <TabPanel idBase="monitoring-quick-view" value={quickView} className="page__work monitoring-page__work">
-        {loading && monitoring.length === 0 ? (
-          <PageState kind="loading" title="正在加载监控实例列表…" />
-        ) : error && monitoring.length === 0 ? (
-          <PageState
-            kind="error"
-            title="监控实例列表不可用"
-            description={error}
-            technicalSummary={error}
-            action={<button type="button" className="btn md ghost" onClick={refreshAll}>重试</button>}
-          />
-        ) : (
-          <MonitoringInstancesListSection
-            key="monitoring-table-v4"
-            quickView={quickView}
-            baseMonitoringInstances={baseMonitoringInstances}
-            monitoring={sortedFilteredMonitoringInstances}
-            columns={columns}
-            sortState={sortState}
-            hasActiveFilters={hasActiveFilters}
-            hasSearchQuery={searchQuery.trim().length > 0}
-            navigationLocked={navigationLocked}
-            refreshing={refreshing}
-            onClearAllFilters={clearAllFilters}
-            onSortChange={handleSortChange}
-            onRowClick={(monitoringInstance) => {
-              navigate(`/monitoring/${monitoringInstance.monitoring_instance_id}`, { state: detailState })
-            }}
-            onOpenVPSInventory={() => navigate('/vps?view=unlinked')}
-          />
-        )}
-      </TabPanel>
     </div>
+  )
+}
+
+const EMPTY: Record<Exclude<MonitoringInstanceQuickView, 'all'>, [string, string]> = {
+  'binding-conflict': ['没有绑定异常监控实例', '当前没有等待绑定确认的监控实例。'],
+  'runtime-attention': ['没有维护或暂停监控实例', '当前没有维护中或暂停监控的监控实例。'],
+  abnormal: ['没有已知异常监控实例', '当前没有健康为关注、告警或严重的监控实例。'],
+  onboarding: ['没有待接入监控实例', '当前没有待接入或绑定待处理的监控实例。'],
+}
+
+function EmptyFleet({
+  view,
+  scoped,
+  onClear,
+  onOnboard,
+}: {
+  view: MonitoringInstanceQuickView
+  scoped: boolean
+  onClear: () => void
+  onOnboard: () => void
+}) {
+  if (!scoped) {
+    return (
+      <PageState
+        kind="empty"
+        title="没有匹配当前筛选的监控实例"
+        action={
+          <button type="button" className="btn md secondary" onClick={onClear}>
+            清空筛选
+          </button>
+        }
+      />
+    )
+  }
+  if (view !== 'all') {
+    return <PageState kind="empty" title={EMPTY[view][0]} description={EMPTY[view][1]} />
+  }
+  return (
+    <PageState
+      kind="empty"
+      title="还没有接入主机"
+      description="从未关联 VPS 中选择一台，创建监控实例并接入 agent。"
+      action={
+        <button type="button" className="btn md primary" onClick={onOnboard}>
+          选择未关联 VPS
+        </button>
+      }
+    />
   )
 }

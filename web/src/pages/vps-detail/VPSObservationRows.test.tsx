@@ -1,87 +1,56 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { VPSObservationRows } from './VPSObservationRows'
 
 describe('VPSObservationRows', () => {
-  it('marks cells without content so the narrow stacked layout can drop label-only rows', () => {
-    render(
-      <VPSObservationRows
-        ariaLabel="运行观测"
-        rows={[
-          { key: 'bare', project: 'IP 质量', conclusion: '未检测' },
-          {
-            key: 'full',
-            project: '监控',
-            conclusion: '正常',
-            description: '最近一次心跳正常',
-            time: '2026-10-09T08:00:00Z',
-            action: <button type="button">查看实例</button>,
-          },
-        ]}
-      />,
-    )
+  it('shows conclusions without empty description, time or action content', () => {
+    render(<VPSObservationRows ariaLabel="运行观测" rows={[
+      { key: 'bare', project: 'IP 质量', conclusion: '未检测' },
+      { key: 'full', project: '监控', conclusion: '正常', description: '最近一次心跳正常', time: '2026-10-09T08:00:00Z', action: <button type="button">查看实例</button> },
+    ]} />)
 
-    const bare = screen.getByRole('rowgroup', { name: 'IP 质量' })
-    expect(bare.querySelector('.vps-observation__description')).toHaveClass('vps-observation__cell--empty')
-    expect(bare.querySelector('.vps-observation__time')).toHaveClass('vps-observation__cell--empty')
-    expect(bare.querySelector('.vps-observation__action')).toHaveClass('vps-observation__cell--empty')
-    expect(bare.querySelector('.vps-observation__conclusion')).not.toHaveClass('vps-observation__cell--empty')
-
-    const full = screen.getByRole('rowgroup', { name: '监控' })
-    expect(full.querySelectorAll('.vps-observation__cell--empty')).toHaveLength(0)
+    const bare = screen.getByRole('listitem', { name: 'IP 质量' })
+    expect(within(bare).getByText('未检测')).toBeInTheDocument()
+    expect(bare.querySelector('p, time, button')).toBeNull()
+    const full = screen.getByRole('listitem', { name: '监控' })
+    expect(within(full).getByText('正常')).toBeInTheDocument()
+    expect(within(full).getByText('最近一次心跳正常')).toBeInTheDocument()
+    expect(full.querySelector('time')).toHaveAttribute('datetime', '2026-10-09T08:00:00Z')
+    expect(within(full).getByRole('button', { name: '查看实例' })).toBeInTheDocument()
   })
 
-  it('pins every cell to its column so hidden empty cells do not shift header association', () => {
+  it('keeps named observation items inside the labelled list', () => {
     render(<VPSObservationRows ariaLabel="运行观测" rows={[{ key: 'bare', project: 'IP 质量', conclusion: '未检测' }]} />)
-
-    const table = screen.getByRole('table', { name: '运行观测' })
-    expect(table).toHaveAttribute('aria-colcount', '5')
-    const headers = new Map(screen.getAllByRole('columnheader').map((header) => [header.getAttribute('aria-colindex'), header.textContent]))
-    expect(headers.size).toBe(5)
-    for (const cell of screen.getByRole('rowgroup', { name: 'IP 质量' }).querySelectorAll<HTMLElement>('[role="cell"]')) {
-      expect(headers.get(cell.getAttribute('aria-colindex'))).toBe(cell.dataset.label)
-    }
+    const list = screen.getByRole('list', { name: '运行观测' })
+    expect(within(list).getByRole('listitem', { name: 'IP 质量' })).toHaveTextContent('未检测')
   })
 
-  it('treats a ready source without any time as an empty data-time slot', () => {
-    render(
-      <VPSObservationRows
-        ariaLabel="运行观测"
-        rows={[
-          { key: 'pending', project: '监控', conclusion: '未接入', section: { state: 'ready', observed_at: null, last_success_at: null, reason_code: '' } },
-          { key: 'seen', project: 'IP 质量', conclusion: '正常', section: { state: 'ready', observed_at: '2026-10-09T08:00:00Z', last_success_at: null, reason_code: '' } },
-        ]}
-      />,
-    )
-
-    expect(screen.getByRole('rowgroup', { name: '监控' }).querySelector('.vps-observation__time')).toHaveClass('vps-observation__cell--empty')
-    expect(screen.getByRole('rowgroup', { name: 'IP 质量' }).querySelector('.vps-observation__time')).not.toHaveClass('vps-observation__cell--empty')
+  it('shows only available source times', () => {
+    render(<VPSObservationRows ariaLabel="运行观测" rows={[
+      { key: 'pending', project: '监控', conclusion: '未接入', section: { state: 'ready', observed_at: null, last_success_at: null, reason_code: '' } },
+      { key: 'seen', project: 'IP 质量', conclusion: '正常', section: { state: 'ready', observed_at: '2026-10-09T08:00:00Z', last_success_at: null, reason_code: '' } },
+    ]} />)
+    expect(screen.getByRole('listitem', { name: '监控' }).querySelector('time')).toBeNull()
+    expect(screen.getByRole('listitem', { name: 'IP 质量' }).querySelector('time')).toHaveAttribute('datetime', '2026-10-09T08:00:00Z')
   })
 
-  it('treats a description that only repeats the conclusion as empty', () => {
+  it('does not repeat a description identical to the conclusion', () => {
     render(<VPSObservationRows ariaLabel="运行观测" rows={[{ key: 'dup', project: '综合', conclusion: '正常', description: ' 正常 ' }]} />)
-
-    const row = screen.getByRole('rowgroup', { name: '综合' })
-    expect(row.querySelector('.vps-observation__description')).toHaveClass('vps-observation__cell--empty')
+    expect(within(screen.getByRole('listitem', { name: '综合' })).getAllByText('正常')).toHaveLength(1)
   })
 
-  it('keeps diagnostics and retry cells visible', () => {
-    render(
-      <VPSObservationRows
-        ariaLabel="运行观测"
-        rows={[{
-          key: 'diag',
-          project: '监控',
-          conclusion: '不可用',
-          diagnostics: [{ label: '原因', detail: '读取失败' }],
-          section: { state: 'unavailable', observed_at: null, last_success_at: null, reason_code: 'read_failed' },
-          onRetry: () => undefined,
-        }]}
-      />,
-    )
-
-    const row = screen.getByRole('rowgroup', { name: '监控' })
-    expect(row.querySelectorAll('.vps-observation__cell--empty')).toHaveLength(0)
+  it('keeps diagnostics and retry available for degraded sources', () => {
+    const retry = vi.fn()
+    render(<VPSObservationRows ariaLabel="运行观测" rows={[{
+      key: 'diag', project: '监控', conclusion: '不可用', diagnostics: [{ label: '原因', detail: '读取失败' }],
+      section: { state: 'unavailable', observed_at: null, last_success_at: null, reason_code: 'read_failed' }, onRetry: retry,
+    }]} />)
+    const row = screen.getByRole('listitem', { name: '监控' })
+    const details = within(row).getByText('诊断信息').closest('details')
+    expect(details).not.toHaveAttribute('open')
+    expect(details).toHaveTextContent('读取失败')
+    fireEvent.click(within(row).getByRole('button', { name: '重试 概览 监控' }))
+    expect(retry).toHaveBeenCalledTimes(1)
   })
 })

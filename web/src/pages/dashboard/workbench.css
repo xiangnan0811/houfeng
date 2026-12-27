@@ -1,0 +1,140 @@
+@layer pages {
+.wb-grid { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(330px, 1fr); gap: var(--gap) }
+.wb-reminders { display: grid; gap: 8px }
+.wb-notice-slot { display: contents }
+.wb-notice-actions { display: inline-flex; align-items: center; gap: 4px; flex: none }
+.wb :is(.wb-queue, .wb-fleet, .wb-activity, .wb-money) { display: flex; flex-direction: column }
+.wb :is(strong) { font-weight: 600 }
+.wb small { color: var(--dim); font-size: 12px; line-height: 18px }
+
+.wb-queue-actions { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end }
+.wb-drill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; border-radius: var(--r-s); color: var(--sub); font-size: 13px; white-space: nowrap; transition: background var(--quick), color var(--quick) }
+.wb-drill:hover { background: var(--hover); color: var(--text) }
+.wb-drill em { font: 500 12px/16px var(--font-mono); color: var(--text) }
+.wb-zero { color: var(--sub) }
+
+.wb-issues { flex: 1; display: grid; grid-auto-rows: 1fr }
+.wb-issues li + li { border-top: 1px solid var(--line) }
+.wb-issue { display: grid; grid-template-columns: minmax(124px, .76fr) minmax(164px, 1.25fr) minmax(136px, 1.2fr) 98px 16px; align-items: center; gap: 14px; height: 100%; min-height: 80px; padding: 8px 18px 8px 20px; transition: background var(--quick) }
+.wb-issue:hover { background: var(--hover) }
+.wb-who { display: grid; min-width: 0 }
+.wb-who strong { margin-top: 1px; font-size: 15px; line-height: 23px }
+.wb-why { display: grid; gap: 3px; font-size: 13px; line-height: 20px; min-width: 0 }
+.wb-issue .hf-readout { text-align: right }
+.wb-ago { display: grid; justify-items: end; color: var(--dim); font-size: 12px; line-height: 17px; white-space: nowrap }
+.wb-ago b { color: var(--tone); font-size: 15px; font-weight: 500; line-height: 22px }
+.wb-spark-wait { display: grid; place-items: center; height: 50px; border-radius: var(--r-s); border: 1px dashed var(--line); color: var(--dim); font-size: 11px }
+.wb-spark-annotated { position: relative; display: block; min-width: 0 }
+.wb-spark-tag { position: absolute; top: 0; left: 0; color: var(--dim); font: normal 11px/13px var(--font-sans); pointer-events: none }
+.wb-issue > .hf-icon, .wb-bill > .hf-icon { color: var(--dim); transition: transform var(--quick) var(--ease), color var(--quick) }
+:is(.wb-issue, .wb-bill):hover > .hf-icon { transform: translateX(2px); color: var(--text) }
+.wb-issue .hf-spark svg { animation: hf-draw .42s var(--ease) backwards }
+.wb-issues li:nth-child(2) svg { animation-delay: 40ms }
+.wb-issues li:nth-child(3) svg { animation-delay: 80ms }
+.wb-issues li:nth-child(4) svg { animation-delay: 120ms }
+
+.wb-more-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; padding: 9px 20px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px }
+.wb-more-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 14px }
+.wb-more-links a { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 13px; text-decoration: none; white-space: nowrap }
+.wb-more-links a:hover { text-decoration: underline; text-underline-offset: 3px }
+.wb-more-links em { font: 500 12px/16px var(--font-mono) }
+
+.wb-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 20px; border-top: 1px solid var(--line); color: var(--t-stale); font-size: 13px }
+.wb-gaps a { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; white-space: nowrap }
+.wb-gaps a:hover { text-decoration: underline; text-underline-offset: 3px }
+.wb-gaps em { font: 500 12px/16px var(--font-mono) }
+.wb-stale-groups { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0; padding: 0 0 0 12px; list-style: none; border-left: 1px solid var(--line-2) }
+.wb-stale-groups li { display: inline-flex }
+.wb-gaps > .wb-stale-groups:first-child { padding-left: 0; border-left: 0 }
+
+.wb-quiet { flex: 1; display: grid; place-content: center; justify-items: center; gap: 6px; min-height: 256px; padding: 20px; color: var(--dim); font-size: 13px; text-align: center }
+.wb-quiet .hf-icon { color: var(--accent) }
+.wb-quiet strong { color: var(--text); font-size: 15px }
+.wb-quiet-link { margin-top: 4px; color: var(--accent); font-size: 13px; text-decoration: none }
+.wb-quiet-link:hover { text-decoration: underline; text-underline-offset: 3px }
+
+.wb-dial { flex: 1; display: grid; place-items: center; padding: 4px 20px 14px; background: radial-gradient(circle at 50% 46%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 64%) }
+.wb-dial .hf-dial { max-width: 264px }
+.wb-dial-empty { display: grid; justify-items: center; gap: 6px }
+.hf-dial__hub b { display: block; color: var(--text); font: 400 34px/38px var(--font-mono); letter-spacing: -.06em }
+.hf-dial__hub b.is-reading { font-size: 24px; line-height: 30px }
+.hf-dial__hub span { display: block }
+.wb-legend { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line) }
+.wb-legend a { display: grid; justify-items: center; padding: 9px 2px 11px; color: var(--dim); font-size: 12px; transition: background var(--quick) }
+.wb-legend a + a { border-left: 1px solid var(--line) }
+.wb-legend a:hover { background: var(--hover); color: var(--text) }
+.wb-legend b { color: var(--text); font: 500 19px/26px var(--font-mono) }
+.wb-legend span { display: flex; align-items: center; gap: 6px; white-space: nowrap }
+.wb-legend i { width: 6px; height: 6px; border-radius: 50% }
+.wb-pending { display: flex; align-items: center; justify-content: space-between; padding: 9px 18px 9px 20px; border-top: 1px solid var(--line); color: var(--t-alert); font-size: 13px; transition: background var(--quick) }
+.wb-pending:hover { background: var(--hover) }
+
+.wb-activity-meta { gap: 10px }
+.wb-tide-window { color: var(--dim); font-size: 12px; white-space: nowrap }
+.wb-tide { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 68px; padding: 0 20px; border-bottom: 1px solid var(--line) }
+.wb-tide span { position: relative; display: grid; grid-template-rows: 25px 17px; align-items: end }
+.wb-tide span::before { content: ''; position: absolute; inset: 25px -1.5px auto; height: 1px; background: var(--line-2) }
+.wb-tide span:hover { background: var(--hover) }
+.wb-tide i { display: block; width: 100%; max-width: 14px; margin: 0 auto; border-radius: 2px 2px 0 0; background: var(--amber); opacity: .85 }
+.wb-tide i + i { align-self: start; margin-top: 1px; border-radius: 0 0 2px 2px; background: var(--accent); opacity: .55 }
+.wb-tide em { position: absolute; top: 47px; right: 0; color: var(--dim); font: normal 11px/16px var(--font-mono); white-space: nowrap }
+.wb-tide span:first-child em { right: auto; left: 0 }
+.wb-activity .hf-spine { flex: 1; display: grid; grid-auto-rows: 1fr }
+.wb-activity .hf-spine > li > a { height: 100%; min-height: 36px; padding-block: 2px }
+.wb-empty { padding: 26px 20px; text-align: center }
+
+.wb-degraded-meta { color: var(--t-alert) }
+.wb-ruler { margin: -6px 20px 0 }
+.wb-money-note { padding: 4px 20px 8px; margin: 0 }
+.wb-money ul { flex: 1; display: grid; grid-auto-rows: 1fr }
+.wb-bill { display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; align-items: center; gap: 12px; height: 100%; min-height: 50px; padding: 4px 18px 4px 20px; border-top: 1px solid var(--line); color: var(--sub); font-size: 13px; transition: background var(--quick) }
+.wb-bill:hover { background: var(--hover) }
+.wb-bill strong { display: block; color: var(--text); font-size: 14px; line-height: 21px; overflow: hidden; text-overflow: ellipsis }
+.wb-bill small { display: block }
+.wb-overdue { display: block; padding: 8px 20px; border-top: 1px solid var(--line); transition: background var(--quick) }
+.wb-overdue:hover { background: var(--hover) }
+.wb-money footer { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-top: auto; border-top: 1px solid var(--line) }
+.wb-money footer > :is(a, span) { display: flex; align-items: baseline; justify-content: center; gap: 7px; padding: 9px 8px; color: var(--dim); font-size: 12px; white-space: nowrap; transition: background var(--quick), color var(--quick) }
+.wb-money footer > :is(a, span) + :is(a, span) { border-left: 1px solid var(--line) }
+.wb-money footer a:hover { background: var(--hover); color: var(--text) }
+.wb-money footer b { color: var(--text); font: 500 16px/24px var(--font-mono) }
+.wb-foot-muted b { color: var(--dim) }
+
+/* Housekeeping with a deadline: visible, after the faults */
+.wb-chore { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px 4px 20px; border: 1px solid var(--line); border-radius: var(--r-m); color: var(--sub); font-size: 13px } .wb-chore > .hf-icon { color: var(--t-alert) } .wb-chore p { flex: 1; min-width: 0 } .wb-chore b { color: var(--text); font-weight: 500 } .wb-chore time { color: var(--t-alert) }
+
+.wb-sources { color: var(--dim); font-size: 12px }
+.wb-sources summary { width: fit-content; padding: 2px 0; cursor: pointer }
+.wb-sources summary:hover { color: var(--text) }
+.wb-sources div { display: grid; gap: 6px; max-width: 84ch; padding: 8px 0; line-height: 1.7 }
+.wb-sources .timestamp { font-size: 11px }
+
+.wb-start { padding: 44px 40px 40px }
+.wb-start h2 { font-size: 20px }
+.wb-start ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin-top: 30px }
+.wb-start li a { display: grid; justify-items: start; gap: 4px; padding-right: 28px; position: relative }
+.wb-start li:not(:last-child) a::before { content: ''; position: absolute; left: 58px; right: 12px; top: 23px; height: 7px; background: repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 9px) }
+.wb-start li a > span { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 14px; border: 1px solid var(--line-2); border-radius: 50%; color: var(--dim) }
+.wb-start li:first-child a > span { border-color: var(--accent); color: var(--accent) }
+.wb-start li b { display: flex; align-items: center; gap: 6px; margin-top: 12px; color: var(--accent); font-size: 13px }
+
+@media (max-width: 1180px) {
+  .wb-grid { grid-template-columns: minmax(0, 1fr) }
+  .wb-dial .hf-dial { max-width: 240px }
+}
+@media (max-width: 760px) {
+  .wb-issue { grid-template-columns: 1fr auto; gap: 8px 12px }
+  .wb-issue .hf-spark, .wb-issue .wb-spark-annotated, .wb-issue .wb-spark-wait { grid-column: 1 / -1; order: 3 }
+  .wb-issue > .hf-icon { display: none }
+  .wb-why { grid-column: 1 / -1; order: 2 }
+  .wb .hf-panel__head { flex-wrap: wrap } .wb-queue-actions { justify-content: flex-start }
+  .wb-tide > span:nth-child(6) em { display: none }
+  .wb-activity .hf-spine { grid-auto-rows: auto } .wb-activity .hf-spine > li > a { grid-template-columns: var(--time) 11px minmax(0, 1fr) 14px; row-gap: 0; padding-block: 8px } .wb-activity .hf-spine__trail { grid-area: 2 / 3; overflow: hidden; text-overflow: ellipsis } .wb-activity .hf-spine > li > a > .hf-icon { grid-area: 1 / 4 }
+  .wb-start ol { grid-template-columns: 1fr; gap: 20px }
+  .wb-start li:not(:last-child) a::before { display: none }
+}
+@media (min-width: 1181px) and (max-width: 1340px) {
+  .wb-issue { grid-template-columns: minmax(112px, .8fr) minmax(136px, 1.1fr) minmax(92px, 1fr) 88px 14px; gap: 12px }
+  .wb-money .hf-panel__head { flex-wrap: wrap } .wb-legend span { gap: 4px }
+}
+}
