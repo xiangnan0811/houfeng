@@ -486,10 +486,12 @@ describe('MonitoringComparePage', () => {
       </MemoryRouter>,
     )
     await screen.findByRole('link', { name: 'A Tokyo Edge，打开详情' })
-    const slider = container.querySelector('.cmp-plot[role="slider"]') as HTMLElement
-    expect(slider).toBeTruthy()
+    await screen.findByRole('link', { name: 'B Osaka Core，打开详情' })
+    const slider = await screen.findByRole('slider', { name: /CPU.*双主机对比曲线/ })
+    await waitFor(() => expect(Number(slider.getAttribute('aria-valuemax'))).toBeGreaterThan(0))
     fireEvent.keyDown(slider, { key: 'Home' })
-    expect(container.querySelector('.cmp-cursor')).not.toBeNull()
+    await waitFor(() => expect(container.querySelector('.cmp-cursor')).not.toBeNull())
+    expect(slider).toHaveAttribute('aria-valuenow', '0')
   })
 
   it('rejects self-comparison and deduplicates repeated ids cleanly', async () => {
