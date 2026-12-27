@@ -32,7 +32,7 @@ func TestServiceCommittedSyncProjectionConflictsPreserveResponse(t *testing.T) {
 	}
 	writer := &conflictingIncidentWriter{}
 	incidentProcessor := incidentservice.NewService(
-		fixedMonitoringInstanceRepository{record: monitoringinstances.Record{
+		fixedMonitoringInstanceRepository{t: t, record: monitoringinstances.Record{
 			MonitoringInstanceID: "mi_committed",
 			MonitoringStatus:     monitoringinstances.MonitoringEnabled,
 			LifecycleStatus:      monitoringinstances.LifecycleInUse,
@@ -81,7 +81,13 @@ func (r fixedSyncRepository) ApplyBatch(context.Context, syncing.Batch) (syncing
 }
 
 type fixedMonitoringInstanceRepository struct {
+	t      testing.TB
 	record monitoringinstances.Record
+}
+
+func (r fixedMonitoringInstanceRepository) MonitoringInstanceSummaryCurrent(context.Context, string) (bool, error) {
+	r.t.Fatal("post-sync evaluation must not skip projection")
+	return false, nil
 }
 
 func (r fixedMonitoringInstanceRepository) GetMonitoringInstance(context.Context, string) (monitoringinstances.Record, error) {

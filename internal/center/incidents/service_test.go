@@ -27,11 +27,17 @@ import (
 )
 
 type fakeMonitoringInstanceRepo struct {
+	summaryCurrent                bool
+	summaryErr                    error
 	getMonitoringInstanceResult   monitoringinstances.Record
 	getMonitoringInstanceResults  map[string][]monitoringinstances.Record
 	getMonitoringInstanceErrors   map[string][]error
 	listMonitoringInstancesResult []monitoringinstances.Record
 	trace                         *[]string
+}
+
+func (f *fakeMonitoringInstanceRepo) MonitoringInstanceSummaryCurrent(context.Context, string) (bool, error) {
+	return f.summaryCurrent, f.summaryErr
 }
 
 func (f *fakeMonitoringInstanceRepo) GetMonitoringInstance(_ context.Context, monitoringInstanceID string) (monitoringinstances.Record, error) {
@@ -1595,6 +1601,33 @@ func TestServiceWriterGuardOrdinaryErrorsPropagateWithoutRetry(t *testing.T) {
 				t.Fatalf("notifications = %#v dispatched = %#v, want none after failed Apply", writer.notifications, notifier.messages)
 			}
 		})
+	}
+}
+
+func TestHeartbeatSweepAfterConflictSkipsCurrentSummary(t *testing.T) {
+	now := time.Now().UTC()
+	stale := now.Add(-time.Hour)
+	const id = "mi_sweep"
+	repo := &fakeMonitoringInstanceRepo{
+		listMonitoringInstancesResult: []monitoringinstances.Record{{MonitoringInstanceID: id, LastHeartbeatAt: &now}},
+		getMonitoringInstanceResults: map[string][]monitoringinstances.Record{
+			id: {{MonitoringInstanceID: id, LastHeartbeatAt: &stale}},
+		},
+		summaryCurrent: true,
+	}
+	writer := &fakeMutationWriter{applyErrors: []error{ErrIncidentProjectionConflict}}
+	notifier := &fakeNotifier{}
+	service := NewService(repo, nil, &fakeSnapshotReader{}, writer, notifier, nil, time.Minute, time.Minute)
+	service.now = func() time.Time { return now }
+	if err := service.EvaluateStaleMonitoringInstances(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if len(writer.mutations) != 1 || !mutationsContainIncident(writer.mutations, IncidentMonitoringInstanceHeartbeatMissing) || len(notifier.messages) != 0 || len(writer.notifications) != 0 {
+		t.Fatal("fresh heartbeat should discard the stale alert without another write or send")
+	}
+	repo.summaryErr = errors.New("summary read failed")
+	if err := service.EvaluateStaleMonitoringInstances(t.Context(), now); !errors.Is(err, repo.summaryErr) || len(writer.mutations) != 1 {
+		t.Fatalf("failed summary read should stop before writing: %v", err)
 	}
 }
 

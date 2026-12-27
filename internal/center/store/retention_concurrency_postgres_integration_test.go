@@ -58,6 +58,12 @@ func TestPostgresIntegrationRetentionConcurrentIncidentProjection(t *testing.T) 
 				initial.Observations.HostSamples = nil
 			}
 			requireSyncInterleavingSuccess(t, ctx, ingestOnly, initial, syncing.ResultDispositionRecorded)
+			if mode == "periodic_sweep" {
+				// Ensure a real summary repair even without performance samples.
+				if _, err := fixture.db.Exec(ctx, `update monitoring_instances set current_health_status='正常' where monitoring_instance_id=$1`, live.MonitoringInstanceID); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			parentVersions := func() (string, string, error) {
 				var host, target string
@@ -92,6 +98,12 @@ func TestPostgresIntegrationRetentionConcurrentIncidentProjection(t *testing.T) 
 						requireSyncInterleavingSuccess(t, ctx, service, live, syncing.ResultDispositionRecorded)
 					} else if err := incidentService.EvaluatePeriodicState(ctx, acceptedAt.Add(time.Second)); err != nil {
 						t.Fatal(err)
+					}
+					if mode == "periodic_sweep" {
+						state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+						if state.monitoringHealth != "unknown" {
+							t.Fatalf("health without bound samples = %q, want unknown", state.monitoringHealth)
+						}
 					}
 					hostAfter, targetAfter, err := parentVersions()
 					if err != nil || hostAfter == hostBefore || targetAfter == targetBefore {
