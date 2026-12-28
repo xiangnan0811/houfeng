@@ -192,12 +192,66 @@ An empty `HOUFENG_TRUSTED_PROXIES` trusts no forwarded headers: requests behind
 a reverse proxy share the actual socket peer's IP budget. Sync allows 2400
 requests per IP and 2400 globally per sliding minute; enrollment remains 120
 per IP and 1000 globally. These are per-Center-process resource budgets, not a
-hardware throughput guarantee. Thirty Agents at the default five-second tick
-need 360 requests/minute, or up to 1080 with two historical replays per tick.
-The existing 32-inflight and 4 MiB sync body limits remain. A genuine shared NAT
-still shares an IP budget after forwarded headers are correctly configured.
-429 and capacity 503 responses include `Retry-After: 5`; Agents delay only
-historical replay (bounded to 1–60 seconds), not the next fresh five-second tick.
+hardware throughput guarantee. Forty current Agents at the normal three-second
+sync cadence make about 800 requests/minute in steady state. If each round
+attempts two queued historical batches and one fresh batch, the modeled rate
+is about 2400 requests/minute, the entire global budget even before
+other traffic; a genuine shared NAT also shares one IP budget. Actual request
+rates depend on latency, failures and replay cooldown, and this arithmetic is
+not a capacity guarantee.
+
+Each round durably queues the current batch, attempts up to two older batches
+in FIFO order, then attempts the current batch. A retryable backlog failure
+still permits the fresh attempt; cooldown postpones historical retries. During
+an offline period sampling and network retries follow their separate backoff
+schedules. A 429 indicates an IP or global request budget rejection; a 503
+can indicate that all 32 shared sync slots are occupied. Both receiver
+rejections send `Retry-After: 5`; the Agent bounds the delay to 1–60 seconds.
+The 4 MiB sync body limit also remains.
+
+Open **设置 → 运行诊断** with the existing supervisor session to inspect this
+Center process. Check the one-minute admission budget and shared slot peak
+together. Successful HTTP replies can coexist with a backlog of alert work.
+If the slots are full, compare pool waits, batch latency, queue duration and
+notification failures before adding Agents. Compare cumulative counters across
+refreshes within the same process lifetime. A restart clears this history.
+
+The database series uses five-minute samples kept in memory for about one day.
+Compare growth with table and index sizes, dead rows and retention progress.
+PostgreSQL may reuse space after cleanup without shrinking files. Cumulative
+cluster WAL generation does not measure retained WAL. Inspect the corresponding
+volumes separately for WAL, logs, attachments and backup exports. The cache
+volume is only the volume containing Center's upgrade artifact directory.
+No new mounts, database grants or monitoring services are needed.
+
+The 32 slots cover receiving and post-commit alert work together: a slot is
+released only after both the HTTP response and its alert task finish. A
+`recorded` ACK confirms committed facts, not completed alert evaluation or
+notification. Slow database work, queued evaluations or notification delivery
+can therefore keep slots occupied after ACKs and cause capacity 503s. Per-instance
+alert tasks execute in commit order. Queueing, evaluation and sending share the
+first 13 seconds of a 15-second task budget; recording notification results has
+at most two seconds within the overall deadline. A task that expires in the queue is not
+started. Alert work is in memory and can be lost on process failure. Configure
+trusted proxies only for the actual proxy peers; correctly resolved clients
+behind a genuine NAT still share its IP budget.
+
+The `5s` host sampling tier remains the wire identifier for the fastest tier;
+current Agents sample it every three seconds and older Agents every five.
+The probe `5s` tier still targets five seconds, with probes taken on the first
+subsequent sync round (typically intervals of three or six seconds). The
+heartbeat alert's default five-second interval is a separate logical policy:
+12 missing intervals give 60 seconds to the first stale state, with escalation
+at 120 and 240 seconds. Existing custom policies remain unchanged.
+
+On Linux, host network rates count all bytes on one selected interface in the
+Agent's network namespace, not just Agent traffic. Automatic selection requires
+an unambiguous supported default route and does not select veth; advanced
+routing can use the existing `HOUFENG_AGENT_NETWORK_INTERFACE` override. A
+first snapshot, changed interface, counter reset or unavailable counters yields
+a missing rate, not zero. Historical legacy samples used an interface sum;
+a history bucket mixing valid legacy and uplink scopes has no network rate.
+This is separate from Center network-namespace counters.
 
 `HOUFENG_TELEGRAM_BOT_TOKEN` and `HOUFENG_TELEGRAM_CHAT_ID` are deployment
 defaults, not a one-time import into the database. `HOUFENG_INCIDENT_SWEEP_INTERVAL`

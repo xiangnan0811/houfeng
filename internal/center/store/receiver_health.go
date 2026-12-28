@@ -19,6 +19,7 @@ var receiverFaultGeneration atomic.Uint64
 var receiverObservedFaultGeneration atomic.Uint64
 var receiverFaultMu sync.Mutex
 var receiverLatestFaultReason = "reception_fault"
+var receiverLatestFaultAt time.Time
 
 type receiverClockSample struct {
 	databaseTime time.Time
@@ -28,13 +29,17 @@ type receiverClockSample struct {
 var receiverClockAnchor atomic.Pointer[receiverClockSample]
 
 type ReceiverHealthObserver struct {
-	beginTx           func(context.Context, pgx.TxOptions) (pgx.Tx, error)
-	bootID            string
-	faultGeneration   uint64
-	previous          time.Time
-	previousDB        time.Time
-	previousDBProcess time.Time
-	ready             atomic.Bool
+	beginTx              func(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	bootID               string
+	faultGeneration      uint64
+	previous             time.Time
+	previousDB           time.Time
+	previousDBProcess    time.Time
+	ready                atomic.Bool
+	diagnosticMu         sync.RWMutex
+	diagnostic           ReceiverSnapshot
+	diagnosticProcess    time.Time
+	diagnosticGeneration uint64
 }
 
 // NewReceiverHealthObserver resets persisted continuity synchronously. Invoke
@@ -118,10 +123,11 @@ func (o *ReceiverHealthObserver) observeTick(ctx context.Context, now time.Time)
 
 func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reason string) error {
 	starting := reason == "center_restart"
-	observedFaultGeneration, faultReason := receiverHealthFaultSnapshot()
+	observedFaultGeneration, faultReason, faultAt := receiverHealthFaultSnapshot()
+	faultWasPending := observedFaultGeneration != o.faultGeneration
 	// Recheck at the write boundary as a fault may arrive between the Run
 	// loop's readiness check and this call.
-	if observedFaultGeneration != o.faultGeneration {
+	if faultWasPending {
 		healthy = false
 		reason = faultReason
 		o.faultGeneration = observedFaultGeneration
@@ -141,6 +147,7 @@ func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reas
 	if receiverDatabaseClockJump(o.previousDB, o.previousDBProcess, dbNow, processNow) {
 		healthy = false
 		reason = "database_clock_jump"
+		faultWasPending = false
 	}
 	if starting {
 		if err := recordPendingHeartbeatRecovery(ctx, tx, dbNow); err != nil {
@@ -158,6 +165,30 @@ func (o *ReceiverHealthObserver) observe(ctx context.Context, healthy bool, reas
 	if err := tx.Commit(ctx); err != nil {
 		return &receiverObservationError{"commit", err}
 	}
+	o.diagnosticMu.Lock()
+	previous := o.diagnostic
+	checkedAt := dbNow.UTC()
+	o.diagnostic.CheckedAt = &checkedAt
+	o.diagnosticProcess = processNow
+	o.diagnosticGeneration = observedFaultGeneration
+	if healthy {
+		o.diagnostic.Status = "healthy"
+		if previous.Status == "healthy" && previous.CheckedAt != nil && !previous.CheckedAt.After(dbNow) && !previous.CheckedAt.Before(dbNow.Add(-15*time.Second)) {
+			o.diagnostic.HealthySince = previous.HealthySince
+		} else {
+			o.diagnostic.HealthySince = &checkedAt
+		}
+	} else {
+		o.diagnostic.Status = "unhealthy"
+		o.diagnostic.HealthySince = nil
+		o.diagnostic.LastFault = reason
+		if faultWasPending && !faultAt.IsZero() {
+			o.diagnostic.LastFaultAt = &faultAt
+		} else {
+			o.diagnostic.LastFaultAt = &checkedAt
+		}
+	}
+	o.diagnosticMu.Unlock()
 	o.previousDB = dbNow
 	o.previousDBProcess = processNow
 	receiverClockAnchor.Store(&receiverClockSample{databaseTime: dbNow, processTime: processNow})
@@ -190,14 +221,15 @@ func NoteReceiverHealthFault(reason string) {
 	}
 	receiverFaultMu.Lock()
 	receiverLatestFaultReason = reason
+	receiverLatestFaultAt = time.Now().UTC()
 	receiverFaultGeneration.Add(1)
 	receiverFaultMu.Unlock()
 }
 
-func receiverHealthFaultSnapshot() (uint64, string) {
+func receiverHealthFaultSnapshot() (uint64, string, time.Time) {
 	receiverFaultMu.Lock()
 	defer receiverFaultMu.Unlock()
-	return receiverFaultGeneration.Load(), receiverLatestFaultReason
+	return receiverFaultGeneration.Load(), receiverLatestFaultReason, receiverLatestFaultAt
 }
 
 // MarkReceiverHealthFault invalidates memory first, even if PostgreSQL is down.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -18,6 +19,10 @@ type Worker struct {
 	nextDue  time.Time
 	nextFull time.Time
 	more     bool
+
+	diagnosticMu    sync.RWMutex
+	diagnostic      DiagnosticSnapshot
+	diagnosticStart time.Time
 }
 
 func NewWorker(repo Repository, settingsRepo SettingsRepository, logger *slog.Logger, interval time.Duration) *Worker {
@@ -71,10 +76,13 @@ func (w *Worker) Run(ctx context.Context) error {
 
 // runOnce reports the raw/aggregate commit, independent of output cleanup.
 func (w *Worker) runOnce(ctx context.Context) bool {
+	startedAttempt := time.Now()
+	w.beginDiagnostic(startedAttempt)
 	compactOnly := w.more && time.Now().Before(w.nextFull)
 	w.more = false
 	record, err := w.settingsRepo.GetSettings(ctx)
 	if err != nil {
+		w.failDiagnostic(startedAttempt, "settings_load", err)
 		if !isContextDone(err) {
 			w.logger.Error("load retention settings failed", "error", err)
 		}
@@ -83,6 +91,7 @@ func (w *Worker) runOnce(ctx context.Context) bool {
 
 	policy, err := PolicyFromSettings(record)
 	if err != nil {
+		w.failDiagnostic(startedAttempt, "settings_invalid", err)
 		w.logger.Error("validate retention settings failed", "error", err)
 		return false
 	}
@@ -94,14 +103,17 @@ func (w *Worker) runOnce(ctx context.Context) bool {
 	liveCutoff := now.AddDate(0, 0, -policy.EffectiveLiveHeartbeatDays())
 	result, err := w.repo.ApplyRetention(ctx, policy, now)
 	if err != nil {
+		w.failDiagnostic(startedAttempt, "apply", err)
 		if !isContextDone(err) {
 			w.logger.Error("apply retention failed", "error", err, "elapsed_ms", time.Since(started).Milliseconds())
 		}
 		return false
 	}
 	if result.Skipped {
+		w.skipDiagnostic(startedAttempt)
 		return false
 	}
+	w.commitDiagnostic(startedAttempt, policy, result)
 	w.more = result.More
 	if !compactOnly {
 		w.nextFull = time.Now().Add(w.interval)
@@ -135,6 +147,7 @@ func (w *Worker) runOnce(ctx context.Context) bool {
 		"deleted_target_aggregates", result.DeletedTargetAggregates,
 	)
 	cleared, err := w.repo.ClearExpiredCommandOutputs(ctx, now)
+	w.cleanupDiagnostic(cleared, err)
 	if err != nil {
 		if !isContextDone(err) {
 			w.logger.Error("clear expired command outputs failed", "error", err)

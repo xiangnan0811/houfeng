@@ -1989,6 +1989,15 @@ describe('SettingsPage', () => {
     ],
   }
 
+  it('does not open diagnostics or request process data without management access', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=diagnostics')
+    expect(await screen.findByRole('heading', { name: '无权查看运行诊断' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '运行诊断' })).not.toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('hides deployment configuration from a session that cannot manage access', async () => {
     const fetchMock = vi.fn(() => Promise.reject(new Error('deployment must not fetch without management')))
     vi.stubGlobal('fetch', fetchMock)

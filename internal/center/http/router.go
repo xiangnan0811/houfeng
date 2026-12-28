@@ -18,6 +18,7 @@ type RouterOptions struct {
 	IncidentsHandler                              stdhttp.Handler
 	SettingsHandler                               stdhttp.Handler
 	DeploymentSettingsHandler                     stdhttp.Handler
+	DiagnosticsHandler                            stdhttp.Handler
 	BackupSettingsHandler                         stdhttp.Handler
 	RecordTrashSettingsHandler                    stdhttp.Handler
 	RecordTrashActivationHandler                  stdhttp.Handler
@@ -197,9 +198,12 @@ func New(opts RouterOptions) stdhttp.Handler {
 	if opts.IncidentsHandler != nil {
 		mux.Handle("/api/incidents", protect(opts.IncidentsHandler))
 	}
-	if opts.DeploymentSettingsHandler != nil {
-		handler := protect(opts.DeploymentSettingsHandler)
-		mux.Handle("/api/settings/deployment", stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	readOnlySetting := func(path string, endpoint stdhttp.Handler) {
+		if endpoint == nil {
+			return
+		}
+		handler := protect(endpoint)
+		mux.Handle(path, stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
 			if r.Method != stdhttp.MethodGet {
 				w.Header().Set("Content-Type", "application/json")
@@ -210,6 +214,8 @@ func New(opts RouterOptions) stdhttp.Handler {
 			handler.ServeHTTP(w, r)
 		}))
 	}
+	readOnlySetting("/api/settings/deployment", opts.DeploymentSettingsHandler)
+	readOnlySetting("/api/settings/diagnostics", opts.DiagnosticsHandler)
 	if opts.SettingsHandler != nil {
 		mux.Handle("/api/settings", protect(opts.SettingsHandler))
 	}

@@ -46,6 +46,7 @@
     ],
     "settings-subscriptions": [
       "src/pages/settings/settings.css",
+      "src/pages/settings/diagnostics.css",
       "src/pages/subscriptions/subscriptions.css",
       "src/styles/partials/legacy-subscriptions.css"
     ],
