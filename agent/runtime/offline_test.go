@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -341,6 +343,117 @@ func TestOfflineCheckpointHonorsStoppedCollection(t *testing.T) {
 	}
 	if !r.collectionStopped || r.currentPlan != nil {
 		t.Fatal("stopped policy was not restored")
+	}
+}
+
+func TestHealthRetryAfterOfflineRestart(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/startup/api/healthz" {
+			w.Header().Set("Retry-After", "20")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	startup := enroll.NewClient(server.URL + "/startup").CheckSyncProtocol(t.Context())
+	recheck := enroll.NewClient(server.URL).CheckSyncProtocol(t.Context())
+	first, second := enroll.ProtocolRetryNotBefore(startup), enroll.ProtocolRetryNotBefore(recheck)
+	if first.IsZero() || !second.After(first) {
+		t.Fatal("missing protocol deadlines")
+	}
+	t.Run("later exponential backoff", func(t *testing.T) {
+		now := first.Add(-20 * time.Second)
+		r := &Runtime{retryFailures: 4, now: func() time.Time { return now }, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		r.recordProtocolFailure(now, startup)
+		if wait := r.nextRetry.Sub(now); wait < 40*time.Second || wait > 80*time.Second {
+			t.Fatalf("fifth failure backoff shortened or extended: %s", wait)
+		}
+	})
+	for _, scenario := range []string{"resume", "cancel", "no checkpoint", "later cooldown", "slow recheck"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "queue.json")
+			cfg := agentconfig.AgentConfig{ServerURL: server.URL, BufferFile: path}
+			queue := syncqueue.NewFileStore(path, syncqueue.Options{SkipFsync: true})
+			if err := queue.OpenSession(ctx, "session-current"); err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "no checkpoint" {
+				seed := &Runtime{cfg: cfg, syncQueue: queue, currentPlan: &agentapi.SyncPlan{HostSampleFrequencyTier: agentapi.FrequencyTier1m}}
+				if err := seed.saveOfflineCheckpoint(ctx, syncAuthority{monitoringInstanceID: "instance-current", syncToken: "session-current.secret", fingerprint: "fp-current"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := queue.Close(); err != nil {
+				t.Fatal(err)
+			}
+			clock := first.Add(-20 * time.Second)
+			want := first
+			tolerance := time.Second
+			client := &replayRuntimeClient{}
+			client.protocol = func(context.Context) error {
+				if client.checks == 1 {
+					return startup
+				}
+				if clock.Before(want) || clock.Sub(want) >= tolerance {
+					t.Fatalf("check %d at %v, expected first eligible tick at %v", client.checks, clock, want)
+				}
+				if client.checks == 2 {
+					if scenario == "slow recheck" {
+						// A nine-second transport failure consumes most of the 5–10s backoff.
+						clock = clock.Add(9 * time.Second)
+						want = clock
+						tolerance = 5 * time.Second
+						return enroll.ErrProtocolUnavailable
+					}
+					want = second
+					return recheck
+				}
+				return nil
+			}
+			client.sync = func(req agentapi.SyncRequest) (*agentapi.SyncResponse, error) {
+				if client.checks != 3 || scenario == "cancel" {
+					t.Fatal("sync before protocol success or after cancellation")
+				}
+				if req.LiveSignal != nil {
+					cancel()
+				}
+				return replayTestAck(t, req, agentapi.SyncDispositionRecorded), nil
+			}
+			now := func() time.Time {
+				clock = clock.Add(time.Second)
+				if scenario == "cancel" && client.checks == 2 && clock.Before(second) {
+					cancel()
+				}
+				return clock
+			}
+			r := NewWithRuntimeDeps(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), client, replayCredentials{}, replayFingerprint{}, &offlineHost{}, nil, time.Millisecond, syncqueue.NewFileStore(path, syncqueue.Options{SkipFsync: true}), now)
+			if scenario == "later cooldown" {
+				want = first.Add(8 * time.Second)
+				r.backlogRetryNotBefore = want
+			}
+			err := r.Run(ctx)
+			if client.enrolls != 0 {
+				t.Fatal("unexpected enrollment")
+			}
+			switch scenario {
+			case "no checkpoint":
+				if !errors.Is(err, enroll.ErrProtocolUnavailable) || client.checks != 1 || client.sends != 0 {
+					t.Fatalf("invalid offline startup: %v, checks=%d sends=%d", err, client.checks, client.sends)
+				}
+			case "cancel":
+				if err != nil || client.checks != 2 || client.sends != 0 {
+					t.Fatalf("cancel: %v, checks=%d sends=%d", err, client.checks, client.sends)
+				}
+			default:
+				if err != nil || client.checks != 3 || client.sends == 0 {
+					t.Fatalf("resume: %v, checks=%d sends=%d", err, client.checks, client.sends)
+				}
+			}
+		})
 	}
 }
 

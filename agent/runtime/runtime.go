@@ -408,8 +408,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		if err := r.loadOfflineCheckpoint(authority); err != nil {
 			return &runtimeOperationError{operation: "check_sync_protocol", cause: protocolErr}
 		}
-		r.recordOfflineFailure(r.now())
-		r.logProtocolRetry(protocolErr)
+		r.recordProtocolFailure(r.now(), protocolErr)
 	}
 	openCtx := ctx
 	if protocolErr != nil {
@@ -443,12 +442,14 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			observedAt := r.now().UTC()
+			// Keep the monotonic reading for retry deadlines across wall-clock corrections.
+			tick := r.now()
+			observedAt := tick.UTC()
 			if !r.offlineSince.IsZero() {
 				if err := r.collectOffline(ctx, authority, observedAt); err != nil {
 					return err
 				}
-				if observedAt.Before(r.nextRetry) {
+				if tick.Before(r.nextRetry) {
 					continue
 				}
 				if !r.protocolValidated {
@@ -459,8 +460,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 						if !errors.Is(err, enroll.ErrProtocolUnavailable) {
 							return &runtimeOperationError{operation: "check_sync_protocol", cause: err}
 						}
-						r.recordOfflineFailure(observedAt)
-						r.logProtocolRetry(err)
+						r.recordProtocolFailure(tick, err)
 						continue
 					}
 					r.protocolValidated = true
@@ -482,7 +482,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					}
 					var policyErr *syncPolicyError
 					if errors.As(err, &policyErr) && policyErr.action == syncQueueActionRetry {
-						r.recordOfflineFailure(observedAt)
+						r.recordOfflineFailure(tick)
 						r.logSyncQueueReplayRetry(syncRoundResult{}, policyErr)
 						continue
 					}
@@ -508,7 +508,7 @@ func (r *Runtime) Run(ctx context.Context) (runErr error) {
 					if round.contacted {
 						r.clearOfflineFailure()
 					} else {
-						r.recordOfflineFailure(observedAt)
+						r.recordOfflineFailure(tick)
 					}
 					r.logSyncQueueReplayRetry(round, policyErr)
 					continue
@@ -913,6 +913,14 @@ func (r *Runtime) logSyncQueueReplayProgress(round syncRoundResult) {
 		"acked_entries", round.ackedEntries,
 		"remaining_entries", 0,
 	)
+}
+
+func (r *Runtime) recordProtocolFailure(tick time.Time, err error) {
+	r.recordOfflineFailure(tick)
+	if deadline := enroll.ProtocolRetryNotBefore(err); deadline.After(r.nextRetry) {
+		r.nextRetry = deadline
+	}
+	r.logProtocolRetry(err)
 }
 
 func (r *Runtime) logProtocolRetry(err error) {
