@@ -116,8 +116,8 @@ func TestPostgresIntegrationRetentionRollingLiveHeartbeatLoad(t *testing.T) {
 				if _, err := fixture.db.Exec(ctx, `
 					insert into monitoring_instance_heartbeats
 						(monitoring_instance_id, observed_at, received_at, agent_version, fingerprint, sync_batch_id, is_backfilled)
-					select monitoring_instance_id, $3::timestamptz + n * interval '5 seconds',
-						$3::timestamptz + n * interval '5 seconds', 'agent/load-test', 'fp',
+					select monitoring_instance_id, $3::timestamptz + n * interval '3 seconds',
+						$3::timestamptz + n * interval '3 seconds', 'agent/load-test', 'fp',
 						concat(monitoring_instance_id, '-', $1::text, '-', n), false
 					from monitoring_instances cross join generate_series(0,$2::int-1) n`, tag, rows, start); err != nil {
 					t.Fatal(err)
@@ -125,10 +125,11 @@ func TestPostgresIntegrationRetentionRollingLiveHeartbeatLoad(t *testing.T) {
 			}
 			// Cover the age boundary and the receipt prefix without storing
 			// seven days of intervening data. Advance an hour per pass at the
-			// five-second ingress rate and verify one full batch rolls out.
+			// three-second ingress rate and verify one full batch rolls out.
+			const hourlyRows = 1200
 			prefixRows := incidents.HeartbeatRecoveryCandidateLimit
 			insertBatch("recent", prefixRows, now.Add(-2*time.Hour))
-			insertBatch("expired", 720, now.AddDate(0, 0, -7).Add(-time.Hour))
+			insertBatch("expired", hourlyRows, now.AddDate(0, 0, -7).Add(-time.Hour))
 			policy := retention.Policy{RawLayerDays: 30, AggregateLayerDays: 365, LiveHeartbeatDays: 7}
 			var startWAL string
 			if err := runtime.QueryRow(ctx, `select pg_current_wal_insert_lsn()::text`).Scan(&startWAL); err != nil {
@@ -137,13 +138,13 @@ func TestPostgresIntegrationRetentionRollingLiveHeartbeatLoad(t *testing.T) {
 			var heapBeforeVacuum int64
 			for pass := 0; pass < 6; pass++ {
 				passTime := now.Add(time.Duration(pass) * time.Hour)
-				insertBatch(fmt.Sprintf("pass-%d", pass), 720, passTime.AddDate(0, 0, -7))
+				insertBatch(fmt.Sprintf("pass-%d", pass), hourlyRows, passTime.AddDate(0, 0, -7))
 				result, err := repo.ApplyRetention(ctx, policy, passTime)
-				if err != nil || result.DeletedLiveHeartbeatsEarly != int64(720*instances) {
+				if err != nil || result.DeletedLiveHeartbeatsEarly != int64(hourlyRows*instances) {
 					t.Fatalf("load %d pass %d got %+v, err = %v", instances, pass, result, err)
 				}
 				var retained int
-				if err := runtime.QueryRow(ctx, `select count(*) from monitoring_instance_heartbeats`).Scan(&retained); err != nil || retained != (prefixRows+720)*instances {
+				if err := runtime.QueryRow(ctx, `select count(*) from monitoring_instance_heartbeats`).Scan(&retained); err != nil || retained != (prefixRows+hourlyRows)*instances {
 					t.Fatalf("load %d pass %d retained = %d, err = %v", instances, pass, retained, err)
 				}
 				if pass == 2 {
@@ -162,7 +163,7 @@ func TestPostgresIntegrationRetentionRollingLiveHeartbeatLoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d instances, six hourly passes, %d rows retained; allocated table before vacuum=%d final=%d, final indexes=%d, WAL generated=%d bytes",
-				instances, (prefixRows+720)*instances, heapBeforeVacuum, heap, indexes, wal)
+				instances, (prefixRows+hourlyRows)*instances, heapBeforeVacuum, heap, indexes, wal)
 		})
 	}
 }

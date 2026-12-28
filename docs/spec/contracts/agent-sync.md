@@ -566,7 +566,7 @@ type RemoteError struct {
 - 探测的 `5s` 档仍按 5 秒目标周期，调度锚定周期，在 3 秒同步轮次上取到期后的首轮，间隔可能在 3 和 6 秒之间变化，但不因轮次取整长期降频；错过的探测不补跑。IP-quality 仍按各自计划调度。
 - 每个实际同步轮次先 durable enqueue 当前请求，再以 exact 本地 `Entry.ID` 分离 backlog lane 与 current lane。backlog lane 仍按 `CreatedAt, ID` FIFO，但每轮最多尝试两个旧 entry；current entry 始终在本轮最后尝试，因此 fresh 不会被大积压无限饿死。该合同只放宽全局 FIFO，不放宽 backlog lane 内 FIFO。
 - 只有旧 entry 发送时才把其中事实标记 `is_backfilled=true`；不得用可碰撞的 carrier `SyncBatchID` 判断 current/backfill。每轮最多 `K+1=3` 次同步尝试。
-- 同步与注册的单进程预算分离：同步每 IP/全局均为 2400 次/一分钟滑动窗口；注册保持每 IP 120、全局 1000。30 台每 3 秒一次正常上报约 600 次/分，每轮两个补传加 current 约 1800 次/分。该预算不是硬件吞吐保证，也不是跨进程共享限流。`AgentRateLimitOptions` 每个零值/负值字段独立采用对应正默认值；只设置某个字段不能关闭其他限额。IP key 缓存仍上限 10000，同步并发仍上限 32，body 仍上限 4 MiB；token 语法在读取 body 之前检查，不新增认证数据库查询或限流环境变量。
+- 同步与注册的单进程预算分离：同步每 IP/全局均为 2400 次/一分钟滑动窗口；注册保持每 IP 120、全局 1000。30 台每 3 秒一次正常上报约 600 次/分，每轮两个补传加 current 约 1800 次/分；40 台对应约 800 次/分和 2400 次/分，后者已占满全局预算，真实共享 NAT 也占满同一 IP 预算。该上界假设每轮均成功尝试全部请求，实际受延迟、失败和冷却影响；该预算不是硬件吞吐保证，也不是跨进程共享限流。`AgentRateLimitOptions` 每个零值/负值字段独立采用对应正默认值；只设置某个字段不能关闭其他限额。IP key 缓存仍上限 10000，同步并发仍上限 32，body 仍上限 4 MiB；token 语法在读取 body 之前检查，不新增认证数据库查询或限流环境变量。
 - 未受信任的 socket peer 提供的 XFF 一律忽略。空 `HOUFENG_TRUSTED_PROXIES` 会把代理/NAT 后请求计入同一 peer IP 预算；按实际 socket peer 配置精确可信代理 CIDR，不自动信任整个 Docker 网段或 `0.0.0.0/0`、`::/0`。真实共享 NAT 即使正确解析也仍共享 IP 预算。
 - 接收预算 429 与容量 503 都返回 `Retry-After: 5`。client 对这两个 status 解析正整数秒或合法 HTTP 日期，等待限制在 1～60 秒；缺失/非法值回退 5 秒。其他 status 不消费该 header，不改变既有 400 丢弃与其他 4xx 保留/终止策略。
 - 临时同步或协议健康检查失败后，采集与重试分开调度：离线前 10 分钟每 30 秒采样，之后至一小时每分钟，随后每 5 分钟；跳过 Docker、探测及 IP-quality 等昂贵采集。网络重试指数退避并加抖动，最长 5 分钟，尊重 429/503 的 Retry-After；恢复后 FIFO 补传每轮最多两个历史项，另送新鲜 live。重试日志最多每分钟一次。

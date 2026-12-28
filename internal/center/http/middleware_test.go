@@ -129,6 +129,29 @@ func TestRequireSessionRejectsExpired(t *testing.T) {
 	}
 }
 
+func TestRequireSessionDistinguishesMissingIdentityFromOutage(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{auth.ErrSessionNotFound, http.StatusUnauthorized},
+		{auth.ErrUserNotFound, http.StatusUnauthorized},
+		{errors.New("private database details"), http.StatusServiceUnavailable},
+	} {
+		scopes := &stubScopeRepository{}
+		h := RequireSession(&stubAuthSvc{err: tc.err}, scopes)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Fatal("lookup failure must deny access")
+		}))
+		r := httptest.NewRequest(http.MethodGet, "/api/settings/diagnostics", nil)
+		r.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "abc"})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want || scopes.calls != 0 || strings.Contains(w.Body.String(), tc.err.Error()) {
+			t.Fatalf("lookup failure: status %d, scope calls %d, body %q", w.Code, scopes.calls, w.Body.String())
+		}
+	}
+}
+
 func TestRequireSessionRejectsScopeInfrastructureFailureWithOpaque503(t *testing.T) {
 	internalFailure := errors.New("database connection details must not leak")
 	svc := &stubAuthSvc{user: auth.User{UserID: middlewareTestUserID, Role: auth.RoleAdmin}}

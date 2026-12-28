@@ -19,6 +19,7 @@ import (
 
 	"houfeng/internal/center/agentplan"
 	"houfeng/internal/center/backupfence"
+	"houfeng/internal/center/diagnostics"
 	centerhttp "houfeng/internal/center/http"
 	"houfeng/internal/center/http/handlers"
 	"houfeng/internal/center/syncing"
@@ -209,6 +210,7 @@ func TestAgentSyncIncidentOrderingDisconnectAndReplay(t *testing.T) {
 
 func TestAgentSyncIncidentDeadlineAndStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var alerts diagnostics.Alerts
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		exit := make(chan struct{})
@@ -221,6 +223,7 @@ func TestAgentSyncIncidentDeadlineAndStop(t *testing.T) {
 			}
 			return reason
 		}))
+		tasks.SetDiagnostics(&alerts)
 		stopped := make(chan struct{})
 		go func() { _ = tasks.Run(ctx); close(stopped) }()
 		repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) { return recorded(b), nil })
@@ -251,6 +254,9 @@ func TestAgentSyncIncidentDeadlineAndStop(t *testing.T) {
 		}
 		close(exit)
 		<-stopped
+		if got := alerts.Snapshot(); got.Completed != 2 || got.Failed != 2 || got.TimedOut != 1 || got.Canceled != 1 || got.Running != 0 || got.Queued != 0 {
+			t.Fatalf("deadline and cancellation counters: %+v", got)
+		}
 		if send(3) != 503 {
 			t.Fatal("accepted a new sync after shutdown")
 		}

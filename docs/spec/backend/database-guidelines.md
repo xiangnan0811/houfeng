@@ -90,7 +90,7 @@
 5. 跑 `make verify-go`（含 `migrate` 包的单测，见 `migrate_test.go`）；接着按 `docs/operations/fresh-install-smoke-run.md` 在真 Postgres 上做 fresh-install smoke。
    C82 的 `scripts/test-pg16-catalog.sh` 在 PG16 16.0、16.6、16.12 严格要求 R2、current umbrella、`TestPostgresIntegrationAgentReplayMigration`、`TestPostgresIntegrationAppACLCurrentAgentUpgrade` 和 `TestPostgresIntegrationAppACLCurrentAgentUpgradeCustomBindings` 独立出现 RUN/PASS，缺失、跳过或失败均拒绝。保留 C79/history 实际凭据、session、在线、事实、业务与 settings 行，验证 exact ACL、直接 runtime、升级前后准入、repeat、不可见 ACL 漂移及 DDL/DCL/manifest 失败后的整体回滚。C82 两个独立用例另核 pristine C81 catalog 和自定义角色。历史 product、collection-scope、cache-expiry 和业务 PostgreSQL 原有 anchors 仍要求真实证据，包括 `TestPostgresIntegrationAgentReplayWindow`、`TestPostgresIntegrationRetentionConcurrentSync` 和 `TestPostgresIntegrationRetentionPreservesHistoryAndFinalizedBuckets`。
 
-业务 PostgreSQL 门禁也必须实际运行 [保留合同](../contracts/retention.md#验证)的同步后处理、周期巡检、实时心跳窗口和滚动负载用例。
+业务 PostgreSQL 门禁也必须实际运行 [保留合同](../contracts/retention.md#验证)的同步后处理、周期巡检、实时心跳窗口和滚动负载用例，以及 `TestPostgresIntegrationTelemetryRetention`、`TestPostgresIntegrationTelemetryRetentionBoundedBatches`、`TestPostgresIntegrationTelemetryRetentionConcurrentSync` 和 `TestPostgresIntegrationCenterDiagnostics`。
 [告警投影](../contracts/monitoring.md)还需实际运行 `TestPostgresIntegrationIncidentProjectionHeartbeatSweep`、`TestPostgresIntegrationIncidentProjectionCASConcurrentStaleWriter` 和 `TestPostgresIntegrationIncidentProjectionDoubleConflict`，分别验证无变化巡检、旧写入等待行锁和连续两次冲突后的同步响应与恢复。短暂异常可能在下次完整评估前消失，不保证补发。
 门禁逐一核对 `DoubleConflict` 的 `persistent`、`transient` 和 `CASConcurrentStaleWriter` 的 `monitoring_instance`、`target` 四个子测试的完整名称及 `run`、`pass` 事件。短暂异常消失、持续异常首次恢复和重复恢复时，每轮都应显示正常健康状态、空首要问题摘要、零活动告警且无活动告警行。
 

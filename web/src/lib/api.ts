@@ -1,4 +1,5 @@
 import { withHostEventPoints } from './hostEventPoints'
+import type { CenterDiagnostics } from './centerDiagnostics'
 import type { VPSAssociationRecord, VPSFollowupRecord } from './types'
 import type {
   AssetDomainListFilter,
@@ -373,6 +374,10 @@ export function getTargetLifecycleReview(targetId: string) {
 
 export function getSettings() {
   return requestJSON<SettingsRecord>('/api/settings')
+}
+
+export function getCenterDiagnostics(signal: AbortSignal) {
+  return requestJSON<CenterDiagnostics>('/api/settings/diagnostics', { signal })
 }
 
 export function getDeploymentSettings(signal?: AbortSignal) {

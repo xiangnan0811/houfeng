@@ -13,7 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"houfeng/internal/center/agentplan"
+	"houfeng/internal/center/diagnostics"
 	"houfeng/internal/center/enrollment"
 	"houfeng/internal/center/ipquality"
 	"houfeng/internal/center/monitoringinstances"
@@ -49,6 +53,7 @@ type AgentEndpointOptions struct {
 	// accept traffic. Rejected traffic is never evidence that any Agent is online.
 	ReceptionFailure func(context.Context, string)
 	IncidentTasks    *SyncIncidentTasks
+	Diagnostics      *diagnostics.Sync
 }
 
 type AgentRateLimitOptions struct {
@@ -157,6 +162,18 @@ func (l *agentRequestLimiter) allow(r *http.Request) bool {
 	return true
 }
 
+func (l *agentRequestLimiter) admitted() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := l.now().UTC().Add(-l.window)
+	for i, event := range l.global {
+		if !event.Before(cutoff) {
+			return len(l.global) - i
+		}
+	}
+	return 0
+}
+
 func (l *agentRequestLimiter) eventsForKey(key string, cutoff time.Time) []time.Time {
 	events, ok := l.byIP[key]
 	if !ok {
@@ -198,26 +215,36 @@ func rejectAgentRateLimited(w http.ResponseWriter) {
 	writeAgentAPIError(w, http.StatusTooManyRequests, agentapi.ErrorCodeInvalidRequest, "too many requests")
 }
 
-type agentSyncInflightGate chan struct{}
+type agentSyncInflightGate struct {
+	mu      sync.Mutex
+	slots   chan struct{}
+	metrics *diagnostics.Sync
+}
 
-func newAgentSyncInflightGate(max int) agentSyncInflightGate {
+func newAgentSyncInflightGate(max int) *agentSyncInflightGate {
 	if max <= 0 {
 		max = defaultAgentRateLimitOptions().MaxSyncInflight
 	}
-	return make(agentSyncInflightGate, max)
+	return &agentSyncInflightGate{slots: make(chan struct{}, max)}
 }
 
-func (g agentSyncInflightGate) acquire() bool {
+func (g *agentSyncInflightGate) acquire() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	select {
-	case g <- struct{}{}:
+	case g.slots <- struct{}{}:
+		g.metrics.AcquireSlot()
 		return true
 	default:
 		return false
 	}
 }
 
-func (g agentSyncInflightGate) release() {
-	<-g
+func (g *agentSyncInflightGate) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	<-g.slots
+	g.metrics.ReleaseSlot()
 }
 
 func rejectAgentUnavailable(w http.ResponseWriter) {
@@ -284,6 +311,8 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 	opts.RateLimit = normalizeAgentRateLimitOptions(opts.RateLimit, defaultAgentSyncRateLimitOptions())
 	limiter := newAgentRequestLimiter(opts)
 	inflight := newAgentSyncInflightGate(opts.RateLimit.MaxSyncInflight)
+	inflight.metrics = opts.Diagnostics
+	opts.Diagnostics.Configure(opts.Now, opts.RateLimit.MaxSyncInflight, opts.RateLimit.MaxRequestsGlobal, opts.RateLimit.MaxRequestsByIP, opts.RateLimit.Window, limiter.admitted)
 	receptionFailure := func(ctx context.Context, reason string) {
 		if opts.ReceptionFailure != nil {
 			opts.ReceptionFailure(ctx, reason)
@@ -294,7 +323,38 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			writeAgentAPIError(w, http.StatusMethodNotAllowed, agentapi.ErrorCodeMethodNotAllowed, "method not allowed")
 			return
 		}
+		originalWriter := w
+		var event diagnostics.SyncEvent
+		if opts.Diagnostics != nil {
+			started := time.Now()
+			measured := &syncResponseWriter{ResponseWriter: w}
+			body := &syncBodyReader{ReadCloser: r.Body}
+			w = measured
+			r.Body = body
+			defer func() {
+				event.Duration = time.Since(started)
+				event.UploadBytes = body.bytes
+				event.ResponseBytes = measured.bytes
+				event.WriteError = measured.writeError
+				if event.Outcome == "" {
+					switch measured.status {
+					case http.StatusOK:
+						event.Outcome = "success"
+					case http.StatusUnauthorized:
+						event.Outcome = "unauthorized"
+					case http.StatusConflict, http.StatusNotFound:
+						event.Outcome = "conflicts"
+					case http.StatusInternalServerError:
+						event.Outcome = "internal_errors"
+					default:
+						event.Outcome = "invalid"
+					}
+				}
+				opts.Diagnostics.Record(event)
+			}()
+		}
 		if !limiter.allow(r) {
+			event.Outcome = "rate_limited"
 			receptionFailure(r.Context(), "sync_rate_limited")
 			rejectAgentRateLimited(w)
 			return
@@ -305,6 +365,7 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			return
 		}
 		if !inflight.acquire() {
+			event.Outcome = "capacity_exhausted"
 			receptionFailure(r.Context(), "sync_capacity_exhausted")
 			rejectAgentUnavailable(w)
 			return
@@ -318,10 +379,11 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		}
 
 		var req agentapi.SyncRequest
-		if err := decodeJSONLimited(w, r, &req, AgentSyncBodyLimit); err != nil {
+		if err := decodeJSONLimited(originalWriter, r, &req, AgentSyncBodyLimit); err != nil {
 			writeAgentAPIError(w, http.StatusBadRequest, agentapi.ErrorCodeInvalidJSON, "invalid json")
 			return
 		}
+		event.Backfill = syncHasBackfill(req)
 		req.SyncToken = syncToken
 		if req.ProtocolRevision != agentapi.SyncProtocolRevision {
 			writeAgentAPIError(w, http.StatusUpgradeRequired, agentapi.ErrorCodeSyncProtocolRequired, "sync protocol required")
@@ -358,6 +420,7 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		if err != nil {
 			switch {
 			case errors.Is(err, errSyncStopping):
+				event.Outcome = "stopping"
 				rejectAgentUnavailable(w)
 			case errors.Is(err, syncing.ErrSyncProtocolRequired):
 				writeAgentAPIError(w, http.StatusUpgradeRequired, agentapi.ErrorCodeSyncProtocolRequired, "sync protocol required")
@@ -378,12 +441,22 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			case errors.Is(err, observations.ErrInvalidProbeObservation):
 				writeAgentAPIError(w, http.StatusBadRequest, agentapi.ErrorCodeInvalidRequest, "invalid request")
 			default:
+				var pgError *pgconn.PgError
+				var connectError *pgconn.ConnectError
+				var pgTransport interface{ SafeToRetry() bool }
+				if errors.As(err, &pgError) || errors.As(err, &connectError) || errors.As(err, &pgTransport) || pgconn.Timeout(err) || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, pgx.ErrTxClosed) || errors.Is(err, pgx.ErrTxCommitRollback) {
+					event.Outcome = "database_errors"
+				}
 				receptionFailure(r.Context(), "sync_internal_error")
 				writeAgentAPIError(w, http.StatusInternalServerError, agentapi.ErrorCodeInternalError, "internal server error")
 			}
 			return
 		}
 
+		event.Disposition = string(result.Disposition)
+		if req.LiveSignal != nil {
+			event.LiveInstance = req.MonitoringInstanceID
+		}
 		var plan *agentapi.SyncPlan
 		if result.Disposition != syncing.ResultDispositionDeferred {
 			plan = syncPlanToAPI(result.Plan)
@@ -401,6 +474,96 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			Plan:           plan,
 			Upgrade:        result.Upgrade,
 		})
+	})
+}
+
+func syncHasBackfill(req agentapi.SyncRequest) bool {
+	for _, v := range req.Heartbeats {
+		if v.IsBackfilled {
+			return true
+		}
+	}
+	for _, v := range req.HostSamples {
+		if v.IsBackfilled {
+			return true
+		}
+	}
+	for _, v := range req.ProbeObservations {
+		if v.IsBackfilled {
+			return true
+		}
+	}
+	for _, v := range req.IPQualityReports {
+		if v.IsBackfilled {
+			return true
+		}
+	}
+	return false
+}
+
+type syncBodyReader struct {
+	io.ReadCloser
+	bytes int64
+}
+
+func (r *syncBodyReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.bytes += int64(n)
+	return n, err
+}
+
+type syncResponseWriter struct {
+	http.ResponseWriter
+	status     int
+	bytes      int64
+	writeError bool
+}
+
+func (w *syncResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *syncResponseWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *syncResponseWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += int64(n)
+	if err != nil || n != len(p) {
+		w.writeError = true
+	}
+	return n, err
+}
+func (w *syncResponseWriter) ReadFrom(r io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	var n int64
+	var err error
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(r)
+	} else {
+		n, err = io.Copy(struct{ io.Writer }{w.ResponseWriter}, r)
+	}
+	w.bytes += n
+	if err != nil {
+		w.writeError = true
+	}
+	return n, err
+}
+
+// MeasureAgentReleases counts payload bytes actually delivered to the writer.
+func MeasureAgentReleases(next http.Handler, metrics *diagnostics.Sync) http.Handler {
+	if metrics == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		measured := &syncResponseWriter{ResponseWriter: w}
+		defer func() { metrics.RecordRelease(measured.bytes, measured.writeError) }()
+		next.ServeHTTP(measured, r)
 	})
 }
 

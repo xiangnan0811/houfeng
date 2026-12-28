@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"houfeng/internal/center/diagnostics"
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/notify"
 	"houfeng/internal/center/observations"
@@ -276,6 +277,7 @@ func notificationDispatcherFor(notifier Notifier) NotificationDispatcher {
 }
 
 type Service struct {
+	diagnostics               *diagnostics.Alerts
 	monitoringInstances       MonitoringInstanceRepository
 	targets                   TargetRepository
 	snapshots                 SnapshotReader
@@ -320,6 +322,11 @@ func NewSettingsBackedService(monitoringInstancesRepo MonitoringInstanceReposito
 	}
 }
 
+// SetDiagnostics configures counters before the service is used.
+func (s *Service) SetDiagnostics(alerts *diagnostics.Alerts) {
+	s.diagnostics = alerts
+}
+
 func (s *Service) AfterSuccessfulSync(ctx context.Context, batch syncing.Batch, result syncing.Result) error {
 	// While queued, newer receipts and samples may already have committed.
 	// Keep the carrier's provenance but timestamp each fresh snapshot at use.
@@ -335,6 +342,7 @@ func (s *Service) AfterSuccessfulSync(ctx context.Context, batch syncing.Batch, 
 	}
 	for _, targetID := range uniqueTargetIDs(batch.Observations.ProbeObservations) {
 		if ctx.Err() != nil {
+			s.diagnostics.Interrupted(ctx, ctx.Err())
 			break
 		}
 		if err := s.evaluateTarget(ctx, targetID, evaluationTime()); err != nil {
@@ -720,8 +728,11 @@ func (s *Service) evaluateObjectWithRetry(ctx context.Context, objectType Object
 			return nil
 		}
 		if !result.conflict {
+			s.diagnostics.EvaluationError(ctx)
+			s.diagnostics.Interrupted(ctx, ctx.Err())
 			return result.err
 		}
+		s.diagnostics.Conflict(ctx, attemptNumber == 0)
 		if attemptNumber == 0 {
 			freshNow := s.now()
 			if freshNow.After(triggerNow) {
@@ -731,6 +742,7 @@ func (s *Service) evaluateObjectWithRetry(ctx context.Context, objectType Object
 			}
 			continue
 		}
+		s.diagnostics.EvaluationError(ctx)
 		s.warnProjectionConflictRetryExhausted(objectType)
 		return nil
 	}
@@ -1143,8 +1155,14 @@ func (s *Service) appendNotificationRecords(ctx context.Context, objectType Obje
 
 func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objectType ObjectType, objectID string, evaluations []classEvaluation, policy notificationPolicy, monitoringInstance *monitoringinstances.Record) error {
 	records := make([]NotificationRecordWrite, 0)
-	for _, evaluation := range evaluations {
+	for i, evaluation := range evaluations {
 		if ctx.Err() != nil {
+			for _, pending := range evaluations[i:] {
+				if pending.result.Notification != nil {
+					s.diagnostics.Interrupted(ctx, ctx.Err())
+					break
+				}
+			}
 			break
 		}
 		if evaluation.result.Notification == nil {
@@ -1157,7 +1175,14 @@ func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objec
 		shouldSend := decision.ShouldSend && policy.enabled(decision.Reason)
 		if shouldSend && s.dispatcher != nil {
 			deliveries := s.dispatcher.Dispatch(ctx, deliverySummary)
+			for _, delivery := range deliveries {
+				if delivery.Status == DeliveryStatusFailed || delivery.Status == "" {
+					s.diagnostics.NotificationFailure(ctx)
+					s.diagnostics.Interrupted(ctx, ctx.Err())
+				}
+			}
 			if len(deliveries) == 0 && ctx.Err() != nil {
+				s.diagnostics.Interrupted(ctx, ctx.Err())
 				break
 			}
 			records = append(records, s.notificationRecordsFromDeliveries(base, deliveries)...)
@@ -1170,7 +1195,12 @@ func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objec
 	}
 	writeCtx, cancel := syncing.IncidentRecordContext(ctx)
 	defer cancel()
-	return s.writer.AppendNotificationRecords(writeCtx, records)
+	err := s.writer.AppendNotificationRecords(writeCtx, records)
+	if err != nil {
+		s.diagnostics.RecordFailure(ctx)
+		s.diagnostics.Interrupted(ctx, writeCtx.Err())
+	}
+	return err
 }
 
 func incidentNotificationDeliverySummary(evaluation classEvaluation, objectType ObjectType, objectID string, decision *NotificationDecision, monitoringInstance *monitoringinstances.Record) string {

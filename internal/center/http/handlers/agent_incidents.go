@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"houfeng/internal/center/diagnostics"
 	"houfeng/internal/center/observations"
 	"houfeng/internal/center/syncing"
 )
@@ -41,12 +42,13 @@ func WithSyncFence(ctx context.Context, release func()) (context.Context, func()
 // SyncIncidentTasks is a Center worker, not a restartable fenced worker. Each
 // admitted evaluation retains its own request's effect until it has drained.
 type SyncIncidentTasks struct {
-	processor syncing.PostSyncProcessor
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	lanes     map[string]*incidentLane
-	active    sync.WaitGroup
+	processor   syncing.PostSyncProcessor
+	diagnostics *diagnostics.Alerts
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	lanes       map[string]*incidentLane
+	active      sync.WaitGroup
 }
 
 type incidentLane struct {
@@ -58,6 +60,11 @@ type incidentLane struct {
 func NewSyncIncidentTasks(processor syncing.PostSyncProcessor) *SyncIncidentTasks {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &SyncIncidentTasks{processor: processor, ctx: ctx, cancel: cancel, lanes: make(map[string]*incidentLane)}
+}
+
+// SetDiagnostics configures counters before the worker is used.
+func (s *SyncIncidentTasks) SetDiagnostics(alerts *diagnostics.Alerts) {
+	s.diagnostics = alerts
 }
 
 func (s *SyncIncidentTasks) Run(ctx context.Context) error {
@@ -134,6 +141,7 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 	previous, finished := lane.tail, make(chan struct{})
 	lane.tail = finished
 	work, cancel := syncing.NewIncidentTask(s.ctx)
+	work, task := s.diagnostics.Enqueue(work)
 	fence, _ := ctx.Value(syncFenceKey{}).(*syncLease)
 	if fence != nil {
 		fence.refs.Add(1)
@@ -154,15 +162,22 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 			<-previous
 		}
 		stage := "queue"
+		var taskErr error
 		if work.Err() == nil {
 			stage = "evaluate"
-			if err := s.processor.AfterSuccessfulSync(work, trigger, accepted); err != nil && work.Err() == nil {
+			task.Start()
+			taskErr = s.processor.AfterSuccessfulSync(work, trigger, accepted)
+			if taskErr != nil && work.Err() == nil {
 				slog.Error("post-sync incident evaluation failed", "stage", stage, "error", "evaluation_failed")
 			}
 		}
 		if err := work.Err(); err != nil {
+			if stage == "queue" {
+				taskErr = err
+			}
 			slog.Error("post-sync incident evaluation interrupted", "stage", stage, "error", err)
 		}
+		task.Finish(taskErr)
 	})
 	return result, nil
 }

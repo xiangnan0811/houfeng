@@ -1,5 +1,5 @@
 import { visualAttrs } from '../ui/visualAttrs'
-import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 import { Icon, type IconName, PageHead, Panel } from '../ui'
@@ -40,6 +40,10 @@ import { ThemeSettingsSection } from './settings/ThemeSettingsSection'
 import type { SettingsFormState, SettingsIncidentDefaultsForm } from './settings/types'
 import './settings/settings.css'
 
+const CenterDiagnosticsSection = lazy(() => import('./settings/CenterDiagnosticsSection').catch(() => ({
+  default: () => <PageState kind="error" title="运行诊断组件加载失败" description="请检查网络后重新载入页面，其他设置仍可使用。" action={<Button onClick={() => window.location.reload()}>重新载入</Button>} surface="empty" />,
+})))
+
 const ID_BASE = 'settings-sections'
 const SETTINGS_TABS = [
   { value: 'appearance', label: '外观', icon: 'sun', starts: false },
@@ -47,14 +51,15 @@ const SETTINGS_TABS = [
   { value: 'monitoring', label: '监控策略', icon: 'activity', starts: false },
   { value: 'advanced', label: '覆盖规则', icon: 'filter', starts: false },
   { value: 'subscriptions', label: '订阅', icon: 'card', starts: false },
-  { value: 'deployment', label: '部署配置', icon: 'server', starts: true },
+  { value: 'diagnostics', label: '运行诊断', icon: 'activity', starts: true },
+  { value: 'deployment', label: '部署配置', icon: 'server', starts: false },
   { value: 'backup', label: '备份与恢复', icon: 'history', starts: false },
   { value: 'access', label: '用户与权限', icon: 'user', starts: false },
   { value: 'record-trash', label: '回收站', icon: 'trash', starts: false },
 ] as const satisfies readonly { value: string; label: string; icon: IconName; starts: boolean }[]
 
-const RESTRICTED_TABS: Record<RestrictedKind, true> = { access: true, deployment: true, backup: true, 'record-trash': true }
-const PENDING_NAMES: Record<RestrictedKind, string> = { access: '用户与权限目录', deployment: '部署配置', backup: '备份管理', 'record-trash': '回收站策略' }
+const RESTRICTED_TABS: Record<RestrictedKind, true> = { access: true, diagnostics: true, deployment: true, backup: true, 'record-trash': true }
+const PENDING_NAMES: Record<RestrictedKind, string> = { access: '用户与权限目录', diagnostics: '运行诊断', deployment: '部署配置', backup: '备份管理', 'record-trash': '回收站策略' }
 const MONITORING_PARTS = [['st-outage', '失联判定'], ['st-thresholds', '资源阈值'], ['st-frequency', '采样频率'], ['st-ip-quality', 'IP 质量采集'], ['st-retention', '数据保留']] as const
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]['value']
@@ -395,6 +400,11 @@ export function SettingsPage() {
         ) : (
           <TabPanel idBase={ID_BASE} value={activeTab} key={activeTab} className="st-section">
             {activeTab === 'access' ? <AccessManagementSection />
+              : activeTab === 'diagnostics' ? (
+                <Suspense fallback={<PageState kind="loading" title="正在加载诊断…" compact />}>
+                  <CenterDiagnosticsSection />
+                </Suspense>
+              )
               : activeTab === 'deployment' ? <DeploymentSettingsSection />
                 : activeTab === 'backup' ? <BackupSettingsSection />
                   : activeTab === 'subscriptions' ? <SubscriptionSettingsSection />

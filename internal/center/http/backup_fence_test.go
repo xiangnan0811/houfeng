@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"houfeng/internal/center/backupfence"
+	"houfeng/internal/center/diagnostics"
 )
 
 func TestBackupFenceAllowsReadsAndRejectsMutations(t *testing.T) {
@@ -39,13 +40,17 @@ func TestBackupFenceAllowsReadsAndRejectsMutations(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("freeze did not start")
 	}
-	handler := BackupFence(center, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	var metrics diagnostics.Sync
+	handler := BackupFenceWithDiagnostics(center, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }), &metrics)
 	for _, tc := range []struct {
 		method, path string
 		status       int
 	}{
 		{http.MethodGet, "/api/attachments/a/content", http.StatusNoContent},
 		{http.MethodPost, "/api/agent/sync", http.StatusServiceUnavailable},
+		{http.MethodPut, "/api/agent/sync", http.StatusServiceUnavailable},
+		{http.MethodDelete, "/api/agent/sync", http.StatusServiceUnavailable},
+		{http.MethodGet, "/api/agent/sync", http.StatusNoContent},
 		{http.MethodGet, "/api/records/client-cleanup", http.StatusServiceUnavailable},
 	} {
 		recorder := httptest.NewRecorder()
@@ -56,6 +61,9 @@ func TestBackupFenceAllowsReadsAndRejectsMutations(t *testing.T) {
 		if tc.status == http.StatusServiceUnavailable && (recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("Retry-After") == "") {
 			t.Fatal("retry response must not be cached")
 		}
+	}
+	if snapshot := metrics.Snapshot(); snapshot.Frozen != 1 || snapshot.Requests != 1 || snapshot.ResponseBytes != int64(len("backup in progress\n")) {
+		t.Fatalf("frozen sync metrics: %+v", snapshot)
 	}
 	close(finish)
 	if err := <-result; err != nil {

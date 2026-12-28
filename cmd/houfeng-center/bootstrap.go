@@ -28,6 +28,7 @@ import (
 	"houfeng/internal/center/backupfence"
 	"houfeng/internal/center/config"
 	"houfeng/internal/center/deletionworker"
+	"houfeng/internal/center/diagnostics"
 	"houfeng/internal/center/enrollment"
 	centerevidence "houfeng/internal/center/evidence"
 	centerhttp "houfeng/internal/center/http"
@@ -130,6 +131,7 @@ type recordCollaborationRuntime struct {
 }
 
 func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version string, deps bootstrapDeps) (appRunner, func(), error) {
+	started := time.Now()
 	deps = deps.withDefaults()
 	if os.Getenv(attachments.ManagedLocalBootEnv) == "true" && cfg.RecordPlatformMode != config.RecordPlatformModeRuntimeAdmission {
 		return nil, nil, errors.New("managed local boot requires runtime launch admission")
@@ -350,6 +352,13 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	)
 	ipQualityCollectRequests := ipquality.NewCollectRequests(func() (string, error) { return ids.New("ipqc") })
 	incidentTasks := handlers.NewSyncIncidentTasks(incidentSvc)
+	receiver, _ := receiverHealthObserver.(*store.ReceiverHealthObserver)
+	diag := &centerDiagnostics{
+		started: started, version: version, pool: db.Pool(), receiver: receiver, retention: retentionWorker,
+		storage: store.NewDiagnosticSampler(db.Pool()), local: diagnostics.NewLocal(upgradeSvc.ReleaseCache()),
+	}
+	incidentSvc.SetDiagnostics(&diag.alerts)
+	incidentTasks.SetDiagnostics(&diag.alerts)
 	syncSvc := syncing.NewService(syncRepo, syncing.NewCompositePostSyncProcessor(nil, streamHub)).
 		WithIPQualityCollectCoordinator(ipQualityCollectRequests)
 
@@ -489,6 +498,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		IncidentsHandler:                          handlers.Incidents(incidentRepo),
 		SettingsHandler:                           handlers.Settings(settingsRepo, exchangeRateWorker, deploymentDefaults),
 		DeploymentSettingsHandler:                 handlers.DeploymentSettings(accessAdminSvc, cfg.DeploymentSettings),
+		DiagnosticsHandler:                        handlers.CenterDiagnostics(accessAdminSvc, diag.snapshot),
 		BackupSettingsHandler:                     handlers.Backups(accessAdminSvc, backupClient),
 		RecordTrashSettingsHandler:                handlers.RecordTrashSettings(accessAdminSvc, observedPolicy, collaborationRuntime.trashReader),
 		RecordTrashActivationHandler:              handlers.RecordTrashActivation(accessAdminSvc, activation),
@@ -592,12 +602,13 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		AgentSyncHandler: handlers.AgentSyncWithOptions(syncSvc, handlers.AgentEndpointOptions{
 			TrustedProxies: cfg.TrustedProxies,
 			IncidentTasks:  incidentTasks,
+			Diagnostics:    &diag.sync,
 			ReceptionFailure: func(_ context.Context, reason string) {
 				store.NoteReceiverHealthFault(reason)
 			},
 		}),
 		InstallerScriptHandler: handlers.InstallerScript(installer.Script),
-		AgentReleaseHandler:    upgradeSvc.ReleaseCache(),
+		AgentReleaseHandler:    handlers.MeasureAgentReleases(upgradeSvc.ReleaseCache(), &diag.sync),
 		AuthLoginHandler: handlers.LoginWithOptions(authSvc, handlers.LoginOptions{
 			TrustedProxies: cfg.TrustedProxies,
 		}),
@@ -610,7 +621,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	router = centerhttp.SecurityHeaders(strings.HasPrefix(cfg.PublicBaseURL, "https://"))(router)
 	router = centerhttp.RequireAllowedHost(cfg.PublicBaseURL)(router)
 
-	router = centerhttp.BackupFence(deps.backupFence, router)
+	router = centerhttp.BackupFenceWithDiagnostics(deps.backupFence, router, &diag.sync)
 	workers := []centerapp.Worker{
 		incidentSvc,
 		retentionWorker,
@@ -643,6 +654,8 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		workers = append(workers, activityWorker)
 	}
 	fencedWorkers := centerapp.FenceWorkers(deps.backupFence, workers)
+	// Passive sampling has no effects to drain and remains available during backups.
+	fencedWorkers = append(fencedWorkers, diag.storage, diag.local)
 	// Each incident task holds its HTTP effect through completion. A freeze
 	// drains those leases rather than cancelling and restarting the supervisor.
 	fencedWorkers = append(fencedWorkers, incidentTasks)

@@ -53,6 +53,8 @@ CPU usage/iowait/steal 的 avg/max 只纳入整组可用行：`cpu_rates_valid i
 
 ## 运行和容量核对
 
+设置页运行诊断展示本进程最近一次保留尝试的状态、开始时间和耗时，以及最近一次成功提交的时间、策略、模式、压缩标记、续批标记和已提交计数。未成功提交前这些结果为未知；续批标记只表示仍需继续处理，不是精确积压量。命令输出清理单独展示成功、失败或取消，其失败不会改变已提交的保留结果。进程重启后诊断状态重新开始，日志仍用于追查更早的运行记录。
+
 在当前部署的 Center 日志中检查最近一次 `retention pass completed` 和之后的失败记录。成功日志包含用时、原始层和实时心跳的观测截止时刻、日聚合的 UTC 上界、汇总行数以及到期删除总数。其中 `deleted_live_heartbeats_early` 是 `deleted_heartbeats` 的子集。失败日志保留阶段与数据库错误。日聚合上界只代表本轮处理范围，实际覆盖以落库桶为准。原始数据尚未到期时，零删除可以正常。
 
 `elapsed_ms` 包含整笔保留事务的重试及等待，不含独立命令输出清理。成功日志另列最终提交尝试中各条 SQL 的耗时（毫秒）：主机和探测聚合 `aggregate_hosts_ms`、`aggregate_probes_ms`，原始心跳、短窗口心跳、主机采样、探测观测清理 `delete_heartbeats_ms`、`prune_live_heartbeats_ms`、`delete_host_samples_ms`、`delete_probe_observations_ms`，过期日桶清理 `delete_host_buckets_ms`、`delete_probe_buckets_ms`。不足一毫秒或未启用短窗口时相应值为零。分段之和不代表总耗时。
@@ -81,13 +83,15 @@ SELECT pg_database_size(current_database()) AS database_bytes, pg_current_wal_in
 ## 验证
 
 - `internal/center/settings`：默认 30/365、30 与 365 边界、29 与 366 拒绝、已移除低频 TTL 不再序列化。
-- `internal/center/retention`：启动执行、每轮加载最新设置、取消与失败后的继续处理；Skipped 或失败不记录 completed 也不清理输出；已提交 pass 先记录 completed，再独立记录输出清理成功/失败。
+- `internal/center/retention`：启动执行、每轮加载最新设置、取消与失败后的继续处理；Skipped 或失败不记录 completed 也不清理输出；已提交 pass 先记录 completed，再独立记录输出清理成功/失败；并发读取诊断时区分最近尝试、最近提交和独立清理结果。
 - `store/retention_test.go`：事务隔离、整笔有限重试、失败计数丢弃、回滚先于取消、重叠跳过与独立 RC 清理；不以 SQL 字符串断言实现。
 - `TestPostgresIntegrationRetentionPreservesHistoryAndFinalizedBuckets`：真实数据库与独立 runtime 角色验证 UTC 午夜、缩短保留、缺失旧桶、完整未封存桶重算、CPU 有效性、probe p95、按主体/探测项隔离 finalized、晚到残留不覆盖封存、永久业务事实与清理失败原子回滚。
+- `TestPostgresIntegrationTelemetryRetention`：普通 profile 的原始数据保护、窗口压缩、完整日基线及迟到数据合并。
 - `TestPostgresIntegrationTelemetryRetentionBoundedBatches`：5,000 条批次跨主体日、完整基线、封存后的迟到回填、同日不同主体、近期未封存日重算以及删除失败回滚。
+- `TestPostgresIntegrationTelemetryRetentionConcurrentSync`：同步和保留事务不同提交顺序下的明细选择与保留。
 - `TestPostgresIntegrationRetentionConcurrentSync`：RR 快照后 committed/pending 非键父更新、旧 FOR UPDATE 的 40001 对照、同步与退役/降权互斥、重叠保留跳过、真实 PostgreSQL 40001/40P01 三次尝试/取消、RC 命令替换竞态、聚合之后到达的旧 raw 不会被同轮删除。测试以事务事件及 `pg_blocking_pids` 建立 barrier，不靠 sleep 猜测交错。
 - `TestPostgresIntegrationRetentionConcurrentIncidentProjection`：RR 快照建立后，分别经完整 agent 同步后处理、周期巡检提交实例与目标非键投影。保留与对应日桶外键兼容，首轮提交且只清理快照可见的到期明细。
 - `TestPostgresIntegrationRetentionLiveHeartbeatWindow`：继承、严格边界、批量收束、回填见证、最近版本、稀疏回执、观测顺序交错与长期窗口后续前移。
-- `TestPostgresIntegrationRetentionRollingLiveHeartbeatLoad`：25 和 40 个实例按实际五秒一条的整小时写入量跨过短窗口，观察连续多轮写入和清理后的行数、表和索引分配及 WAL。夹具跳过窗口内中间数据，用于验证滚动机制和速率，完整存量与空间重用须在实际运行窗口连续量测。
+- `TestPostgresIntegrationRetentionRollingLiveHeartbeatLoad`：25 和 40 个实例按当前 Agent 每三秒一条、每实例每小时 1,200 行的写入量跨过短窗口，观察连续多轮写入和清理后的行数、表和索引分配及 WAL。此前五秒一条的结果是历史基准，不代表当前写入速率。夹具跳过窗口内中间数据，用于验证滚动机制和速率，完整存量与空间重用须在实际运行窗口连续量测。
 
 历史手动删除入口不属于本次范围；不得把新的保留设置解释成手动清理授权。

@@ -1,0 +1,40 @@
+@layer pages {
+  .st-diag { grid-template-columns: minmax(0, 1fr); font-variant-numeric: tabular-nums }
+  .st-diag p { margin: 12px 0 0; color: var(--sub); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere }
+  .st-diag .st-diag-warning { color: var(--amber) }
+  .st-diag-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; font-size: 14px }
+  .st-diag-line span { margin-left: auto; color: var(--dim); font-size: 12px }
+  .st-diag-values, .st-diag-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 0 }
+  .st-diag-values dt, .st-diag-grid span { font-size: 12px; color: var(--sub) }
+  .st-diag-values dd { margin: 5px 0 0; font-size: 16px; line-height: 1.4; font-weight: 550; overflow-wrap: anywhere }
+  .st-diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 16px; padding: 14px; border-radius: var(--r-m); background: var(--sunk); gap: 18px 32px }
+  .st-diag-grid > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 13px }
+  .st-diag-grid b { margin-left: auto; font-family: var(--font-mono); font-weight: 500 }
+  .st-diag-grid .hf-meter { flex: 0 0 100% }
+  .st-diag details { margin-top: 12px; border-top: 1px solid var(--line) }
+  .st-diag summary { padding: 12px 0 0; color: var(--sub); font-size: 13px; cursor: pointer }
+  .st-diag summary:hover, .st-diag details[open] summary { color: var(--accent) }
+  .st-diag details[open] summary { margin-bottom: 14px }
+  .st-diag details dd { font-size: 14px }
+  .st-diag-chart { margin-top: 16px }
+  .st-diag-chart p { margin-top: 6px; font-size: 12px; color: var(--dim) }
+  .st-diag-scroll { overflow-x: auto }
+  .st-diag table { width: 100%; text-align: right; border-collapse: collapse; white-space: nowrap; font-size: 13px }
+  .st-diag th, .st-diag td { padding: 8px; border-bottom: 1px solid var(--line); font-weight: 400 }
+  .st-diag th { color: var(--sub) }
+  .st-diag th:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; min-width: 10em }
+  @media (max-width: 960px) {
+    .st-diag-values { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    .st-diag-line span { margin-left: 0; flex-basis: 100% }
+  }
+  @media (max-width: 640px) {
+    .btn.st-diag-refresh { min-height: 44px }
+    .st-diag-grid span:first-child { flex-basis: 100% }
+    .st-diag-grid b { margin-left: 0 }
+    .st-diag-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+    .st-diag-grid { grid-template-columns: minmax(0, 1fr) }
+    .st-diag-values dd { font-size: 14px }
+    .st-diag summary { min-height: 44px }
+    .st-diag details { margin-top: 8px }
+  }
+}

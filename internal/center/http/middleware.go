@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	_ "embed"
+	"errors"
 	stdhttp "net/http"
 	"net/url"
 	"strings"
@@ -45,7 +46,13 @@ func RequireSession(svc handlers.AuthService, scopes recordauth.ScopeRepository)
 			}
 			u, err := svc.UserBySession(r.Context(), id)
 			if err != nil {
-				writeUnauthorized(w)
+				// Match /api/auth/me: a transient identity outage must not sign
+				// the browser out. Both paths deny access to the handler.
+				if errors.Is(err, auth.ErrSessionNotFound) || errors.Is(err, auth.ErrSessionExpired) || errors.Is(err, auth.ErrUserNotFound) {
+					writeUnauthorized(w)
+				} else {
+					writeAuthorizationUnavailable(w)
+				}
 				return
 			}
 			if u.UserID == "" || u.Role != auth.RoleAdmin || u.DisabledAt != nil {

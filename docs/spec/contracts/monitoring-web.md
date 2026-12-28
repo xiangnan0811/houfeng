@@ -90,6 +90,16 @@ assertThreeLevelThresholdOrder('CPU', cpuWarning, cpuAlert, cpuCritical)
 
 ### Effective settings and deployment snapshot Web contract
 
+#### Center 运行诊断
+
+会话中间件在找不到用户、找不到会话、会话失效时返回 401。基础设施临时故障时拒绝读取并返回不含内部详情的 503，与 `/api/auth/me` 保持一致，防止轮询误将故障当作会话过期。
+
+- `/settings?tab=diagnostics` 与 `GET /api/settings/diagnostics` 沿用部署配置的主管理员能力，每次读取重新验证，响应 `private, no-store`。其他方法返回 405。诊断页不读取设置表单，不提供写操作，不输出连接串、凭据、请求正文、IP、实例标识或原始异常。可见时每 30 秒刷新，手动刷新合并在途请求。权限丢失清除快照，临时失败注明上次更新时间，进程重启重新累计。
+- `started_at`、`observed_at` 和 `uptime_seconds` 区分进程与窗口。`receiver` 复用 5 秒接收健康观察，15 秒后过期；最近一次故障不代表仍异常。`pool` 只反映主连接池，累计等待仅含池空后成功取得连接，取消单列。
+- `sync` 使用最近 60 个秒桶，接收结果按结束时间统计，启动不足一分钟显示实际窗口。限流放行量使用限流器自身的滑动窗口。活跃数按成功携带实时信号的不同实例估计，超过 8192 个标记截断。补传字节是包含补传事实的整个请求体。响应成功按服务端 HTTP 200 统计，写出错误另计。共享槽位在响应与异步任务都结束后才释放。`alerts` 的排队和执行数为实时值，其余计数从启动累计，详见[同步合同](agent-sync.md)。
+- `storage` 约每五分钟读取一次目录统计和当前数据库大小，保留最多 289 个进程内样本。关系及索引按父表聚合。`pg_stat_wal` 为集群累计生成量，重置时间随数据展示。没有权限或不支持的来源显示缺失，失败保留上次成功时间。`retention` 的最近尝试和最近提交分开呈现，续跑标记只表示尚需执行批次，策略见[保留合同](retention.md)。
+- `network` 约每 10 秒采集 Center 网络命名空间的非回环接口增量。首次、重置或缺失时不补零。`cache`、`filesystem` 只读已知的升级制品缓存和所在卷。宿主机、数据库卷、日志、附件、备份、WAL 实际占用均不可据此反推。应用正文、Agent 选定接口流量、历史覆盖估算及服务商账单不应叠加。
+
 #### 1. Scope / Trigger
 
 This section applies to `/api/settings`, the notification/monitoring
