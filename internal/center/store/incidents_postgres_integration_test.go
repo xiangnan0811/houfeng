@@ -293,24 +293,34 @@ func TestPostgresIntegrationIncidentProjectionDoubleConflict(t *testing.T) {
 			}
 			regular := incidents.NewService(repo, nil, reader, writer, notifier, nil, time.Minute, time.Minute)
 			service := syncing.NewService(syncRepo, regular)
+			assertHealthy := func(sequence int64) {
+				t.Helper()
+				state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
+				if state.monitoringHealth != string(incidents.SeverityNormal) || state.monitoringSummary != "" ||
+					state.monitoringActiveCount != 0 || state.activeSignature != "" {
+					t.Fatalf("evaluation %d: expected normal health and no active issue, got %+v", sequence, state)
+				}
+			}
 			nextDisk := 99.0
 			if scenario == "transient" {
 				nextDisk = 40
 			}
 			for sequence := int64(3); sequence <= 4; sequence++ {
 				requireSyncInterleavingSuccess(t, ctx, service, batch(sequence, nextDisk), syncing.ResultDispositionRecorded)
-				if scenario == "persistent" && len(notifier.messages) != 1 {
+				if scenario == "transient" {
+					assertHealthy(sequence)
+				} else if len(notifier.messages) != 1 {
 					t.Fatalf("evaluation %d: want exactly one alert so far", sequence)
 				}
 			}
-			state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
 			raw = readSyncInterleavingRawState(t, ctx, fixture, prefix)
 			if scenario == "transient" {
-				if state.monitoringActiveCount != 0 || raw.eventCount != 0 || raw.notificationCount != 0 || len(notifier.messages) != 0 {
-					t.Fatalf("transient anomaly was unexpectedly replayed: state=%+v raw=%+v sends=%d", state, raw, len(notifier.messages))
+				if raw.eventCount != 0 || raw.notificationCount != 0 || len(notifier.messages) != 0 {
+					t.Fatalf("transient anomaly was unexpectedly replayed: raw=%+v sends=%d", raw, len(notifier.messages))
 				}
 				return
 			}
+			state := readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
 			if state.monitoringActiveCount != 1 || state.monitoringHealth != string(incidents.SeverityCritical) || raw.eventCount != 1 || raw.notificationCount != 1 || len(notifier.messages) != 1 ||
 				state.monitoringSummary == "" {
 				t.Fatalf("persistent anomaly did not alert once: state=%+v raw=%+v sends=%d", state, raw, len(notifier.messages))
@@ -318,14 +328,14 @@ func TestPostgresIntegrationIncidentProjectionDoubleConflict(t *testing.T) {
 			incidentID := assertDiskDelivery(t, ctx, fixture, first.MonitoringInstanceID, "", notifier.messages[0])
 			for sequence := int64(5); sequence <= 6; sequence++ {
 				requireSyncInterleavingSuccess(t, ctx, service, batch(sequence, 40), syncing.ResultDispositionRecorded)
+				assertHealthy(sequence)
 				if len(notifier.messages) != 2 {
 					t.Fatalf("evaluation %d: want one alert and one recovery", sequence)
 				}
 			}
-			state = readSyncInterleavingProjectionState(t, ctx, fixture, prefix)
 			raw = readSyncInterleavingRawState(t, ctx, fixture, prefix)
-			if state.monitoringActiveCount != 0 || state.activeSignature != "" || raw.eventCount != 2 || raw.notificationCount != 2 || len(notifier.messages) != 2 {
-				t.Fatalf("natural recovery was not recorded once: state=%+v raw=%+v sends=%d", state, raw, len(notifier.messages))
+			if raw.eventCount != 2 || raw.notificationCount != 2 || len(notifier.messages) != 2 {
+				t.Fatalf("natural recovery was not recorded once: raw=%+v sends=%d", raw, len(notifier.messages))
 			}
 			assertDiskDelivery(t, ctx, fixture, first.MonitoringInstanceID, incidentID, notifier.messages[1])
 		})

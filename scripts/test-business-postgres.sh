@@ -73,15 +73,23 @@ events="$workspace/events.json"
 TMPDIR="$workspace" scripts/test-record-platform-integration.sh postgres -- \
   go test -json -race -count=1 ./internal/center/store -run "$selector" | tee "$events"
 
-# A subtest pass is not its parent's pass. Every selected top-level anchor and
-# the package itself must pass; any skipped/failed descendant rejects the run.
-jq -se --argjson anchors "$anchors_json" '
-  [.[] | select(.Package == "houfeng/internal/center/store")] as $events
-  | all($anchors[];
-      . as $anchor
-      | any($events[]; .Test == $anchor and .Action == "run")
-        and any($events[]; .Test == $anchor and .Action == "pass")
-    )
-    and any($events[]; (.Test // "") == "" and .Action == "pass")
-    and all($events[]; .Action != "skip" and .Action != "fail")
-' "$events" >/dev/null
+# Reuse the same event stream for the negative checks. A jq execution error
+# must not be mistaken for the predicate rejecting an incomplete stream.
+check_events() {
+  jq -se --argjson anchors "$anchors_json" -f scripts/check-business-postgres.jq "$1" >/dev/null
+}
+check_events "$events"
+for child in TestPostgresIntegrationIncidentProjectionDoubleConflict/{persistent,transient} \
+             TestPostgresIntegrationIncidentProjectionCASConcurrentStaleWriter/{monitoring_instance,target}; do
+  for action in all run pass; do
+    jq -c --arg child "$child" --arg action "$action" \
+      'select(.Test != $child or ($action != "all" and .Action != $action))' "$events" > "$workspace/incomplete.json"
+    if check_events "$workspace/incomplete.json"; then
+      echo "accepted missing $action evidence for $child" >&2
+      exit 1
+    else
+      status=$?
+      if ((status != 1)); then exit "$status"; fi
+    fi
+  done
+done
