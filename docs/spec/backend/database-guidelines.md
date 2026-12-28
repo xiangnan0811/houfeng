@@ -92,6 +92,7 @@
 
 业务 PostgreSQL 门禁也必须实际运行 [保留合同](../contracts/retention.md#验证)的同步后处理、周期巡检、实时心跳窗口和滚动负载用例。
 [告警投影](../contracts/monitoring.md)还需实际运行 `TestPostgresIntegrationIncidentProjectionHeartbeatSweep`、`TestPostgresIntegrationIncidentProjectionCASConcurrentStaleWriter` 和 `TestPostgresIntegrationIncidentProjectionDoubleConflict`，分别验证无变化巡检、旧写入等待行锁和连续两次冲突后的同步响应与恢复。短暂异常可能在下次完整评估前消失，不保证补发。
+门禁逐一核对 `DoubleConflict` 的 `persistent`、`transient` 和 `CASConcurrentStaleWriter` 的 `monitoring_instance`、`target` 四个子测试的完整名称及 `run`、`pass` 事件。短暂异常消失、持续异常首次恢复和重复恢复时，每轮都应显示正常健康状态、空首要问题摘要、零活动告警且无活动告警行。
 
 ### 历史 / 审计字段同步
 
