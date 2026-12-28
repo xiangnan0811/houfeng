@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"houfeng/internal/contracts/agentapi"
 )
@@ -17,6 +19,50 @@ import (
 type diagnosticTransport func(*http.Request) (*http.Response, error)
 
 func (f diagnosticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestProtocolRetryAfterAtResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			status int
+			header string
+			wait   int
+		}{
+			{429, "17", 17}, {503, "1", 1}, {429, "90", 60},
+			{503, "", 5}, {429, "0", 5}, {503, "secret-invalid", 5},
+			{502, "60", 0}, {401, "60", 0},
+			{503, "+25s", 25}, {429, "-5s", 1}, {503, "+90s", 60},
+		} {
+			client := NewClient("https://center.invalid")
+			client.httpClient.Transport = diagnosticTransport(func(*http.Request) (*http.Response, error) {
+				time.Sleep(3 * time.Second)
+				h := make(http.Header)
+				value := tc.header
+				if strings.HasSuffix(value, "s") {
+					d, err := time.ParseDuration(value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					value = time.Now().UTC().Add(d).Format(http.TimeFormat)
+				}
+				if value != "" {
+					h.Set("Retry-After", value)
+				}
+				return &http.Response{StatusCode: tc.status, Header: h, Body: http.NoBody}, nil
+			})
+			err := client.CheckSyncProtocol(t.Context())
+			if err == nil || errors.Is(err, ErrProtocolUnavailable) != (tc.status != 401) || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("status %d: %v", tc.status, err)
+			}
+			var want time.Time
+			if tc.wait > 0 {
+				want = time.Now().Add(time.Duration(tc.wait) * time.Second)
+			}
+			if got := ProtocolRetryNotBefore(err); !got.Equal(want) {
+				t.Fatalf("%d %q: deadline %v, want %v", tc.status, tc.header, got, want)
+			}
+		}
+	})
+}
 
 func TestHealthTransportPhaseIsSanitized(t *testing.T) {
 	for _, phase := range []string{"dns", "connect", "tls", "write_request", "wait_response"} {

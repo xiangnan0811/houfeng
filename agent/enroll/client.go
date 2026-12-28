@@ -78,7 +78,12 @@ func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			err = ErrProtocolUnavailable
 		}
-		return trace.failure("http_status", resp.StatusCode, err)
+		failure := trace.failure("http_status", resp.StatusCode, err)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			now := time.Now()
+			failure.retryNotBefore = now.Add(parseRetryAfter(resp.Header.Get("Retry-After"), now))
+		}
+		return failure
 	}
 	var health struct {
 		Name                      string `json:"name"`

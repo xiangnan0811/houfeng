@@ -35,20 +35,30 @@ func traceRequest(req *http.Request) (*http.Request, *requestTrace) {
 }
 
 type requestFailure struct {
-	stage   string
-	elapsed time.Duration
-	status  int
-	cause   error
+	stage          string
+	elapsed        time.Duration
+	status         int
+	cause          error
+	retryNotBefore time.Time
 }
 
 func (e *requestFailure) Error() string { return "request failed at " + e.stage }
 func (e *requestFailure) Unwrap() error { return e.cause }
 
-func (t *requestTrace) failure(stage string, status int, cause error) error {
+func (t *requestTrace) failure(stage string, status int, cause error) *requestFailure {
 	if stage == "" {
 		stage = t.phase.Load().(string)
 	}
 	return &requestFailure{stage: stage, elapsed: time.Since(t.start), status: status, cause: cause}
+}
+
+// ProtocolRetryNotBefore returns the health response's retry deadline, or zero without a hint.
+func ProtocolRetryNotBefore(err error) time.Time {
+	var failure *requestFailure
+	if errors.As(err, &failure) {
+		return failure.retryNotBefore
+	}
+	return time.Time{}
 }
 
 // FailureDetails exposes only locally assigned diagnostics, not the underlying error.
