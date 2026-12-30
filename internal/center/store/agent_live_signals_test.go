@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"houfeng/internal/center/monitoringinstances"
-	"houfeng/internal/center/syncing"
 	"houfeng/internal/contracts/agentapi"
 )
 
@@ -45,12 +44,21 @@ func TestTrustedLiveSignalsRemainAvailableWhenCollectionStopped(t *testing.T) {
 func TestDuplicateLiveSignalAndBackfillNeverRefreshDurableOnlineTime(t *testing.T) {
 	for _, duplicate := range []bool{false, true} {
 		t.Run(map[bool]string{false: "backfill", true: "duplicate"}[duplicate], func(t *testing.T) {
-			tx := &fakeSyncBatchTx{duplicateLiveSignal: duplicate}
-			batch := syncing.Batch{MonitoringInstanceID: "mi_1", SessionID: "mas_1"}
-			if duplicate {
-				batch.LiveSignal = &agentapi.LiveSignal{Sequence: 1, Fingerprint: "fp"}
+			tx := &fakeSyncBatchTx{
+				monitoringInstanceBindingStatus: agentapi.BindingStatusBound,
+				monitoringInstanceFingerprint:   "fp-001",
+				monitoringInstanceSyncTokenHash: hashSyncToken("sync-token-001"),
+				monitoringInstanceMonitoring:    monitoringinstances.MonitoringPaused,
+				liveHigh:                        1,
 			}
-			if _, err := recordTrustedLiveSignal(context.Background(), tx, batch, acceptedSyncBatchState{}, time.Now()); err != nil {
+			repo := &PostgresSyncRepository{beginTx: func(context.Context, pgx.TxOptions) (syncBatchTx, error) { return tx, nil }}
+			batch := testSyncBatch()
+			if duplicate {
+				batch.LiveSignal = &agentapi.LiveSignal{Sequence: 1, Fingerprint: "fp-001"}
+			} else {
+				batch.Heartbeats[0].IsBackfilled = true
+			}
+			if _, err := repo.ApplyBatch(context.Background(), prepareSyncFixture(batch)); err != nil {
 				t.Fatal(err)
 			}
 			if containsSQL(tx.execSQL, "update monitoring_agent_sessions") || containsSQL(tx.execSQL, "update monitoring_instances") {

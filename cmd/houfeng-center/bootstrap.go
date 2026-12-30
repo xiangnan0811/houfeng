@@ -65,6 +65,7 @@ type appRunner interface {
 type postgresDB interface {
 	Close()
 	Pool() *pgxpool.Pool
+	MaxConns() int32
 }
 
 type bootstrapDeps struct {
@@ -351,7 +352,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		time.Duration(deploymentDefaults.IncidentSweepIntervalSeconds)*time.Second,
 	)
 	ipQualityCollectRequests := ipquality.NewCollectRequests(func() (string, error) { return ids.New("ipqc") })
-	incidentTasks := handlers.NewSyncIncidentTasks(incidentSvc)
+	incidentTasks := handlers.NewSyncIncidentTasks(incidentSvc, db.MaxConns())
 	receiver, _ := receiverHealthObserver.(*store.ReceiverHealthObserver)
 	diag := &centerDiagnostics{
 		started: started, version: version, pool: db.Pool(), receiver: receiver, retention: retentionWorker,
@@ -1656,4 +1657,8 @@ func (p pgxPostgresDB) Close() {
 
 func (p pgxPostgresDB) Pool() *pgxpool.Pool {
 	return p.pool
+}
+
+func (p pgxPostgresDB) MaxConns() int32 {
+	return p.pool.Config().MaxConns
 }

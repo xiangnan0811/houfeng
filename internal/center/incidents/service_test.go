@@ -1837,6 +1837,38 @@ func TestServiceResourcePressurePolicy(t *testing.T) {
 	}
 }
 
+type countedNotificationSettings struct {
+	reads int
+}
+
+func (s *countedNotificationSettings) GetSettings(context.Context) (centersettings.CenterSettings, error) {
+	s.reads++
+	return centersettings.Default(), nil
+}
+
+func TestTargetNotificationPolicyOnlyForDecisions(t *testing.T) {
+	settings := &countedNotificationSettings{}
+	writer := &fakeMutationWriter{}
+	svc := NewSettingsBackedService(nil, &fakeTargetRepo{}, &fakeSnapshotReader{}, writer, nil, settings, slog.Default(), time.Minute, time.Minute)
+	if err := svc.evaluateTarget(t.Context(), "tg_001", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if settings.reads != 0 || len(writer.mutations) != 1 || len(writer.notifications) != 0 {
+		t.Fatalf("healthy target: reads=%d projections=%d notifications=%d", settings.reads, len(writer.mutations), len(writer.notifications))
+	}
+	svc.dispatcher = &fakeNotificationDispatcher{channels: []NotificationChannel{NotificationChannelTelegram}}
+	evaluations := []classEvaluation{{}, {class: IncidentTargetProbeFailure, result: EvaluationResult{
+		Current:      &IncidentRecord{IncidentID: "inc_target_probe"},
+		Notification: &NotificationDecision{ShouldSend: false, Reason: NotificationReasonStarted},
+	}}}
+	if err := svc.appendNotificationRecords(t.Context(), ObjectTypeTarget, "tg_001", evaluations); err != nil {
+		t.Fatal(err)
+	}
+	if settings.reads != 1 || len(writer.notifications) != 1 || len(writer.notifications[0]) != 1 || writer.notifications[0][0].DeliveryStatus != DeliveryStatusSuppressed {
+		t.Fatalf("suppressed decision: reads=%d records=%#v", settings.reads, writer.notifications)
+	}
+}
+
 func TestServiceNotificationFlags(t *testing.T) {
 	makeEvaluation := func(reason NotificationReason) classEvaluation {
 		return classEvaluation{

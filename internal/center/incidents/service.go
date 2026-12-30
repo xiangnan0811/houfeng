@@ -1149,8 +1149,12 @@ func buildMutation(objectType ObjectType, objectID, expectedObjectRowVersion str
 }
 
 func (s *Service) appendNotificationRecords(ctx context.Context, objectType ObjectType, objectID string, evaluations []classEvaluation) error {
-	policy := s.notificationPolicyFor(ctx)
-	return s.appendNotificationRecordsWithPolicy(ctx, objectType, objectID, evaluations, policy, nil)
+	for i, evaluation := range evaluations {
+		if evaluation.result.Notification != nil {
+			return s.appendNotificationRecordsWithPolicy(ctx, objectType, objectID, evaluations[i:], s.notificationPolicyFor(ctx), nil)
+		}
+	}
+	return nil
 }
 
 func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objectType ObjectType, objectID string, evaluations []classEvaluation, policy notificationPolicy, monitoringInstance *monitoringinstances.Record) error {

@@ -438,19 +438,17 @@ func (repository *PostgresRecordPlatformRepository) ClaimOutbox(ctx context.Cont
 	if err := input.Validate(); err != nil {
 		return nil, err
 	}
-	var ceiling int64
-	if err := repository.runRecordMutationTransaction(ctx, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
-		return transaction.tx.QueryRow(ctx, `select coalesce(max(outbox_row_id),0) from public.record_outbox`).Scan(&ceiling)
-	}); err != nil {
-		return nil, err
-	}
-	var after int64
-	for after < ceiling {
+	var after, ceiling int64
+	for after == 0 || after < ceiling {
 		var candidates []int64
 		err := repository.runRecordMutationTransaction(ctx, func(ctx context.Context, transaction *RecordPlatformTransaction) error {
 			candidates = nil
-			rows, err := transaction.tx.Query(ctx, `select outbox_row_id from public.record_outbox
-				where outbox_row_id>$1 and outbox_row_id<=$2 and expires_at>clock_timestamp()+($3 * interval '1 microsecond')
+			// The first page and its high-water mark share a statement snapshot.
+			// A first-page retry recomputes it; later pages keep the accepted bound.
+			rows, err := transaction.tx.Query(ctx, `select outbox_row_id,
+				case when $1::bigint=0 then (select max(outbox_row_id) from public.record_outbox) else $2::bigint end
+				from public.record_outbox
+				where outbox_row_id>$1 and ($1=0 or outbox_row_id<=$2) and expires_at>clock_timestamp()+($3 * interval '1 microsecond')
 				  and ((status='pending' and next_attempt_at<=clock_timestamp()) or
 				       (status='processing' and owner_expires_at<=clock_timestamp()))
 				order by outbox_row_id limit 128`, after, ceiling, input.OwnerLeaseDuration.Microseconds())
@@ -460,7 +458,7 @@ func (repository *PostgresRecordPlatformRepository) ClaimOutbox(ctx context.Cont
 			defer rows.Close()
 			for rows.Next() {
 				var id int64
-				if err := rows.Scan(&id); err != nil {
+				if err := rows.Scan(&id, &ceiling); err != nil {
 					return err
 				}
 				candidates = append(candidates, id)

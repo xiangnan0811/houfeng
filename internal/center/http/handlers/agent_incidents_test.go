@@ -61,7 +61,7 @@ func TestAgentSyncCommittedHTTPAckBeforeIncidentsAndCapacity(t *testing.T) {
 		started <- ctx
 		<-ctx.Done()
 		return ctx.Err()
-	}))
+	}), 33)
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
 	go func() { stopped <- tasks.Run(ctx) }()
@@ -146,6 +146,96 @@ func TestAgentSyncCommittedHTTPAckBeforeIncidentsAndCapacity(t *testing.T) {
 	}
 }
 
+func TestAgentSyncCommittedPoolHeadroomAndSharedCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var alerts diagnostics.Alerts
+		var releases atomic.Int32
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		unlock := make(chan struct{})
+		tasks := handlers.NewSyncIncidentTasks(incidentPostFunc(func(work context.Context, _ syncing.Batch, _ syncing.Result) error {
+			select {
+			case <-unlock:
+				return nil
+			case <-work.Done():
+				return work.Err()
+			}
+		}), 4)
+		tasks.SetDiagnostics(&alerts)
+		go tasks.Run(ctx)
+		commits := 0
+		repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) {
+			commits++
+			return recorded(b), nil
+		})
+		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks})
+		start := time.Now()
+		for i := range 40 {
+			request, release := handlers.WithSyncFence(ctx, func() { releases.Add(1) })
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, incidentRequest(i, 1).WithContext(request))
+			release()
+			if i < 32 && w.Code != 200 || i >= 32 && (w.Code != 503 || w.Header().Get("Retry-After") != "5") {
+				t.Fatalf("request %d status=%d", i, w.Code)
+			}
+			time.Sleep(75 * time.Millisecond)
+		}
+		synctest.Wait()
+		if got := alerts.Snapshot(); got.Running != 3 || got.Queued != 29 || commits != 32 || releases.Load() != 8 || time.Since(start) != 3*time.Second {
+			t.Fatalf("blocked: alerts=%+v commits=%d releases=%d elapsed=%v", got, commits, releases.Load(), time.Since(start))
+		}
+		time.Sleep(200 * time.Millisecond)
+		close(unlock)
+		synctest.Wait()
+		if got := alerts.Snapshot(); got.Completed != 32 || got.Failed != 0 || got.Queued != 0 || got.Running != 0 || releases.Load() != 40 {
+			t.Fatalf("drained: alerts=%+v releases=%d", got, releases.Load())
+		}
+	})
+}
+
+func TestAgentSyncIncidentPermitAfterPredecessorAndShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var alerts diagnostics.Alerts
+		var releases atomic.Int32
+		tasks := handlers.NewSyncIncidentTasks(incidentPostFunc(func(work context.Context, _ syncing.Batch, r syncing.Result) error {
+			if r.AcceptedAt.Unix() != 1 {
+				t.Error("successor started while predecessor still held its lane")
+			}
+			<-work.Done()
+			return work.Err()
+		}), 4)
+		tasks.SetDiagnostics(&alerts)
+		done := make(chan struct{})
+		go func() { _ = tasks.Run(ctx); close(done) }()
+		repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) { return recorded(b), nil })
+		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks})
+		for i, id := range []int{1, 1, 1, 2, 3, 4} {
+			seq := int64(1)
+			if id == 1 {
+				seq = int64(i + 1)
+			}
+			request, release := handlers.WithSyncFence(ctx, func() { releases.Add(1) })
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, incidentRequest(id, seq).WithContext(request))
+			release()
+			synctest.Wait()
+			if w.Code != 200 {
+				t.Fatalf("request %d status=%d", i, w.Code)
+			}
+		}
+		if got := alerts.Snapshot(); got.Running != 3 || got.Queued != 3 || releases.Load() != 0 {
+			t.Fatalf("same-lane waiters starved other lanes: %+v", got)
+		}
+		cancel()
+		<-done
+		if got := alerts.Snapshot(); got.Completed != 6 || got.Canceled != 6 || got.RunMeasurements != 3 || got.Queued != 0 || got.Running != 0 || releases.Load() != 6 {
+			t.Fatalf("shutdown: alerts=%+v releases=%d", got, releases.Load())
+		}
+	})
+}
+
 type brokenAck struct{ *httptest.ResponseRecorder }
 
 func (brokenAck) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
@@ -166,7 +256,7 @@ func TestAgentSyncIncidentOrderingDisconnectAndReplay(t *testing.T) {
 				<-first
 			}
 			return nil
-		}))
+		}), 4)
 		go tasks.Run(ctx)
 		requestCtx, disconnect := context.WithCancel(ctx)
 		var original syncing.Batch
@@ -222,7 +312,7 @@ func TestAgentSyncIncidentDeadlineAndStop(t *testing.T) {
 				<-exit
 			}
 			return reason
-		}))
+		}), 1)
 		tasks.SetDiagnostics(&alerts)
 		stopped := make(chan struct{})
 		go func() { _ = tasks.Run(ctx); close(stopped) }()
@@ -277,7 +367,7 @@ func TestAgentSyncIncidentFreezeBudgetIncludesQueuedWorkAndRecords(t *testing.T)
 			defer cancel()
 			<-write.Done()
 			return write.Err()
-		}))
+		}), 1)
 		go tasks.Run(ctx)
 		repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) { return recorded(b), nil })
 		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks})
@@ -329,7 +419,7 @@ func TestAgentSyncIncidentHoldsBackupFenceAfterACK(t *testing.T) {
 			t.Error("freeze canceled an admitted task")
 		}
 		return nil
-	}))
+	}), 1)
 	stopped := make(chan error, 1)
 	go func() { stopped <- tasks.Run(ctx) }()
 	repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) { return recorded(b), nil })

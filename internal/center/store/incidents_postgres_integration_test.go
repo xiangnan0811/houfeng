@@ -464,6 +464,46 @@ func TestPostgresIntegrationIncidentProjectionCAS(t *testing.T) {
 					before.newerNotificationCount, after.newerNotificationCount,
 				)
 			}
+
+			// Clear the real active row first, then exercise both stale and
+			// already-correct empty summaries with a pending nonempty writer.
+			empty := incidents.IncidentMutation{ObjectType: tt.objectType, ObjectID: tt.objectID, ExpectedObjectRowVersion: newerRowVersion}
+			if err := repository.ApplyIncidentMutation(ctx, empty); err != nil {
+				failIncidentProjectionPostgresOperation(t, "clear active projection", err)
+			}
+			table, key := "targets", "target_id"
+			if tt.objectType == incidents.ObjectTypeMonitoringInstance {
+				table, key = "monitoring_instances", "monitoring_instance_id"
+			}
+			object := "public." + table
+			where := " where " + key + " = $1"
+			assertEmpty := func() {
+				t.Helper()
+				var ok bool
+				err := fixture.db.QueryRow(ctx, `select current_health_status=$2 and current_active_incident_count=0
+					and current_primary_issue_summary='' and not exists (
+					select 1 from public.active_incidents where object_id=$1 and object_type=$3)
+					from `+object+where, tt.objectID, string(incidents.SeverityNormal), string(tt.objectType)).Scan(&ok)
+				if err != nil || !ok {
+					t.Fatal("empty projection did not reconcile active rows and health")
+				}
+			}
+			assertEmpty()
+			if _, err := fixture.db.Exec(ctx, `update `+object+` set current_health_status='unknown',
+				current_active_incident_count=1, current_primary_issue_summary='drift'`+where, tt.objectID); err != nil {
+				failIncidentProjectionPostgresOperation(t, "seed summary drift", err)
+			}
+			for range 2 {
+				empty.ExpectedObjectRowVersion = readIncidentProjectionObjectRowVersion(t, ctx, runtimePool, tt.objectType, tt.objectID)
+				staleMutation.ExpectedObjectRowVersion = empty.ExpectedObjectRowVersion
+				if err := repository.ApplyIncidentMutation(ctx, empty); err != nil {
+					failIncidentProjectionPostgresOperation(t, "project empty summary", err)
+				}
+				if err := repository.ApplyIncidentMutation(ctx, staleMutation); !errors.Is(err, incidents.ErrIncidentProjectionConflict) {
+					t.Fatal("empty projection did not fence stale nonempty writer")
+				}
+				assertEmpty()
+			}
 		})
 	}
 }

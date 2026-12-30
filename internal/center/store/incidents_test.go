@@ -27,6 +27,9 @@ func TestPostgresIncidentRepositoryCommitsMatchingObjectVersion(t *testing.T) {
 			if tx.commitCalls != 1 {
 				t.Fatal("matching object version was not committed")
 			}
+			if len(tx.execSQL) != 1 || tx.summaryReads != 0 {
+				t.Fatalf("empty projection: %d DML statements and %d summary reads, want one update only", len(tx.execSQL), tx.summaryReads)
+			}
 		})
 	}
 }
@@ -216,6 +219,7 @@ type fakeIncidentTx struct {
 	rollbackCalls    int
 	objectRowVersion string
 	objectGuardErr   error
+	summaryReads     int
 	summaryCount     int
 	summarySeverity  string
 	summaryText      string
@@ -258,6 +262,7 @@ func (f *fakeIncidentTx) QueryRow(_ context.Context, sql string, args ...any) pg
 			return nil
 		}}
 	}
+	f.summaryReads++
 	return fakeRow{scan: func(dest ...any) error {
 		*(dest[0].(*int)) = f.summaryCount
 		*(dest[1].(*string)) = f.summarySeverity

@@ -871,6 +871,8 @@ func (f *fakePostgresDB) Pool() *pgxpool.Pool {
 	return f.pool
 }
 
+func (*fakePostgresDB) MaxConns() int32 { return 1 }
+
 type fakeApp struct{}
 
 func (fakeApp) Run(context.Context) error {

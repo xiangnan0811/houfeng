@@ -97,6 +97,9 @@ func (r *PostgresAgentPlanRepository) BuildSyncPlan(ctx context.Context, monitor
 	if err := lockAssetGraphForSync(ctx, tx); err != nil {
 		return agentplan.SyncPlan{}, err
 	}
+	if err := assertMonitoringSourceWritable(ctx, tx, monitoringInstanceID); err != nil {
+		return agentplan.SyncPlan{}, err
+	}
 	plan, err := buildSyncPlan(ctx, tx, monitoringInstanceID)
 	if err != nil {
 		return agentplan.SyncPlan{}, err
@@ -107,11 +110,9 @@ func (r *PostgresAgentPlanRepository) BuildSyncPlan(ctx context.Context, monitor
 	return plan, nil
 }
 
+// Both callers validate the instance and its parent under the same transaction's
+// shared graph lock. Sync checks the entire batch before accepting any evidence.
 func buildSyncPlan(ctx context.Context, queryer agentPlanQueryer, monitoringInstanceID string) (agentplan.SyncPlan, error) {
-	// Both standalone plan reads and sync hold admission and shared graph here.
-	if err := assertMonitoringSourceWritable(ctx, queryer, monitoringInstanceID); err != nil {
-		return agentplan.SyncPlan{}, err
-	}
 	var (
 		labels                     []string
 		lifecycleStatus            string
