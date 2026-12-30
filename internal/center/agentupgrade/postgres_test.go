@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	au "houfeng/internal/contracts/agentupgrade"
 )
@@ -71,6 +72,122 @@ create table monitoring_agent_sessions(session_id text primary key,monitoring_in
 		t.Fatal(err)
 	}
 	return pool
+}
+
+func TestExchangePostgresLatestReport(t *testing.T) {
+	ctx := context.Background()
+	db := upgradeTestDB(t)
+	_, center, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, host, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.RawURLEncoding.EncodeToString(pub)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	s := &Service{db: db, key: center, now: func() time.Time { return now }}
+	if _, err := db.Exec(ctx, `insert into agent_upgrade_hosts(instance_id,public_key,created_at,updated_at) values('node',$1,$2,$2)`, key, now); err != nil {
+		t.Fatal(err)
+	}
+	input := func(seq int64) SyncInput {
+		r := au.SignHostReport(host, au.HostReport{PublicKey: key, Challenge: au.LiveChallenge("session", "producer", seq),
+			Arch: "amd64", State: "idle", Version: "v1.2.3", Digest: strings.Repeat("c", 64), UpdaterRevision: 2})
+		return SyncInput{InstanceID: "node", SessionID: "session", ProducerID: "producer", LiveSequence: seq, FreshLive: true, Eligible: true, Report: &r}
+	}
+	outer, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outer.Rollback(ctx)
+	apply := func(in SyncInput, wantCode string) {
+		t.Helper()
+		child, err := outer.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		directive, err := s.Exchange(ctx, child, in)
+		if directive != nil {
+			t.Fatal("unexpected directive without target")
+		}
+		if wantCode != "" {
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != wantCode {
+				t.Fatalf("want SQLSTATE %s, got %v", wantCode, err)
+			}
+			err = child.Rollback(ctx)
+		} else if err == nil {
+			err = child.Commit(ctx)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := input(1)
+	first.Eligible = false
+	apply(first, "")
+	check := func(want SyncInput, at time.Time) {
+		t.Helper()
+		var saved au.SignedHostReport
+		var observed, updated time.Time
+		var seq int64
+		var session, producer string
+		err := outer.QueryRow(ctx, `select last_report,last_report_at,updated_at,last_live_sequence,last_session_id,last_producer_id from agent_upgrade_hosts where instance_id='node'`).Scan(&saved, &observed, &updated, &seq, &session, &producer)
+		if err != nil || saved != *want.Report || seq != want.LiveSequence || session != want.SessionID || producer != want.ProducerID || !observed.Equal(at) || !updated.Equal(at) {
+			t.Fatalf("expected exact signed report %d at %v, got %d at %v: %v", want.LiveSequence, at, seq, observed, err)
+		}
+	}
+	check(first, now)
+	for seq := int64(2); seq <= 3; seq++ {
+		now = now.Add(3 * time.Second)
+		apply(input(seq), "")
+	}
+	latest, at := input(3), now
+	now = now.Add(time.Second)
+	bad := input(4)
+	bad.Report.Body.Version = "v1.2.4"
+	apply(bad, "")
+	bad = input(4)
+	bad.LiveSequence++
+	apply(bad, "")
+	check(latest, at)
+
+	// Fail the update, then the lookup after a successful update. Both errors must
+	// leave the previous proof intact and the parent transaction usable.
+	if _, err = outer.Exec(ctx, `alter table agent_upgrade_hosts add check (last_live_sequence < 5)`); err != nil {
+		t.Fatal(err)
+	}
+	apply(input(5), "23514")
+	check(latest, at)
+	if _, err = outer.Exec(ctx, `create temp view agent_upgrade_targets as select 'node'::text as instance_id, 'pending'::text as state, (1/0)::text as target_id, ''::text as batch_id`); err != nil {
+		t.Fatal(err)
+	}
+	apply(input(4), "22012")
+	check(latest, at)
+	if _, err = outer.Exec(ctx, `drop view pg_temp.agent_upgrade_targets`); err != nil {
+		t.Fatal(err)
+	}
+	apply(input(4), "")
+	check(input(4), now)
+	if err = outer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the live heartbeat newer so only the report crosses the freshness limit.
+	now = now.Add(5 * time.Minute)
+	if _, err = db.Exec(ctx, `insert into monitoring_instances values('node','node','vps','已接入','启用','已绑定',$1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(ctx, `insert into monitoring_agent_sessions(session_id,monitoring_instance_id,capability) values('session','node','full')`); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := s.SourcePolicy(ctx, "node"); err != nil || view.Capability != "supported" {
+		t.Fatalf("report at five minutes: %s, %v", view.Capability, err)
+	}
+	now = now.Add(time.Microsecond)
+	if view, err := s.SourcePolicy(ctx, "node"); err != nil || view.Capability != "unknown" {
+		t.Fatalf("expired report with fresh heartbeat: %s, %v", view.Capability, err)
+	}
 }
 
 func TestAgentUpgradePostgresConcurrentCreateAndProof(t *testing.T) {

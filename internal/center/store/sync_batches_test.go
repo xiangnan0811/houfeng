@@ -293,8 +293,8 @@ func TestSyncBatchPromotesPendingEnrollmentLifecycleAfterLiveSignal(t *testing.T
 	}
 
 	args := tx.argsForSQL("last_heartbeat_at = greatest")
-	if len(args) != 4 {
-		t.Fatalf("sync state args = %#v, want monitoringInstance id, heartbeat, sync time, lifecycle", args)
+	if len(args) != 5 || args[4].(*time.Time) == nil {
+		t.Fatalf("fresh sync did not carry trusted online time: %#v", args)
 	}
 	if got := args[3]; got != monitoringinstances.LifecycleInUse {
 		t.Fatalf("lifecycle update arg = %#v, want %q", got, monitoringinstances.LifecycleInUse)
@@ -322,8 +322,8 @@ func TestSyncBatchKeepsPendingEnrollmentLifecycleWithoutHostSample(t *testing.T)
 	}
 
 	args := tx.argsForSQL("last_heartbeat_at = greatest")
-	if len(args) != 4 {
-		t.Fatalf("sync state args = %#v, want monitoringInstance id, heartbeat, sync time, lifecycle", args)
+	if len(args) != 5 || args[4].(*time.Time) != nil {
+		t.Fatalf("sync without live evidence carried online time: %#v", args)
 	}
 	if got := args[3]; got != monitoringinstances.LifecyclePendingEnrollment {
 		t.Fatalf("lifecycle update arg = %#v, want %q", got, monitoringinstances.LifecyclePendingEnrollment)
@@ -390,8 +390,8 @@ func TestSyncBatchDoesNotOverrideNonPendingLifecycleAfterHostSample(t *testing.T
 			}
 
 			args := tx.argsForSQL("last_heartbeat_at = greatest")
-			if len(args) != 4 {
-				t.Fatalf("sync state args = %#v, want monitoringInstance id, heartbeat, sync time, lifecycle", args)
+			if len(args) != 5 || args[4].(*time.Time) != nil {
+				t.Fatalf("host sample without live evidence carried online time: %#v", args)
 			}
 			if got := args[3]; got != lifecycle {
 				t.Fatalf("lifecycle update arg = %#v, want %q", got, lifecycle)
@@ -546,7 +546,7 @@ type fakeSyncBatchTx struct {
 	monitoringInstanceMonitoring    string
 	monitoringInstanceArchived      bool
 	sessionCapability               string
-	duplicateLiveSignal             bool
+	liveHigh                        int64
 	receiverClock                   time.Time
 	monitoringInstanceLabels        []string
 	pendingActionID                 string
@@ -615,6 +615,7 @@ func (f *fakeSyncBatchTx) QueryRow(_ context.Context, sql string, args ...any) p
 			*(dest[0].(*string)) = f.replayProducer
 			*(dest[1].(*int64)) = 0
 			*(dest[2].(*int64)) = 0
+			*(dest[3].(*int64)) = f.liveHigh
 			return nil
 		}}
 	case strings.Contains(sql, "select payload_digest"):
@@ -631,9 +632,6 @@ func (f *fakeSyncBatchTx) QueryRow(_ context.Context, sql string, args ...any) p
 		}}
 	case strings.Contains(sql, "update agent_replay_states set live_sequence_high"):
 		return fakeRow{scan: func(dest ...any) error {
-			if f.duplicateLiveSignal {
-				return pgx.ErrNoRows
-			}
 			now := f.receiverClock
 			if now.IsZero() {
 				now = time.Now().UTC()

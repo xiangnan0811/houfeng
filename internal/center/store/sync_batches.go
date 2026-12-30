@@ -115,11 +115,26 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 		return syncing.Result{}, err
 	}
 	receivedAt := r.nowUTC()
-	liveAdvanced, err := recordTrustedLiveSignal(ctx, tx, batch, syncState, receivedAt)
-	if err != nil {
-		return syncing.Result{}, err
+	liveAdvanced := replay.liveAt != nil
+	if liveAdvanced {
+		if _, err := tx.Exec(ctx, `update monitoring_agent_sessions set last_trusted_online_at=$2,ever_connected=true where session_id=$1`, batch.SessionID, *replay.liveAt); err != nil {
+			return syncing.Result{}, fmt.Errorf("touch session online evidence: %w", err)
+		}
 	}
 	finish := func(disposition syncing.ResultDisposition, stop bool, plan agentplan.SyncPlan) (syncing.Result, error) {
+		if liveAdvanced && disposition != syncing.ResultDispositionRecorded {
+			if err := recordInstanceLiveSignal(ctx, tx, batch, syncState, *replay.liveAt); err != nil {
+				return syncing.Result{}, err
+			}
+		}
+		// A live-only control can complete enrollment before reading its plan.
+		if batch.BatchSequence == 0 && !stop {
+			var err error
+			plan, err = buildSyncPlan(ctx, tx, batch.MonitoringInstanceID)
+			if err != nil {
+				return syncing.Result{}, err
+			}
+		}
 		digest := hex.EncodeToString(batch.PayloadDigest[:])
 		var upgrade *upgradeapi.SyncDirective
 		if r.upgradeExchange != nil && batch.UpgradeReport != nil && liveAdvanced &&
@@ -169,11 +184,7 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 		return finish(syncing.ResultDispositionSuppressed, true, emptyPlan)
 	}
 	if batch.BatchSequence == 0 {
-		plan, err := buildSyncPlan(ctx, tx, batch.MonitoringInstanceID)
-		if err != nil {
-			return syncing.Result{}, err
-		}
-		return finish(syncing.ResultDispositionSuppressed, false, plan)
+		return finish(syncing.ResultDispositionSuppressed, false, emptyPlan)
 	}
 	if batch.BatchSequence-replay.retiredThrough > agentapi.SyncReplayWindow {
 		return finish(syncing.ResultDispositionDeferred, false, emptyPlan)
@@ -197,7 +208,7 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 		return syncing.Result{}, err
 	}
 	nextLifecycleStatus := lifecycleStatusAfterAcceptedSync(syncState.LifecycleStatus, liveAdvanced)
-	if err := advanceMonitoringInstanceSyncState(ctx, tx, batch.MonitoringInstanceID, lastHeartbeatAt, receivedAt, nextLifecycleStatus); err != nil {
+	if err := advanceMonitoringInstanceSyncState(ctx, tx, batch.MonitoringInstanceID, lastHeartbeatAt, receivedAt, nextLifecycleStatus, replay.liveAt); err != nil {
 		return syncing.Result{}, err
 	}
 
@@ -377,8 +388,8 @@ func (r *PostgresSyncRepository) validateAcceptedSyncBatch(ctx context.Context, 
 	}, nil
 }
 
-func lifecycleStatusAfterAcceptedSync(current string, hasHostSample bool) string {
-	if hasHostSample && current == monitoringinstances.LifecyclePendingEnrollment {
+func lifecycleStatusAfterAcceptedSync(current string, liveAdvanced bool) string {
+	if liveAdvanced && current == monitoringinstances.LifecyclePendingEnrollment {
 		return monitoringinstances.LifecycleInUse
 	}
 	return current
@@ -463,18 +474,21 @@ func recordHeartbeatBatch(ctx context.Context, tx syncBatchTx, monitoringInstanc
 	return lastHeartbeatAt, nil
 }
 
-func advanceMonitoringInstanceSyncState(ctx context.Context, tx syncBatchTx, monitoringInstanceID string, lastHeartbeatAt, lastSyncAt time.Time, lifecycleStatus string) error {
+func advanceMonitoringInstanceSyncState(ctx context.Context, tx syncBatchTx, monitoringInstanceID string, lastHeartbeatAt, lastSyncAt time.Time, lifecycleStatus string, liveAt *time.Time) error {
 	tag, err := tx.Exec(ctx, `
 		update monitoring_instances
 		set last_heartbeat_at = greatest(coalesce(last_heartbeat_at, $2), $2),
 			last_sync_at = greatest(coalesce(last_sync_at, $3), $3),
 			lifecycle_status = $4,
+			last_trusted_online_at = coalesce($5::timestamptz, last_trusted_online_at),
+			ever_connected = ever_connected or $5::timestamptz is not null,
 			updated_at = now()
 		where monitoring_instance_id = $1`,
 		monitoringInstanceID,
 		lastHeartbeatAt,
 		lastSyncAt,
 		lifecycleStatus,
+		liveAt,
 	)
 	if err != nil {
 		return fmt.Errorf("touch sync batch state for monitoring instance %q: %w", monitoringInstanceID, err)

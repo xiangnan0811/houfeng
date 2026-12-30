@@ -31,6 +31,7 @@ type attachmentTx interface {
 }
 
 type PostgresAttachmentRepository struct {
+	pool                           *pgxpool.Pool
 	beginTx                        func(context.Context, pgx.TxOptions) (attachmentTx, error)
 	members                        CollaborationMembershipReader
 	authorization                  currentRecordAuthorizationPrefetcher
@@ -46,6 +47,7 @@ type PostgresAttachmentRepository struct {
 
 func NewPostgresAttachmentRepository(pool *pgxpool.Pool) *PostgresAttachmentRepository {
 	return &PostgresAttachmentRepository{
+		pool: pool,
 		beginTx: func(ctx context.Context, options pgx.TxOptions) (attachmentTx, error) {
 			return pool.BeginTx(ctx, options)
 		},

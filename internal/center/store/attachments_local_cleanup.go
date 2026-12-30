@@ -12,18 +12,14 @@ import (
 	"houfeng/internal/center/ids"
 )
 
-// Discovery is a read-only hint. The coordinator repeats admission, target and
-// ownership checks in a short transaction after acquiring the filesystem guard.
+// Each discovery is a single read-only SELECT on the caller's pool. The
+// coordinator repeats admission, target and ownership checks in a short
+// transaction after acquiring the filesystem guard.
 func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.Context, request attachments.BlobGCClaimRequest, namespaceID, recoveryID string) (*attachments.LocalBlobGCCandidate, error) {
-	if ctx == nil || repository == nil || repository.beginTx == nil || request.Validate() != nil || request.BackendKind != attachments.BackendKindLocal || namespaceID == "" ||
+	if ctx == nil || repository == nil || repository.pool == nil || request.Validate() != nil || request.BackendKind != attachments.BackendKindLocal || namespaceID == "" ||
 		(request.Mode == attachments.BlobGCPurgeModePermanent && request.Object.NamespaceID != namespaceID) {
 		return nil, attachments.ErrInvalidBlobGCRequest
 	}
-	tx, err := repository.beginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var result attachments.LocalBlobGCCandidate
 	var digest []byte
 	var priority int
@@ -31,7 +27,7 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.
 	if recoveryID != "" {
 		linked = `public.source_compose_recovery_gc_obligation_linked(n.namespace_id,n.current_incarnation_id,n.source_recovery_id,g.deletion_id,w.obligation_id)`
 	}
-	err = tx.QueryRow(ctx, `
+	err := repository.pool.QueryRow(ctx, `
 		with admitted_namespace as (
 			select * from public.local_blob_namespaces
 			where namespace_id=$1::uuid and admission_state='active'
@@ -132,24 +128,16 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalBlobGC(ctx context.
 			return nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
 	return &result, nil
 }
 
 func (repository *PostgresAttachmentRepository) DiscoverLocalPublicationCleanup(ctx context.Context, request attachments.BlobPublicationCleanupClaimRequest, namespaceID string) (*attachments.LocalCleanupPreparation, error) {
-	if ctx == nil || repository == nil || repository.beginTx == nil || request.Validate() != nil || request.BackendKind != attachments.BackendKindLocal || namespaceID == "" {
+	if ctx == nil || repository == nil || repository.pool == nil || request.Validate() != nil || request.BackendKind != attachments.BackendKindLocal || namespaceID == "" {
 		return nil, attachments.ErrInvalidBlobPublicationRequest
 	}
-	tx, err := repository.beginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var result attachments.LocalCleanupPreparation
 	var publicationID string
-	err = tx.QueryRow(ctx, `
+	err := repository.pool.QueryRow(ctx, `
 		select coalesce(g.deletion_id,''),p.namespace_id::text,n.current_incarnation_id::text,p.blob_key,p.publication_id
 		from public.blob_publication_intents p join public.local_blob_namespaces n on n.namespace_id=p.namespace_id
 		left join public.blob_gc_deletions g on g.namespace_id=p.namespace_id and g.incarnation_id=n.current_incarnation_id
@@ -172,9 +160,6 @@ func (repository *PostgresAttachmentRepository) DiscoverLocalPublicationCleanup(
 		if err != nil {
 			return nil, err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
 	}
 	return &result, nil
 }

@@ -591,6 +591,70 @@ func TestPostgresIntegrationLocalPreviewTakeoverRetainsExactPublishedVersion(t *
 	}
 }
 
+func TestPostgresIntegrationLocalCleanupDiscovery(t *testing.T) {
+	ctx := context.Background()
+	f := newLocalPublicationFixture(t, ctx)
+	namespace := f.blob.Namespace().NamespaceID
+	pool := f.fixture.openDirectRuntimePool(t, ctx, "local-cleanup-discovery", 1)
+	if _, err := pool.Exec(ctx, `set default_transaction_read_only = on`); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewPostgresAttachmentRepository(pool)
+	publication := attachments.BlobPublicationCleanupClaimRequest{
+		ProjectID: "default", BackendKind: attachments.BackendKindLocal,
+		CleanupOwnerID: "cleanup_discovery", OwnerLeaseDuration: attachments.DefaultBlobPublicationCleanupLeaseDuration,
+	}
+	gc := attachments.BlobGCClaimRequest{
+		ProjectID: "default", BackendKind: attachments.BackendKindLocal, Mode: attachments.BlobGCPurgeModeOrdinary,
+		OwnerID: "cleanup_discovery", OwnerLeaseDuration: attachments.DefaultBlobGCLeaseDuration,
+		OrphanedBefore: time.Now().UTC().Add(-attachments.DefaultBlobGCOrphanGracePeriod),
+	}
+	if got, err := repo.DiscoverLocalPublicationCleanup(ctx, publication, namespace); err != nil || got != nil {
+		t.Fatalf("empty publication discovery: %#v, %v", got, err)
+	}
+	if got, err := repo.DiscoverLocalBlobGC(ctx, gc, namespace, ""); err != nil || got != nil {
+		t.Fatalf("empty GC discovery: %#v, %v", got, err)
+	}
+
+	// An empty pass must not hide newly eligible work or claim it on discovery.
+	attempt := f.prepare(t, ctx, "aup_discovery", []byte("expired publication"))
+	f.expire(t, ctx, attempt)
+	version := seedPostgresManagedLocalBlob(t, ctx, f.fixture, f.blob, []byte("orphan")).Version
+	object := attachmentBlobObjectFromVersion(version, attachments.BackendKindLocal)
+	object.NamespaceID = namespace
+	seedAttachmentBlobGCObject(t, ctx, f.fixture, object, gc.OrphanedBefore.Add(-time.Hour))
+	for range 2 {
+		got, err := repo.DiscoverLocalPublicationCleanup(ctx, publication, namespace)
+		if err != nil || got == nil || got.PublicationID == nil || *got.PublicationID != attempt.intent.PublicationID {
+			t.Fatalf("expired publication discovery: %#v, %v", got, err)
+		}
+		candidate, err := repo.DiscoverLocalBlobGC(ctx, gc, namespace, "")
+		if err != nil || candidate == nil || candidate.Candidate.Object != object {
+			t.Fatalf("orphan discovery: %#v, %v", candidate, err)
+		}
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := repo.DiscoverLocalPublicationCleanup(canceled, publication, namespace); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled publication discovery: %v", err)
+	}
+	if _, err := repo.DiscoverLocalBlobGC(canceled, gc, namespace, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled GC discovery: %v", err)
+	}
+
+	// An authorization failure is not an empty queue.
+	worker := NewPostgresAttachmentRepository(f.fixture.openDirectRolePool(t, ctx, f.fixture.deletionWorker, "restricted-discovery", 1))
+	_, pubErr := worker.DiscoverLocalPublicationCleanup(ctx, publication, namespace)
+	_, gcErr := worker.DiscoverLocalBlobGC(ctx, gc, namespace, "")
+	for _, err := range []error{pubErr, gcErr} {
+		var denied *pgconn.PgError
+		if !errors.As(err, &denied) || denied.Code != "42501" {
+			t.Fatalf("expected insufficient privilege, got %v", err)
+		}
+	}
+}
+
 func TestPostgresIntegrationLocalCleanupDefersToLiveUnpublishedWriter(t *testing.T) {
 	ctx := context.Background()
 	f := newLocalPublicationFixture(t, ctx)

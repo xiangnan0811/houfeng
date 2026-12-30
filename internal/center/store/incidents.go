@@ -165,14 +165,25 @@ func (r *PostgresIncidentRepository) ApplyIncidentMutation(ctx context.Context, 
 	if err := guardIncidentObjectRowVersion(ctx, tx, mutation); err != nil {
 		return err
 	}
-	if err := replaceActiveIncidents(ctx, tx, mutation); err != nil {
-		return err
+	// Even an unchanged empty projection must advance xmin to fence older
+	// evaluations. Check the actual active set under the guarded object lock.
+	projected := false
+	if len(mutation.Active) == 0 && len(mutation.Events) == 0 {
+		projected, err = updateObjectSummary(ctx, tx, mutation.ObjectType, mutation.ObjectID, 0, string(incidents.SeverityNormal), "", true)
+		if err != nil {
+			return err
+		}
 	}
-	if err := insertStateChangeEvents(ctx, tx, mutation.Events); err != nil {
-		return err
-	}
-	if err := projectObjectSummary(ctx, tx, mutation.ObjectType, mutation.ObjectID); err != nil {
-		return err
+	if !projected {
+		if err := replaceActiveIncidents(ctx, tx, mutation); err != nil {
+			return err
+		}
+		if err := insertStateChangeEvents(ctx, tx, mutation.Events); err != nil {
+			return err
+		}
+		if err := projectObjectSummary(ctx, tx, mutation.ObjectType, mutation.ObjectID); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit incident mutation tx: %w", err)
@@ -432,50 +443,52 @@ func projectObjectSummary(ctx context.Context, tx incidentStoreTx, objectType in
 		return fmt.Errorf("query incident summary for %s %q: %w", objectType, objectID, err)
 	}
 
+	updated, err := updateObjectSummary(ctx, tx, objectType, objectID, count, severity, summary, false)
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return fmt.Errorf("update %s summary %q: object not found", objectType, objectID)
+	}
+	return nil
+}
+
+func updateObjectSummary(ctx context.Context, tx incidentStoreTx, objectType incidents.ObjectType, objectID string, count int, severity, summary string, requireEmpty bool) (bool, error) {
+	const instanceSQL = `
+		update monitoring_instances
+		set current_health_status = case when ` + monitoringHealthUnavailableSQL + ` then 'unknown' else $2 end,
+			current_active_incident_count = $3,
+			current_primary_issue_summary = $4,
+			updated_at = now()
+		where monitoring_instance_id = $1`
+	const targetSQL = `
+		update targets
+		set current_health_status = case when lifecycle_status<>'active' or run_status<>'启用' then 'unknown' else $2 end,
+			current_active_incident_count = $3,
+			current_primary_issue_summary = $4,
+			updated_at = now()
+		where target_id = $1`
+	const emptyGuard = ` and not exists (select 1 from active_incidents where object_type = $5 and object_id = $1)`
+	var query, emptyQuery string
 	switch objectType {
 	case incidents.ObjectTypeMonitoringInstance:
-		tag, err := tx.Exec(ctx, `
-			update monitoring_instances
-			set current_health_status = case when `+monitoringHealthUnavailableSQL+` then 'unknown' else $2 end,
-				current_active_incident_count = $3,
-				current_primary_issue_summary = $4,
-				updated_at = now()
-			where monitoring_instance_id = $1`,
-			objectID,
-			severity,
-			count,
-			summary,
-		)
-		if err != nil {
-			return fmt.Errorf("update monitoring instance summary %q: %w", objectID, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("update monitoring instance summary %q: monitoring instance not found", objectID)
-		}
+		query, emptyQuery = instanceSQL, instanceSQL+emptyGuard
 	case incidents.ObjectTypeTarget:
-		tag, err := tx.Exec(ctx, `
-			update targets
-			set current_health_status = case when lifecycle_status<>'active' or run_status<>'启用' then 'unknown' else $2 end,
-				current_active_incident_count = $3,
-				current_primary_issue_summary = $4,
-				updated_at = now()
-			where target_id = $1`,
-			objectID,
-			severity,
-			count,
-			summary,
-		)
-		if err != nil {
-			return fmt.Errorf("update target summary %q: %w", objectID, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("update target summary %q: target not found", objectID)
-		}
+		query, emptyQuery = targetSQL, targetSQL+emptyGuard
 	default:
-		return fmt.Errorf("unsupported object type %q", objectType)
+		return false, fmt.Errorf("unsupported object type %q", objectType)
 	}
-
-	return nil
+	var tag pgconn.CommandTag
+	var err error
+	if requireEmpty {
+		tag, err = tx.Exec(ctx, emptyQuery, objectID, severity, count, summary, string(objectType))
+	} else {
+		tag, err = tx.Exec(ctx, query, objectID, severity, count, summary)
+	}
+	if err != nil {
+		return false, fmt.Errorf("update %s summary %q: %w", objectType, objectID, err)
+	}
+	return tag.RowsAffected() != 0, nil
 }
 
 func assertIncidentSourceWritable(ctx context.Context, tx incidentStoreTx, objectType incidents.ObjectType, objectID string) error {

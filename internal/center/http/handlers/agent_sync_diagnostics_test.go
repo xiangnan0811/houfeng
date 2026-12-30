@@ -184,7 +184,7 @@ func BenchmarkSyncDiagnosticsHandler(b *testing.B) {
 func TestSyncDiagnosticsTracksSharedSlot(t *testing.T) {
 	var metrics diagnostics.Sync
 	started, finish := make(chan struct{}), make(chan struct{})
-	tasks := handlers.NewSyncIncidentTasks(incidentPostFunc(func(context.Context, syncing.Batch, syncing.Result) error { close(started); <-finish; return nil }))
+	tasks := handlers.NewSyncIncidentTasks(incidentPostFunc(func(context.Context, syncing.Batch, syncing.Result) error { close(started); <-finish; return nil }), 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { _ = tasks.Run(ctx); close(done) }()

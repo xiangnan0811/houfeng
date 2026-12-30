@@ -77,7 +77,7 @@ func TestAgentIncidentDiagnosticsSuccessfulReservedTail(t *testing.T) {
 		writer := &tailWriter{}
 		service := incidents.NewService(tailMonitoringRepo{}, nil, tailSnapshots{at: time.Now()}, writer, tailNotifier{}, nil, 5*time.Second, time.Minute)
 		service.SetDiagnostics(&alerts)
-		tasks := handlers.NewSyncIncidentTasks(service)
+		tasks := handlers.NewSyncIncidentTasks(service, 1)
 		tasks.SetDiagnostics(&alerts)
 		done := make(chan struct{})
 		go func() { _ = tasks.Run(ctx); close(done) }()
@@ -99,6 +99,65 @@ func TestAgentIncidentDiagnosticsSuccessfulReservedTail(t *testing.T) {
 	})
 }
 
+type retryTailWriter struct {
+	tailWriter
+	attempts int
+	retry    chan struct{}
+}
+
+func (w *retryTailWriter) ApplyIncidentMutation(ctx context.Context, _ incidents.IncidentMutation) error {
+	w.attempts++
+	switch w.attempts {
+	case 1:
+		return incidents.ErrIncidentProjectionConflict
+	case 2:
+		select {
+		case <-w.retry:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestAgentIncidentDiagnosticsSingleConnectionRetryAndReceipt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var alerts diagnostics.Alerts
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		writer := &retryTailWriter{retry: make(chan struct{})}
+		service := incidents.NewService(tailMonitoringRepo{}, nil, tailSnapshots{at: time.Now()}, writer, tailNotifier{}, nil, 5*time.Second, time.Minute)
+		service.SetDiagnostics(&alerts)
+		tasks := handlers.NewSyncIncidentTasks(service, 1)
+		tasks.SetDiagnostics(&alerts)
+		go tasks.Run(ctx)
+		repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) { return recorded(b), nil })
+		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks})
+		for _, id := range []int{1, 2} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, incidentRequest(id, 1))
+			if w.Code != 200 {
+				t.Fatalf("ACK %d: %d", id, w.Code)
+			}
+			synctest.Wait()
+		}
+		if got := alerts.Snapshot(); got.Retries != 1 || got.Running != 1 || got.Queued != 1 || writer.attempts != 2 {
+			t.Fatalf("permit lost during retry: %+v attempts=%d", got, writer.attempts)
+		}
+		close(writer.retry)
+		time.Sleep(13 * time.Second)
+		synctest.Wait()
+		if got := alerts.Snapshot(); got.QueueTimeouts != 1 || got.MaxQueueMS != 13000 || got.RunMeasurements != 0 || got.Running != 1 || got.Queued != 0 {
+			t.Fatalf("permit wait did not expire during receipt: %+v", got)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := alerts.Snapshot(); got.Completed != 2 || got.Failed != 1 || got.RunMeasurements != 1 || got.MaxRunMS != 13500 || writer.records != 1 || writer.attempts != 2 {
+			t.Fatalf("single connection drain: %+v records=%d attempts=%d", got, writer.records, writer.attempts)
+		}
+	})
+}
+
 func TestAgentIncidentDiagnosticsQueueAndDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var alerts diagnostics.Alerts
@@ -110,7 +169,7 @@ func TestAgentIncidentDiagnosticsQueueAndDeadline(t *testing.T) {
 			defer stop()
 			<-write.Done()
 			return write.Err()
-		}))
+		}), 1)
 		tasks.SetDiagnostics(&alerts)
 		done := make(chan struct{})
 		go func() { _ = tasks.Run(ctx); close(done) }()

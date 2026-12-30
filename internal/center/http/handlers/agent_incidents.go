@@ -48,6 +48,7 @@ type SyncIncidentTasks struct {
 	cancel      context.CancelFunc
 	mu          sync.Mutex
 	lanes       map[string]*incidentLane
+	permits     chan struct{}
 	active      sync.WaitGroup
 }
 
@@ -57,9 +58,15 @@ type incidentLane struct {
 	tail   chan struct{}
 }
 
-func NewSyncIncidentTasks(processor syncing.PostSyncProcessor) *SyncIncidentTasks {
+// NewSyncIncidentTasks bounds committed evaluations by the application pool.
+// A one-connection pool can serialize evaluations but cannot spare a connection.
+func NewSyncIncidentTasks(processor syncing.PostSyncProcessor, poolMaxConns int32) *SyncIncidentTasks {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &SyncIncidentTasks{processor: processor, ctx: ctx, cancel: cancel, lanes: make(map[string]*incidentLane)}
+	limit := max(1, min(defaultAgentSyncRateLimitOptions().MaxSyncInflight, int(poolMaxConns)-1))
+	return &SyncIncidentTasks{
+		processor: processor, ctx: ctx, cancel: cancel,
+		lanes: make(map[string]*incidentLane), permits: make(chan struct{}, limit),
+	}
 }
 
 // SetDiagnostics configures counters before the worker is used.
@@ -161,8 +168,18 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 			// Do not let an expired waiter break FIFO for its successor.
 			<-previous
 		}
+		// Never occupy a permit while waiting for the previous trigger. Keep
+		// queue time on the original deadline, including contention across lanes.
 		stage := "queue"
 		var taskErr error
+		if work.Err() == nil {
+			select {
+			case s.permits <- struct{}{}:
+				defer func() { <-s.permits }()
+			case <-work.Done():
+			}
+		}
+		// Cancellation and permit availability can win the same select.
 		if work.Err() == nil {
 			stage = "evaluate"
 			task.Start()

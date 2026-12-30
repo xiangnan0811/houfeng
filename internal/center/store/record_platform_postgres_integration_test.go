@@ -486,6 +486,16 @@ func TestPostgresIntegrationRecordPlatformExpiredTakeoverFencesStaleFinalizers(t
 		if err := repository.MarkOutboxSent(ctx, *second); err != nil {
 			t.Fatalf("MarkOutboxSent() from current owner: %v", err)
 		}
+		// A retained terminal row must not require a second pool acquisition
+		// on every idle poll. This fixture owns the runtime pool exclusively.
+		before := runtime.Stat().AcquireCount()
+		idle, err := repository.ClaimOutbox(ctx, recordplatform.OutboxClaimInputV1{OwnerID: "outbox_owner_b", OwnerLeaseDuration: time.Minute})
+		if err != nil || idle != nil {
+			t.Fatalf("claim after finalization = %#v, %v", idle, err)
+		}
+		if acquired := runtime.Stat().AcquireCount() - before; acquired != 1 {
+			t.Fatalf("idle outbox poll acquired %d connections, want one admitted read", acquired)
+		}
 	})
 
 	t.Run("object content release", func(t *testing.T) {
@@ -634,12 +644,32 @@ func TestPostgresIntegrationOutboxClaimPagesPastFencedRecords(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("enqueue fenced page: %v", err)
 	}
-	if _, err := queue.AcquireDeletionFenceLease(ctx, recordplatform.ObjectRef{ProjectID: "default", ObjectKind: "record", ObjectID: blocked.RecordID},
-		recordplatform.LeaseClaimInputV1{OwnerID: "outbox_page_fence", LeaseDuration: 10 * time.Minute}); err != nil {
+	// Only the fixture seeds the fence. The admitted runtime can observe it
+	// during claim but has no direct DML privileges on deletion_fence_leases.
+	if _, err := fixture.db.Exec(ctx, `insert into public.deletion_fence_leases
+		(project_id,object_kind,object_id,owner_id,owner_generation,created_at,expires_at)
+		values ('default','record',$1,'outbox_page_fence',1,clock_timestamp(),clock_timestamp()+interval '10 minutes')`, blocked.RecordID); err != nil {
 		t.Fatal(err)
 	}
-	available := seedAdmittedOutboxRecord(t, ctx, runtime, gate, "outbox-page-parent-b")
-	claim, err := queue.ClaimOutbox(ctx, recordplatform.OutboxClaimInputV1{OwnerID: "outbox_page_worker", OwnerLeaseDuration: time.Minute})
+	// Commit a new eligible event on a separate connection after discovery,
+	// while the first page of fenced candidates is still being processed.
+	var available records.RevisionCommitResult
+	firstAdmission := true
+	concurrentQueue := NewPostgresRecordPlatformRepository(runtime, AdmissionGateFunc(func(ctx context.Context, tx pgx.Tx) error {
+		if err := gate.Admit(ctx, tx); err != nil {
+			return err
+		}
+		if !firstAdmission && available.RecordID == "" {
+			available = seedAdmittedOutboxRecord(t, ctx, runtime, gate, "outbox-page-parent-b")
+		}
+		firstAdmission = false
+		return nil
+	}))
+	input := recordplatform.OutboxClaimInputV1{OwnerID: "outbox_page_worker", OwnerLeaseDuration: time.Minute}
+	if claim, err := concurrentQueue.ClaimOutbox(ctx, input); err != nil || claim != nil {
+		t.Fatalf("claim crossed the initial outbox ceiling: %#v, %v", claim, err)
+	}
+	claim, err := queue.ClaimOutbox(ctx, input)
 	if err != nil || claim == nil || claim.Event.SubjectID != available.RecordID {
 		t.Fatalf("claim after fenced pages = %#v, %v", claim, err)
 	}

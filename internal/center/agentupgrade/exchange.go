@@ -31,6 +31,8 @@ func (s *Service) Exchange(ctx context.Context, tx pgx.Tx, in SyncInput) (*au.Sy
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return nil, ErrConflict
 	}
+	const lookupTarget = `select target_id,batch_id from agent_upgrade_targets where instance_id=$1 and state in ('pending','authorized','issued','installed','uncertain')`
+	var targetID, batchID string
 	var report *au.HostReport
 	var encodedReport []byte
 	if in.Report != nil && in.Report.Body.PublicKey == hostKey && in.Report.Body.Challenge == au.LiveChallenge(in.SessionID, in.ProducerID, in.LiveSequence) && au.VerifyHostReport(ed25519.PublicKey(key), *in.Report) {
@@ -40,16 +42,27 @@ func (s *Service) Exchange(ctx context.Context, tx pgx.Tx, in SyncInput) (*au.Sy
 		if err != nil {
 			return nil, err
 		}
-		_, err = tx.Exec(ctx, `update agent_upgrade_hosts set last_report=$2,last_report_at=$3,last_session_id=$4,last_producer_id=$5,last_live_sequence=$6,updated_at=$3 where instance_id=$1`, in.InstanceID, encodedReport, s.now(), in.SessionID, in.ProducerID, in.LiveSequence)
-		if err != nil {
+		const saveReport = `update agent_upgrade_hosts set last_report=$2,last_report_at=$3,last_session_id=$4,last_producer_id=$5,last_live_sequence=$6,updated_at=$3 where instance_id=$1`
+		if !in.Eligible {
+			_, err = tx.Exec(ctx, saveReport, in.InstanceID, encodedReport, s.now(), in.SessionID, in.ProducerID, in.LiveSequence)
 			return nil, err
 		}
-	}
-	if !in.Eligible {
+		var batch pgx.Batch
+		batch.Queue(saveReport, in.InstanceID, encodedReport, s.now(), in.SessionID, in.ProducerID, in.LiveSequence)
+		batch.Queue(lookupTarget, in.InstanceID)
+		results := tx.SendBatch(ctx, &batch)
+		if _, err = results.Exec(); err == nil {
+			err = results.QueryRow().Scan(&targetID, &batchID)
+		}
+		// Drain before taking further locks. No target is normal, but must not hide a close failure.
+		if closeErr := results.Close(); closeErr != nil && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
+			return nil, closeErr
+		}
+	} else if in.Eligible {
+		err = tx.QueryRow(ctx, lookupTarget, in.InstanceID).Scan(&targetID, &batchID)
+	} else {
 		return nil, nil
 	}
-	var targetID, batchID string
-	err = tx.QueryRow(ctx, `select target_id,batch_id from agent_upgrade_targets where instance_id=$1 and state in ('pending','authorized','issued','installed','uncertain')`, in.InstanceID).Scan(&targetID, &batchID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

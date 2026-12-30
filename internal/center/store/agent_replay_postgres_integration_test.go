@@ -88,6 +88,24 @@ func RunAgentReplayWindowAcceptance(t *testing.T, httpAcceptance func(*pgxpool.P
 		t.Fatal("old live sequence refreshed trusted online")
 	}
 
+	// Online evidence uses the same database timestamp on both rows, independent
+	// of the fact disposition and of the process clock used for AcceptedAt.
+	checkOnline := func(high int64, previous time.Time, fresh bool) time.Time {
+		t.Helper()
+		var sessionAt, instanceAt time.Time
+		var sequence int64
+		if err := pool.QueryRow(ctx, `select s.last_trusted_online_at,mi.last_trusted_online_at,r.live_sequence_high
+			from monitoring_agent_sessions s join monitoring_instances mi using(monitoring_instance_id)
+			join agent_replay_states r using(session_id) where s.session_id=$1`, first.SessionID).Scan(&sessionAt, &instanceAt, &sequence); err != nil {
+			t.Fatal(err)
+		}
+		if sequence != high || !sessionAt.Equal(instanceAt) || (fresh && !sessionAt.After(previous)) || (!fresh && !sessionAt.Equal(previous)) {
+			t.Fatalf("unexpected evidence high=%d session=%v instance=%v previous=%v fresh=%v", sequence, sessionAt, instanceAt, previous, fresh)
+		}
+		return sessionAt
+	}
+	checkOnline(100, firstOnline, false)
+
 	// Terminal admission failures cannot advance controls, receipts or online.
 	for _, tc := range []struct {
 		name   string
@@ -124,6 +142,7 @@ func RunAgentReplayWindowAcceptance(t *testing.T, httpAcceptance func(*pgxpool.P
 			}
 		})
 	}
+	checkOnline(100, firstOnline, false)
 	apply(repo, makeRequest(131072, 131073, 0, 0), syncing.ResultDispositionRecorded)
 	if _, err := pool.Exec(ctx, `update monitoring_instances set pending_action_id='replay-pending',pending_action_command_id='uptime' where monitoring_instance_id=$1`, first.MonitoringInstanceID); err != nil {
 		t.Fatal(err)
@@ -131,6 +150,7 @@ func RunAgentReplayWindowAcceptance(t *testing.T, httpAcceptance func(*pgxpool.P
 	deferred := makeRequest(131073, 131073, 0, 101)
 	deferred.CommandResults = []agentapi.CommandResult{{ActionID: "must-not-complete", CommandID: "uptime", Stdout: "not persisted"}}
 	apply(repo, deferred, syncing.ResultDispositionDeferred)
+	deferredAt := checkOnline(101, firstOnline, true)
 	var pending string
 	var count int
 	if err := pool.QueryRow(ctx, `select pending_action_id,(select count(*)::int from monitoring_instance_heartbeats where monitoring_instance_id=$1) from monitoring_instances where monitoring_instance_id=$1`, first.MonitoringInstanceID).Scan(&pending, &count); err != nil {
@@ -145,7 +165,19 @@ func RunAgentReplayWindowAcceptance(t *testing.T, httpAcceptance func(*pgxpool.P
 	// New current and old backlog can arrive in either order without moving the
 	// window anchor away from the durable retirement floor.
 	apply(repo, makeRequest(2, 131073, 0, 0), syncing.ResultDispositionRecorded)
-	apply(repo, makeRequest(131073, 131073, 1, 102), syncing.ResultDispositionRecorded)
+	// A stale live sequence must not block new controls or refresh either clock.
+	late := makeRequest(131073, 131074, 1, 99)
+	if result := apply(repo, late, syncing.ResultDispositionRecorded); result.RetiredThrough != 1 || result.LiveCollectionAllowed {
+		t.Fatalf("stale live changed ACK or allowed collection: %#v", result)
+	}
+	checkOnline(101, deferredAt, false)
+	var allocated int64
+	if err := pool.QueryRow(ctx, `select allocated_through from agent_replay_states where session_id=$1`, first.SessionID).Scan(&allocated); err != nil || allocated != 131074 {
+		t.Fatalf("stale live did not advance allocation: allocated=%d err=%v", allocated, err)
+	}
+	late.LiveSignal.Sequence = 102
+	apply(repo, late, syncing.ResultDispositionExactDuplicate)
+	duplicateAt := checkOnline(102, deferredAt, true)
 	var floor int64
 	if err := pool.QueryRow(ctx, `select retired_through,(select count(*)::int from agent_batch_receipts where session_id=$1 and batch_sequence<=1) from agent_replay_states where session_id=$1`, first.SessionID).Scan(&floor, &count); err != nil {
 		t.Fatal(err)
@@ -153,7 +185,24 @@ func RunAgentReplayWindowAcceptance(t *testing.T, httpAcceptance func(*pgxpool.P
 	if floor != 1 || count != 0 {
 		t.Fatalf("retirement trigger did not reclaim receipt: floor=%d count=%d", floor, count)
 	}
+	// A conflicting payload is detected after advancing all three controls.
+	// Its transaction must restore the receipt deleted by the retirement trigger.
+	conflict := makeRequest(131073, 262148, 2, 103)
+	conflict.Heartbeats[0].AgentVersion = "changed"
+	if _, err := repo.ApplyBatch(ctx, syncFixtureBatch(conflict)); !errors.Is(err, syncing.ErrSyncBatchIdentityConflict) {
+		t.Fatalf("conflicting replay error=%v", err)
+	}
+	checkOnline(102, duplicateAt, false)
+	if err := pool.QueryRow(ctx, `select retired_through,allocated_through,
+		(select count(*)::int from agent_batch_receipts where session_id=$1 and batch_sequence=2)
+		from agent_replay_states where session_id=$1`, first.SessionID).Scan(&floor, &allocated, &count); err != nil {
+		t.Fatal(err)
+	}
+	if floor != 1 || allocated != 131074 || count != 1 {
+		t.Fatalf("failed replay leaked controls or retirement: floor=%d allocated=%d receipts=%d", floor, allocated, count)
+	}
 	apply(repo, makeRequest(262148, 262148, 2, 103), syncing.ResultDispositionDeferred)
+	advancedAt := checkOnline(103, duplicateAt, true)
 	if err := pool.QueryRow(ctx, `select retired_through,(select count(*)::int from agent_batch_receipts where session_id=$1 and batch_sequence<=2) from agent_replay_states where session_id=$1`, first.SessionID).Scan(&floor, &count); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +222,7 @@ func RunAgentReplayWindowAcceptance(t *testing.T, httpAcceptance func(*pgxpool.P
 		t.Fatal("paused batch did not stop collection")
 	}
 	apply(repo, makeRequest(0, 131074, 131074, 104), syncing.ResultDispositionSuppressed)
+	checkOnline(104, advancedAt, true)
 	for _, lifecycle := range []string{"evidence_only", "retired", "archived"} {
 		stoppedPrefix := prefix + "_" + lifecycle
 		seedSyncInterleavingFixture(t, ctx, fixture, stoppedPrefix, monitoringinstances.LifecycleInUse)

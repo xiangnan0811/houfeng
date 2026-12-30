@@ -38,7 +38,7 @@ func TestPostgresIntegrationMonitoringMetadataVersionIgnoresSyncAdvances(t *test
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := advanceMonitoringInstanceSyncState(ctx, tx, "mi_meta", now, now, monitoringinstances.LifecycleInUse); err != nil {
+	if err := advanceMonitoringInstanceSyncState(ctx, tx, "mi_meta", now, now, monitoringinstances.LifecycleInUse, nil); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatal(err)
 	}
