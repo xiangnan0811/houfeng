@@ -158,6 +158,7 @@ verify:
 	./scripts/verify.sh
 
 test-ci-tools:
+	bash scripts/run-ordinary-cold-copy.test.sh
 	node --test scripts/ci-scope.test.mjs scripts/verify-ci.test.mjs scripts/verify-candidate.test.mjs scripts/check-ci-results.test.mjs scripts/release-gate.test.mjs
 	$(MAKE) --no-print-directory test-g2-layout
 
