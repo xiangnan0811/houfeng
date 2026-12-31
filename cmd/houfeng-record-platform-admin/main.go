@@ -144,6 +144,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runAdminWithDeps(ctx, os.Args[1:], defaultAppAdminDependencies()); err != nil {
+		if errors.Is(err, centerdeploy.ErrOrdinaryColdRequired) {
+			os.Exit(42)
+		}
 		if len(os.Args) == 2 && os.Args[1] == "_ordinary-recover-restored-evidence" {
 			switch {
 			case errors.Is(err, store.ErrRestoredOrphanPayload):
@@ -339,7 +342,7 @@ func runAdminWithDeps(ctx context.Context, args []string, deps appAdminDependenc
 			return centerdeploy.VerifyComposeRestoredLocalNamespace(ctx)
 		case "deploy-prepare-storage":
 			return runComposeStoragePreparation(args)
-		case "deploy-ordinary-upgrade":
+		case "deploy-ordinary-upgrade", "deploy-ordinary-automatic", "deploy-ordinary-baseline", "deploy-ordinary-observe":
 			return runOrdinaryComposeUpgrade(ctx, args)
 		case "deploy-local-boot":
 			return runManagedLocalBoot(ctx, args)

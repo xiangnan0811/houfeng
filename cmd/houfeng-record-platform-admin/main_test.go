@@ -104,6 +104,26 @@ func TestOrdinaryUpgradeCompletionReporting(t *testing.T) {
 	}
 }
 
+func TestAutomaticUpgradeColdSelection(t *testing.T) {
+	args := []string{"deploy-ordinary-automatic", "--request-file", "/protected/request.json"}
+	for _, tc := range []struct {
+		failure error
+		want    string
+	}{
+		{fmt.Errorf("selection: %w", centerdeploy.ErrOrdinaryColdRequired), "Ordinary cold copy required: operation_id=op1\n"},
+		{errors.New("interrupted after handoff"), ""},
+		{nil, "Ordinary cold upgrade complete: operation_id=op1; target runtime checks passed\n"},
+	} {
+		var out bytes.Buffer
+		err := runOrdinaryComposeUpgradeWith(t.Context(), args, &out, func(context.Context, string) (string, error) {
+			return "op1", tc.failure
+		})
+		if err != tc.failure || out.String() != tc.want {
+			t.Fatalf("error %v, output %q", err, out.String())
+		}
+	}
+}
+
 func TestOrdinaryUpgradeCompletionClosedStderr(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("readerless stderr pipe regression requires Linux")

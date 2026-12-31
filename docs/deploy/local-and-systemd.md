@@ -1243,6 +1243,11 @@ check.
 
 #### Cold recovery point before an upgrade
 
+Use this procedure for a migration, a change in deployment or storage contract,
+an unclassified upgrade, or a direct cold upgrade. For a compatible ordinary
+local replacement the [automatic upgrade](#automatic-ordinary-upgrade) can
+reuse the latest official backup without stopping PostgreSQL to make a copy.
+
 PostgreSQL, local attachments, and Records authority state must be captured with
 the namespace journal as one logical recovery point. The matching public deployment ID,
 signed ledger, authority key, generated database credential, activation receipt,
@@ -1278,10 +1283,11 @@ snapshot orchestration; use a separately reviewed recovery procedure.
 
 ### Upgrade, rollback, and secret rotation
 
-Take a cold coordinated recovery point and preserve the permanent maintenance
-guard and any operation state before changing an existing installation. An
-ordinary installation with active V1 or a completed cold upgrade requires
-`deploy-ordinary-upgrade`, an explicit root controller on
+Preserve the permanent maintenance guard and operation state. Use the
+[automatic upgrade](#automatic-ordinary-upgrade) for an ordinary local
+installation or take a coordinated cold recovery point before running the
+direct controller. An ordinary installation with active V1 or a completed
+cold upgrade requires the explicit root controller on
 local rootful Docker. The target image must already be present and pinned by
 immutable image ID; the controller extracts and checks its actual static admin,
 Center and processor executables. Stop unsupervised host writers, external restart
@@ -1340,9 +1346,8 @@ this is not isolation from a hostile peer running as UID10002. Containment of
 the privileged helper on control EOF or SIGKILL does not change normal runtime
 container Docker SIGTERM behavior.
 
-The ordinary cold request is canonical compact JSON with one trailing newline.
-Run `houfeng-record-platform-admin deploy-ordinary-upgrade --request-file
-<private-file>` with the prerequisites above. A v1.33.2 production ordinary
+The request is canonical compact JSON with one trailing newline.
+Both automatic and direct upgrades use the prerequisites above. A v1.33.2 production ordinary
 successor completed with target runtime checks passed; exact request replay also
 succeeded and preserved container IDs, start times, restart counts and managed
 boot evidence. Earlier cold-path acceptance used an owned nested Docker host;
@@ -1456,11 +1461,12 @@ read -r -p 'Locally present target image ID (sha256:...): ' target_image_id
 database_container_id=$(docker inspect --format '{{.Id}}' "$(docker compose ps -q db)")
 docker image inspect "$target_image_id" >/dev/null
 umask 077
-mkdir /root/houfeng-upgrade-input &&
+operation_directory="/root/houfeng-upgrade-input-$operation_id"
+mkdir -m 700 "$operation_directory" &&
 jq -cn --arg operation_id "$operation_id" \
   --arg database_container_id "$database_container_id" --arg target_image_id "$target_image_id" \
   '{version:1,operation_id:$operation_id,project:"houfeng",working_directory:"/srv/houfeng",database_container_id:$database_container_id,target_image_id:$target_image_id,secrets:{bootstrap:"/root/private/bootstrap",runtime:"/root/private/runtime",platform_admin:"/root/private/admin",deletion_worker:"/root/private/worker",migrator:"/root/private/migrator",initial_password:"/root/private/initial-password",session_hmac_key:"/root/private/session-hmac-key"}}' \
-  > /root/houfeng-upgrade-input/request.json
+  > "$operation_directory/request.json"
 ```
 
 Install the target controller and unit using the selected image ID:
@@ -1481,16 +1487,72 @@ If extraction or installation fails, correct the cause before invoking the contr
 
 Before invoking the controller, include the applicable optional fields in this
 new request if enrolling managed local boot or continuing #651, as described
-below. Keep the compact canonical field order. Then run:
+below. Keep the compact canonical field order.
+
+#### Automatic ordinary upgrade
+
+For an ordinary local deployment, stage the existing host `cold.sh` beside
+`request.json` in the private operation directory. It must only prepare the
+coordinated cold copy described above, verify it and restart the original
+containers. Keep the same `cold.complete`, empty `cold.verify` and `resumed`
+markers as in the cold wrapper below. Remove any site-specific fleet availability
+checks from that helper. Use the target controller installed above and run
+this command from the checkout for initial execution and retries:
+
+```bash
+PATH=/usr/local/bin:/usr/bin:/bin scripts/run-ordinary-cold-copy.sh --automatic "$operation_directory"
+```
+
+This mode calls the controller directly, without a staged `upgrade.sh`. It
+records the current Agent state before selection. An offline VPS, an uneven
+reporting history or the time of day does not block the upgrade. Separate
+protocol transitions still follow their version-specific coordination rules.
+
+For a verified compatible local C91 replacement the controller can reuse the
+latest published official backup of this deployment. It checks the ciphertext
+and matching recovery images while services are running. This avoids a new full
+copy and a database stop for backup. It still reads the files and fences writers
+during the actual transition. The production host does not need a recovery key.
+The checks do not replace independent decryption and restore rehearsals.
+
+**Recovery can lose all changes after the selected backup.** Check the archive
+ID in `controller.stderr` for the selected point. This includes acknowledged
+Agent reports, business writes and identity changes. Records deleted later can
+reappear. If disaster recovery becomes necessary, isolate the source, exclude
+revoked identities and restore to an empty target with the archive's own images
+and independent identity. Never copy an older database over a running deployment.
+
+Migrations, different release majors, unknown release labels, changed Compose
+content and missing or unsuitable backups take the cold path. Older backup
+catalogs lack deployment evidence. The first upgrade can therefore still need
+a cold copy until the refreshed backup service publishes a new archive. Generic
+controller failures never trigger a cold copy. Correct the cause and repeat the
+same command with the original files, operation ID and target.
+
+If only the exact success line survived an interruption, automatic mode saves
+the old log and obtains fresh controller confirmation using the same request.
+After runtime confirmation the same receiver must remain healthy for 30 seconds.
+Pending reconnects, pre-existing outages and newly missing live heartbeats are
+reported separately. Agent counts never gate cleanup. Historical backfill and
+stale receipts do not establish current connectivity. Keep
+`request.json.observation.json` and all operation files for retries. If observation
+fails, the temporary copy stays in place. Rerunning with both success markers
+repeats observation and cleanup without replaying the upgrade. Successful
+observation releases backup retention protection and removes only the bound
+temporary cold copy, if one was created. Normal archive rotation continues.
+
+#### Direct cold upgrade and existing operations
+
+For a direct operation with an independently prepared cold recovery point, run:
 
 ```bash
 env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
-  /usr/local/bin/houfeng-record-platform-admin deploy-ordinary-upgrade --request-file /root/houfeng-upgrade-input/request.json
+  /usr/local/bin/houfeng-record-platform-admin deploy-ordinary-upgrade --request-file "$operation_directory/request.json"
 ```
 
 On success the controller writes `Ordinary cold upgrade complete: operation_id=<id>; target runtime checks passed` to stderr. A successful retry of the same request also prints this line. The persisted `COMMITTED_READY_FOR_RESTART` state can appear before the runtime checks finish. Use the command's exit status and the recovery instructions below if the outcome is uncertain.
 
-The controller does not create or delete operator backups. If your host automation stages `cold.sh` and `upgrade.sh` alongside `request.json` in a fresh private (0700) `houfeng-upgrade-input-<operation_id>` directory, use the same command from the checkout for **both the initial run and every retry**. Pass the canonical absolute operation directory. Running `upgrade.sh` directly bypasses automatic cleanup.
+The controller does not create or delete operator backups. For existing host automation that stages both `cold.sh` and `upgrade.sh` alongside `request.json`, keep the original cold-only command for **both the initial run and every retry**. This mode trusts `upgrade.sh` to complete its checks before publishing success and does not perform the automatic observation. Pass the canonical absolute operation directory. Running `upgrade.sh` directly bypasses cleanup. Never switch modes during an operation.
 
 ```bash
 scripts/run-ordinary-cold-copy.sh "$operation_directory"
@@ -1571,9 +1633,9 @@ For the new request above, before its first invocation, this appends the managed
 field while keeping compact JSON and its terminating newline:
 
 ```bash
-boot_request_tmp=$(mktemp /root/houfeng-upgrade-input/request.XXXXXXXX)
-jq -c '. + {managed_local_boot:true}' /root/houfeng-upgrade-input/request.json > "$boot_request_tmp" &&
-  mv -- "$boot_request_tmp" /root/houfeng-upgrade-input/request.json
+boot_request_tmp=$(mktemp "$operation_directory/request.XXXXXXXX")
+jq -c '. + {managed_local_boot:true}' "$operation_directory/request.json" > "$boot_request_tmp" &&
+  mv -- "$boot_request_tmp" "$operation_directory/request.json"
 ```
 
 For the #651 predecessor use

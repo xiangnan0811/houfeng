@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,9 +57,24 @@ func TestOrdinaryTelemetryC90UpgradeE2E(t *testing.T) {
 		insert into public.monitoring_instances (monitoring_instance_id, display_name, region, city, provider, lifecycle_status, vps_id) values ('mi_c91_upgrade', 'C91 upgrade', '', '', '', '已接入','vps_c91_upgrade');
 		insert into public.monitoring_instance_heartbeats (monitoring_instance_id, observed_at, received_at, agent_version, fingerprint, sync_batch_id, is_backfilled) values ('mi_c91_upgrade', now(), now(), 'fixture', 'c91-upgrade', 'c91-upgrade', false)`)
 	settings := query(`select to_jsonb(s)::text from public.center_settings s where settings_id='center'`)
+	admin := func(phase string, exit int) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, f.admin, "deploy-ordinary-"+phase, "--request-file", f.request)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "DOCKER_CONFIG=/nonexistent"}
+		output, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit {
+			t.Fatalf("unexpected %s result: %v", phase, err)
+		}
+		return string(output)
+	}
+	admin("baseline", 0)
+	if !strings.Contains(admin("automatic", 42), "Ordinary cold copy required: operation_id="+f.operation+"\n") || query(ledgerSQL) != oldLedger {
+		t.Fatal("automatic migration did not defer to cold capture before changing the schema")
+	}
 	f.coldRunUpgradeWithSuccess(t, ctx, "telemetry-c90-c91")
 	f.waitHTTP(t)
 	f.coldRunUpgradeWithSuccess(t, ctx, "telemetry-c90-c91-replay")
+	admin("observe", 0)
 	intent := f.coldIntent(t)
 	if intent.Predecessor.CatalogClass != ordinaryPredecessorC90Exact || intent.Predecessor.CatalogManifestSHA256 != oldHead {
 		t.Fatal("C91 upgrade did not pin the exact C90 manifest")

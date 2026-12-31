@@ -64,6 +64,10 @@ func ordinaryHasDurableRequest(request ordinaryUpgradeRequest) bool {
 // protected request. The target executable never receives the Docker socket.
 // It returns the validated operation ID only after target runtime checks pass.
 func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) (string, error) {
+	return ordinaryRunComposeUpgradeFile(ctx, requestFile, false)
+}
+
+func ordinaryRunComposeUpgradeFile(ctx context.Context, requestFile string, automatic bool) (string, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return "", ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
 	}
@@ -77,13 +81,20 @@ func RunOrdinaryComposeUpgrade(ctx context.Context, requestFile string) (string,
 	if request.RecoverLocalBoot {
 		return "", ordinaryUpgradePhase("request-read", errOrdinaryUpgrade)
 	}
-	if err := ordinaryRunComposeUpgrade(ctx, request); err != nil {
+	if err := ordinaryRunComposeUpgradeMode(ctx, request, automatic); err != nil {
+		if automatic && errors.Is(err, ErrOrdinaryColdRequired) {
+			return request.OperationID, err
+		}
 		return "", err
 	}
 	return request.OperationID, nil
 }
 
 func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeRequest) error {
+	return ordinaryRunComposeUpgradeMode(ctx, request, false)
+}
+
+func ordinaryRunComposeUpgradeMode(ctx context.Context, request ordinaryUpgradeRequest, automatic bool) error {
 	if !OrdinaryComposeSourceAbsent(request.WorkingDirectory) && !ordinaryHasDurableRequest(request) {
 		return ordinaryUpgradePhase("source-preflight", errOrdinaryUpgrade)
 	}
@@ -91,7 +102,7 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 	lockCtx, cancelLockWait := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancelLockWait()
 	refreshBackup := false
-	err := ordinaryWithControllerLock(lockCtx, request.WorkingDirectory, func() error {
+	err := ordinaryWithControllerLock(lockCtx, request.WorkingDirectory, func() (result error) {
 		if !OrdinaryComposeSourceAbsent(request.WorkingDirectory) && !ordinaryHasDurableRequest(request) {
 			return ordinaryUpgradePhase("source-preflight", errOrdinaryUpgrade)
 		}
@@ -106,6 +117,17 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 		initializing := state.State == "CLEAN" || successor
 		if err := ordinaryPrepareControllerRoots(request, state.State == "CLEAN"); err != nil {
 			return ordinaryUpgradePhase("controller-roots", err)
+		}
+		var automaticPin ordinaryAutomaticPin
+		if automatic && !ordinaryHasDurableRequest(request) {
+			automaticPin = ordinaryPrepareAutomaticPin(ctx, request, guardRoot)
+			defer func() {
+				if result != nil {
+					if err := ordinaryAutomaticReleaseUnpublished(request); err != nil {
+						result = ordinaryUpgradePhase("backup-release", err)
+					}
+				}
+			}()
 		}
 		if request.ManagedLocalBoot {
 			if _, _, err := ordinaryPrepareManagedBootDirectory(request.WorkingDirectory); err != nil {
@@ -259,6 +281,10 @@ func ordinaryRunComposeUpgrade(ctx context.Context, request ordinaryUpgradeReque
 					expected, err := json.Marshal(captured)
 					if err != nil || !bytes.Equal(body, expected) {
 						return ordinaryUpgradePhase("intent", errOrdinaryUpgrade)
+					}
+				} else if automatic {
+					if err := ordinaryAutomaticSelect(ctx, previous, captured, automaticPin); err != nil {
+						return ordinaryUpgradePhase("automatic-selection", err)
 					}
 				}
 				if _, err := ordinaryPublishIntent(operationDir, captured); err != nil {
