@@ -17,6 +17,8 @@ import { FeishuFields } from './settings/FeishuSettingsSection'
 import { Forbidden, type RestrictedKind } from './settings/Forbidden'
 import { FrequencyDefaultsSection } from './settings/FrequencyDefaultsSection'
 import { OutageSection, ThresholdSection } from './settings/IncidentDefaultsSection'
+import { triggerNumber } from './settings/incidentTriggersModel'
+import { IncidentTriggersSection } from './settings/IncidentTriggersSection'
 import { IPQualitySettingsSection } from './settings/IPQualitySettingsSection'
 import { NotificationSection } from './settings/NotificationSection'
 import { comparableSettingsForm } from './settings/overrideRulesModel'
@@ -60,7 +62,7 @@ const SETTINGS_TABS = [
 
 const RESTRICTED_TABS: Record<RestrictedKind, true> = { access: true, diagnostics: true, deployment: true, backup: true, 'record-trash': true }
 const PENDING_NAMES: Record<RestrictedKind, string> = { access: '用户与权限目录', diagnostics: '运行诊断', deployment: '部署配置', backup: '备份管理', 'record-trash': '回收站策略' }
-const MONITORING_PARTS = [['st-outage', '失联判定'], ['st-thresholds', '资源阈值'], ['st-frequency', '采样频率'], ['st-ip-quality', 'IP 质量采集'], ['st-retention', '数据保留']] as const
+const MONITORING_PARTS = [['st-outage', '失联判定'], ['st-thresholds', '资源阈值'], ['st-triggers', '触发条件'], ['st-frequency', '采样频率'], ['st-ip-quality', 'IP 质量采集'], ['st-retention', '数据保留']] as const
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]['value']
 const SETTINGS_TAB_VALUES = new Set<string>(SETTINGS_TABS.map((tab) => tab.value))
@@ -437,7 +439,16 @@ export function SettingsPage() {
                                   onChange={patchIncident}
                                   onSweepModeChange={setSweepMode}
                                 />
-                                <ThresholdSection value={systemForm.incidentDefaults} onChange={patchIncident} />
+                                <ThresholdSection
+                                  value={systemForm.incidentDefaults}
+                                  iowaitFloor={systemForm.triggers && triggerNumber(systemForm.triggers, 'resource.iowait_notice_floor_pct')}
+                                  onChange={patchIncident}
+                                />
+                                <IncidentTriggersSection
+                                  value={systemForm.triggers}
+                                  iowaitWarning={systemForm.incidentDefaults.iowaitWarningPct}
+                                  onChange={(patch) => patchForm((f) => ({ ...f, triggers: f.triggers && { ...f.triggers, ...patch } }))}
+                                />
                                 <FrequencyDefaultsSection
                                   hostSampleFrequencyTier={systemForm.hostSampleFrequencyTier}
                                   probeFrequencyDefaults={systemForm.probeFrequencyDefaults}

@@ -80,6 +80,7 @@ export function resolveThresholds(incidentDefaults?: {
   inode_warning_pct?: number
   inode_alert_pct?: number
   inode_critical_pct?: number
+  triggers?: { resource: { iowait_notice_floor_pct: number } }
   iowait_warning_pct?: number
   iowait_critical_pct?: number
   load5_warning?: number
@@ -87,13 +88,19 @@ export function resolveThresholds(incidentDefaults?: {
 } | null): MetricThresholds {
   const d = DEFAULT_THRESHOLDS
   if (!incidentDefaults) return { ...d }
+  const io = orderedTwoLevelThreshold(incidentDefaults.iowait_warning_pct, incidentDefaults.iowait_critical_pct, d.iowait)
+  const floor = incidentDefaults.triggers?.resource.iowait_notice_floor_pct
 
   return {
     cpu: orderedThreeLevelThreshold(incidentDefaults.cpu_warning_pct, incidentDefaults.cpu_alert_pct, incidentDefaults.cpu_critical_pct, d.cpu),
     mem: orderedThreeLevelThreshold(incidentDefaults.mem_warning_pct, incidentDefaults.mem_alert_pct, incidentDefaults.mem_critical_pct, d.mem),
     disk: orderedThreeLevelThreshold(incidentDefaults.disk_warning_pct, incidentDefaults.disk_alert_pct, incidentDefaults.disk_critical_pct, d.disk),
     inode: orderedThreeLevelThreshold(incidentDefaults.inode_warning_pct, incidentDefaults.inode_alert_pct, incidentDefaults.inode_critical_pct, d.inode),
-    iowait: orderedTwoLevelThreshold(incidentDefaults.iowait_warning_pct, incidentDefaults.iowait_critical_pct, d.iowait),
+    iowait: io === d.iowait ? io : {
+      warning: floor && floor > 0 ? Math.min(io.warning, floor) : io.warning,
+      alert: Math.floor(io.alert),
+      critical: io.critical,
+    },
     load5: orderedTwoLevelThreshold(incidentDefaults.load5_warning, incidentDefaults.load5_critical, d.load5),
   }
 }

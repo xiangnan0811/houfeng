@@ -3825,7 +3825,7 @@ func TestMultiSeriesRecoveriesRecordAnyBackfilledContributor(t *testing.T) {
 					{ObservedAt: now.Add(-time.Minute), TargetID: "tg_probe", ProbeItemID: "pb_current", MonitoringInstanceID: "mi_current", ProbeKind: agentapi.ProbeKindHTTP, ResultKind: agentapi.ProbeResultSuccess},
 					{ObservedAt: now.Add(-2 * time.Minute), TargetID: "tg_probe", ProbeItemID: "pb_backfill", MonitoringInstanceID: "mi_backfill", ProbeKind: agentapi.ProbeKindHTTP, ResultKind: agentapi.ProbeResultSuccess, IsBackfilled: true},
 					{ObservedAt: now.Add(-3 * time.Minute), TargetID: "tg_probe", ProbeItemID: "pb_backfill", MonitoringInstanceID: "mi_backfill", ProbeKind: agentapi.ProbeKindHTTP, ResultKind: agentapi.ProbeResultSuccess, IsBackfilled: true},
-				})
+				}, centersettings.DefaultIncidentTriggers().ProbeFailure)
 			},
 		},
 		{
@@ -3834,7 +3834,7 @@ func TestMultiSeriesRecoveriesRecordAnyBackfilledContributor(t *testing.T) {
 				return evaluateTargetTLSExpiryAcrossSeries(previousTLS, "tg_tls", []runtimefacts.ProbeObservation{
 					{ObservedAt: now, TargetID: "tg_tls", ProbeItemID: "pb_current", MonitoringInstanceID: "mi_current", ProbeKind: agentapi.ProbeKindTLS, ResultKind: agentapi.ProbeResultSuccess, TLSExpiryDays: &safeDays},
 					{ObservedAt: now.Add(-2 * time.Minute), TargetID: "tg_tls", ProbeItemID: "pb_backfill", MonitoringInstanceID: "mi_backfill", ProbeKind: agentapi.ProbeKindTLS, ResultKind: agentapi.ProbeResultSuccess, TLSExpiryDays: &safeDays, IsBackfilled: true},
-				})
+				}, centersettings.DefaultIncidentTriggers().TLSExpiry)
 			},
 		},
 	}

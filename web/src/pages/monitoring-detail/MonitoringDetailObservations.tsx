@@ -1,10 +1,10 @@
 import { visualAttrs } from '../../ui/visualAttrs'
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useInRouterContext, useLocation } from 'react-router-dom'
 import { Button, Modal, SegmentedControl, Timestamp } from '../../components/atoms'
 import { formatCompactRateAxis, thresholdLevelsText, timeWindowLabel, toAscending, type HostMetricSeriesPoint } from '../../components/monitoring-detail/metricSeries'
 import type { MetricThresholds } from '../../config/thresholds'
-import { getMonitoringInstanceRuntimeFacts } from '../../lib/api'
+import { getMonitoringInstanceBaseline } from '../../lib/api'
 import { capabilityFlagsForSession } from '../../lib/auth-client'
 import { useAuth } from '../../lib/auth-context'
 import { formatBytes } from '../../lib/format'
@@ -56,9 +56,11 @@ type Props = {
   events?: StateChangeEventRecord[]
   timeWindow: TimeWindow
   window?: MonitoringRuntimeWindow
+  hostPeriodMs?: number | undefined
   thresholds: MetricThresholds | null
   loading: boolean
   error: string | null
+  onRetryRuntimeFacts?: () => void
   onRetryThresholds: () => void
   onOpenEvents?: (() => void) | undefined
   heartbeatFreshness?: HeartbeatFreshness | undefined
@@ -85,6 +87,36 @@ function formatAxisTop(high: number, unit: LaneSpec['unit']): string {
   if (unit === 'rate') return formatCompactRateAxis(high)
   if (unit === '%') return `${Number(high.toFixed(high < 10 ? 1 : 0))}%`
   return String(Number(high.toFixed(high < 10 ? 1 : 0)))
+}
+
+function scaleLabel(value: number, range: number, unit: LaneSpec['unit']) {
+  if (unit === 'rate' || range >= 0.4) return spell(value, unit)
+  return `${value.toFixed(2)}${unit}`
+}
+
+function pickPoint(event: MouseEvent<HTMLDivElement>, { points, axis, trailing }: Board) {
+  const r = event.currentTarget.getBoundingClientRect()
+  const share = Math.max(0, Math.min(1, (event.clientX - r.left) / (r.width || 1)))
+  if (!points.length || (trailing != null && share * 100 > trailing + 1)) return null
+  return nearest(points, axis.start + share * (axis.end - axis.start))
+}
+
+function PointTip({ board, index, lane, baseline, enlarged = false }: {
+  board: Board; index: number; lane: LaneSpec; baseline: boolean; enlarged?: boolean
+}) {
+  const { axis, points, baselines, domains } = board
+  const p = points[index]!
+  const x = Math.max(0, Math.min(100, (p.t - axis.start) / (axis.end - axis.start || 1) * 100))
+  const [low, high] = domains.get(lane.key)!
+  const value = p[lane.series[0]!.field]
+  const y = enlarged && known(value) ? Math.max(28, Math.min(72, 100 - (value - low) / (high - low) * 100)) : 50
+  return (
+    <span className={cx('tb-tip', x > 50 && 'is-left')} aria-hidden="true" {...visualAttrs({ left: `${x}%`, top: `${y}%` })}>
+      <time dateTime={p.observed_at}>{shortStamp(p.t)}</time>
+      {lane.series.map(s => <span key={s.field}>{s.label} {spell(p[s.field], lane.unit)}</span>)}
+      {baseline ? <b>基线 {spell(baselines.get(lane.key)?.[index], lane.unit)}</b> : null}
+    </span>
+  )
 }
 
 /** Matches Date local wall clock used by clock/shortStamp/stamp/tick in any browser timezone. */
@@ -150,9 +182,11 @@ export function MonitoringDetailObservations({
   events = [],
   timeWindow,
   window: range,
+  hostPeriodMs,
   thresholds,
   loading,
   error,
+  onRetryRuntimeFacts,
   onRetryThresholds,
   onOpenEvents,
   heartbeatFreshness,
@@ -170,6 +204,8 @@ export function MonitoringDetailObservations({
   const summary = useMemo(() => archiveStats(historyWindows), [historyWindows])
   const beats = useMemo(() => (heartbeatHistory?.length ? heartbeatStats(heartbeatHistory, range) : null), [heartbeatHistory, range])
   const [hover, setHover] = useState<number | null>(null)
+  const [activeLane, setActiveLane] = useState<string | null>(null)
+  const [scale, setScale] = useState<'full' | 'local'>('full')
   const [pinned, setPinned] = useState<number | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
   const [tall, setTall] = useState(false)
@@ -192,30 +228,43 @@ export function MonitoringDetailObservations({
   const reusesCurrentWindowForBaseline = timeWindow === '30d'
   const baselineForInstance = baselineFetch.instanceId === instanceId ? baselineFetch : null
   const baselineStatus = reusesCurrentWindowForBaseline
-    ? 'loaded'
+    ? (loading ? 'loading' : error ? 'error' : 'loaded')
     : (baselineForInstance?.status ?? 'idle')
   const history = reusesCurrentWindowForBaseline
-    ? points
+    ? (baselineStatus === 'loaded' ? points : null)
     : (baselineForInstance?.status === 'loaded' ? baselineForInstance.points : null)
 
-  // Fetch 30d baseline strictly on demand when baseline is explicitly enabled and not already viewing 30d.
+  // The 30d view already has the same points as the baseline projection.
   const needsBaselineFetch = baseline && !reusesCurrentWindowForBaseline && Boolean(instanceId) && baselineStatus !== 'loaded'
   useEffect(() => {
     if (!needsBaselineFetch) return
-    let live = true
-    getMonitoringInstanceRuntimeFacts(instanceId, '30d').then(
+    const controller = new AbortController()
+    const { signal } = controller
+    getMonitoringInstanceBaseline(instanceId, signal).then(
       facts => {
-        if (live) setBaselineFetch({ instanceId, status: 'loaded', points: dated(facts.host_metric_points ?? []) })
+        if (!signal.aborted) setBaselineFetch({ instanceId, status: 'loaded', points: dated(facts.host_metric_points) })
       },
       () => {
-        if (live) setBaselineFetch({ instanceId, status: 'error', points: [] })
+        if (!signal.aborted) setBaselineFetch({ instanceId, status: 'error', points: [] })
       },
     )
-    return () => { live = false }
+    return () => controller.abort()
   }, [needsBaselineFetch, instanceId, baselineRetryKey])
 
-  const historyPeriod = useMemo(() => (history?.length ? cadence(history) : undefined), [history])
+  const baselines = useMemo(() => {
+    const curves = new Map<string, (number | null)[]>()
+    if (baseline && history?.length) {
+      for (const lane of LANES) {
+        const field = lane.series[0]!.field
+        const values = points.map(p => p.sample_count && known(p[field]) ? baselineAt(history, p.t, field) : null)
+        if (values.some(known)) curves.set(lane.key, values)
+      }
+    }
+    return curves
+  }, [baseline, history, points])
+  const domains = useMemo(() => new Map(LANES.map(lane => [lane.key, domainOf(points, lane, scale === 'local', baselines.get(lane.key))])), [points, scale, baselines])
   const readAt = snapshotReadAt?.getTime()
+  const bucket = displayBucketSeconds(range)
 
   const axis = useMemo(() => {
     const first = points[0]?.t ?? 0
@@ -225,8 +274,12 @@ export function MonitoringDetailObservations({
     const end = timeWindow === 'realtime' ? readAt ?? last : range ? Date.parse(range.ended_at) : last
     const resolvedStart = Number.isFinite(start) ? Math.min(start, first || start) : first
     const resolvedEnd = Math.max(Number.isFinite(end) ? end : last, last)
-    return { start: resolvedStart, end: resolvedEnd, period: cadence(points) }
-  }, [points, range, timeWindow, readAt])
+    // Archive snapshots can be much denser than the recent bucket averages.
+    // Only realtime has an unbucketed sampling cadence.
+    const bucketMs = timeWindow !== 'realtime' && bucket > 0 ? bucket * 1000 : 0
+    const period = bucketMs || cadence(points, hostPeriodMs)
+    return { start: resolvedStart, end: resolvedEnd, period, bucketMs }
+  }, [points, range, timeWindow, readAt, bucket, hostPeriodMs])
 
   const span = axis.end - axis.start || 1
   const x = (t: number) => Math.max(0, Math.min(100, ((t - axis.start) / span) * 100))
@@ -247,11 +300,12 @@ export function MonitoringDetailObservations({
   // One missed 5 s sample is jitter, not a gap worth drawing.
   const trailing = latest && Number.isFinite(axis.period) && silence > Math.max(axis.period * 1.8, 60_000) ? x(latest.t) : null
   // A breach is only "still running" while readings still arrive.
-  const alert = useMemo(() => (lost ? null : breach(points, thresholds)), [points, thresholds, lost])
+  const alert = useMemo(() => (lost ? null : breach(points, thresholds, axis)), [points, thresholds, lost, axis])
+  const alertSpan = alert && (readout.hasArchive ? `最近 ${alert.count} 个显示点超限` : breachSpan(alert.count, alert.durationMs, axis.period))
   const coarse = isCoarse(axis.period)
   const moment = (t: number) => (span <= 86_400_000 * 1.5 ? clock(t) : shortStamp(t))
   const hasRaw = points.some(p => p.sample_count > 0 && !p.precision_seconds)
-  const isBucketedSeries = timeWindow !== 'realtime' && hasRaw
+  const isBucketedSeries = timeWindow !== 'realtime' && hasRaw && !readout.hasArchive
   const lastAt = networkSample ? Date.parse(networkSample.observed_at) : latest?.t ?? null
   const noteSample = readout.hasArchive ? networkSample : sample
 
@@ -313,22 +367,7 @@ export function MonitoringDetailObservations({
     setHover(null)
   }
 
-  const box = useRef<HTMLDivElement>(null)
-  const timeAt = (clientX: number): number | null => {
-    const el = box.current?.querySelector('.tb-plot')
-    if (!el || !points.length) return null
-    const r = el.getBoundingClientRect()
-    const share = Math.max(0, Math.min(1, (clientX - r.left) / (r.width || 1)))
-    // Nothing to read inside the trailing gap.
-    if (trailing != null && share * 100 > trailing + 1) return null
-    return nearest(points, axis.start + share * span)
-  }
-  const move = (event: PointerEvent) => {
-    if (pinned == null && event.pointerType === 'mouse' && points.length && (event.target as Element).closest('.tb-plot')) {
-      setHover(timeAt(event.clientX))
-    }
-  }
-  const keys = (event: KeyboardEvent) => {
+  const keys = (event: KeyboardEvent, lane: LaneSpec) => {
     if (!points.length) return
     const from = at ?? points.length - 1
     const step = Math.max(1, Math.round(points.length / 20))
@@ -346,6 +385,7 @@ export function MonitoringDetailObservations({
     }
     if (next === undefined) return
     event.preventDefault()
+    setActiveLane(lane.key)
     pin(next)
   }
 
@@ -355,7 +395,6 @@ export function MonitoringDetailObservations({
     [events, axis.start, axis.end],
   )
   const empty = latest === null
-  const bucket = displayBucketSeconds(range)
   const archive = [...new Set([...summary.spans, ...points.map(p => p.precision_seconds ?? 0).filter(Boolean)])].sort((a, b) => a - b)
   const rowSourceTag = row
     ? !row.sample_count
@@ -385,8 +424,8 @@ export function MonitoringDetailObservations({
     alertFrom: alert ? points[alert.from]!.t : null,
     alertLaneKey: alert?.lane.key ?? null,
     alertTone,
-    baseline: baseline ? history : null,
-    historyPeriod,
+    baselines,
+    domains,
   }
 
   const activeTime = row?.t ?? latest?.t ?? 0
@@ -401,6 +440,37 @@ export function MonitoringDetailObservations({
       ? `${shortStamp(axis.start)} – ${clock(axis.end)} ${endTz}`
       : `${shortStamp(axis.start)} – ${shortStamp(axis.end)} ${endTz}`
   const cursorX = row ? x(row.t) : null
+  const scaleControl = (
+    <SegmentedControl
+      label="纵轴范围"
+      value={scale}
+      onChange={setScale}
+      items={[
+        { value: 'full', label: '完整刻度' },
+        { value: 'local', label: '局部刻度' },
+      ]}
+    />
+  )
+  const baselineNote = (lane?: LaneSpec) => baseline && (
+    <div className="tb-baseline-note" role="status">
+      {baselineStatus === 'error' ? (
+        <>
+          七日基线读取失败{' '}
+          <button type="button" className="btn-text tb-foot__link" onClick={reusesCurrentWindowForBaseline ? onRetryRuntimeFacts : () => {
+            setBaselineFetch({ instanceId, status: 'loading', points: [] })
+            setBaselineRetryKey(k => k + 1)
+          }}>重试</button>
+        </>
+      ) : !history ? '读取基线…' : !history.some(p => p.sample_count > 0 && (!lane || known(p[lane.series[0]!.field]))) ? '无七日基线数据' : (
+        <>
+          {(lane ? baselines.has(lane.key) : baselines.size > 0)
+            ? '虚线为前七天同期中位数，仅对照主线。有效样本不足四天的时刻留空。'
+            : '同期样本不足，前七天至少四天有有效读数才能绘制基线。'}
+          {timeWindow === '90d' || timeWindow === '1y' || timeWindow === 'all' ? ' 基线仅使用最近 30 天的历史。' : null}
+        </>
+      )}
+    </div>
+  )
 
   return (
     <section className={cx('hf-panel is-flush tb', lost && 'is-lost')} aria-label="资源趋势">
@@ -428,7 +498,7 @@ export function MonitoringDetailObservations({
               onClick={() => pin(alert.from)}
               title={`定位起点 ${stamp(points[alert.from]!.t)}（${alert.lane.title} 超过 ${alert.limit}${alert.lane.unit}）`}
             >
-              {alert.whole ? '整个窗口超限' : `${alert.count > 1 && axis.period < 60_000 ? `${moment(points[alert.from]!.t)} 起` : ''}${breachSpan(alert.count, alert.durationMs, axis.period)}`}
+              {alert.whole && !readout.hasArchive ? '整个窗口超限' : `${alert.count > 1 && axis.period < 60_000 ? `${moment(points[alert.from]!.t)} 起` : ''}${alertSpan}`}
             </button>
             <button
               type="button"
@@ -449,6 +519,7 @@ export function MonitoringDetailObservations({
         )}
 
         {timeRangeControl}
+        {scaleControl}
 
         <button
           type="button"
@@ -482,6 +553,7 @@ export function MonitoringDetailObservations({
           ]}
         />
       </header>
+      {baselineNote()}
 
       {empty ? (
         <div className="tb-empty" role="status">
@@ -498,9 +570,6 @@ export function MonitoringDetailObservations({
       ) : (
         <div
           className={cx('tb-board', beats && 'has-beats', tall && 'is-tall', focus && 'has-focus', loading && 'is-loading')}
-          ref={box}
-          onPointerMove={move}
-          onPointerLeave={() => setHover(null)}
         >
           <div className="tb-axis">
             <div className="tb-axis__tools">
@@ -551,7 +620,7 @@ export function MonitoringDetailObservations({
                 </span>
               ) : null}
               {row && cursorX != null ? (
-                <b {...visualAttrs({ left: `${Math.max(3, Math.min(97, cursorX))}%` })}>
+                <b className={cx(cursorX < 25 && 'is-start', cursorX > 75 && 'is-end')} {...visualAttrs({ left: `${cursorX}%` })}>
                   {showShortAxisTime ? clock(row.t) : shortStamp(row.t)}
                 </b>
               ) : null}
@@ -564,7 +633,7 @@ export function MonitoringDetailObservations({
             const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
             const tone = toneAt(lead, t)
             const [n, unit] = readings(lead, lane.unit)
-            const [low, high] = domainOf(points, lane)
+            const [low, high] = domains.get(lane.key)!
             const rangeY = high - low || 1
             const isFocused = focus === lane.key
             const isBreachedLane = alert?.lane.key === lane.key
@@ -634,9 +703,9 @@ export function MonitoringDetailObservations({
                 </div>
 
                 <div className="tb-scale" aria-hidden="true">
-                  <span>{formatAxisTop(high, lane.unit)}</span>
-                  {isFocused ? <span className="tb-scale__mid">{formatAxisTop((high + low) / 2, lane.unit)}</span> : null}
-                  <span>0</span>
+                  <span>{scale === 'local' && lane.unit !== 'rate' ? scaleLabel(high, high - low, lane.unit) : formatAxisTop(high, lane.unit)}</span>
+                  {isFocused ? <span className="tb-scale__mid">{lane.unit === 'rate' ? formatCompactRateAxis((high + low) / 2) : scaleLabel((high + low) / 2, high - low, lane.unit)}</span> : null}
+                  <span>{scale === 'full' ? '0' : lane.unit === 'rate' ? formatCompactRateAxis(low) : scaleLabel(low, high - low, lane.unit)}</span>
                 </div>
 
                 {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
@@ -648,17 +717,23 @@ export function MonitoringDetailObservations({
                   aria-valuemin={0}
                   aria-valuemax={Math.max(0, points.length - 1)}
                   aria-valuenow={at ?? Math.max(0, points.length - 1)}
-                  aria-valuetext={`${row ? stamp(row.t) : restingLabel}，${lane.series.map(s => `${s.label} ${spell(value(s.field), lane.unit)}`).join('，')}`}
-                  onKeyDown={keys}
+                  aria-valuetext={`${row ? stamp(row.t) : restingLabel}，${lane.series.map(s => `${s.label} ${spell(value(s.field), lane.unit)}`).join('，')}${baseline && at != null ? `，基线 ${spell(baselines.get(lane.key)?.[at], lane.unit)}` : ''}`}
+                  onKeyDown={event => keys(event, lane)}
+                  onPointerMove={event => {
+                    if (event.pointerType === 'touch' || pinned != null) return
+                    setActiveLane(lane.key)
+                    setHover(pickPoint(event, board))
+                  }}
+                  onPointerLeave={() => setHover(null)}
                   onClick={event => {
-                    if (!points.length) return
-                    const i = timeAt(event.clientX)
-                    if (i == null) return release()
-                    if (pinned != null && points[i]!.t === pinned) release()
-                    else pin(i)
+                    const i = pickPoint(event, board)
+                    if (i == null || (points[i]!.t === pinned && activeLane === lane.key)) return release()
+                    setActiveLane(lane.key)
+                    pin(i)
                   }}
                 >
                   <LanePlot lane={lane} {...board} />
+                  {row && at != null && activeLane === lane.key ? <PointTip board={board} index={at} lane={lane} baseline={baseline} /> : null}
                   {onsetX != null && onsetY != null ? (
                     <span
                       className="tb-onset-dot"
@@ -716,29 +791,10 @@ export function MonitoringDetailObservations({
           {timeWindowLabel(timeWindow)}
           {!empty ? ` · ${rangeLabel}` : ''}
         </span>
-        {hasRaw && bucket > 0 && timeWindow !== 'realtime' ? <span>每点 {durationLabel(bucket)} 均值</span> : null}
+        {hasRaw && bucket > 0 && timeWindow !== 'realtime' ? <span>原始数据按 {durationLabel(bucket)} 取均值</span> : null}
         {archive.length ? <span>含 {archive.map(durationLabel).join(' / ')} 归档</span> : null}
         {summary.partial || beats?.partial ? <span {...visualAttrs({ color: toneVar('alert') })}>覆盖不完整</span> : null}
         {summary.approximate ? <span>归档时间近似</span> : null}
-        {baseline ? (
-          <span>
-            {baselineStatus === 'error' ? (
-              <>
-                七日基线读取失败{' '}
-                <button
-                  type="button"
-                  className="btn-text tb-foot__link"
-                  onClick={() => {
-                    setBaselineFetch({ instanceId, status: 'loading', points: [] })
-                    setBaselineRetryKey(k => k + 1)
-                  }}
-                >
-                  重试
-                </button>
-              </>
-            ) : history ? (history.length ? '虚线为前七天同期中位数，少于四天不绘制' : '无七日基线数据') : '读取基线…'}
-          </span>
-        ) : null}
         {timeWindow !== 'realtime' ? (
           <button type="button" className="btn-text tb-foot__link" onClick={() => setDialog('stats')}>归档与心跳</button>
         ) : null}
@@ -757,8 +813,11 @@ export function MonitoringDetailObservations({
           at={at}
           isBucketed={isBucketedSeries}
           baselineOn={baseline}
+          scaleControl={scaleControl}
+          baselineNote={baselineNote(dialog)}
+          onRelease={release}
           onToggleBaseline={() => setBaseline(v => !v)}
-          onPin={pin}
+          onPin={index => { setActiveLane(dialog.key); pin(index) }}
           onClose={() => setDialog(null)}
         />
       ) : null}
@@ -769,7 +828,7 @@ export function MonitoringDetailObservations({
             <span>
               <strong>{alert.lane.title}</strong>
               {' · '}
-              {alert.whole ? `整个窗口超过 ${alert.limit}${alert.lane.unit}` : `阈值 ${alert.limit}${alert.lane.unit}，${breachSpan(alert.count, alert.durationMs, axis.period)}`}
+              {alert.whole && !readout.hasArchive ? `整个窗口超过 ${alert.limit}${alert.lane.unit}` : `阈值 ${alert.limit}${alert.lane.unit}，${alertSpan}`}
               {` · ${peakWord} `}
               {spell(points[alert.peak]![alert.lane.series[0]!.field], alert.lane.unit)}
             </span>
@@ -787,7 +846,7 @@ export function MonitoringDetailObservations({
         ) : null}
         <p className="tb-lead">
           {row ? `${stamp(row.t)}${rowSourceTag ? `（${rowSourceTag}）` : ''}` : lastAt != null ? `${restingLabel}，${stamp(lastAt)}` : '暂无读数'}
-          {coarse ? `。这个窗口每点间隔 ${compactDuration(axis.period)}，看不出 15 分钟内的变化，改为与上一点相比` : ''}
+          {coarse ? `。显示桶宽 ${compactDuration(axis.period)}，与上一点相比。归档实采按实际时间显示` : ''}
         </p>
         <table className="table tb-read">
           <thead>
@@ -814,7 +873,7 @@ export function MonitoringDetailObservations({
               const field = lane.series[0]!.field
               const v = value(field)
               const change = deltaAt(points, activeTime, v, field, axis.period)
-              const base = history?.length ? baselineAt(history, activeTime, field, historyPeriod) : null
+              const base = history?.length ? baselineAt(history, activeTime, field) : null
               const tone = toneAt(v, lane.threshold ? thresholds?.[lane.threshold] : undefined)
               let peakIdx: number | null = null
               for (let i = 0; i < points.length; i++) {
@@ -889,14 +948,14 @@ export function MonitoringDetailObservations({
 
 type Board = {
   points: Point[]
-  axis: { start: number; end: number; period: number }
+  axis: { start: number; end: number; period: number; bucketMs: number }
   thresholds: MetricThresholds | null
   trailing: number | null
   alertFrom: number | null
   alertLaneKey: string | null
   alertTone: Tone
-  baseline: Point[] | null
-  historyPeriod: number | undefined
+  baselines: Map<string, (number | null)[]>
+  domains: Map<string, [number, number]>
 }
 
 /** Static layer of one lane. The cursor lives outside, so moving it never redraws paths. */
@@ -909,32 +968,24 @@ const LanePlot = memo(function LanePlot({
   alertFrom,
   alertLaneKey,
   alertTone,
-  baseline,
-  historyPeriod,
-  local = false,
-}: Board & { lane: LaneSpec; local?: boolean }) {
+  baselines,
+  domains,
+}: Board & { lane: LaneSpec }) {
   const uid = useId()
   const drawn = useMemo(() => {
-    const [low, high] = domainOf(points, lane, local)
+    const [low, high] = domains.get(lane.key)!
+    const baseline = baselines.get(lane.key)
     const span = axis.end - axis.start || 1
     const rangeY = high - low || 1
     const x = (t: number) => ((t - axis.start) / span) * 1000
     const y = (v: number) => 100 - ((v - low) / rangeY) * 100
-    const paths = lane.series.map(s => linePath(points, s.field, x, y, axis.period, lane.key === 'net'))
+    const paths = lane.series.map(s => linePath(points, s.field, x, y, axis, lane.key === 'net'))
     const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
     const lead = points.map(p => p[lane.series[0]!.field]).filter(known)
     const top = lead.length ? Math.max(...lead) : 0
     const limit = t && top >= t.warning ? (top >= t.alert ? t.alert : t.warning) : null
     const tone = toneAt(top, t)
-    const base = baseline?.length
-      ? linePath(
-          points.map(p => ({ ...p, [lane.series[0]!.field]: baselineAt(baseline, p.t, lane.series[0]!.field, historyPeriod) })),
-          lane.series[0]!.field,
-          x,
-          y,
-          axis.period,
-        )
-      : null
+    const base = baseline ? linePath(points, lane.series[0]!.field, x, y, axis, lane.key === 'net', baseline) : null
     const fromX = alertFrom != null ? x(alertFrom) : null
     return {
       paths,
@@ -944,7 +995,7 @@ const LanePlot = memo(function LanePlot({
       base,
       from: fromX,
     }
-  }, [lane, points, axis, thresholds, baseline, historyPeriod, alertFrom, local])
+  }, [lane, points, axis, thresholds, baselines, domains, alertFrom])
 
   const gradFill = `${uid}-f`
   const gradStroke = `${uid}-s`
@@ -976,11 +1027,11 @@ const LanePlot = memo(function LanePlot({
         ) : null}
         <path d={drawn.paths[0]!.area} fill={`url(#${gradFill})`} />
         {edge != null ? <path className="tb-limit" d={`M0 ${edge}H1000`} /> : null}
-        {drawn.base ? <path className="tb-base" d={drawn.base.line} /> : null}
         {drawn.paths.slice(1).map((p, i) => (
           <path key={i} className={`tb-side is-${i + 1}`} d={p.line} />
         ))}
         <path className="tb-main" d={drawn.paths[0]!.line} stroke={edge != null ? `url(#${gradStroke})` : 'var(--ink)'} />
+        {drawn.base ? <path className="tb-base" d={drawn.base.line} /> : null}
       </svg>
       {trailing != null ? <u className="tb-void" {...visualAttrs({ left: `${trailing}%` })} /> : null}
     </>
@@ -1020,6 +1071,9 @@ function LaneDialog({
   at,
   isBucketed,
   baselineOn,
+  baselineNote,
+  scaleControl,
+  onRelease,
   onToggleBaseline,
   onPin,
   onClose,
@@ -1029,11 +1083,13 @@ function LaneDialog({
   at: number | null
   isBucketed: boolean
   baselineOn: boolean
+  baselineNote: ReactNode
+  scaleControl: ReactNode
+  onRelease: () => void
   onToggleBaseline: () => void
   onPin: (index: number) => void
   onClose: () => void
 }) {
-  const [local, setLocal] = useState<'full' | 'local'>('full')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const { points, axis, thresholds } = board
   const field = lane.series[0]!.field
@@ -1053,18 +1109,18 @@ function LaneDialog({
   const activeIdx = hoverIdx ?? at ?? lastIdx
   const row = activeIdx != null ? points[activeIdx] ?? null : null
   const activeVal = row ? row[field] ?? null : null
+  const activeBase = activeIdx == null ? null : board.baselines.get(lane.key)?.[activeIdx]
   const activeDelta = row ? deltaAt(points, row.t, activeVal, field, axis.period) : null
-  const [low, high] = domainOf(points, lane, local === 'local')
+  const [low, high] = board.domains.get(lane.key)!
   const rangeY = high - low || 1
   const span = axis.end - axis.start || 1
 
-  const pickFromPointer = (event: MouseEvent<HTMLDivElement>) => {
-    if (!points.length) return 0
-    const r = event.currentTarget.getBoundingClientRect()
-    return nearest(points, axis.start + Math.max(0, Math.min(1, (event.clientX - r.left) / (r.width || 1))) * span)
-  }
-
   const handleDialogPlotKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && (at != null || hoverIdx != null)) {
+      event.preventDefault()
+      setHoverIdx(null)
+      return onRelease()
+    }
     if (!points.length) return
     const from = activeIdx ?? points.length - 1
     const step = Math.max(1, Math.round(points.length / 20))
@@ -1106,13 +1162,13 @@ function LaneDialog({
               >
                 <span>{name}</span>
                 <Readout size="s" value={i == null ? '—' : spell(points[i]![field], lane.unit)} />
-                {i == null ? null : <small>{shortStamp(points[i]!.t)}</small>}
+                {i == null ? null : <small>{shortStamp(points[i]!.t)}{!isBucketed && axis.bucketMs ? (points[i]!.precision_seconds ? ' 实采' : ' 桶均值') : ''}</small>}
               </button>
             ))}
             <div>
-              <span>均值</span>
+              <span>显示点均值</span>
               <Readout size="s" value={spell(mean, lane.unit)} />
-              <small>{valid.length} {isBucketed ? '个时间桶' : '个采样点'}</small>
+              <small>{valid.length} {isBucketed ? '个时间桶' : '个显示点'}</small>
             </div>
             <div>
               <span>{lookbackLabel(axis.period)}</span>
@@ -1130,22 +1186,15 @@ function LaneDialog({
             >
               七日基线
             </button>
-            <SegmentedControl
-              label="纵轴范围"
-              value={local}
-              onChange={setLocal}
-              items={[
-                { value: 'full', label: '完整刻度' },
-                { value: 'local', label: '局部刻度' },
-              ]}
-            />
+            {scaleControl}
           </div>
         </div>
 
+        {baselineNote}
         <div className="tb-dialog__plot">
           <div className="tb-dialog__scale">
             {[1, 0.75, 0.5, 0.25, 0].map(f => (
-              <span key={f}>{spell(low + (high - low) * f, lane.unit)}</span>
+              <span key={f}>{scaleLabel(low + (high - low) * f, high - low, lane.unit)}</span>
             ))}
           </div>
           {/* a11y-allow-nonsemantic-click: keyboard-complete-row */}
@@ -1157,13 +1206,21 @@ function LaneDialog({
             aria-valuemin={0}
             aria-valuemax={Math.max(0, points.length - 1)}
             aria-valuenow={activeIdx ?? Math.max(0, points.length - 1)}
-            aria-valuetext={row ? `${stamp(row.t)}，${lane.series.map(s => `${s.label} ${spell(row[s.field], lane.unit)}`).join('，')}` : '暂无读数'}
-            onPointerMove={e => { if (e.pointerType === 'mouse' && points.length) setHoverIdx(pickFromPointer(e)) }}
+            aria-valuetext={row ? `${stamp(row.t)}，${lane.series.map(s => `${s.label} ${spell(row[s.field], lane.unit)}`).join('，')}${baselineOn && activeIdx != null ? `，基线 ${spell(board.baselines.get(lane.key)?.[activeIdx], lane.unit)}` : ''}` : '暂无读数'}
+            onPointerMove={e => { if (e.pointerType !== 'touch' && at == null) setHoverIdx(pickPoint(e, board)) }}
             onPointerLeave={() => setHoverIdx(null)}
-            onClick={e => { if (points.length) onPin(pickFromPointer(e)) }}
+            onClick={e => {
+              const index = pickPoint(e, board)
+              setHoverIdx(null)
+              if (index == null || index === at) onRelease()
+              else onPin(index)
+            }}
             onKeyDown={handleDialogPlotKeyDown}
           >
-            <LanePlot lane={lane} {...board} local={local === 'local'} />
+            <LanePlot lane={lane} {...board} />
+            {row && activeIdx != null && (hoverIdx != null || at != null) ? (
+              <PointTip board={board} index={activeIdx} lane={lane} baseline={baselineOn} enlarged />
+            ) : null}
             {row ? (
               <i className="tb-cursor" {...visualAttrs({ left: `${Math.max(0, Math.min(100, ((row.t - axis.start) / span) * 100))}%` })}>
                 {known(activeVal) ? (
@@ -1186,19 +1243,26 @@ function LaneDialog({
 
         {row ? (
           <div className="tb-dialog__active">
-            <span className="mono">{stamp(row.t)} {tzOffsetLabel(row.t)}</span>
+            <span className="mono">{stamp(row.t)} {tzOffsetLabel(row.t)}{row.sample_count === 0 ? ' 缺测' : row.precision_seconds ? ' 归档实采' : axis.bucketMs ? ' 桶均值' : ' 实采'}</span>
             {lane.series.map((s, i) => (
               <span key={s.field} className="tb-dialog__series">
                 <i className={i === 0 ? 'is-0' : `is-${i}`} />
                 {s.label} <strong className="mono">{spell(row[s.field], lane.unit)}</strong>
               </span>
             ))}
+            {baselineOn ? (
+              <span className="tb-dialog__series">
+                <i className="is-base" />基线 <strong className="mono">{spell(activeBase, lane.unit)}</strong>
+                {known(activeBase) && activeBase === activeVal ? '（与主线重合）' : null}
+              </span>
+            ) : null}
           </div>
         ) : null}
 
         <p className="hf-note">
-          {lane.series.length > 1 ? `实线为${lane.series[0]!.label}，虚线为${lane.series.slice(1).map(s => s.label).join('、')}。` : ''}
+          {lane.series.length > 1 ? `实线为${lane.series[0]!.label}，彩色虚线为${lane.series.slice(1).map(s => s.label).join('、')}。` : ''}
           {lane.hint}
+          {lane.key === 'iowait' && t ? '关注取原值与附加值中较低者，告警取原关注与严重的中点。关注和告警看 15 分钟平均值，严重看 30 分钟平均值。' : ''}
           {lane.threshold ? (t ? `${thresholdLevelsText(t, lane.unit)}。` : '阈值策略不可用。') : ''}
         </p>
       </div>

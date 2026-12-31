@@ -1,5 +1,6 @@
 import type {
   IncidentSweepMode,
+  IncidentTriggers,
   MonitoringInstanceLabelOverrideRule,
   ProbeFrequencyDefaults,
   TargetLabelOverrideRule,
@@ -31,6 +32,13 @@ export type SettingsIncidentDefaultsForm = {
   load5Warning: string
   load5Critical: string
 }
+
+/** 接口字段路径，如 resource.swap_warning_pct；override 规则不包含这组字段。 */
+export type TriggerPath = {
+  [Group in keyof IncidentTriggers]: `${Group}.${keyof IncidentTriggers[Group] & string}`
+}[keyof IncidentTriggers]
+export type TriggerNumberPath = Exclude<TriggerPath, 'resource.swap_enabled'>
+export type SettingsTriggersForm = Record<TriggerNumberPath, string> & { 'resource.swap_enabled': boolean }
 
 export type SettingsRetentionPolicyForm = {
   rawLayerDays: string
@@ -132,6 +140,8 @@ export type SettingsFormState = {
   hostSampleFrequencyTier: string
   probeFrequencyDefaults: ProbeFrequencyDefaults
   incidentDefaults: SettingsIncidentDefaultsForm
+  /** null：当前 Center 的响应没有触发条件。 */
+  triggers: SettingsTriggersForm | null
   monitoringInstanceLabelOverrides: OverrideRuleDraft[]
   targetTypeOverrides: OverrideRuleDraft[]
   targetLabelOverrides: OverrideRuleDraft[]

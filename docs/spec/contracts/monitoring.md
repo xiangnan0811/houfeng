@@ -8,6 +8,8 @@
 
 `history_windows` 和 `heartbeat_history` 的条目为 `{kind,bucket_at,span_seconds,payload}`，按请求窗口显示桶合并；`span_seconds` 是来源最粗精度，不是显示桶宽，`approximate: true` 表示不可拆分的来源窗口跨显示桶。`payload` 包含原始大小写的 `N`、`First`、`Last`、`Stats`、`Points`、`Events`、`Gaps`、`MaxGapMS`、`Partial` 及实时心跳边界。统计来自完整源窗口，不能从保留点反推；请求边缘截断源窗口时仅保留落在范围内的真实点，并标记 `Partial`，不虚构部分桶统计。心跳近期原始记录按不超过一小时的显示桶压缩，live 使用接收时间，backfill 使用观测时间且不建立实时在线证据。显示桶内部的心跳间隔包括其来源窗口之间的间隔，跨显示桶的间隔由相邻实时边界计算；缺失显示桶不得解释为零。响应合并不改变保存的事件证据。
 
+七日同期基线可按需请求 `GET /api/monitoring-instances/{id}/runtime-facts?window=30d&projection=baseline`。沿用完整请求的权限、实例检查和读取快照规则，仅返回 `monitoring_instance_id`、`read_at` 和 `host_metric_points`。相同快照和时间边界下，曲线点与完整响应一致，包括原始桶均值、归档实采、事件点、有效零及缺测断点。未指定投影时保持完整响应。未知非空投影或在其他窗口请求 `baseline` 返回 HTTP 400。
+
 ## Effective deployment settings: bounded ownership and notification reads
 
 This contract covers only the two settings that may have a deployment source:
@@ -667,6 +669,27 @@ if !shouldEvaluate(record) {
 `active_incidents` 是当前状态投影，不是 append-only 审计事实。写入必须对重复评估、worker 重放和遗留确定性 `incident_id` 行保持幂等：替换对象当前 active 集合时，插入 active incident 必须使用 `on conflict (incident_id) do update` 刷新当前事实，避免 `active_incidents_pkey` 把 center 进程拖崩。状态变化历史仍由 `state_change_events` 承担，不要通过保留重复 active rows 模拟历史。
 
 ---
+
+## 全局告警触发条件
+
+`GET /api/settings` 的 `incident_defaults.triggers` 返回完整生效值。`PUT /api/settings` 可省略整个 `triggers`、任一组或任一字段。Center 在设置事务锁内以当前值补齐未提交字段，保留显式 `false`，拒绝 `null`、未知字段、类型错误、越界和合并后顺序错误。无效提交返回 400，整次保存不生效。`override_rules` 中原有事件覆盖继续仅保存和校验，不参与判定，新增字段只作用于全局。
+
+心跳失联沿用计算周期和 N、2N、4N，磁盘与 Inode 沿用三段百分比。资源压力保留原 CPU、内存、IOWait、Load5 配置和中点计算。以下各组在没有扩展配置时采用表内值。
+
+| `triggers` 分组 | 字段及默认值 | 生效条件 |
+| --- | --- | --- |
+| `resource` | `swap_enabled=true`、`swap_warning_pct=10` | 15 分钟平均 swap 占用率严格大于阈值时关注。关闭仅排除这一项，保留其阈值及其他压力候选。 |
+| `resource` | `steal_warning_pct=5`、`steal_alert_pct=10`、`iowait_notice_floor_pct=10`、`mem_critical_available_mib=512` | steal 15 分钟关注、30 分钟告警。IOWait 15 分钟达到附加阈值也可关注。内存严重同时要求 30 分钟平均占用达标且窗口最低可用内存不超过配置值。 |
+| `host_trend` | `ratio=1.8`、`load5_floor=1.6`、`load5_delta=0.6`、`iowait_floor_pct=8`、`iowait_delta_pct=4`、`steal_floor_pct=3`、`steal_delta_pct=2`、`alert_metric_count=2` | 近 24 小时均值相对前 7 个 UTC 日基线同时达到倍数、绝对下限及增量。倍数计算的基线下限为 0.1。单项关注，达配置项数时告警。 |
+| `probe_failure` | `warning_count=2`、`alert_count=3`、`critical_count=5`、`tcp_critical_count=6`、`tcp_critical_executor_count=2`、`http_critical_item_count=2` | 按最近 6 小时内各序列连续失败次数分级，探测间隔限制可累计次数。达到关注的 TCP 执行实例数或 HTTP 探针项数达到各自门槛时也判严重。各序列连续成功 2 次才可恢复。 |
+| `tls_expiry` | `warning_days=30`、`alert_days=14`、`critical_days=3` | 剩余天数小于等于对应阈值生效。恢复须所有相关序列具备有效证据且剩余天数大于关注天数。 |
+| `latency_trend` | `ratio=1.8`、`delta_ms=100`、`floor_ms=250`、`alert_item_count=2`、`alert_executor_count=2` | 同一趋势窗口内达到基线倍数且达到增量或绝对延迟下限时关注，劣化探针项数或执行实例数达标时告警。 |
+
+计数、天数、MiB 和毫秒取 1 至 2147483647 的整数，主机趋势指标数最多 3。资源百分比为 1 至 100 的整数，主机趋势百分比大于 0 且不超过 100。Load5 下限和增量为有限正数，倍数为大于 1 的有限数。steal 关注低于告警，连续失败关注低于告警且告警低于两种严重门槛，TLS 天数从关注到严重严格递减。
+
+保存只更新设置。下一次有效评估按新值判定，保留采样覆盖、回填与维护抑制、基线、心跳及各类恢复证据要求。关闭 swap 不直接关闭已有资源事件，缺少恢复证据时继续保留。设置读取或校验失败不能用默认值替换自定义策略并写入事件。
+
+升级不回填历史数据。全部扩展条件为默认时 `center_settings.incident_defaults` 不写 `triggers` 键，自定义时存完整分组。旧客户端省略扩展仍保留自定义值。旧 Center 严格解码，无法直接读取含扩展键的设置。可选择恢复扩展默认值并保存以移除此键，其他兼容条件仍须独立满足。升级、前向修复和[协调恢复](../../deploy/local-and-systemd.md#upgrade-rollback-and-secret-rotation)均不要求先重置。
 
 ## Scenario: incident threshold settings order
 

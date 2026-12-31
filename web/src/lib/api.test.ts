@@ -29,6 +29,8 @@ import {
   getAssetDecisionManualGroup,
   getAssetDecisionOverview,
   getAssetDecisionRecord,
+  getMonitoringInstanceBaseline,
+  getMonitoringInstanceRuntimeFacts,
   getMonitoringInstanceOnboarding,
   getMonitoringInstanceManagementReview,
   getProvider,
@@ -333,6 +335,24 @@ const settingsUpdateBody = {
 describe('api helpers', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('requests only baseline points on demand and leaves the full 30d snapshot separate', async () => {
+    const baseline = {
+      monitoring_instance_id: 'mi_001', read_at: '2026-04-01T00:00:00Z',
+      host_metric_points: [
+        { observed_at: '2026-03-10T00:00:00Z', sample_count: 1, precision_seconds: 300, cpu_usage_pct: 0 },
+        { observed_at: '2026-03-11T00:00:00Z', sample_count: 0, cpu_usage_pct: null },
+      ],
+    }
+    const full = { ...baseline, latest_host_sample: null, history_windows: [], heartbeat_history: [] }
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(baseline)).mockResolvedValueOnce(Response.json(full))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(fetchMock)
+    const { signal } = new AbortController()
+    await expect(getMonitoringInstanceBaseline('mi_001', signal)).resolves.toEqual(baseline)
+    await expect(getMonitoringInstanceRuntimeFacts('mi_001', '30d')).resolves.toEqual(full)
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/monitoring-instances/mi_001/runtime-facts?window=30d&projection=baseline', expect.objectContaining({ signal, credentials: 'include' }))
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/monitoring-instances/mi_001/runtime-facts?window=30d', expect.anything())
   })
 
   it('re-exports the transport-owned query helper for compatibility', () => {

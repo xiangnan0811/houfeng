@@ -129,6 +129,52 @@ test('archive comparison carries the selected history range to both panels and d
     await expectNoDocumentOverflow(page)
   }
 })
+test.describe('trend inspection', () => {
+  test.use({ hasTouch: true })
+  test('all lanes share scale, coincident baseline and near-point interactions', async ({ page, api }) => {
+    const base = profile('24h')
+    const key = apiRouteKey('GET', `${recordPath}/runtime-facts?window=24h`)
+    const points = Array.from({ length: 288 }, (_, i) => bucket(START - (288 - i) * 300000, 1, 1000, 'uplink'))
+    const facts = base[key]!.body as Record<string, unknown>
+    const history = Array.from({ length: 720 }, (_, i) => bucket(START - (720 - i) * 3600000, 1, 1000, 'uplink'))
+    api.useProfile({ ...base, [key]: { status: 200, body: { ...facts, host_metric_points: points,
+      window: { key: '24h', started_at: iso(START - 86400000), ended_at: iso(START), bucket_count: 288,
+        available_started_at: points[0]!.observed_at, available_ended_at: points.at(-1)!.observed_at, sample_count: 288 } } },
+      [apiRouteKey('GET', `${recordPath}/runtime-facts?window=30d&projection=baseline`)]: { status: 200, body: {
+        monitoring_instance_id: INSTANCE, read_at: iso(START), host_metric_points: history } },
+    })
+    await api.allowRuntimeStream(INSTANCE)
+    await page.goto(`/monitoring/${INSTANCE}`)
+    const region = page.getByRole('region', { name: '资源趋势' })
+    await region.getByRole('button', { name: '七日基线' }).click()
+    await expect(region.locator('.tb-lane .tb-base')).toHaveCount(8)
+    const plot = region.getByRole('slider', { name: '内存使用率' })
+    const tip = plot.locator('.tb-tip')
+    await plot.hover({ position: { x: 5, y: 10 } })
+    await expect(tip).toContainText('交换 0.0%')
+    await expect(tip).toContainText('基线 40.0%')
+    await expect(tip).not.toHaveClass(/is-left/)
+    await plot.press('End')
+    await expect(tip).toHaveClass(/is-left/)
+    await plot.press('Escape')
+    await plot.tap({ position: { x: 10, y: 10 } })
+    await expect(tip).toBeVisible()
+    await plot.tap({ position: { x: 10, y: 10 } })
+    await expect(tip).toHaveCount(0)
+    for (const button of await region.getByRole('button', { name: /^放大 / }).all()) {
+      await region.getByRole('button', { name: '局部刻度' }).click()
+      await button.click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByRole('button', { name: '局部刻度' })).toHaveAttribute('aria-pressed', 'true')
+      await expect(dialog.locator('.tb-base')).toHaveCSS('stroke-dasharray', /4px.*5\.5px/)
+      await expect(dialog).toContainText('与主线重合')
+      await dialog.getByRole('button', { name: '完整刻度' }).click()
+      await page.keyboard.press('Escape')
+      await expect(region.getByRole('button', { name: '完整刻度' })).toHaveAttribute('aria-pressed', 'true')
+    }
+  })
+})
+
 test('archive history keeps real samples aligned and exposes heartbeat gaps on desktop and mobile', async ({ page, api }) => {
   const base = profile('24h')
   const first = iso(START - 80 * 86400000)

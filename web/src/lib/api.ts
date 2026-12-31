@@ -175,6 +175,13 @@ export function getMonitoringInstanceRuntimeFacts(monitoringInstanceId: string, 
   ).then(withHostEventPoints)
 }
 
+export function getMonitoringInstanceBaseline(monitoringInstanceId: string, signal?: AbortSignal) {
+  return requestJSON<Required<Pick<MonitoringInstanceRuntimeFacts, 'monitoring_instance_id' | 'read_at' | 'host_metric_points'>>>(
+    `/api/monitoring-instances/${encodeURIComponent(monitoringInstanceId)}/runtime-facts?window=30d&projection=baseline`,
+    signal ? { signal } : undefined,
+  )
+}
+
 export function monitoringInstanceRuntimeStreamURL(monitoringInstanceId: string, origin = globalThis.location.origin, includeSamples = true) {
   const url = new URL(`/api/monitoring-instances/${encodeURIComponent(monitoringInstanceId)}/runtime-stream`, origin)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'

@@ -834,7 +834,55 @@ export type ProbeFrequencyDefaults = {
   tls: string
 }
 
+export type IncidentTriggers = {
+  resource: {
+    swap_enabled: boolean
+    swap_warning_pct: number
+    steal_warning_pct: number
+    steal_alert_pct: number
+    iowait_notice_floor_pct: number
+    mem_critical_available_mib: number
+  }
+  host_trend: {
+    ratio: number
+    load5_floor: number
+    load5_delta: number
+    iowait_floor_pct: number
+    iowait_delta_pct: number
+    steal_floor_pct: number
+    steal_delta_pct: number
+    alert_metric_count: number
+  }
+  probe_failure: {
+    warning_count: number
+    alert_count: number
+    critical_count: number
+    tcp_critical_count: number
+    tcp_critical_executor_count: number
+    http_critical_item_count: number
+  }
+  tls_expiry: {
+    warning_days: number
+    alert_days: number
+    critical_days: number
+  }
+  latency_trend: {
+    ratio: number
+    delta_ms: number
+    floor_ms: number
+    alert_item_count: number
+    alert_executor_count: number
+  }
+}
+
+// 省略的分组或字段由服务端保留当前值；不发送 null。
+export type IncidentTriggersPatch = {
+  [Group in keyof IncidentTriggers]?: Partial<IncidentTriggers[Group]>
+}
+
 export type IncidentDefaults = {
+  // GET 始终返回完整有效值；旧 Center 的响应没有这一项。
+  triggers?: IncidentTriggers
   heartbeat_interval_seconds: number
   stale_threshold_intervals: number
   sweep_interval_seconds: number
@@ -3043,7 +3091,7 @@ export type SettingsUpdateInput = {
   feishu: FeishuSettingsInput
   host_sample_frequency_tier: string
   probe_frequency_defaults: ProbeFrequencyDefaults
-  incident_defaults: IncidentDefaults
+  incident_defaults: Omit<IncidentDefaults, 'triggers'> & { triggers?: IncidentTriggersPatch }
   incident_sweep_mode?: IncidentSweepMode
   override_rules: OverrideRules
   retention_policy: RetentionPolicy

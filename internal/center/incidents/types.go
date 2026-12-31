@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"houfeng/internal/center/monitoringinstances"
+	centersettings "houfeng/internal/center/settings"
 	"houfeng/internal/center/targets"
 )
 
@@ -578,6 +579,7 @@ type MetricThresholds struct {
 	Load5Warning      float64
 	Load5Alert        float64
 	Load5Critical     float64
+	Resource          centersettings.ResourceTriggers
 }
 
 // DefaultMetricThresholds returns thresholds matching the original hardcoded
@@ -602,5 +604,6 @@ func DefaultMetricThresholds() MetricThresholds {
 		Load5Warning:      4.0,
 		Load5Alert:        6.0,
 		Load5Critical:     8.0,
+		Resource:          centersettings.DefaultIncidentTriggers().Resource,
 	}
 }

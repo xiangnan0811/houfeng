@@ -102,6 +102,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
     realtimeSamples,
     runtimeStreamStatus,
     runtimeStreamError,
+    hostPeriodMs,
     thresholds,
     heartbeatPolicy,
     settingsResolved,
@@ -1314,6 +1315,7 @@ export function MonitoringDetailPageContent({ monitoringInstanceId }: { monitori
       realtimeSamples={realtimeSamples}
       runtimeStreamStatus={runtimeStreamStatus}
       runtimeStreamError={runtimeStreamError}
+      hostPeriodMs={hostPeriodMs}
       thresholds={thresholds}
       historyOpen={historyOpen}
       historyTab={historyTab}

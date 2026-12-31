@@ -42,10 +42,11 @@ type HostSample struct {
 }
 
 type WindowRequest struct {
-	Key         string
-	StartedAt   time.Time
-	EndedAt     time.Time
-	BucketCount int
+	Key            string
+	StartedAt      time.Time
+	EndedAt        time.Time
+	BucketCount    int
+	HostPointsOnly bool
 }
 
 type RuntimeWindowSummary struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -57,6 +58,23 @@ func TestPostgresRuntimeHistoryIncludesOverlappingLateRawAndArchives(t *testing.
 	}
 	if facts.Window.SampleCount != 4 || facts.LatestHostSample == nil || facts.LatestHostSample.SyncBatchID != "live" {
 		t.Fatalf("summary/latest = %#v / %#v", facts.Window, facts.LatestHostSample)
+	}
+	baselineWindow := runtimefacts.WindowRequest{Key: "30d", StartedAt: now.Add(-30 * 24 * time.Hour), EndedAt: now, BucketCount: 720}
+	repo := NewPostgresRuntimeFactsRepository(db)
+	full, err := repo.GetMonitoringInstanceRuntimeFacts(ctx, id, baselineWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineWindow.HostPointsOnly = true
+	baseline, err := repo.GetMonitoringInstanceRuntimeFacts(ctx, id, baselineWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(full.HostMetricPoints, baseline.HostMetricPoints) {
+		t.Fatal("baseline changed raw, late, archived or missing points")
+	}
+	if baseline.LatestHostSample != nil || len(baseline.HistoryWindows) != 0 || len(baseline.HeartbeatHistory) != 0 {
+		t.Fatal("baseline retained unrelated history")
 	}
 	foundReal := false
 	for _, p := range facts.HostMetricPoints {

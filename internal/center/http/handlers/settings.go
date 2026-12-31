@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -65,6 +66,7 @@ type settingsUpdateRequest struct {
 	HostSampleFrequencyTier  string                                 `json:"host_sample_frequency_tier"`
 	ProbeFrequencyDefaults   centersettings.ProbeFrequencyDefaults  `json:"probe_frequency_defaults"`
 	IncidentDefaults         centersettings.IncidentDefaults        `json:"incident_defaults"`
+	IncidentTriggersPatch    json.RawMessage                        `json:"-"`
 	IncidentSweepMode        *string                                `json:"incident_sweep_mode,omitempty"`
 	OverrideRules            centersettings.OverrideRules           `json:"override_rules"`
 	RetentionPolicy          retentionPolicyUpdateRequest           `json:"retention_policy"`
@@ -80,12 +82,17 @@ type settingsUpdateRequestWire struct {
 	Feishu                   feishuSettingsUpdateRequest            `json:"feishu"`
 	HostSampleFrequencyTier  string                                 `json:"host_sample_frequency_tier"`
 	ProbeFrequencyDefaults   centersettings.ProbeFrequencyDefaults  `json:"probe_frequency_defaults"`
-	IncidentDefaults         centersettings.IncidentDefaults        `json:"incident_defaults"`
+	IncidentDefaults         incidentDefaultsUpdateWire             `json:"incident_defaults"`
 	IncidentSweepMode        json.RawMessage                        `json:"incident_sweep_mode"`
 	OverrideRules            centersettings.OverrideRules           `json:"override_rules"`
 	RetentionPolicy          retentionPolicyUpdateRequest           `json:"retention_policy"`
 	SubscriptionCostSettings *subscriptionCostSettingsUpdateRequest `json:"subscription_cost_settings,omitempty"`
 	IPQualitySettings        json.RawMessage                        `json:"ip_quality_settings"`
+}
+
+type incidentDefaultsUpdateWire struct {
+	centersettings.IncidentDefaults
+	Triggers json.RawMessage `json:"triggers"`
 }
 
 type retentionPolicyUpdateRequest struct {
@@ -107,7 +114,8 @@ func (request *settingsUpdateRequest) UnmarshalJSON(data []byte) error {
 		Feishu:                   wire.Feishu,
 		HostSampleFrequencyTier:  wire.HostSampleFrequencyTier,
 		ProbeFrequencyDefaults:   wire.ProbeFrequencyDefaults,
-		IncidentDefaults:         wire.IncidentDefaults,
+		IncidentDefaults:         wire.IncidentDefaults.IncidentDefaults,
+		IncidentTriggersPatch:    wire.IncidentDefaults.Triggers,
 		OverrideRules:            wire.OverrideRules,
 		RetentionPolicy:          wire.RetentionPolicy,
 		SubscriptionCostSettings: wire.SubscriptionCostSettings,
@@ -136,6 +144,24 @@ func (request *settingsUpdateRequest) UnmarshalJSON(data []byte) error {
 
 	*request = decoded
 	return nil
+}
+
+// rejectTriggerNulls keeps absent patch fields distinct from explicit nulls.
+func rejectTriggerNulls(raw json.RawMessage) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if token == nil {
+			return errors.New("trigger field cannot be null")
+		}
+	}
 }
 
 func decodeOptionalSettingsJSON(raw json.RawMessage, dst any) error {
@@ -333,6 +359,17 @@ func mergeSettingsUpdate(current centersettings.CenterSettings, input settingsUp
 	}
 
 	incidentDefaults := input.IncidentDefaults
+	incidentDefaults.Triggers = current.IncidentDefaults.Triggers
+	if input.IncidentTriggersPatch != nil {
+		triggers := current.IncidentDefaults.EffectiveTriggers()
+		if err := rejectTriggerNulls(input.IncidentTriggersPatch); err != nil {
+			return centersettings.CenterSettings{}, centersettings.ErrInvalidSettings
+		}
+		if err := decodeJSONValue(bytes.NewReader(input.IncidentTriggersPatch), &triggers); err != nil {
+			return centersettings.CenterSettings{}, centersettings.ErrInvalidSettings
+		}
+		incidentDefaults.Triggers = &triggers
+	}
 	if input.IncidentSweepMode != nil {
 		switch *input.IncidentSweepMode {
 		case "inherit":
@@ -355,6 +392,8 @@ func mergeSettingsUpdate(current centersettings.CenterSettings, input settingsUp
 
 func newSettingsResponse(record centersettings.CenterSettings, deployment centersettings.DeploymentDefaults) settingsResponse {
 	effective := centersettings.ResolveEffectiveSettings(record, deployment)
+	triggers := effective.IncidentDefaults.EffectiveTriggers()
+	effective.IncidentDefaults.Triggers = &triggers
 	deploymentTelegram := deployment.Telegram
 	deploymentTelegram.BotToken = strings.TrimSpace(deploymentTelegram.BotToken)
 	deploymentTelegram.ChatID = strings.TrimSpace(deploymentTelegram.ChatID)

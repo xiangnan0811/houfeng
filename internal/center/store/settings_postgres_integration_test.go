@@ -50,6 +50,40 @@ func TestPostgresIntegrationSettingsMutationSerializesConcurrentInitializersAndP
 		}
 	})
 
+	t.Run("legacy settings preserve customized triggers and reset restores legacy JSON", func(t *testing.T) {
+		resetCenterSettings(t, ctx, pool)
+		handler := handlers.Settings(repo, nil, centersettings.DeploymentDefaults{})
+		defaults := centersettings.DefaultIncidentTriggers()
+		custom := defaults
+		custom.Resource.SwapEnabled = false
+		custom.Resource.SwapWarningPct = 25
+		custom.TLSExpiry.WarningDays = 45
+		for _, step := range []struct {
+			name string
+			put  *centersettings.IncidentTriggers
+			want centersettings.IncidentTriggers
+		}{
+			{"legacy initialization", nil, defaults},
+			{"customize", &custom, custom},
+			{"legacy save", nil, custom},
+			{"reset", &defaults, defaults},
+		} {
+			incident := centersettings.Default().IncidentDefaults
+			incident.Triggers = step.put
+			body := effectiveSettingsPutBody(t, map[string]any{"incident_defaults": incident})
+			if response := servePostgresSettingsPut(handler, body); response.Code != http.StatusOK {
+				t.Fatalf("%s: HTTP %d: %s", step.name, response.Code, response.Body.String())
+			}
+			var stored bool
+			if err := pool.QueryRow(ctx, `select incident_defaults ? 'triggers' from center_settings where settings_id = 'center'`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			got, exists, err := repo.GetEffectiveIncidentDefaults(ctx)
+			if err != nil || !exists || got.EffectiveTriggers() != step.want || stored != (step.want != defaults) {
+				t.Fatalf("%s: stored=%t exists=%t effective=%+v err=%v", step.name, stored, exists, got.EffectiveTriggers(), err)
+			}
+		}
+	})
 	t.Run("deployment defaults stay raw until explicitly managed", func(t *testing.T) {
 		resetCenterSettings(t, ctx, pool)
 		deploymentA := centersettings.DeploymentDefaults{

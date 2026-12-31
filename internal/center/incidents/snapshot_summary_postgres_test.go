@@ -15,6 +15,7 @@ import (
 
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/runtimefacts"
+	centersettings "houfeng/internal/center/settings"
 )
 
 // These temporary tables exercise the production SQL against PostgreSQL while
@@ -106,7 +107,7 @@ func TestPostgresIntegrationHostTrendOverflowDoesNotBlockDiskIncident(t *testing
 	baselineCPU := 1.0
 	baselines := []MonitoringInstanceHostDailyAggregate{{SampleCount: 10, AvgLoad5: 0.8, AvgCPUIOWaitPct: &baselineCPU, AvgCPUStealPct: &baselineCPU}}
 	previous := &IncidentRecord{ObjectType: ObjectTypeMonitoringInstance, ObjectID: "host", IncidentClass: IncidentMonitoringInstanceTrendDegradation, Severity: SeverityAlert}
-	result := evaluateMonitoringInstanceTrendSummary(previous, "host", got, baselines)
+	result := evaluateMonitoringInstanceTrendSummary(previous, "host", got, baselines, centersettings.DefaultIncidentTriggers().HostTrend)
 	if result.Current == nil || result.Current.Severity != SeverityNotice {
 		t.Fatalf("overflow trend = %#v, want notice severity", result)
 	}
@@ -139,7 +140,7 @@ func TestPostgresIntegrationHostTrendOverflowDoesNotBlockDiskIncident(t *testing
 	if err != nil || invalid.CPUUsable || !math.IsInf(invalid.LoadTotal, 1) {
 		t.Fatalf("overflow summary with invalid CPU = %#v, error %v", invalid, err)
 	}
-	result = evaluateMonitoringInstanceTrendSummary(previous, "host", invalid, baselines)
+	result = evaluateMonitoringInstanceTrendSummary(previous, "host", invalid, baselines, centersettings.DefaultIncidentTriggers().HostTrend)
 	if result.Current == nil || result.Current.Severity != SeverityAlert || result.Transition != TransitionNoop {
 		t.Fatalf("overflow trend with invalid CPU = %#v, want previous alert retained", result)
 	}
@@ -206,12 +207,12 @@ func TestPostgresIntegrationIncidentSummaryParity(t *testing.T) {
 			baselines := []MonitoringInstanceHostDailyAggregate{{SampleCount: 10, AvgLoad5: 0.8, AvgCPUIOWaitPct: &baselineCPU, AvgCPUStealPct: &baselineCPU}}
 			previous := &IncidentRecord{ObjectType: ObjectTypeMonitoringInstance, ObjectID: "host", IncidentClass: IncidentMonitoringInstanceTrendDegradation, Severity: SeverityNotice}
 			for _, prior := range []*IncidentRecord{nil, previous} {
-				if gotResult, wantResult := evaluateMonitoringInstanceTrendSummary(prior, "host", got, baselines), EvaluateMonitoringInstanceTrendDegradation(prior, "host", raw, baselines); !reflect.DeepEqual(gotResult, wantResult) {
+				if gotResult, wantResult := evaluateMonitoringInstanceTrendSummary(prior, "host", got, baselines, centersettings.DefaultIncidentTriggers().HostTrend), EvaluateMonitoringInstanceTrendDegradation(prior, "host", raw, baselines); !reflect.DeepEqual(gotResult, wantResult) {
 					t.Fatalf("host transition = %#v, raw = %#v", gotResult, wantResult)
 				}
 			}
 			if !tc.suppressed {
-				result := evaluateMonitoringInstanceTrendSummary(nil, "host", got, baselines)
+				result := evaluateMonitoringInstanceTrendSummary(nil, "host", got, baselines, centersettings.DefaultIncidentTriggers().HostTrend)
 				if result.Current == nil || (got.CPUUsable && result.Current.Severity != SeverityAlert) || (!got.CPUUsable && result.Current.Severity != SeverityNotice) {
 					t.Fatalf("host trend with CPU usable=%v: %#v", got.CPUUsable, result)
 				}
@@ -301,11 +302,11 @@ func TestPostgresIntegrationIncidentSummaryParity(t *testing.T) {
 			}
 			previous := &IncidentRecord{ObjectType: ObjectTypeTarget, ObjectID: "target", IncidentClass: IncidentTargetProbeFailure, Severity: SeverityNotice}
 			for _, prior := range []*IncidentRecord{nil, previous} {
-				if a, b := evaluateTargetProbeFailureSummaries(prior, "target", got), evaluateTargetProbeFailureAcrossSeries(prior, "target", raw); !reflect.DeepEqual(a, b) {
+				if a, b := evaluateTargetProbeFailureSummaries(prior, "target", got, centersettings.DefaultIncidentTriggers().ProbeFailure), evaluateTargetProbeFailureAcrossSeries(prior, "target", raw, centersettings.DefaultIncidentTriggers().ProbeFailure); !reflect.DeepEqual(a, b) {
 					t.Fatalf("probe transition = %#v, raw = %#v", a, b)
 				}
 			}
-			result := evaluateTargetProbeFailureSummaries(previous, "target", got)
+			result := evaluateTargetProbeFailureSummaries(previous, "target", got, centersettings.DefaultIncidentTriggers().ProbeFailure)
 			if tc.name == "success recovery" && result.Transition != TransitionRecovered {
 				t.Fatalf("successful probe recovery = %#v", result)
 			}
@@ -318,7 +319,7 @@ func TestPostgresIntegrationIncidentSummaryParity(t *testing.T) {
 			}
 			tlsPrevious := &IncidentRecord{ObjectType: ObjectTypeTarget, ObjectID: "target", IncidentClass: IncidentTargetTLSExpiry, Severity: SeverityNotice}
 			for _, prior := range []*IncidentRecord{nil, tlsPrevious} {
-				if a, b := evaluateTargetTLSExpiryAcrossSeries(prior, "target", heads), evaluateTargetTLSExpiryAcrossSeries(prior, "target", raw); !reflect.DeepEqual(a, b) {
+				if a, b := evaluateTargetTLSExpiryAcrossSeries(prior, "target", heads, centersettings.DefaultIncidentTriggers().TLSExpiry), evaluateTargetTLSExpiryAcrossSeries(prior, "target", raw, centersettings.DefaultIncidentTriggers().TLSExpiry); !reflect.DeepEqual(a, b) {
 					t.Fatalf("TLS transition = %#v, raw = %#v", a, b)
 				}
 			}
@@ -348,12 +349,12 @@ func TestPostgresIntegrationIncidentSummaryParity(t *testing.T) {
 			baselines := []TargetProbeDailyAggregate{{ProbeItemID: "item-a", SuccessCount: 10, AvgLatencyMS: &baseline}, {ProbeItemID: "item-b", SuccessCount: 10, AvgLatencyMS: &baseline}}
 			trendPrevious := &IncidentRecord{ObjectType: ObjectTypeTarget, ObjectID: "target", IncidentClass: IncidentTargetLatencyTrendDegradation, Severity: SeverityNotice}
 			for _, prior := range []*IncidentRecord{nil, trendPrevious} {
-				if a, b := evaluateTargetTrendSummary(prior, "target", trend, baselines), EvaluateTargetLatencyTrendDegradationAcrossSeries(prior, "target", trendRaw, baselines); !reflect.DeepEqual(a, b) {
+				if a, b := evaluateTargetTrendSummary(prior, "target", trend, baselines, centersettings.DefaultIncidentTriggers().LatencyTrend), EvaluateTargetLatencyTrendDegradationAcrossSeries(prior, "target", trendRaw, baselines); !reflect.DeepEqual(a, b) {
 					t.Fatalf("trend transition = %#v, raw = %#v", a, b)
 				}
 			}
 			if tc.name == "latency threshold" {
-				result := evaluateTargetTrendSummary(nil, "target", trend, baselines)
+				result := evaluateTargetTrendSummary(nil, "target", trend, baselines, centersettings.DefaultIncidentTriggers().LatencyTrend)
 				if result.Current == nil || result.Current.Severity != SeverityAlert {
 					t.Fatalf("latency threshold escalation = %#v", result)
 				}

@@ -112,6 +112,8 @@ type IncidentDefaults struct {
 	IOWaitCriticalPct int     `json:"iowait_critical_pct"`
 	Load5Warning      float64 `json:"load5_warning"`
 	Load5Critical     float64 `json:"load5_critical"`
+
+	Triggers *IncidentTriggers `json:"triggers,omitempty"`
 }
 
 type OverrideRules struct {
@@ -529,6 +531,15 @@ func validateIncidentDefaults(input IncidentDefaults) (IncidentDefaults, error) 
 	}
 	if err := validateIncidentThresholdOrder("", input); err != nil {
 		return IncidentDefaults{}, err
+	}
+	if input.Triggers != nil {
+		if err := input.Triggers.validate(); err != nil {
+			return IncidentDefaults{}, err
+		}
+		// Keep the legacy JSON shape for unchanged or reset policies.
+		if *input.Triggers == DefaultIncidentTriggers() {
+			input.Triggers = nil
+		}
 	}
 
 	return input, nil

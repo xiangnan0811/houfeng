@@ -57,10 +57,18 @@ export const toneAt = (value: number | null | undefined, t: MetricThreshold | un
 
 export type Scale = { start: number; end: number; low: number; high: number; period: number }
 
-export function domainOf(points: readonly Point[], lane: LaneSpec, local = false): [number, number] {
-  const all = points.flatMap(p => lane.series.map(s => p[s.field])).filter(known)
-  if (!all.length) return [0, lane.unit === '%' ? 100 : 1]
-  const max = Math.max(...all), min = Math.min(...all)
+export function domainOf(points: readonly Point[], lane: LaneSpec, local = false, baseline?: readonly (number | null)[]): [number, number] {
+  if (!local && lane.unit === '%' && lane.key !== 'iowait') return [0, 100]
+  let min = Infinity, max = -Infinity
+  const include = (v: number | null | undefined) => {
+    if (known(v)) {
+      min = Math.min(min, v)
+      max = Math.max(max, v)
+    }
+  }
+  for (const point of points) for (const series of lane.series) include(point[series.field])
+  if (baseline) for (const value of baseline) include(value)
+  if (!Number.isFinite(min)) return [0, lane.unit === '%' ? 100 : 1]
   if (local) {
     const span = max - min
     const pad = Math.max(lane.unit === 'rate' ? Math.max(1024, max * 0.08) : 0.04, span * 0.16)
@@ -68,7 +76,6 @@ export function domainOf(points: readonly Point[], lane: LaneSpec, local = false
     const hi = lane.unit === '%' ? Math.min(100, max + pad) : max + pad
     return hi > lo ? [lo, hi] : [Math.max(0, lo - 0.5), hi + 0.5]
   }
-  if (lane.unit === '%' && lane.key !== 'iowait') return [0, 100]
   return [0, niceMax(max * (lane.unit === 'rate' ? 1.08 : 1.18))]
 }
 
@@ -84,10 +91,21 @@ export function nearest(points: readonly { t: number }[], time: number): number 
 }
 
 /** Typical distance between samples; a longer silence breaks the line. */
-export function cadence(points: readonly { t: number }[]): number {
-  if (points.length < 3) return Infinity
+export function cadence(points: readonly { t: number }[], hostPeriodMs = 5_000): number {
+  // A single interval cannot distinguish regular sampling from an outage.
+  if (points.length < 3) return hostPeriodMs
   const gaps = points.slice(1).map((p, i) => p.t - points[i]!.t).filter(g => g > 0).sort((a, b) => a - b)
-  return gaps.length ? gaps[gaps.length >> 1]! : Infinity
+  return gaps.length ? gaps[(gaps.length - 1) >> 1]! : hostPeriodMs
+}
+
+type Continuity = { period: number; bucketMs: number }
+
+function contiguous(a: Point, b: Point, axis: Continuity) {
+  // Archive snapshots in adjacent buckets may be almost two buckets apart.
+  const maxGap = axis.bucketMs
+    ? axis.bucketMs * (a.precision_seconds || b.precision_seconds ? 2 : 1) + 1
+    : axis.period * 2.5
+  return b.t - a.t <= maxGap
 }
 
 export function linePath(
@@ -95,25 +113,30 @@ export function linePath(
   field: Field,
   x: (t: number) => number,
   y: (v: number) => number,
-  period: number,
+  axis: { period: number; bucketMs: number },
   scoped = false,
+  baseline?: readonly (number | null)[],
 ): { line: string; area: string } {
   let line = '', area = '', open: Point | null = null, last: Point | null = null
-  const close = () => { if (open && last) area += `L${x(last.t).toFixed(2)} 100L${x(open.t).toFixed(2)} 100Z` }
-  for (const p of points) {
-    const v = p[field]
+  const close = () => { if (!baseline && open && last) area += `L${x(last.t).toFixed(2)} 100L${x(open.t).toFixed(2)} 100Z` }
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i]!
+    const v = baseline ? baseline[i] : p[field]
     if (p.sample_count === 0 || !known(v)) { close(); open = last = null; continue }
-    const joined = last && p.t - last.t <= period * 2.5 && !(scoped && p.network_rate_scope !== last.network_rate_scope)
+    const joined = last && contiguous(last, p, axis) && !(scoped && p.network_rate_scope !== last.network_rate_scope)
     if (!joined) { close(); open = p }
     const at = `${joined ? 'L' : 'M'}${x(p.t).toFixed(2)} ${y(v).toFixed(2)}`
-    line += at; area += at; last = p
+    line += at
+    if (!joined) line += 'l0 0'
+    if (!baseline) area += at
+    last = p
   }
   close()
   return { line, area }
 }
 
 /** Start, peak, and duration of the breach still running at the end of the window. */
-export function breach(points: readonly Point[], thresholds: MetricThresholds | null) {
+export function breach(points: readonly Point[], thresholds: MetricThresholds | null, axis: Continuity) {
   if (!thresholds || !points.length) return null
   const end = points.length - 1
   if (points[end]!.sample_count === 0) return null
@@ -124,7 +147,7 @@ export function breach(points: readonly Point[], thresholds: MetricThresholds | 
     if (!t || !known(latest) || latest < t.warning) continue
     const limit = latest >= t.alert ? t.alert : t.warning
     let from = end, peak = end
-    while (from > 0 && points[from - 1]!.sample_count > 0 && known(points[from - 1]![field]) && points[from - 1]![field]! >= limit) {
+    while (from > 0 && contiguous(points[from - 1]!, points[from]!, axis) && points[from - 1]!.sample_count > 0 && known(points[from - 1]![field]) && points[from - 1]![field]! >= limit) {
       from--
       if (points[from]![field]! > points[peak]![field]!) peak = from
     }
@@ -134,19 +157,30 @@ export function breach(points: readonly Point[], thresholds: MetricThresholds | 
 }
 
 /** Median of the same moment on each of the previous seven days; fewer than four readings is not a baseline. */
-export function baselineAt(history: readonly Point[], time: number, field: Field, precomputedPeriod?: number): number | null {
+export function baselineAt(history: readonly Point[], time: number, field: Field): number | null {
   if (!history.length) return null
-  const period = precomputedPeriod ?? cadence(history)
-  // A long outage must not let one observation represent several prior days.
-  const tolerance = Number.isFinite(period) ? Math.min(period / 2 + 1, 1_800_000) : 1_800_000
+  const tolerance = 30 * 60_000
   const day = 86_400_000
+  // Long views often predate the 30-day projection entirely.
+  if (time - 4 * day + tolerance < history[0]!.t || time - 4 * day - tolerance > history[history.length - 1]!.t) return null
   const found: number[] = []
   for (let i = 0; i < 7; i++) {
     const target = time - day * (i + 1)
-    const p = history[nearest(history, target)]
-    if (p && p.sample_count > 0 && Math.abs(p.t - target) <= tolerance) {
-      const val = p[field]
-      if (known(val)) found.push(val)
+    // Search outward by distance. An empty bucket or missing metric must not
+    // hide the next valid reading, and each day contributes at most once.
+    let right = nearest(history, target)
+    if (history[right]!.t < target) right++
+    let left = right - 1
+    while (true) {
+      const before = left >= 0 ? target - history[left]!.t : Infinity
+      const after = right < history.length ? history[right]!.t - target : Infinity
+      if (Math.min(before, after) > tolerance) break
+      const p = history[before < after ? left-- : right++]!
+      const value = p[field]
+      if (p.sample_count > 0 && known(value)) {
+        found.push(value)
+        break
+      }
     }
   }
   if (found.length < 4) return null

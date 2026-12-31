@@ -36,16 +36,10 @@ const runtimeHeartbeatsSQL = `select case when is_backfilled then observed_at el
 	and (case when is_backfilled then observed_at else received_at end) <= $3
 	order by at, id`
 
-func (r *PostgresRuntimeFactsRepository) addRuntimeHistory(ctx context.Context, id string, request runtimefacts.WindowRequest, readAt time.Time, facts *runtimefacts.MonitoringInstanceRuntimeFacts) error {
-	facts.HistoryWindows = []runtimefacts.HistoryWindow{}
-	facts.HeartbeatHistory = []runtimefacts.HistoryWindow{}
-	var host, heartbeat []TelemetryWindow
+func (r *PostgresRuntimeFactsRepository) addHeartbeatHistory(ctx context.Context, id string, request runtimefacts.WindowRequest, readAt time.Time, facts *runtimefacts.MonitoringInstanceRuntimeFacts) error {
+	var heartbeat []TelemetryWindow
 	if r.hasTelemetryWindows {
 		var err error
-		host, err = LoadTelemetryWindows(ctx, r.db, id, "host", request.StartedAt, request.EndedAt)
-		if err != nil {
-			return err
-		}
 		heartbeat, err = LoadTelemetryWindows(ctx, r.db, id, "heartbeat", request.StartedAt, request.EndedAt)
 		if err != nil {
 			return err
@@ -92,19 +86,37 @@ func (r *PostgresRuntimeFactsRepository) addRuntimeHistory(ctx context.Context, 
 	}
 	rows.Close()
 	flush()
-	facts.HistoryWindows = compactHistory(host, request)
 	facts.HeartbeatHistory = compactHistory(heartbeat, request)
-	for _, w := range host {
-		complete := !w.BucketAt.Before(request.StartedAt) && !w.BucketAt.Add(time.Duration(w.SpanSeconds)*time.Second).After(request.EndedAt)
-		if complete {
-			facts.Window.SampleCount += int(w.Payload.N)
-			if !w.Payload.First.IsZero() && (facts.Window.AvailableStartedAt == nil || w.Payload.First.Before(*facts.Window.AvailableStartedAt)) {
-				t := w.Payload.First
-				facts.Window.AvailableStartedAt = &t
-			}
-			if !w.Payload.Last.IsZero() && (facts.Window.AvailableEndedAt == nil || w.Payload.Last.After(*facts.Window.AvailableEndedAt)) {
-				t := w.Payload.Last
-				facts.Window.AvailableEndedAt = &t
+	return nil
+}
+
+func (r *PostgresRuntimeFactsRepository) addRuntimeHistory(ctx context.Context, id string, request runtimefacts.WindowRequest, readAt time.Time, facts *runtimefacts.MonitoringInstanceRuntimeFacts) error {
+	var host []TelemetryWindow
+	if r.hasTelemetryWindows {
+		var err error
+		host, err = LoadTelemetryWindows(ctx, r.db, id, "host", request.StartedAt, request.EndedAt)
+		if err != nil {
+			return err
+		}
+	}
+	history := compactHistory(host, request)
+	if !request.HostPointsOnly {
+		if err := r.addHeartbeatHistory(ctx, id, request, readAt, facts); err != nil {
+			return err
+		}
+		facts.HistoryWindows = history
+		for _, w := range host {
+			complete := !w.BucketAt.Before(request.StartedAt) && !w.BucketAt.Add(time.Duration(w.SpanSeconds)*time.Second).After(request.EndedAt)
+			if complete {
+				facts.Window.SampleCount += int(w.Payload.N)
+				if !w.Payload.First.IsZero() && (facts.Window.AvailableStartedAt == nil || w.Payload.First.Before(*facts.Window.AvailableStartedAt)) {
+					t := w.Payload.First
+					facts.Window.AvailableStartedAt = &t
+				}
+				if !w.Payload.Last.IsZero() && (facts.Window.AvailableEndedAt == nil || w.Payload.Last.After(*facts.Window.AvailableEndedAt)) {
+					t := w.Payload.Last
+					facts.Window.AvailableEndedAt = &t
+				}
 			}
 		}
 	}
@@ -112,7 +124,7 @@ func (r *PostgresRuntimeFactsRepository) addRuntimeHistory(ctx context.Context, 
 	// actual selected snapshots, never a synthetic combination of extrema.
 	occupied := make(map[int]bool)
 	var archived []runtimefacts.HostMetricPoint
-	for _, w := range facts.HistoryWindows {
+	for _, w := range history {
 		for _, samples := range [][]telemetry.Sample{w.Payload.Points, w.Payload.Events} {
 			for _, sample := range samples {
 				if sample.At.Before(request.StartedAt) || sample.At.After(request.EndedAt) {
