@@ -591,7 +591,7 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 			classEvaluation{class: IncidentMonitoringInstanceInodePressure, result: EvaluateMonitoringInstanceInodePressure(previousByClass[IncidentMonitoringInstanceInodePressure], monitoringInstanceID, latest, thresholds)},
 		)
 	}
-	check := nextHostCheck(record, now, thresholds, resourcePolicy.SampleInterval)
+	check := nextHostCheck(record, now, thresholds, resourcePolicy.SampleInterval, policySnapshot.triggers.HostTrend)
 	pressure := previousByClass[IncidentMonitoringInstanceResourcePressure]
 	if prior.canReuse(check) {
 		check.trendAt = prior.trendAt
@@ -626,7 +626,7 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 		if err != nil {
 			return evaluationAttemptResult{err: fmt.Errorf("list monitoring instance trend baselines for %q: %w", monitoringInstanceID, err)}
 		}
-		trend := evaluateMonitoringInstanceTrendSummary(previousByClass[IncidentMonitoringInstanceTrendDegradation], monitoringInstanceID, hostTrend, baselines)
+		trend := evaluateMonitoringInstanceTrendSummary(previousByClass[IncidentMonitoringInstanceTrendDegradation], monitoringInstanceID, hostTrend, baselines, policySnapshot.triggers.HostTrend)
 		evaluations = append(evaluations, classEvaluation{class: IncidentMonitoringInstanceTrendDegradation, result: trend})
 		check.trendAt = now
 	}
@@ -684,6 +684,14 @@ func (s *Service) evaluateTargetAttempt(ctx context.Context, targetID string, no
 	if err != nil {
 		return evaluationAttemptResult{err: fmt.Errorf("list target trend baselines for %q: %w", targetID, err)}
 	}
+	if len(series) == 0 && trend.Head == nil {
+		mutation := buildMutation(ObjectTypeTarget, targetID, rowVersion, previous, nil)
+		return s.applyEvaluationAttempt(ctx, mutation, nil, false)
+	}
+	policySnapshot, err := s.resolveIncidentPolicySnapshot(ctx)
+	if err != nil {
+		return evaluationAttemptResult{err: err}
+	}
 
 	heads := make([]runtimefacts.ProbeObservation, 0, len(series))
 	for _, item := range series {
@@ -691,15 +699,17 @@ func (s *Service) evaluateTargetAttempt(ctx context.Context, targetID string, no
 	}
 
 	evaluations := []classEvaluation{
-		{class: IncidentTargetProbeFailure, result: evaluateTargetProbeFailureSummaries(previousByClass[IncidentTargetProbeFailure], targetID, series)},
-		{class: IncidentTargetTLSExpiry, result: evaluateTargetTLSExpiryAcrossSeries(previousByClass[IncidentTargetTLSExpiry], targetID, heads)},
+		{class: IncidentTargetProbeFailure, result: evaluateTargetProbeFailureSummaries(previousByClass[IncidentTargetProbeFailure], targetID, series, policySnapshot.triggers.ProbeFailure)},
+		{class: IncidentTargetTLSExpiry, result: evaluateTargetTLSExpiryAcrossSeries(previousByClass[IncidentTargetTLSExpiry], targetID, heads, policySnapshot.triggers.TLSExpiry)},
 	}
 	evaluations = append(evaluations, classEvaluation{
 		class:  IncidentTargetLatencyTrendDegradation,
-		result: evaluateTargetTrendSummary(previousByClass[IncidentTargetLatencyTrendDegradation], targetID, trend, targetBaselines),
+		result: evaluateTargetTrendSummary(previousByClass[IncidentTargetLatencyTrendDegradation], targetID, trend, targetBaselines, policySnapshot.triggers.LatencyTrend),
 	})
 	mutation := buildMutation(ObjectTypeTarget, targetID, rowVersion, previous, evaluations)
-	return s.applyEvaluationAttempt(ctx, mutation, evaluations, true)
+	result := s.applyEvaluationAttempt(ctx, mutation, evaluations, true)
+	result.notificationPolicy = &policySnapshot.notification
+	return result
 }
 
 type evaluationAttemptResult struct {
@@ -848,6 +858,7 @@ func administrativeRecoverySummaryForTarget(record targets.TargetRecord) string 
 type incidentPolicySnapshot struct {
 	heartbeat    HeartbeatIncidentPolicy
 	metrics      MetricThresholds
+	triggers     centersettings.IncidentTriggers
 	notification notificationPolicy
 }
 
@@ -865,6 +876,7 @@ func defaultNotificationPolicy() notificationPolicy {
 // Zero or negative values fall back to the original hardcoded defaults.
 func MetricThresholdsFromDefaults(defaults centersettings.IncidentDefaults) MetricThresholds {
 	t := DefaultMetricThresholds()
+	t.Resource = defaults.EffectiveTriggers().Resource
 	if defaults.CPUWarningPct > 0 {
 		t.CPUWarningPct = defaults.CPUWarningPct
 	}
@@ -1018,6 +1030,7 @@ func (s *Service) resolveIncidentPolicySnapshot(ctx context.Context) (incidentPo
 				RecoveryMaxIntervalGap: 2 * s.fallbackHeartbeatInterval,
 			},
 			metrics:      MetricThresholdsFromDefaults(defaults),
+			triggers:     defaults.EffectiveTriggers(),
 			notification: notificationPolicyFromDefaults(defaults),
 		}, nil
 	}
@@ -1058,6 +1071,7 @@ func (s *Service) resolveIncidentPolicySnapshot(ctx context.Context) (incidentPo
 			RecoveryMaxIntervalGap: 2 * heartbeatInterval,
 		},
 		metrics:      MetricThresholdsFromDefaults(validated),
+		triggers:     validated.EffectiveTriggers(),
 		notification: notificationPolicyFromDefaults(validated),
 	}, nil
 }
@@ -1415,11 +1429,11 @@ func uniqueTargetIDs(items []observations.ProbeObservationWrite) []string {
 	return targetIDs
 }
 
-func evaluateTargetProbeFailureAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation) EvaluationResult {
-	return evaluateTargetProbeFailureSummaries(previous, targetID, summarizeProbeSeries(observations))
+func evaluateTargetProbeFailureAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation, triggers centersettings.ProbeFailureTriggers) EvaluationResult {
+	return evaluateTargetProbeFailureSummaries(previous, targetID, summarizeProbeSeries(observations), triggers)
 }
 
-func evaluateTargetProbeFailureSummaries(previous *IncidentRecord, targetID string, grouped []ProbeSeriesSummary) EvaluationResult {
+func evaluateTargetProbeFailureSummaries(previous *IncidentRecord, targetID string, grouped []ProbeSeriesSummary, triggers centersettings.ProbeFailureTriggers) EvaluationResult {
 	activeResults := make([]EvaluationResult, 0)
 	recoveryEligibleCount := 0
 	recoverySuppressed := false
@@ -1430,7 +1444,7 @@ func evaluateTargetProbeFailureSummaries(previous *IncidentRecord, targetID stri
 
 	for _, series := range grouped {
 		head := series.Head
-		severity, active := probeFailureCountSeverity(head.ProbeKind, series.FailureCount)
+		severity, active := probeFailureCountSeverity(head.ProbeKind, series.FailureCount, triggers)
 		if head.ObservedAt.After(latestObservedAt) {
 			latestObservedAt = head.ObservedAt
 		}
@@ -1476,18 +1490,18 @@ func evaluateTargetProbeFailureSummaries(previous *IncidentRecord, targetID stri
 			summary = result.Current.SourceSummary
 		}
 	}
-	if len(tcpMonitoringInstances) >= 2 {
+	if len(tcpMonitoringInstances) >= triggers.TCPCriticalExecutorCount {
 		severity = SeverityCritical
 		summary = "TCP 探针在多个执行监控实例上持续失败"
 	}
-	if len(httpProbeItems) >= 2 {
+	if len(httpProbeItems) >= triggers.HTTPCriticalItemCount {
 		severity = SeverityCritical
 		summary = "HTTP 多个 ProbeItem 同时异常"
 	}
 	return evaluateTransition(previous, ObjectTypeTarget, targetID, IncidentTargetProbeFailure, severity, latestObservedAt, summary, MonitoringEventProvenanceAgentSync)
 }
 
-func evaluateTargetTLSExpiryAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation) EvaluationResult {
+func evaluateTargetTLSExpiryAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation, triggers centersettings.TLSExpiryTriggers) EvaluationResult {
 	tlsObservations := make([]runtimefacts.ProbeObservation, 0)
 	for _, observation := range observations {
 		if observation.ProbeKind == agentapi.ProbeKindTLS {
@@ -1505,14 +1519,14 @@ func evaluateTargetTLSExpiryAcrossSeries(previous *IncidentRecord, targetID stri
 	latestObservedAt := time.Time{}
 
 	for _, series := range grouped {
-		result := EvaluateTargetTLSExpiry(nil, targetID, series)
+		result := evaluateTargetTLSExpiry(nil, targetID, series, triggers)
 		if len(series) > 0 && series[0].ObservedAt.After(latestObservedAt) {
 			latestObservedAt = series[0].ObservedAt
 		}
 		if result.Current != nil {
 			activeResults = append(activeResults, result)
 		}
-		if len(series) > 0 && series[0].TLSExpiryDays != nil && *series[0].TLSExpiryDays > 30 {
+		if len(series) > 0 && series[0].TLSExpiryDays != nil && *series[0].TLSExpiryDays > triggers.WarningDays {
 			recoveryEligibleCount++
 			recoveryBackfilled = recoveryBackfilled || series[0].IsBackfilled
 			if observationSeriesSuppressed(series) {

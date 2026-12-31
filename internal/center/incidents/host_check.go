@@ -6,6 +6,7 @@ import (
 
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/runtimefacts"
+	centersettings "houfeng/internal/center/settings"
 )
 
 const hostTrendInterval = time.Minute
@@ -24,11 +25,12 @@ type hostCheck struct {
 	epoch              time.Time
 	interval           time.Duration
 	thresholds         MetricThresholds
+	trendTriggers      centersettings.HostTrendTriggers
 	window             resourceWindowMark
 }
 
-func nextHostCheck(instance monitoringinstances.Record, now time.Time, thresholds MetricThresholds, interval time.Duration) hostCheck {
-	c := hostCheck{checkedAt: now, thresholds: thresholds, interval: interval}
+func nextHostCheck(instance monitoringinstances.Record, now time.Time, thresholds MetricThresholds, interval time.Duration, triggers centersettings.HostTrendTriggers) hostCheck {
+	c := hostCheck{checkedAt: now, thresholds: thresholds, interval: interval, trendTriggers: triggers}
 	if instance.BindingEpochStartedAt != nil {
 		c.epoch = *instance.BindingEpochStartedAt
 	}
@@ -37,7 +39,7 @@ func nextHostCheck(instance monitoringinstances.Record, now time.Time, threshold
 
 func (c hostCheck) canReuse(next hostCheck) bool {
 	return !c.trendAt.IsZero() && !next.checkedAt.Before(c.checkedAt) && next.checkedAt.Sub(c.trendAt) < hostTrendInterval &&
-		c.trendAt.UTC().YearDay() == next.checkedAt.UTC().YearDay() && c.epoch.Equal(next.epoch) && c.thresholds == next.thresholds && c.interval == next.interval
+		c.trendAt.UTC().YearDay() == next.checkedAt.UTC().YearDay() && c.epoch.Equal(next.epoch) && c.thresholds == next.thresholds && c.trendTriggers == next.trendTriggers && c.interval == next.interval
 }
 
 // Consume before evaluation. Failure, administrative closure or a stale CAS

@@ -179,6 +179,7 @@ type MonitoringDetailPageBodyProps = {
   realtimeSamples: HostSample[]
   runtimeStreamStatus: RuntimeStreamStatus
   runtimeStreamError: string | null
+  hostPeriodMs: number | undefined
   thresholds: MetricThresholds | null
   historyOpen: boolean
   historyTab: HistoryTab
@@ -277,6 +278,7 @@ export function MonitoringDetailPageBody({
   realtimeSamples,
   runtimeStreamStatus,
   runtimeStreamError,
+  hostPeriodMs,
   thresholds,
   historyOpen,
   historyTab,
@@ -471,9 +473,11 @@ export function MonitoringDetailPageBody({
         metricPoints={metricPoints}
         timeWindow={timeWindow}
         {...(runtimeFacts?.window === undefined ? {} : { window: runtimeFacts.window })}
+        hostPeriodMs={hostPeriodMs}
         thresholds={thresholds}
         loading={runtimeFactsLoading}
         error={runtimeFactsError}
+        onRetryRuntimeFacts={onRetryRuntimeFacts}
         onRetryThresholds={onRetrySettings}
       />
 

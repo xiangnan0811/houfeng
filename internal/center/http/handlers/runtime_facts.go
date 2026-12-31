@@ -50,10 +50,19 @@ func MonitoringInstanceRuntimeFacts(repo runtimefacts.Repository) http.Handler {
 			return
 		}
 
-		window, err := parseMonitoringRuntimeWindow(r.URL.Query().Get("window"), time.Now().UTC())
+		query := r.URL.Query()
+		window, err := parseMonitoringRuntimeWindow(query.Get("window"), time.Now().UTC())
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid window: "+err.Error())
 			return
+		}
+
+		if projection := query.Get("projection"); projection != "" {
+			if projection != "baseline" || window.Key != "30d" {
+				writeError(w, http.StatusBadRequest, "baseline projection requires window=30d")
+				return
+			}
+			window.HostPointsOnly = true
 		}
 
 		record, err := repo.GetMonitoringInstanceRuntimeFacts(r.Context(), monitoringInstanceID, window)
@@ -66,6 +75,14 @@ func MonitoringInstanceRuntimeFacts(repo runtimefacts.Repository) http.Handler {
 			return
 		}
 
+		if window.HostPointsOnly {
+			writeJSON(w, http.StatusOK, struct {
+				MonitoringInstanceID string                         `json:"monitoring_instance_id"`
+				ReadAt               time.Time                      `json:"read_at"`
+				HostMetricPoints     []runtimefacts.HostMetricPoint `json:"host_metric_points"`
+			}{record.MonitoringInstanceID, record.ReadAt, record.HostMetricPoints})
+			return
+		}
 		writeJSON(w, http.StatusOK, record)
 	})
 }

@@ -9,6 +9,7 @@ import type {
   SettingsTelegramInput,
   SettingsUpdateInput,
 } from '../../lib/types'
+import { buildTriggersForm, buildTriggersUpdate } from './incidentTriggersModel'
 import {
   buildMonitoringOverrideDrafts,
   buildTargetLabelOverrideDrafts,
@@ -69,6 +70,7 @@ export function buildFormState(settings: SettingsRecord): SettingsFormState {
       load5Warning: String(settings.incident_defaults.load5_warning),
       load5Critical: String(settings.incident_defaults.load5_critical),
     },
+    triggers: buildTriggersForm(settings.incident_defaults.triggers),
     monitoringInstanceLabelOverrides: buildMonitoringOverrideDrafts(settings.override_rules.monitoring_instance_labels),
     targetTypeOverrides: buildTargetTypeOverrideDrafts(settings.override_rules.target_types),
     targetLabelOverrides: buildTargetLabelOverrideDrafts(settings.override_rules.target_labels),
@@ -292,6 +294,7 @@ export function buildUpdateInput(form: SettingsFormState, cur: SettingsRecord): 
   }
 
   const incidentDefaults = buildIncidentDefaults(form, deploymentSweepSeconds(cur))
+  const triggers = buildTriggersUpdate(form.triggers, cur.incident_defaults.triggers)
   const compiled = compileOverrideRules({
     monitoring: form.monitoringInstanceLabelOverrides,
     targetTypes: form.targetTypeOverrides,
@@ -305,7 +308,7 @@ export function buildUpdateInput(form: SettingsFormState, cur: SettingsRecord): 
     feishu,
     host_sample_frequency_tier: form.hostSampleFrequencyTier,
     probe_frequency_defaults: { tcp: form.probeFrequencyDefaults.tcp, http: form.probeFrequencyDefaults.http, tls: form.probeFrequencyDefaults.tls },
-    incident_defaults: incidentDefaults,
+    incident_defaults: triggers ? { ...incidentDefaults, triggers } : incidentDefaults,
     override_rules: compiled.rules,
     retention_policy: buildRetentionPolicy(form.retentionPolicy, cur.retention_policy),
     ip_quality_settings: buildIPQualitySettings(form, cur),
@@ -349,6 +352,9 @@ export function rebaseSettingsForm(submitted: SettingsFormState, live: SettingsF
     hostSampleFrequencyTier: live.hostSampleFrequencyTier === submitted.hostSampleFrequencyTier ? response.hostSampleFrequencyTier : live.hostSampleFrequencyTier,
     probeFrequencyDefaults: rebaseRecord(submitted.probeFrequencyDefaults, live.probeFrequencyDefaults, response.probeFrequencyDefaults),
     incidentDefaults,
+    triggers: submitted.triggers && live.triggers && response.triggers
+      ? rebaseRecord(submitted.triggers, live.triggers, response.triggers)
+      : response.triggers,
     monitoringInstanceLabelOverrides: rebaseAtomic(submitted.monitoringInstanceLabelOverrides, live.monitoringInstanceLabelOverrides, response.monitoringInstanceLabelOverrides),
     targetTypeOverrides: rebaseAtomic(submitted.targetTypeOverrides, live.targetTypeOverrides, response.targetTypeOverrides),
     targetLabelOverrides: rebaseAtomic(submitted.targetLabelOverrides, live.targetLabelOverrides, response.targetLabelOverrides),

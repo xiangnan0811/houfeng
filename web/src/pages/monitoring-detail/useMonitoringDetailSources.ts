@@ -10,7 +10,7 @@ import {
 } from '../../lib/api'
 import { listEvents, listIncidents } from '../../lib/observabilityApi'
 import { resolveThresholds, type MetricThresholds } from '../../config/thresholds'
-import type { HostSample, HostSampleStreamMessage, OnlineEvidenceStreamMessage } from '../../lib/types'
+import type { HostSample, HostSampleStreamMessage, MonitoringInstanceLabelOverrideRule, OnlineEvidenceStreamMessage } from '../../lib/types'
 import { useVisibleRefresh } from '../../lib/useVisibleRefresh'
 import { readHeartbeatFreshnessPolicy } from '../monitoring/heartbeatFreshness'
 import { useHeartbeatReconnect } from '../monitoring/useHeartbeatReconnect'
@@ -26,6 +26,7 @@ import {
 import type { MonitoringDetailPageState, OnlineEvidenceStatus, RuntimeStreamStatus, TimeWindow } from './types'
 import { acceptOnlineEvidence } from './onlineEvidence'
 
+const HOST_PERIOD_MS: Record<string, number> = { '5s': 5000, '1m': 60000, '5m': 300000, '15m': 900000, '6h': 21600000 }
 const REALTIME_WINDOW_MS = 60 * 60 * 1000
 const RUNTIME_STREAM_RECONNECT_MS = 2000
 const ONLINE_EVIDENCE_TIMEOUT_MS = 15000
@@ -94,6 +95,7 @@ export function useMonitoringDetailSources({
   const evidenceEstablishedRef = useRef(false)
   const streamInstanceRef = useRef<string | null>(null)
   const [thresholds, setThresholds] = useState<MetricThresholds | null>(null)
+  const [sampling, setSampling] = useState<{ tier: string; rules: MonitoringInstanceLabelOverrideRule[] } | null>(null)
   const [heartbeatPolicy, setHeartbeatPolicy] = useState<HeartbeatFreshnessPolicy | null>(null)
   const [settingsResolved, setSettingsResolved] = useState(false)
   const [settingsError, setSettingsError] = useState<string | null>(null)
@@ -188,6 +190,7 @@ export function useMonitoringDetailSources({
         const policy = readHeartbeatFreshnessPolicy(settings.incident_defaults)
         setHeartbeatPolicy(policy)
         setThresholds(resolveThresholds(settings.incident_defaults))
+        setSampling({ tier: settings.host_sample_frequency_tier, rules: settings.override_rules?.monitoring_instance_labels ?? [] })
         setSettingsError(policy ? null : '新鲜度策略不可用')
         setSettingsResolved(true)
       })
@@ -195,6 +198,7 @@ export function useMonitoringDetailSources({
         if (cancelled) return
         setHeartbeatPolicy(null)
         setThresholds(null)
+        setSampling(null)
         setSettingsError(describeError(error, '新鲜度策略不可用'))
         setSettingsResolved(true)
       })
@@ -539,7 +543,12 @@ export function useMonitoringDetailSources({
     setRuntimeReloadKey((key) => key + 1)
   }
 
+  // Match ResolveHostSampleFrequencyTier: the first matching rule with a host override wins.
+  const labels = state.monitoringInstance?.labels
+  const override = sampling?.rules.find(rule => rule.overrides.host_sample_frequency_tier && labels?.includes(rule.label))
+  const tier = override?.overrides.host_sample_frequency_tier ?? sampling?.tier
   return {
+    hostPeriodMs: tier ? HOST_PERIOD_MS[tier] : undefined,
     timeWindow,
     setTimeWindow,
     state,

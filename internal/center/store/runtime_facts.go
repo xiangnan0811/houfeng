@@ -338,16 +338,18 @@ func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx c
 		HostMetricPoints:  make([]runtimefacts.HostMetricPoint, 0, window.BucketCount),
 		RecentHostSamples: make([]runtimefacts.HostSample, 0),
 	}
-	var latest runtimefacts.HostSample
-	if err := scanHostSample(r.db.QueryRow(ctx, runtimeFactsLatestHostSampleSQL, monitoringInstanceID, readAt), &latest); errors.Is(err, pgx.ErrNoRows) {
-	} else if err != nil {
-		return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query latest host sample for monitoring instance %q: %w", monitoringInstanceID, err)
-	} else {
-		facts.LatestHostSample = &latest
-	}
+	if !window.HostPointsOnly {
+		var latest runtimefacts.HostSample
+		if err := scanHostSample(r.db.QueryRow(ctx, runtimeFactsLatestHostSampleSQL, monitoringInstanceID, readAt), &latest); errors.Is(err, pgx.ErrNoRows) {
+		} else if err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query latest host sample for monitoring instance %q: %w", monitoringInstanceID, err)
+		} else {
+			facts.LatestHostSample = &latest
+		}
 
-	if err := scanRuntimeWindowSummary(r.db.QueryRow(ctx, runtimeFactsHostSampleWindowSummarySQL, monitoringInstanceID, window.StartedAt, window.EndedAt, readAt), &facts.Window); err != nil {
-		return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query host sample window summary for monitoring instance %q: %w", monitoringInstanceID, err)
+		if err := scanRuntimeWindowSummary(r.db.QueryRow(ctx, runtimeFactsHostSampleWindowSummarySQL, monitoringInstanceID, window.StartedAt, window.EndedAt, readAt), &facts.Window); err != nil {
+			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query host sample window summary for monitoring instance %q: %w", monitoringInstanceID, err)
+		}
 	}
 
 	bucketSeconds := window.EndedAt.Sub(window.StartedAt).Seconds() / float64(window.BucketCount)

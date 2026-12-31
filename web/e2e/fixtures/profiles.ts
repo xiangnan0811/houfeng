@@ -196,6 +196,13 @@ const SETTINGS = {
     iowait_critical_pct: 50,
     load5_warning: 4,
     load5_critical: 8,
+    triggers: {
+      resource: { swap_enabled: true, swap_warning_pct: 10, steal_warning_pct: 5, steal_alert_pct: 10, iowait_notice_floor_pct: 10, mem_critical_available_mib: 512 },
+      host_trend: { ratio: 1.8, load5_floor: 1.6, load5_delta: 0.6, iowait_floor_pct: 8, iowait_delta_pct: 4, steal_floor_pct: 3, steal_delta_pct: 2, alert_metric_count: 2 },
+      probe_failure: { warning_count: 2, alert_count: 3, critical_count: 5, tcp_critical_count: 6, tcp_critical_executor_count: 2, http_critical_item_count: 2 },
+      tls_expiry: { warning_days: 30, alert_days: 14, critical_days: 3 },
+      latency_trend: { ratio: 1.8, delta_ms: 100, floor_ms: 250, alert_item_count: 2, alert_executor_count: 2 },
+    },
   },
   override_rules: {
     monitoring_instance_labels: [],

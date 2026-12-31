@@ -30,6 +30,9 @@ func TestPostgresIntegrationEffectiveSettingsRuntimeRole(t *testing.T) {
 	if _, err := repo.MutateSettings(ctx, func(current centersettings.CenterSettings) (centersettings.CenterSettings, error) {
 		current.IncidentSweepRuntimeManaged = true
 		current.IncidentDefaults.SweepIntervalSeconds = 17
+		triggers := current.IncidentDefaults.EffectiveTriggers()
+		triggers.Resource.SwapEnabled = false
+		current.IncidentDefaults.Triggers = &triggers
 		return current, nil
 	}); err != nil {
 		t.Fatalf("runtime role settings ownership write: %v", err)
@@ -43,6 +46,10 @@ func TestPostgresIntegrationEffectiveSettingsRuntimeRole(t *testing.T) {
 		t.Fatalf("runtime role effective settings = %#v, want managed sweep 17", settings)
 	}
 
+	policy, exists, err := repo.GetEffectiveIncidentDefaults(ctx)
+	if err != nil || !exists || policy.EffectiveTriggers().Resource.SwapEnabled || settings.IncidentDefaults.EffectiveTriggers() != policy.EffectiveTriggers() {
+		t.Fatalf("runtime role settings and incident readers must both honor disabled swap: exists=%t err=%v", exists, err)
+	}
 	var managed bool
 	if err := runtimePool.QueryRow(ctx, `
 		select incident_sweep_runtime_managed

@@ -47,6 +47,8 @@ function setup(window = '24h') {
 async function flush() { await act(async () => {}) }
 function currentSocket() { return Socket.instances.at(-1)! }
 
+const settings = { incident_defaults: { heartbeat_interval_seconds: 5, stale_threshold_intervals: 12 } } as SettingsRecord
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(start)
@@ -54,11 +56,27 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', Socket)
   vi.mocked(getMonitoringInstance).mockImplementation(async (id) => ({ monitoring_instance_id: id, last_trusted_online_at: start, note: 'saved', updated_at: start, metadata_updated_at: start } as MonitoringInstanceRecord))
   vi.mocked(getMonitoringInstanceRuntimeFacts).mockImplementation(async (_id, window) => facts(window))
-  vi.mocked(getSettings).mockResolvedValue({ incident_defaults: { heartbeat_interval_seconds: 5, stale_threshold_intervals: 12 } } as SettingsRecord)
+  vi.mocked(getSettings).mockResolvedValue(settings)
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('monitoring online evidence stream', () => {
+  it('uses the first applicable host tier in rule order, then the global tier after switching hosts', async () => {
+    vi.mocked(getSettings).mockResolvedValue({
+      ...settings, host_sample_frequency_tier: '15m',
+      override_rules: { monitoring_instance_labels: [
+        { label: 'a', overrides: {} }, { label: 'b', overrides: { host_sample_frequency_tier: '5m' } },
+        { label: 'a', overrides: { host_sample_frequency_tier: '1m' } },
+      ], target_labels: [], target_types: [] },
+    })
+    vi.mocked(getMonitoringInstance).mockResolvedValueOnce({ monitoring_instance_id: 'mi_001', labels: ['a', 'b'] } as MonitoringInstanceRecord)
+    const { result, rerender } = setup('realtime')
+    await flush()
+    expect(result.current.hostPeriodMs).toBe(300000)
+    rerender({ id: 'mi_002' })
+    await flush()
+    expect(result.current.hostPeriodMs).toBe(900000)
+  })
   it('waits for the server to clear grace, then stops polling without replacing metadata or chart history', async () => {
     const waiting = {
       monitoring_instance_id: 'mi_001', lifecycle_status: '已接入', monitoring_status: '启用', binding_status: '已绑定',

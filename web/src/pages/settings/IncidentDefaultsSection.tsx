@@ -119,7 +119,13 @@ function ThresholdTrack({ metric, values, onSet }: { metric: Metric; values: num
   )
 }
 
-export function ThresholdSection({ value, onChange }: { value: Form; onChange: (patch: Partial<Form>) => void }) {
+export function ThresholdSection({ value, iowaitFloor, onChange }: {
+  value: Form
+  /** 触发条件里的 IOWait 附加关注值；低于这里的关注值时会先触发。 */
+  iowaitFloor: number | null
+  onChange: (patch: Partial<Form>) => void
+}) {
+  const iowaitWarning = wholeNumber(value.iowaitWarningPct)
   return (
     <Panel id="st-thresholds" title="资源阈值" meta="拖动分界，或直接填写数值">
       <div className="st-thresholds">
@@ -154,6 +160,7 @@ export function ThresholdSection({ value, onChange }: { value: Form; onChange: (
           )
         })}
       </div>
+      {iowaitFloor && iowaitWarning && iowaitFloor < iowaitWarning ? <p className="st-foot">IOWait 达到 {iowaitFloor}% 就会关注，来自下方“触发条件”中的附加条件。</p> : null}
     </Panel>
   )
 }

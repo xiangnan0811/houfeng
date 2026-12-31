@@ -6,6 +6,7 @@ import { authSnapshotError, type User } from '../lib/auth-client'
 import * as authClient from '../lib/auth-client'
 import { AuthProvider } from '../lib/auth-context'
 import { ThemeProvider } from '../lib/theme-context'
+import { DEFAULT_INCIDENT_TRIGGERS } from './settings/incidentTriggersModel'
 import { SettingsPage } from './SettingsPage'
 
 const sessionUser = (access: boolean): User => ({
@@ -1450,6 +1451,135 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('设置已保存')).toBeInTheDocument()
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: 'PUT' })
     expect(screen.queryByText(/尚未写入数据库/)).not.toBeInTheDocument()
+  })
+
+  function settingsWithTriggers(patch: Partial<typeof DEFAULT_INCIDENT_TRIGGERS> = {}) {
+    return {
+      ...settingsResponseBody,
+      incident_defaults: { ...settingsResponseBody.incident_defaults, triggers: { ...DEFAULT_INCIDENT_TRIGGERS, ...patch } },
+    }
+  }
+
+  it('sends only edited trigger leaves, keeps the Swap threshold while disabled and leaves override rules alone', async () => {
+    const saved = settingsWithTriggers({ resource: { ...DEFAULT_INCIDENT_TRIGGERS.resource, swap_enabled: false, swap_warning_pct: 35 } })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockJSONResponse(settingsWithTriggers()))
+      .mockResolvedValueOnce(mockJSONResponse(saved))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    fireEvent.change(await screen.findByLabelText('Swap 关注阈值'), { target: { value: '35' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用 Swap 触发条件' }))
+    expect(screen.getByLabelText('Swap 关注阈值')).toHaveValue('35')
+    // 保存前就说明自定义值对旧版的影响。
+    expect(screen.getByText(/当前填写的是自定义值.*不能直接切换回旧版.*升级和协调恢复无需先恢复默认/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+
+    expect(await screen.findByText('设置已保存')).toBeInTheDocument()
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
+    expect(body.incident_defaults.triggers).toEqual({ resource: { swap_enabled: false, swap_warning_pct: 35 } })
+    expect(body.override_rules).toEqual(settingsResponseBody.override_rules)
+    expect(screen.getByRole('switch', { name: '启用 Swap 触发条件' })).not.toBeChecked()
+    expect(screen.getByLabelText('Swap 关注阈值')).toHaveValue('35')
+  })
+
+  it('omits triggers when another setting is saved', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockJSONResponse(settingsWithTriggers({ tls_expiry: { warning_days: 45, alert_days: 14, critical_days: 3 } })))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    fireEvent.change(await screen.findByLabelText('CPU 关注阈值'), { target: { value: '70' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).incident_defaults).not.toHaveProperty('triggers')
+  })
+
+  it('resets only the triggers as a draft and sends every default explicitly', async () => {
+    const custom = settingsWithTriggers({ tls_expiry: { warning_days: 45, alert_days: 14, critical_days: 3 } })
+    custom.incident_defaults.cpu_warning_pct = 70
+    const fetchMock = vi.fn().mockResolvedValue(mockJSONResponse(custom))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    fireEvent.click(await screen.findByRole('button', { name: '恢复默认触发条件' }))
+    expect(screen.getByLabelText('TLS 到期关注天数')).toHaveValue('30')
+    expect(screen.getByLabelText('CPU 关注阈值')).toHaveValue('70')
+    expect(screen.getByRole('button', { name: '恢复默认触发条件' })).toBeDisabled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
+    expect(body.incident_defaults.triggers).toEqual(DEFAULT_INCIDENT_TRIGGERS)
+    expect(body.incident_defaults.cpu_warning_pct).toBe(70)
+  })
+
+  it('rebases trigger edits made while a save is in flight onto the server response', async () => {
+    const deferred = Promise as PromiseConstructor & { withResolvers: <T>() => { promise: Promise<T>; resolve: (value: T) => void } }
+    const heldSave = deferred.withResolvers<Response>()
+    const response = settingsWithTriggers({
+      resource: { ...DEFAULT_INCIDENT_TRIGGERS.resource, swap_warning_pct: 20, steal_alert_pct: 15 },
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockJSONResponse(settingsWithTriggers()))
+      .mockReturnValueOnce(heldSave.promise)
+      .mockResolvedValueOnce(mockJSONResponse(response))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    fireEvent.change(await screen.findByLabelText('Swap 关注阈值'), { target: { value: '20' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    fireEvent.change(screen.getByLabelText('TLS 到期关注天数'), { target: { value: '45' } })
+    heldSave.resolve(mockJSONResponse(response))
+
+    await waitFor(() => expect(screen.getByLabelText('Steal 告警阈值')).toHaveValue('15'))
+    expect(screen.getByLabelText('Swap 关注阈值')).toHaveValue('20')
+    expect(screen.getByLabelText('TLS 到期关注天数')).toHaveValue('45')
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body)).incident_defaults.triggers).toEqual({ tls_expiry: { warning_days: 45 } })
+  })
+
+  it('blocks misordered triggers and focuses the affected input', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockJSONResponse(settingsWithTriggers()))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    fireEvent.change(await screen.findByLabelText('Steal 告警阈值'), { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Steal 阈值必须满足 关注 < 告警。')
+    await waitFor(() => expect(screen.getByLabelText('Steal 关注阈值')).toHaveFocus())
+    expect(screen.getByLabelText('Steal 关注阈值')).toHaveAccessibleDescription('单位为百分比 Steal 阈值必须满足 关注 < 告警。')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('states the effective IOWait notice line from both conditions', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockJSONResponse(settingsWithTriggers())))
+    renderSettingsPage('/settings?tab=monitoring')
+
+    const floor = await screen.findByLabelText('IOWait 附加关注阈值')
+    expect(screen.getByText(/目前达到 10% 就会关注/)).toBeInTheDocument()
+    expect(screen.getByText(/IOWait 达到 10% 就会关注，来自下方/)).toBeInTheDocument()
+    fireEvent.change(floor, { target: { value: '30' } })
+    expect(screen.getByText(/目前达到 20% 就会关注/)).toBeInTheDocument()
+    expect(screen.queryByText(/来自下方/)).not.toBeInTheDocument()
+  })
+
+  it('stays usable with a Center response that has no triggers and does not send them', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockJSONResponse(settingsResponseBody))
+    vi.stubGlobal('fetch', fetchMock)
+    renderSettingsPage('/settings?tab=monitoring')
+
+    expect(await screen.findByText('当前 Center 未提供这组设置，按内置默认值判定。')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Swap 关注阈值')).not.toBeInTheDocument()
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('CPU 关注阈值'), { target: { value: '70' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).incident_defaults).not.toHaveProperty('triggers')
   })
 
   it('moves focus to the offending field when validation stops a save', async () => {

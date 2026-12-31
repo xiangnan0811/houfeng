@@ -40,11 +40,13 @@
 #### 3. Contracts
 
 - CPU / 内存 / 磁盘 / Inode 三段阈值必须满足 `关注 < 告警 < 严重`，对应后端 `warning < alert < critical`。
-- IOWait / Load5 只有关注与严重输入，必须满足 `关注 < 严重`；告警阈值由中点派生，不在 Settings 页暴露独立输入。
+- IOWait / Load5 的原关注与严重输入必须满足 `关注 < 严重`。告警阈值由原两值的中点派生，IOWait 取整数下界。IOWait 展示的关注线取原关注与附加关注中的较低值，关注、告警按 15 分钟平均值，严重按 30 分钟平均值。
 - `heartbeat_interval_seconds` 是失联计算周期，不控制 Agent 同步。`stale_threshold_intervals = N` 为首次判定失联所需的周期数。默认 5 秒 × 12 = 60 秒，`2N` 时升级为告警、`4N` 时升级为严重，恢复需要连续 3 次不同 batch 的非回填实时心跳。
 - `IncidentDefaultsSection` 必须直接解释首次 `N`、默认 `12≈60s`、`2N/4N` 升级和 3 次实时心跳恢复；继续复用现有输入和 Settings façade，不新增字段、Context、依赖或组件内 direct fetch。
 - 自定义阈值必须按原值 round-trip；例如 GET 返回 `N=20`，即使用户只改扫描间隔，PUT 仍提交 `20`。只把代表全局默认配置的 fixture 从 3 更新为 12，包括 `scripts/visual_evidence.py` 当前 `/api/settings` browser-sanity mock；显式 override/迁移反例中的 3 不得机械替换。
 - Settings 页本地校验失败时必须显示中文错误并阻止 `PUT /api/settings`。
+- 设置页的全局告警扩展使用 `incident_defaults.triggers`，分组、范围和判定规则见[全局告警触发条件](monitoring.md#全局告警触发条件)。旧 Center 响应缺少扩展时提示当前版本不支持，不提交该字段。关闭 swap 保留其关注值。IOWait 附加关注条件与原关注值均可触发。事件覆盖仍显示未应用。
+- 保存自定义扩展前说明旧 Center 无法直接读取带新键的设置。提供可选的扩展恢复默认操作，仅修改新增条件草稿，经保存后移除扩展键。升级和协调恢复均不以重置为前提。
 - `resolveThresholds` 是展示层防御边界：即使 API 返回历史脏数据，倒序 metric 也必须回退到 `DEFAULT_THRESHOLDS`，避免图表阈值线和等级 tooltip 反向。
 - 修改默认阈值时必须同时检查 `web/src/config/thresholds.ts` 与后端 `internal/center/settings/types.go` 的默认值是否一致。
 
@@ -560,7 +562,15 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 
 当前点、桶均值、归档实采和回填必须明确区分。缺样桶只保留时间位置，不计入最新、峰值、同期中位数或连线。真实零值仍显示。只有绑定样本或选中时刻的真实快照可以提供 CPU 窃取率。选择归档峰值时，其余指标显示同一时刻的值，不能各自取峰值。历史统计按指标有效样本数加权。心跳回填和实时接收分开计数，空窗口不伪造可用时间范围。只有最新网络快照时仍展示采样时间、速率及口径，曲线区明确显示无样本。运行时长不得由浏览器自行递增。
 
-七日基线由用户显式开启，当前 30 天窗口可复用已加载的数据，否则按实例读取 30 天运行事实。单次失败提供重试，切换实例后旧响应不能覆盖新实例。用前七天每天同一时刻附近的有效点取中位数，时间容差最多半小时，至少四天有样本才绘制。基线和归档读取不改变所选窗口和实时订阅。入口延迟与双机对比保持各自的坐标、数据源和独立缩放语义。
+详情和单图放大共享完整刻度、局部刻度与七日基线开关。完整刻度从零开始，局部刻度按本行所有曲线及已显示的基线留出余量。鼠标悬停、触摸点按和键盘定位在当前图内靠近选点显示时间和各序列读数，提示随左右空间换侧，避开选点。再次点按同一位置或在图上按 Escape 解除锁定。
+
+历史窗口按显示桶宽判断相邻原始桶和归档实采点的连续性，密集归档不能使近期连续桶断线或被标成尾部无样本。实时窗口使用实际采样节奏。显式空桶、指标缺失和网络口径切换处保留断点，长时间空档不跨线。单个有效点也应可见。
+
+实时样本不足三个时，连线及尾部静默按生效主机采样档位判断。按规则顺序取首个命中实例标签且指定主机频率的覆盖值，否则使用全局档位。最快档兼容 3 秒和 5 秒采样。放大图注明显示点均值，混合窗口按点数统计，标明归档实采或桶均值。显示桶宽不代表归档点之间的时间间隔。
+
+七日基线由用户显式开启，当前 30 天窗口复用已加载的完整快照，否则按实例读取 `runtime-facts?window=30d&projection=baseline` 的 `host_metric_points`。单次失败提供重试，关闭或离开时取消在途读取，切换实例后旧响应不能覆盖新实例。前七天每天在同一时刻前后半小时内取该指标最近的一个有效点，跳过缺测，保留真实零值，至少四天有样本才取中位数。基线和归档读取不改变所选窗口和实时订阅。入口延迟与双机对比保持各自的坐标、数据源和独立缩放语义。
+
+基线只对照每行主序列。即使与实测重合，也保留可辨的虚线与选点基线读数。详情按可绘制的曲线、放大图按当前指标区分读取中、失败、无数据和同期样本不足。长窗口标明最近 30 天的历史覆盖限制，缺少同期依据的部分留空。
 
  Recent events show at most three rows without object ids, and the history / activity / records / evidence entries are always present, so the history drawer stays reachable with zero events. Empty, loading and failed event states are one quiet line beside those entries, not a zero-count card. When `last_action` exists, the header also surfaces a quick trigger to inspect the latest command result.
 

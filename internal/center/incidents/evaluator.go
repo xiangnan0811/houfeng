@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"houfeng/internal/center/runtimefacts"
+	centersettings "houfeng/internal/center/settings"
 	"houfeng/internal/contracts/agentapi"
 )
 
@@ -170,6 +171,10 @@ func EvaluateMonitoringInstanceResourcePressure(previous *IncidentRecord, monito
 }
 
 func EvaluateTargetProbeFailure(previous *IncidentRecord, targetID string, recent []runtimefacts.ProbeObservation) EvaluationResult {
+	return evaluateTargetProbeFailure(previous, targetID, recent, centersettings.DefaultIncidentTriggers().ProbeFailure)
+}
+
+func evaluateTargetProbeFailure(previous *IncidentRecord, targetID string, recent []runtimefacts.ProbeObservation, triggers centersettings.ProbeFailureTriggers) EvaluationResult {
 	recent = normalizeProbeObservations(recent)
 	if len(recent) == 0 {
 		return noop(previous)
@@ -185,7 +190,7 @@ func EvaluateTargetProbeFailure(previous *IncidentRecord, targetID string, recen
 		}
 		return result
 	}
-	severity, active := probeFailureSeverity(failureWindow)
+	severity, active := probeFailureSeverity(failureWindow, triggers)
 	if !active {
 		return noop(previous)
 	}
@@ -200,6 +205,10 @@ func EvaluateTargetProbeFailure(previous *IncidentRecord, targetID string, recen
 }
 
 func EvaluateTargetTLSExpiry(previous *IncidentRecord, targetID string, recent []runtimefacts.ProbeObservation) EvaluationResult {
+	return evaluateTargetTLSExpiry(previous, targetID, recent, centersettings.DefaultIncidentTriggers().TLSExpiry)
+}
+
+func evaluateTargetTLSExpiry(previous *IncidentRecord, targetID string, recent []runtimefacts.ProbeObservation, triggers centersettings.TLSExpiryTriggers) EvaluationResult {
 	recent = normalizeProbeObservations(recent)
 	if len(recent) == 0 {
 		return noop(previous)
@@ -208,7 +217,7 @@ func EvaluateTargetTLSExpiry(previous *IncidentRecord, targetID string, recent [
 	if recent[0].TLSExpiryDays == nil {
 		return noop(previous)
 	}
-	severity, active := tlsExpirySeverity(*recent[0].TLSExpiryDays)
+	severity, active := tlsExpirySeverity(*recent[0].TLSExpiryDays, triggers)
 	if !active {
 		result := recoverIfNeeded(previous, recent[0].ObservedAt, "TLS 到期风险解除", MonitoringEventProvenanceAgentSync, recent[0].IsBackfilled)
 		if suppressed {
@@ -224,10 +233,10 @@ func EvaluateTargetTLSExpiry(previous *IncidentRecord, targetID string, recent [
 }
 
 func EvaluateMonitoringInstanceTrendDegradation(previous *IncidentRecord, monitoringInstanceID string, samples []MonitoringInstanceResourceSample, baselines []MonitoringInstanceHostDailyAggregate) EvaluationResult {
-	return evaluateMonitoringInstanceTrendSummary(previous, monitoringInstanceID, summarizeHostTrend(samples), baselines)
+	return evaluateMonitoringInstanceTrendSummary(previous, monitoringInstanceID, summarizeHostTrend(samples), baselines, centersettings.DefaultIncidentTriggers().HostTrend)
 }
 
-func evaluateMonitoringInstanceTrendSummary(previous *IncidentRecord, monitoringInstanceID string, current HostTrendSummary, baselines []MonitoringInstanceHostDailyAggregate) EvaluationResult {
+func evaluateMonitoringInstanceTrendSummary(previous *IncidentRecord, monitoringInstanceID string, current HostTrendSummary, baselines []MonitoringInstanceHostDailyAggregate, triggers centersettings.HostTrendTriggers) EvaluationResult {
 	if current.Head == nil {
 		return noop(previous)
 	}
@@ -244,18 +253,18 @@ func evaluateMonitoringInstanceTrendSummary(previous *IncidentRecord, monitoring
 	cpuCurrentUsable := current.CPUUsable
 
 	degradedMetrics := make([]string, 0, 3)
-	if loadBaseline != nil && nodeTrendMetricDegraded(loadCurrent, *loadBaseline, 1.6, 0.6) {
+	if loadBaseline != nil && nodeTrendMetricDegraded(loadCurrent, *loadBaseline, triggers.Load5Floor, triggers.Load5Delta, triggers.Ratio) {
 		degradedMetrics = append(degradedMetrics, "load5")
 	}
 	if cpuCurrentUsable && iowaitBaseline != nil {
 		iowaitCurrent := current.IOWaitTotal / float64(current.Count)
-		if nodeTrendMetricDegraded(iowaitCurrent, *iowaitBaseline, 8, 4) {
+		if nodeTrendMetricDegraded(iowaitCurrent, *iowaitBaseline, triggers.IOWaitFloorPct, triggers.IOWaitDeltaPct, triggers.Ratio) {
 			degradedMetrics = append(degradedMetrics, "iowait")
 		}
 	}
 	if cpuCurrentUsable && stealBaseline != nil {
 		stealCurrent := current.StealTotal / float64(current.Count)
-		if nodeTrendMetricDegraded(stealCurrent, *stealBaseline, 3, 2) {
+		if nodeTrendMetricDegraded(stealCurrent, *stealBaseline, triggers.StealFloorPct, triggers.StealDeltaPct, triggers.Ratio) {
 			degradedMetrics = append(degradedMetrics, "steal")
 		}
 	}
@@ -270,7 +279,7 @@ func evaluateMonitoringInstanceTrendSummary(previous *IncidentRecord, monitoring
 	}
 
 	severity := SeverityNotice
-	if len(degradedMetrics) >= 2 {
+	if len(degradedMetrics) >= triggers.AlertMetricCount {
 		severity = SeverityAlert
 	}
 	if previous != nil && (!cpuCurrentUsable || loadBaseline == nil || iowaitBaseline == nil || stealBaseline == nil) && severityRank(severity) <= severityRank(previous.Severity) {
@@ -280,10 +289,10 @@ func evaluateMonitoringInstanceTrendSummary(previous *IncidentRecord, monitoring
 }
 
 func EvaluateTargetLatencyTrendDegradationAcrossSeries(previous *IncidentRecord, targetID string, observations []runtimefacts.ProbeObservation, baselines []TargetProbeDailyAggregate) EvaluationResult {
-	return evaluateTargetTrendSummary(previous, targetID, summarizeTargetTrend(observations), baselines)
+	return evaluateTargetTrendSummary(previous, targetID, summarizeTargetTrend(observations), baselines, centersettings.DefaultIncidentTriggers().LatencyTrend)
 }
 
-func evaluateTargetTrendSummary(previous *IncidentRecord, targetID string, current TargetTrendSummary, baselines []TargetProbeDailyAggregate) EvaluationResult {
+func evaluateTargetTrendSummary(previous *IncidentRecord, targetID string, current TargetTrendSummary, baselines []TargetProbeDailyAggregate, triggers centersettings.LatencyTrendTriggers) EvaluationResult {
 	if current.Head == nil {
 		return noop(previous)
 	}
@@ -309,12 +318,12 @@ func evaluateTargetTrendSummary(previous *IncidentRecord, targetID string, curre
 		}
 		comparableSeries++
 		currentAvg := item.Total / float64(item.Count)
-		itemDegraded := targetLatencySeriesDegraded(currentAvg, baseline)
+		itemDegraded := targetLatencySeriesDegraded(currentAvg, baseline, triggers)
 		if item.Newest.Sub(item.Oldest) < 30*time.Minute || itemDegraded {
 			recoveryUsable = false
 		}
 		for _, executor := range current.Executors {
-			if executor.ProbeItemID == item.ProbeItemID && executor.MonitoringInstanceID != "" && executor.Count >= 3 && targetLatencySeriesDegraded(executor.Total/float64(executor.Count), baseline) {
+			if executor.ProbeItemID == item.ProbeItemID && executor.MonitoringInstanceID != "" && executor.Count >= 3 && targetLatencySeriesDegraded(executor.Total/float64(executor.Count), baseline, triggers) {
 				itemDegraded = true
 				degradedMonitoringInstances[executor.MonitoringInstanceID] = struct{}{}
 			}
@@ -333,7 +342,7 @@ func evaluateTargetTrendSummary(previous *IncidentRecord, targetID string, curre
 		return recoverIfNeeded(previous, current.Head.ObservedAt, "目标延迟趋势已恢复到安全区间", MonitoringEventProvenanceAgentSync, false)
 	}
 	severity := SeverityNotice
-	if len(degradedProbeItems) >= 2 || len(degradedMonitoringInstances) >= 2 {
+	if len(degradedProbeItems) >= triggers.AlertItemCount || len(degradedMonitoringInstances) >= triggers.AlertExecutorCount {
 		severity = SeverityAlert
 	}
 	sort.Strings(degradedProbeItems)
@@ -592,7 +601,7 @@ func resourcePressurePredicateMatches(predicate resourcePressurePredicate, stats
 		return stats.loadTotal/float64(stats.count) >= thresholds.Load5Critical
 	case resourcePressureCriticalMemory30:
 		return stats.memTotal/float64(stats.count) >= float64(thresholds.MemCriticalPct) &&
-			stats.memAvailableMin <= 512*1024*1024
+			stats.memAvailableMin <= float64(thresholds.Resource.MemCriticalAvailableMiB)*1024*1024
 	case resourcePressureCriticalIOWait30:
 		return stats.iowaitTotal/float64(stats.count) >= float64(thresholds.IOWaitCriticalPct)
 	case resourcePressureAlertCPU15:
@@ -604,7 +613,7 @@ func resourcePressurePredicateMatches(predicate resourcePressurePredicate, stats
 	case resourcePressureAlertIOWait15:
 		return stats.iowaitTotal/float64(stats.count) >= float64(thresholds.IOWaitAlertPct)
 	case resourcePressureAlertSteal30:
-		return stats.stealTotal/float64(stats.count) >= 10
+		return stats.stealTotal/float64(stats.count) >= float64(thresholds.Resource.StealAlertPct)
 	case resourcePressureNoticeCPU15:
 		return stats.cpuUsageTotal/float64(stats.count) >= float64(thresholds.CPUWarningPct)
 	case resourcePressureNoticeLoad15:
@@ -614,11 +623,11 @@ func resourcePressurePredicateMatches(predicate resourcePressurePredicate, stats
 	case resourcePressureNoticeIOWait15:
 		return stats.iowaitTotal/float64(stats.count) >= float64(thresholds.IOWaitWarningPct)
 	case resourcePressureNoticeSwap15:
-		return stats.swapTotal/float64(stats.count) > 10
+		return thresholds.Resource.SwapEnabled && stats.swapTotal/float64(stats.count) > float64(thresholds.Resource.SwapWarningPct)
 	case resourcePressureNoticeIOWaitFloor15:
-		return stats.iowaitTotal/float64(stats.count) >= 10
+		return stats.iowaitTotal/float64(stats.count) >= float64(thresholds.Resource.IOWaitNoticeFloorPct)
 	case resourcePressureNoticeSteal15:
-		return stats.stealTotal/float64(stats.count) >= 5
+		return stats.stealTotal/float64(stats.count) >= float64(thresholds.Resource.StealWarningPct)
 	default:
 		return false
 	}
@@ -691,45 +700,45 @@ func resourcePressureCandidateSupported(
 	return resourcePressurePredicateMatches(predicate, boundaryStats, thresholds)
 }
 
-func probeFailureSeverity(failures []runtimefacts.ProbeObservation) (Severity, bool) {
+func probeFailureSeverity(failures []runtimefacts.ProbeObservation, triggers centersettings.ProbeFailureTriggers) (Severity, bool) {
 	if len(failures) == 0 {
 		return SeverityNormal, false
 	}
 	probeKind := failures[0].ProbeKind
 	failureCount := len(failures)
-	if probeKind == agentapi.ProbeKindTCP && uniqueNonEmptyMonitoringInstanceCount(failures) >= 2 {
+	if probeKind == agentapi.ProbeKindTCP && uniqueNonEmptyMonitoringInstanceCount(failures) >= triggers.TCPCriticalExecutorCount {
 		return SeverityCritical, true
 	}
-	if probeKind == agentapi.ProbeKindHTTP && uniqueNonEmptyProbeItemCount(failures) >= 2 {
+	if probeKind == agentapi.ProbeKindHTTP && uniqueNonEmptyProbeItemCount(failures) >= triggers.HTTPCriticalItemCount {
 		return SeverityCritical, true
 	}
-	return probeFailureCountSeverity(probeKind, int64(failureCount))
+	return probeFailureCountSeverity(probeKind, int64(failureCount), triggers)
 }
 
-func probeFailureCountSeverity(probeKind string, failureCount int64) (Severity, bool) {
-	severeThreshold := int64(5)
+func probeFailureCountSeverity(probeKind string, failureCount int64, triggers centersettings.ProbeFailureTriggers) (Severity, bool) {
+	severeThreshold := int64(triggers.CriticalCount)
 	if probeKind == agentapi.ProbeKindTCP {
-		severeThreshold = 6
+		severeThreshold = int64(triggers.TCPCriticalCount)
 	}
 	switch {
 	case failureCount >= severeThreshold:
 		return SeverityCritical, true
-	case failureCount >= 3:
+	case failureCount >= int64(triggers.AlertCount):
 		return SeverityAlert, true
-	case failureCount >= 2:
+	case failureCount >= int64(triggers.WarningCount):
 		return SeverityNotice, true
 	default:
 		return SeverityNormal, false
 	}
 }
 
-func tlsExpirySeverity(days int) (Severity, bool) {
+func tlsExpirySeverity(days int, triggers centersettings.TLSExpiryTriggers) (Severity, bool) {
 	switch {
-	case days <= 3:
+	case days <= triggers.CriticalDays:
 		return SeverityCritical, true
-	case days <= 14:
+	case days <= triggers.AlertDays:
 		return SeverityAlert, true
-	case days <= 30:
+	case days <= triggers.WarningDays:
 		return SeverityNotice, true
 	default:
 		return SeverityNormal, false
@@ -1223,7 +1232,7 @@ func usableTrendCPUAverage(value float64) bool {
 	return finiteFloat64(value) && value >= 0 && value <= 100
 }
 
-func nodeTrendMetricDegraded(current, baseline, absoluteFloor, absoluteDelta float64) bool {
+func nodeTrendMetricDegraded(current, baseline, absoluteFloor, absoluteDelta, ratio float64) bool {
 	if current < absoluteFloor {
 		return false
 	}
@@ -1231,7 +1240,7 @@ func nodeTrendMetricDegraded(current, baseline, absoluteFloor, absoluteDelta flo
 	if guardBaseline < 0.1 {
 		guardBaseline = 0.1
 	}
-	if current < guardBaseline*1.8 {
+	if current < guardBaseline*ratio {
 		return false
 	}
 	return current >= baseline+absoluteDelta
@@ -1266,7 +1275,7 @@ func weightedTargetLatencyBaselines(baselines []TargetProbeDailyAggregate) map[s
 	return weighted
 }
 
-func degradedTargetLatencyMonitoringInstances(observations []runtimefacts.ProbeObservation, baselineAvg float64) []string {
+func degradedTargetLatencyMonitoringInstances(observations []runtimefacts.ProbeObservation, baselineAvg float64, triggers centersettings.LatencyTrendTriggers) []string {
 	byMonitoringInstance := map[string][]runtimefacts.ProbeObservation{}
 	monitoringInstanceIDs := make([]string, 0)
 	for _, observation := range observations {
@@ -1284,14 +1293,14 @@ func degradedTargetLatencyMonitoringInstances(observations []runtimefacts.ProbeO
 		if len(series) < 3 {
 			continue
 		}
-		if targetLatencySeriesDegraded(averageProbeLatencyMS(series), baselineAvg) {
+		if targetLatencySeriesDegraded(averageProbeLatencyMS(series), baselineAvg, triggers) {
 			degraded = append(degraded, monitoringInstanceID)
 		}
 	}
 	return degraded
 }
 
-func hasSustainedTargetLatencyRecoveryEvidence(series map[string][]runtimefacts.ProbeObservation, baselines map[string]float64, window time.Duration) bool {
+func hasSustainedTargetLatencyRecoveryEvidence(series map[string][]runtimefacts.ProbeObservation, baselines map[string]float64, window time.Duration, triggers centersettings.LatencyTrendTriggers) bool {
 	comparableSeries := 0
 	for probeItemID, observations := range series {
 		baseline, ok := baselines[probeItemID]
@@ -1305,7 +1314,7 @@ func hasSustainedTargetLatencyRecoveryEvidence(series map[string][]runtimefacts.
 		if !spansProbeObservationWindow(observations, window) {
 			return false
 		}
-		if targetLatencySeriesDegraded(averageProbeLatencyMS(observations), baseline) {
+		if targetLatencySeriesDegraded(averageProbeLatencyMS(observations), baseline, triggers) {
 			return false
 		}
 	}
@@ -1337,14 +1346,14 @@ func averageProbeLatencyMS(observations []runtimefacts.ProbeObservation) float64
 	return total / float64(len(observations))
 }
 
-func targetLatencySeriesDegraded(currentAvg, baselineAvg float64) bool {
+func targetLatencySeriesDegraded(currentAvg, baselineAvg float64, triggers centersettings.LatencyTrendTriggers) bool {
 	if baselineAvg <= 0 {
 		return false
 	}
-	if currentAvg < baselineAvg*1.8 {
+	if currentAvg < baselineAvg*triggers.Ratio {
 		return false
 	}
-	return currentAvg >= baselineAvg+100 || currentAvg >= 250
+	return currentAvg >= baselineAvg+float64(triggers.DeltaMS) || currentAvg >= float64(triggers.FloorMS)
 }
 
 func joinMetricLabels(parts []string) string {
