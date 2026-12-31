@@ -1,5 +1,5 @@
 import { visualAttrs } from '../../ui/visualAttrs'
-import { memo, useEffect, useId, useMemo, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useInRouterContext, useLocation } from 'react-router-dom'
 import { Button, Modal, SegmentedControl, Timestamp } from '../../components/atoms'
 import { formatCompactRateAxis, thresholdLevelsText, timeWindowLabel, toAscending, type HostMetricSeriesPoint } from '../../components/monitoring-detail/metricSeries'
@@ -101,20 +101,91 @@ function pickPoint(event: MouseEvent<HTMLDivElement>, { points, axis, trailing }
   return nearest(points, axis.start + share * (axis.end - axis.start))
 }
 
-function PointTip({ board, index, lane, baseline, enlarged = false }: {
-  board: Board; index: number; lane: LaneSpec; baseline: boolean; enlarged?: boolean
+function PointTip({ board, index, lane, baseline, active, combined = false }: {
+  board: Board; index: number; lane: LaneSpec; baseline: boolean; active: boolean; combined?: boolean
 }) {
   const { axis, points, baselines, domains } = board
   const p = points[index]!
   const x = Math.max(0, Math.min(100, (p.t - axis.start) / (axis.end - axis.start || 1) * 100))
   const [low, high] = domains.get(lane.key)!
   const value = p[lane.series[0]!.field]
-  const y = enlarged && known(value) ? Math.max(28, Math.min(72, 100 - (value - low) / (high - low) * 100)) : 50
+  const y = known(value) ? Math.max(0, Math.min(100, 100 - (value - low) / (high - low) * 100)) : 50
+  const tip = useRef<HTMLSpanElement>(null)
+  const [position, setPosition] = useState({ left: 0, top: 0, split: -1 })
+  useLayoutEffect(() => {
+    const el = tip.current
+    if (!combined || !el) return
+    const plot = el.parentElement!
+    const frame = el.closest('.modal-body, .tb')!
+    const scrollport = frame.closest('.hf-scroll')
+    const place = () => {
+      const rect = plot.getBoundingClientRect()
+      const bounds = frame.getBoundingClientRect()
+      const { width, height } = el.getBoundingClientRect()
+      const px = rect.width * x / 100
+      const py = rect.height * y / 100
+      const minX = bounds.left - rect.left + 4
+      const maxX = bounds.right - rect.left - width - 4
+      const minY = Math.max(bounds.top, scrollport?.getBoundingClientRect().top ?? 0) - rect.top + 4
+      const maxY = Math.min(bounds.bottom, window.innerHeight) - rect.top - height - 4
+      // Keep the cursor clear horizontally, or move above/below the dot on narrow plots.
+      const right = px + 10
+      const leftSide = px - width - 10
+      const fits = right <= maxX || leftSide >= minX
+      const left = !fits ? Math.max(minX, Math.min(maxX, px - width / 2))
+        : right > maxX || (x > 50 && leftSide >= minX) ? leftSide : right
+      const preferred = fits ? py - height / 2 : py + 10 <= maxY ? py + 10 : py - height - 10
+      let top = Math.max(minY, Math.min(maxY, preferred))
+      let split = -1
+      if (!fits && py + 10 > maxY && py - height - 10 < minY) {
+        // Keep the plot stationary under a finger. Open a gap between rows
+        // around the dot when neither side fits the entire panel.
+        const rows = el.children
+        const center = (minY + maxY) / 2 - 10
+        let nearestDistance = Infinity
+        for (let i = 1; i < rows.length; i++) {
+          const boundary = (rows[i] as HTMLElement).offsetTop + el.clientTop
+          const candidate = py - boundary - 10
+          const distance = Math.abs(candidate - center)
+          if (distance < nearestDistance) {
+            nearestDistance = distance
+            split = i - 1
+            top = candidate
+          }
+        }
+      }
+      setPosition(old => old.left === left && old.top === top && old.split === split ? old : { left, top, split })
+    }
+    place()
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+    resize?.observe(el)
+    resize?.observe(plot)
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+    return () => {
+      resize?.disconnect()
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', place)
+    }
+  }, [combined, x, y])
+  const time = active && <time dateTime={p.observed_at}>{shortStamp(p.t)}{!axis.bucketMs && `:${String(new Date(p.t).getSeconds()).padStart(2, '0')}`}{!p.sample_count && ' 缺测'}</time>
+  const base = baseline && <b>基线 {spell(baselines.get(lane.key)?.[index], lane.unit)}</b>
+  if (combined) return (
+    <span ref={tip} className={cx('tb-tip tb-tip-all', x > 50 && 'is-left', position.split >= 0 && 'is-split')} aria-hidden="true" {...visualAttrs({ left: position.left, top: position.top })}>
+      <span className="tb-tip-head">{time}{base}</span>
+      {LANES.map((resource, i) => (
+        <span key={resource.key} data-resource={resource.key} className={cx('tb-tip-row', resource === lane && 'is-active', i === position.split && 'is-after-dot')}>
+          <strong>{resource.shortTitle}</strong>
+          {resource.series.map(s => <span key={s.field} data-field={s.field}>{resource.series.length > 1 && `${s.label} `}{spell(p[s.field], resource.unit)}</span>)}
+        </span>
+      ))}
+    </span>
+  )
   return (
-    <span className={cx('tb-tip', x > 50 && 'is-left')} aria-hidden="true" {...visualAttrs({ left: `${x}%`, top: `${y}%` })}>
-      <time dateTime={p.observed_at}>{shortStamp(p.t)}</time>
+    <span className={cx('tb-tip tb-tip-lane', x > 50 && 'is-left')} aria-hidden="true" {...visualAttrs({ left: `${x}%`, top: '50%' })}>
+      {time}
       {lane.series.map(s => <span key={s.field}>{s.label} {spell(p[s.field], lane.unit)}</span>)}
-      {baseline ? <b>基线 {spell(baselines.get(lane.key)?.[index], lane.unit)}</b> : null}
+      {base}
     </span>
   )
 }
@@ -204,9 +275,11 @@ export function MonitoringDetailObservations({
   const summary = useMemo(() => archiveStats(historyWindows), [historyWindows])
   const beats = useMemo(() => (heartbeatHistory?.length ? heartbeatStats(heartbeatHistory, range) : null), [heartbeatHistory, range])
   const [hover, setHover] = useState<number | null>(null)
-  const [activeLane, setActiveLane] = useState<string | null>(null)
+  const [activeLane, setActiveLane] = useState('cpu')
+  const boardRef = useRef<HTMLDivElement>(null)
+  const [combined, setCombined] = useState(false)
   const [scale, setScale] = useState<'full' | 'local'>('full')
-  const [pinned, setPinned] = useState<number | null>(null)
+  const [pinned, setPinned] = useState<Point | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
   const [tall, setTall] = useState(false)
   const [baseline, setBaseline] = useState(false)
@@ -284,9 +357,17 @@ export function MonitoringDetailObservations({
   const span = axis.end - axis.start || 1
   const x = (t: number) => Math.max(0, Math.min(100, ((t - axis.start) / span) * 100))
 
-  const at = pinned != null && points.length ? nearest(points, pinned) : hover
+  const at = useMemo(() => {
+    if (!pinned || !points.length) return hover
+    // A raw bucket can start at the same instant as an archived snapshot.
+    const first = nearest(points, pinned.t)
+    for (let i = first; i < points.length && points[i]!.t === pinned.t; i++) {
+      const p = points[i]!
+      if (p === pinned || (p.observed_at === pinned.observed_at && !!p.precision_seconds === !!pinned.precision_seconds)) return i
+    }
+    return first
+  }, [points, pinned, hover])
   const row = at != null ? points[at] ?? null : null
-  const selected = row?.observed_at ?? null
   const readout = useMemo(() => hostChartReadout(points, networkSample, null), [points, networkSample])
   const lost = !waitingForHeartbeat && heartbeatFreshness?.kind === 'stale'
   const latest = useMemo(() => {
@@ -358,7 +439,7 @@ export function MonitoringDetailObservations({
   const pin = (index: number) => {
     const p = points[Math.max(0, Math.min(points.length - 1, index))]
     if (p) {
-      setPinned(p.t)
+      setPinned(p)
       setHover(null)
     }
   }
@@ -395,6 +476,20 @@ export function MonitoringDetailObservations({
     [events, axis.start, axis.end],
   )
   const empty = latest === null
+  useEffect(() => {
+    const el = boardRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    let clipped = false
+    const update = () => setCombined(clipped || el.clientWidth < 900)
+    const observer = new IntersectionObserver(([entry]) => {
+      clipped = !!entry && entry.intersectionRatio < 0.999
+      update()
+    }, { threshold: [0, 0.999, 1] })
+    const resize = new ResizeObserver(update)
+    observer.observe(el)
+    resize.observe(el)
+    return () => { observer.disconnect(); resize.disconnect() }
+  }, [empty])
   const archive = [...new Set([...summary.spans, ...points.map(p => p.precision_seconds ?? 0).filter(Boolean)])].sort((a, b) => a - b)
   const rowSourceTag = row
     ? !row.sample_count
@@ -569,6 +664,7 @@ export function MonitoringDetailObservations({
         </div>
       ) : (
         <div
+          ref={boardRef}
           className={cx('tb-board', beats && 'has-beats', tall && 'is-tall', focus && 'has-focus', loading && 'is-loading')}
         >
           <div className="tb-axis">
@@ -596,7 +692,7 @@ export function MonitoringDetailObservations({
             <div className="tb-axis__track">
               {ticks.map((t, i) => {
                 const pos = (i * 100) / 6
-                const dimmed = cursorX != null ? Math.abs(pos - cursorX) < 7 : trailing != null && trailing < 90 && pos > trailing - 4 && pos < 100
+                const dimmed = cursorX != null ? !combined && Math.abs(pos - cursorX) < 7 : trailing != null && trailing < 90 && pos > trailing - 4 && pos < 100
                 return (
                   <time key={i} className={dimmed ? 'is-dim' : undefined} {...visualAttrs({ left: `${pos}%` })}>
                     {tick(t, span)}
@@ -619,7 +715,7 @@ export function MonitoringDetailObservations({
                   <span>{compactDuration(silence)}无样本</span>
                 </span>
               ) : null}
-              {row && cursorX != null ? (
+              {!combined && row && cursorX != null ? (
                 <b className={cx(cursorX < 25 && 'is-start', cursorX > 75 && 'is-end')} {...visualAttrs({ left: `${cursorX}%` })}>
                   {showShortAxisTime ? clock(row.t) : shortStamp(row.t)}
                 </b>
@@ -727,13 +823,15 @@ export function MonitoringDetailObservations({
                   onPointerLeave={() => setHover(null)}
                   onClick={event => {
                     const i = pickPoint(event, board)
-                    if (i == null || (points[i]!.t === pinned && activeLane === lane.key)) return release()
+                    if (i == null || (pinned && points[i]!.t === row?.t && activeLane === lane.key)) return release()
                     setActiveLane(lane.key)
                     pin(i)
                   }}
                 >
                   <LanePlot lane={lane} {...board} />
-                  {row && at != null && activeLane === lane.key ? <PointTip board={board} index={at} lane={lane} baseline={baseline} /> : null}
+                  {row && at != null && !dialog && (!combined || activeLane === lane.key) ? (
+                    <PointTip board={board} index={at} lane={lane} baseline={baseline} active={activeLane === lane.key} combined={combined} />
+                  ) : null}
                   {onsetX != null && onsetY != null ? (
                     <span
                       className="tb-onset-dot"
@@ -811,6 +909,8 @@ export function MonitoringDetailObservations({
           lane={dialog}
           board={board}
           at={at}
+          locked={pinned != null}
+          onHover={setHover}
           isBucketed={isBucketedSeries}
           baselineOn={baseline}
           scaleControl={scaleControl}
@@ -818,7 +918,7 @@ export function MonitoringDetailObservations({
           onRelease={release}
           onToggleBaseline={() => setBaseline(v => !v)}
           onPin={index => { setActiveLane(dialog.key); pin(index) }}
-          onClose={() => setDialog(null)}
+          onClose={() => { setHover(null); setDialog(null) }}
         />
       ) : null}
 
@@ -930,9 +1030,10 @@ export function MonitoringDetailObservations({
               points={points}
               summary={summary}
               window={range}
-              hoveredAt={selected}
+              hoveredAt={row}
               onSelect={iso => {
-                if (iso) setPinned(Date.parse(iso))
+                const index = iso ? points.findIndex(p => p.precision_seconds && p.observed_at === iso) : -1
+                if (index >= 0) pin(index)
                 else release()
               }}
             />
@@ -1069,6 +1170,8 @@ function LaneDialog({
   lane,
   board,
   at,
+  locked,
+  onHover,
   isBucketed,
   baselineOn,
   baselineNote,
@@ -1081,6 +1184,8 @@ function LaneDialog({
   lane: LaneSpec
   board: Board
   at: number | null
+  locked: boolean
+  onHover: (index: number | null) => void
   isBucketed: boolean
   baselineOn: boolean
   baselineNote: ReactNode
@@ -1090,7 +1195,6 @@ function LaneDialog({
   onPin: (index: number) => void
   onClose: () => void
 }) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const { points, axis, thresholds } = board
   const field = lane.series[0]!.field
   const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
@@ -1106,7 +1210,7 @@ function LaneDialog({
     : ([['最低', minIdx], ['最高', maxIdx], ['末次', lastIdx]] as const)
   const mean = valid.length ? valid.reduce((sum, i) => sum + points[i]![field]!, 0) / valid.length : null
 
-  const activeIdx = hoverIdx ?? at ?? lastIdx
+  const activeIdx = at ?? lastIdx
   const row = activeIdx != null ? points[activeIdx] ?? null : null
   const activeVal = row ? row[field] ?? null : null
   const activeBase = activeIdx == null ? null : board.baselines.get(lane.key)?.[activeIdx]
@@ -1116,9 +1220,8 @@ function LaneDialog({
   const span = axis.end - axis.start || 1
 
   const handleDialogPlotKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape' && (at != null || hoverIdx != null)) {
+    if (event.key === 'Escape' && at != null) {
       event.preventDefault()
-      setHoverIdx(null)
       return onRelease()
     }
     if (!points.length) return
@@ -1134,7 +1237,6 @@ function LaneDialog({
     }[event.key]
     if (next === undefined) return
     event.preventDefault()
-    setHoverIdx(null)
     onPin(Math.max(0, Math.min(points.length - 1, next)))
   }
 
@@ -1207,19 +1309,18 @@ function LaneDialog({
             aria-valuemax={Math.max(0, points.length - 1)}
             aria-valuenow={activeIdx ?? Math.max(0, points.length - 1)}
             aria-valuetext={row ? `${stamp(row.t)}，${lane.series.map(s => `${s.label} ${spell(row[s.field], lane.unit)}`).join('，')}${baselineOn && activeIdx != null ? `，基线 ${spell(board.baselines.get(lane.key)?.[activeIdx], lane.unit)}` : ''}` : '暂无读数'}
-            onPointerMove={e => { if (e.pointerType !== 'touch' && at == null) setHoverIdx(pickPoint(e, board)) }}
-            onPointerLeave={() => setHoverIdx(null)}
+            onPointerMove={e => { if (e.pointerType !== 'touch' && !locked) onHover(pickPoint(e, board)) }}
+            onPointerLeave={() => onHover(null)}
             onClick={e => {
               const index = pickPoint(e, board)
-              setHoverIdx(null)
-              if (index == null || index === at) onRelease()
+              if (index == null || (locked && points[index]!.t === row?.t)) onRelease()
               else onPin(index)
             }}
             onKeyDown={handleDialogPlotKeyDown}
           >
             <LanePlot lane={lane} {...board} />
-            {row && activeIdx != null && (hoverIdx != null || at != null) ? (
-              <PointTip board={board} index={activeIdx} lane={lane} baseline={baselineOn} enlarged />
+            {row && at != null ? (
+              <PointTip board={board} index={at} lane={lane} baseline={baselineOn} active combined />
             ) : null}
             {row ? (
               <i className="tb-cursor" {...visualAttrs({ left: `${Math.max(0, Math.min(100, ((row.t - axis.start) / span) * 100))}%` })}>

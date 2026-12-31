@@ -34,7 +34,7 @@ function bucket(at: number, sampleCount: number, rate: number, scope: 'legacy' |
 
 function profile(window: 'realtime' | '24h'): ApiFixtureProfile {
   const base = monitoringInstanceDetailProfile(INSTANCE)
-  const key = apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=${window}`)
+  const key = apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=${window}${window === 'realtime' ? '' : '&projection=detail'}`)
   const facts = base[key]!.body as Record<string, unknown>
   return {
     ...base,
@@ -131,9 +131,59 @@ test('archive comparison carries the selected history range to both panels and d
 })
 test.describe('trend inspection', () => {
   test.use({ hasTouch: true })
+  for (const [width, height] of [[390, 900], [390, 390], [390, 320], [320, 640]] as const) {
+    test(`all fourteen readings stay visible and clear of the point at ${width}x${height}`, async ({ page, api }) => {
+      await page.setViewportSize({ width, height })
+      const base = profile('24h')
+      const key = apiRouteKey('GET', `${recordPath}/runtime-facts?window=24h&projection=detail`)
+      const points = [bucket(START - 86400000, 1, 10, 'uplink'),
+        { ...bucket(START - 43200000, 1, 0, 'uplink'), mem_used_pct: 50, cpu_usage_pct: null },
+        bucket(START, 1, 20, 'uplink')]
+      api.useProfile({ ...base, [key]: { status: 200, body: { ...base[key]!.body as object, host_metric_points: points,
+        window: { key: '24h', started_at: points[0]!.observed_at, ended_at: iso(START), bucket_count: 288,
+          available_started_at: points[0]!.observed_at, available_ended_at: iso(START), sample_count: 3 } } } })
+      await api.allowRuntimeStream(INSTANCE)
+      await page.goto(`/monitoring/${INSTANCE}`)
+      for (const enlarged of [false, true]) {
+        if (enlarged) await page.getByRole('button', { name: '放大 内存使用率' }).click()
+        const plot = page.getByRole('slider', { name: enlarged ? '内存使用率 放大曲线' : '内存使用率', exact: true })
+        await plot.evaluate(el => el.scrollIntoView({ block: 'center' }))
+        await plot.tap()
+        const tip = plot.locator('.tb-tip-all')
+        await expect(tip.locator('[data-resource]')).toHaveCount(8)
+        await expect(tip.locator('[data-field]')).toHaveCount(14)
+        await expect(tip.locator('[data-field="cpu_usage_pct"]')).toHaveText('—')
+        await expect(tip.locator('[data-field="mem_used_pct"]')).toContainText('50.0%')
+        await expect(tip.locator('[data-field="net_in_bytes_per_sec"]')).toContainText('0 B/s')
+        await expect.poll(() => plot.evaluate(el => {
+          const panel = el.querySelector('.tb-tip-all')!
+          const surfaces = panel.classList.contains('is-split') ? [...panel.children] : [panel]
+          const dot = el.querySelector('.tb-cursor em')!.getBoundingClientRect()
+          const bounds = el.closest('.modal-body, .hf-scroll')!.getBoundingClientRect()
+          const visible = [...panel.querySelectorAll('[data-field], time')].every(field => {
+            const r = field.getBoundingClientRect()
+            return r.left >= 0 && r.right <= innerWidth && r.top >= Math.max(0, bounds.top) && r.bottom <= Math.min(innerHeight, bounds.bottom)
+          })
+          const clear = surfaces.every(surface => {
+            const box = surface.getBoundingClientRect()
+            return box.bottom <= dot.top || box.top >= dot.bottom || box.right <= dot.left || box.left >= dot.right
+          })
+          return { visible, clear, dotVisible: dot.top >= bounds.top && dot.bottom <= bounds.bottom }
+        })).toEqual({ visible: true, clear: true, dotVisible: true })
+        await plot.tap()
+        await expect(tip).toHaveCount(0)
+        await plot.press('Home')
+        await expect(tip.locator('[data-field="cpu_usage_pct"]')).toHaveText('12.0%')
+        await plot.press('Escape')
+        await expect(tip).toHaveCount(0)
+        await expect(plot).toBeVisible()
+        await expectNoDocumentOverflow(page)
+      }
+    })
+  }
   test('all lanes share scale, coincident baseline and near-point interactions', async ({ page, api }) => {
     const base = profile('24h')
-    const key = apiRouteKey('GET', `${recordPath}/runtime-facts?window=24h`)
+    const key = apiRouteKey('GET', `${recordPath}/runtime-facts?window=24h&projection=detail`)
     const points = Array.from({ length: 288 }, (_, i) => bucket(START - (288 - i) * 300000, 1, 1000, 'uplink'))
     const facts = base[key]!.body as Record<string, unknown>
     const history = Array.from({ length: 720 }, (_, i) => bucket(START - (720 - i) * 3600000, 1, 1000, 'uplink'))
@@ -185,7 +235,7 @@ test('archive history keeps real samples aligned and exposes heartbeat gaps on d
     Points: [{ At: second, Values: { cpu_usage_pct: 15, mem_used_pct: 87 } }],
     Stats: { cpu_usage_pct: { N: 8, Sum: 216, Min: 15, Max: 96, MinAt: second, MaxAt: first } },
   }
-  api.useProfile({ ...base, [apiRouteKey('GET', `${recordPath}/runtime-facts?window=90d`)]: {
+  api.useProfile({ ...base, [apiRouteKey('GET', `${recordPath}/runtime-facts?window=90d&projection=detail`)]: {
     status: 200, body: {
       monitoring_instance_id: INSTANCE, read_at: iso(START), latest_host_sample: sample(START),
       window: { key: '90d', started_at: iso(START - 90 * 86400000), ended_at: iso(START), bucket_count: 90,
@@ -273,7 +323,7 @@ test('narrow monitoring detail retains last trusted time and exits grace on conf
   await expect(page.getByText('磁盘空间不足')).toBeVisible()
   await page.clock.fastForward(6000)
   expect(api.requestCount('GET', recordPath)).toBe(2)
-  expect(api.requestCount('GET', `${recordPath}/runtime-facts?window=24h`)).toBe(1)
+  expect(api.requestCount('GET', `${recordPath}/runtime-facts?window=24h&projection=detail`)).toBe(1)
   expect(await api.snapshotRuntimeStreamSockets()).toHaveLength(1)
 })
 
@@ -335,6 +385,36 @@ test('four-day controlled stay keeps trusted header fresh and realtime samples m
   await expect(heartbeatFact(page)).toContainText('刚刚')
 })
 
+test('historical windows share online evidence and refresh only the selected snapshot', async ({ page, api }) => {
+  const base = profile('24h')
+  const detailPath = (key: string) => `${recordPath}/runtime-facts?window=${key}&projection=detail`
+  const facts = base[apiRouteKey('GET', detailPath('24h'))]!.body as { window: { key: string } }
+  const windows = ['7d', '30d', '90d', '1y', 'all']
+  const routes = { ...base }
+  for (const key of windows) {
+    routes[apiRouteKey('GET', detailPath(key))] = { status: 200, body: { ...facts, window: { ...facts.window, key } } }
+  }
+  api.useProfile(routes)
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+  await expect(page.locator('.tb-empty')).toContainText('该窗口没有样本')
+  await api.assertRuntimeStreamConnected(INSTANCE, false)
+  await api.sendRuntimeStreamMessage(INSTANCE, evidence(START))
+  await expect(heartbeatFact(page)).toContainText('刚刚')
+  for (const [index, key] of windows.entries()) {
+    await page.getByRole('button', { name: key === 'all' ? '全部' : key, exact: true }).click()
+    await expect.poll(() => api.requestCount('GET', detailPath(key))).toBe(1)
+    await expect(page.locator('.tb-empty')).toContainText('该窗口没有样本')
+    await api.sendRuntimeStreamMessage(INSTANCE, evidence(START + (index + 1) * 1000))
+    await expect(heartbeatFact(page)).toContainText('刚刚')
+  }
+  expect(api.requestCount('GET', recordPath)).toBe(1)
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect.poll(() => api.requestCount('GET', detailPath('all'))).toBe(2)
+  await expect.poll(() => api.requestCount('GET', recordPath)).toBe(2)
+  expect(await api.snapshotRuntimeStreamSockets()).toHaveLength(1)
+  await api.assertRuntimeStreamConnected(INSTANCE, false)
+})
 test('historical header reaches exact heartbeat timeout and recovers without refetching charts', async ({ page, api }) => {
   api.useProfile(profile('24h'))
   await api.allowRuntimeStream(INSTANCE)
@@ -351,7 +431,7 @@ test('historical header reaches exact heartbeat timeout and recovers without ref
   await api.sendRuntimeStreamMessage(INSTANCE, evidence(START + 65000))
   await expect(page.locator('.md-notices').getByText('心跳过期', { exact: true })).toHaveCount(0)
   await expect(heartbeatFact(page)).toContainText('刚刚')
-  expect(api.requestCount('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=24h`)).toBe(1)
+  expect(api.requestCount('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=24h&projection=detail`)).toBe(1)
   expect(await page.locator('.tb-board svg path').evaluateAll((paths) => paths.map((path) => path.getAttribute('d')))).toEqual(historyBefore)
   await page.getByRole('button', { name: '实时', exact: true }).click()
   await expect.poll(() => api.snapshotRuntimeStreamSockets()).toHaveLength(2)
@@ -440,7 +520,7 @@ test('network readout drops the old rate until the new uplink baseline is usable
 
 test('default window current network reads the raw latest sample while hover reads the bucket', async ({ page, api }) => {
   const base = profile('24h')
-  const key = apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=24h`)
+  const key = apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=24h&projection=detail`)
   const facts = base[key]!.body as Record<string, unknown>
   api.useProfile({
     ...base,
@@ -485,7 +565,7 @@ test('default window current network reads the raw latest sample while hover rea
 test('a failed next window does not keep the previous window raw network rate', async ({ page, api }) => {
   api.useProfile({
     ...profile('24h'),
-    [apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=7d`)]: {
+    [apiRouteKey('GET', `/api/monitoring-instances/${INSTANCE}/runtime-facts?window=7d&projection=detail`)]: {
       status: 503, body: { error: 'controlled metrics failure' },
     },
   })

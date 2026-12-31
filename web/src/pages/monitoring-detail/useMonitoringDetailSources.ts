@@ -4,7 +4,7 @@ import type { SetURLSearchParams } from 'react-router-dom'
 import {
   ApiError,
   getMonitoringInstance,
-  getMonitoringInstanceRuntimeFacts,
+  getMonitoringInstanceDetailFacts,
   getSettings,
   monitoringInstanceRuntimeStreamURL,
 } from '../../lib/api'
@@ -76,6 +76,7 @@ export function useMonitoringDetailSources({
   locationState,
 }: UseMonitoringDetailSourcesArgs) {
   const timeWindow = parseTimeWindow(searchParams.get('window'))
+  const includeSamples = timeWindow === 'realtime'
   const [state, setState] = useState<MonitoringDetailPageState>(INITIAL_MONITORING_DETAIL_STATE)
   const [recordReloadKey, setRecordReloadKey] = useState(0)
   const [reconnectError, setReconnectError] = useState<string | null>(null)
@@ -166,6 +167,7 @@ export function useMonitoringDetailSources({
     setRuntimeStreamStatus('idle')
     setRuntimeStreamError(null)
     setOnlineEvidence(null)
+    setReconnectError(null)
     onlineEvidenceRef.current = null
     evidenceEstablishedRef.current = false
     setOnlineEvidenceStatus('connecting')
@@ -243,13 +245,14 @@ export function useMonitoringDetailSources({
     if (!monitoringInstanceId) return
     const requestedWindow = timeWindow
     const requestId = ++runtimeRequestRef.current
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     // eslint-disable-next-line react-hooks/set-state-in-effect -- window fetch gate: the loading flag is the network gate and must be set before the request resolves
     setRuntimeFactsLoading(true)
     setRuntimeFactsError(null)
-    getMonitoringInstanceRuntimeFacts(monitoringInstanceId, requestedWindow)
+    getMonitoringInstanceDetailFacts(monitoringInstanceId, requestedWindow, signal)
       .then((runtimeFacts) => {
-        if (cancelled || runtimeRequestRef.current !== requestId) return
+        if (signal.aborted || runtimeRequestRef.current !== requestId) return
         if (runtimeFacts.monitoring_instance_id !== monitoringInstanceId) return
         if (!runtimeFactsMatchWindow(runtimeFacts, requestedWindow)) {
           setRuntimeFactsError('运行指标窗口与请求不一致')
@@ -291,13 +294,11 @@ export function useMonitoringDetailSources({
         }
       })
       .catch((error: unknown) => {
-        if (cancelled || runtimeRequestRef.current !== requestId) return
+        if (signal.aborted || runtimeRequestRef.current !== requestId) return
         setRuntimeFactsError(describeError(error, '加载运行指标失败'))
         setRuntimeFactsLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [monitoringInstanceId, timeWindow, runtimeReloadKey])
 
   useEffect(() => {
@@ -331,7 +332,7 @@ export function useMonitoringDetailSources({
       const previous = socket
       socket = null // Retire this generation before close can dispatch another event.
       previous?.close()
-      if (timeWindow === 'realtime') refreshSnapshot()
+      if (includeSamples) refreshSnapshot()
       if (evidenceEstablishedRef.current && reconnectTimer === undefined) {
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = undefined
@@ -362,11 +363,11 @@ export function useMonitoringDetailSources({
       setRuntimeStreamError(null)
       connectionOpenedAt = null
       lastEvidenceAt = null
-      // Manual retries and window changes also replace the stream, even if
-      // the previous connection never delivered evidence before the outage.
+      // Only subscription mode changes replace a healthy stream on window switches.
+      // A replacement must recheck reconnect grace even after a failed first handshake.
       const replacement = streamInstanceRef.current === monitoringInstanceId
       streamInstanceRef.current = monitoringInstanceId
-      const connection = new WebSocket(monitoringInstanceRuntimeStreamURL(monitoringInstanceId, globalThis.location.origin, timeWindow === 'realtime'))
+      const connection = new WebSocket(monitoringInstanceRuntimeStreamURL(monitoringInstanceId, globalThis.location.origin, includeSamples))
       socket = connection
       const isCurrent = () => !closed && socket === connection && observationEpochRef.current === connectionEpoch && currentRouteMonitoringInstanceIdRef.current === monitoringInstanceId
       connection.onopen = () => {
@@ -391,7 +392,7 @@ export function useMonitoringDetailSources({
             setOnlineEvidenceStatus('current')
             return
           }
-          if (timeWindow !== 'realtime') return
+          if (!includeSamples) return
           if (message.type !== 'host_sample' || message.monitoring_instance_id !== monitoringInstanceId) return
           const sample = message.sample
           setLatestSample((current) => {
@@ -451,7 +452,7 @@ export function useMonitoringDetailSources({
       document.removeEventListener('visibilitychange', onVisibilityChange)
       socket?.close()
     }
-  }, [monitoringInstanceId, observationEpoch, streamReloadKey, timeWindow])
+  }, [monitoringInstanceId, observationEpoch, streamReloadKey, includeSamples])
 
   useEffect(() => {
     let cancelled = false

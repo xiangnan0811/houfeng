@@ -68,13 +68,6 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsLatestHostSampleAndHostMetricPo
 					UptimeSeconds:        3600,
 					SyncBatchID:          "sync_001",
 				})
-			case runtimeFactsHostSampleWindowSummarySQL:
-				return fakeRuntimeFactsRow{scan: func(dest ...any) error {
-					*(dest[0].(*stdsql.NullTime)) = stdsql.NullTime{Time: observedAt.Add(-5 * time.Minute), Valid: true}
-					*(dest[1].(*stdsql.NullTime)) = stdsql.NullTime{Time: observedAt, Valid: true}
-					*(dest[2].(*int)) = 24
-					return nil
-				}}
 			default:
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return errors.New("unexpected query") }}
 			}
@@ -96,6 +89,8 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsLatestHostSampleAndHostMetricPo
 					setFakeRuntimeFactsFloat(dest[8], 1024)
 					setFakeRuntimeFactsFloat(dest[9], 2048)
 					*(dest[16].(*stdsql.NullString)) = stdsql.NullString{String: "legacy", Valid: true}
+					*(dest[17].(*stdsql.NullTime)) = stdsql.NullTime{Time: observedAt.Add(-5 * time.Minute), Valid: true}
+					*(dest[18].(*stdsql.NullTime)) = stdsql.NullTime{Time: observedAt.Add(-time.Minute), Valid: true}
 					return nil
 				}},
 				{scan: func(dest ...any) error {
@@ -110,6 +105,8 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsLatestHostSampleAndHostMetricPo
 					setFakeRuntimeFactsFloat(dest[8], 1200)
 					setFakeRuntimeFactsFloat(dest[9], 900)
 					*(dest[16].(*stdsql.NullString)) = stdsql.NullString{String: "uplink", Valid: true}
+					*(dest[17].(*stdsql.NullTime)) = stdsql.NullTime{Time: observedAt, Valid: true}
+					*(dest[18].(*stdsql.NullTime)) = stdsql.NullTime{Time: observedAt, Valid: true}
 					return nil
 				}},
 			}}, nil
@@ -215,13 +212,6 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsRealtimeRecentHostSamples(t *te
 				}}
 			case runtimeFactsLatestHostSampleSQL:
 				return fakeRuntimeFactsHostSampleRow(latest)
-			case runtimeFactsHostSampleWindowSummarySQL:
-				return fakeRuntimeFactsRow{scan: func(dest ...any) error {
-					*(dest[0].(*stdsql.NullTime)) = stdsql.NullTime{Time: older.ObservedAt, Valid: true}
-					*(dest[1].(*stdsql.NullTime)) = stdsql.NullTime{Time: latest.ObservedAt, Valid: true}
-					*(dest[2].(*int)) = 2
-					return nil
-				}}
 			default:
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return errors.New("unexpected QueryRow") }}
 			}
@@ -283,11 +273,6 @@ func TestGetMonitoringInstanceRuntimeFactsReturnsNilHostSampleWhenMonitoringInst
 				}}
 			case runtimeFactsLatestHostSampleSQL:
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return pgx.ErrNoRows }}
-			case runtimeFactsHostSampleWindowSummarySQL:
-				return fakeRuntimeFactsRow{scan: func(dest ...any) error {
-					*(dest[2].(*int)) = 0
-					return nil
-				}}
 			default:
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return errors.New("unexpected query") }}
 			}
@@ -347,9 +332,6 @@ func TestMonitoringWindowUsesPostgresMicrosecondBounds(t *testing.T) {
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { *(dest[0].(*int)) = 1; return nil }}
 			case runtimeFactsLatestHostSampleSQL:
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return pgx.ErrNoRows }}
-			case runtimeFactsHostSampleWindowSummarySQL:
-				checkBounds(args)
-				return fakeRuntimeFactsRow{scan: func(dest ...any) error { *(dest[2].(*int)) = 0; return nil }}
 			default:
 				return fakeRuntimeFactsRow{scan: func(dest ...any) error { return errors.New("unexpected query") }}
 			}
@@ -769,10 +751,6 @@ func emptyFakeRuntimeFactsMetricRows(count int) []fakeRuntimeFactsScan {
 		rows[index] = fakeRuntimeFactsScan{scan: func(dest ...any) error {
 			*(dest[0].(*time.Time)) = time.Time{}
 			*(dest[1].(*int)) = 0
-			for _, value := range dest[2 : len(dest)-1] {
-				*(value.(*stdsql.NullFloat64)) = stdsql.NullFloat64{}
-			}
-			*(dest[len(dest)-1].(*stdsql.NullString)) = stdsql.NullString{}
 			return nil
 		}}
 	}

@@ -8,7 +8,19 @@
 
 `history_windows` 和 `heartbeat_history` 的条目为 `{kind,bucket_at,span_seconds,payload}`，按请求窗口显示桶合并；`span_seconds` 是来源最粗精度，不是显示桶宽，`approximate: true` 表示不可拆分的来源窗口跨显示桶。`payload` 包含原始大小写的 `N`、`First`、`Last`、`Stats`、`Points`、`Events`、`Gaps`、`MaxGapMS`、`Partial` 及实时心跳边界。统计来自完整源窗口，不能从保留点反推；请求边缘截断源窗口时仅保留落在范围内的真实点，并标记 `Partial`，不虚构部分桶统计。心跳近期原始记录按不超过一小时的显示桶压缩，live 使用接收时间，backfill 使用观测时间且不建立实时在线证据。显示桶内部的心跳间隔包括其来源窗口之间的间隔，跨显示桶的间隔由相邻实时边界计算；缺失显示桶不得解释为零。响应合并不改变保存的事件证据。
 
-七日同期基线可按需请求 `GET /api/monitoring-instances/{id}/runtime-facts?window=30d&projection=baseline`。沿用完整请求的权限、实例检查和读取快照规则，仅返回 `monitoring_instance_id`、`read_at` 和 `host_metric_points`。相同快照和时间边界下，曲线点与完整响应一致，包括原始桶均值、归档实采、事件点、有效零及缺测断点。未指定投影时保持完整响应。未知非空投影或在其他窗口请求 `baseline` 返回 HTTP 400。
+未指定投影时保持完整响应。所有投影沿用原接口鉴权、实例检查和读取快照规则。相同快照和时间边界下，`host_metric_points` 与完整响应一致，包括原始桶均值、归档实采、独立事件、有效零及真实缺测断点。未知非空投影或不支持的窗口组合返回 HTTP 400。
+
+七日同期基线可按需请求 `GET /api/monitoring-instances/{id}/runtime-facts?window=30d&projection=baseline`。仅支持 `30d`，只返回 `monitoring_instance_id`、`read_at` 和 `host_metric_points`。已加载的 30 天详情可直接复用曲线点。
+
+普通历史详情使用 `projection=detail`，支持 `24h / 7d / 30d / 90d / 1y / all`。实时继续使用完整接口。详情保留实例、读取时间、窗口摘要、最新绑定样本和曲线点，省去 `recent_host_samples`。心跳仍逐桶返回，保留真实边界、缺口、回填和部分覆盖信息，省去主机指标和快照字段。手动刷新重新读取快照。
+
+详情 `history_windows` 无归档时为空数组，否则为请求范围内的一条主机归档汇总。`bucket_at` 是请求起点，`source_spans` 列出原显示桶的来源精度，`span_seconds` 为其中最粗值。统计按各指标有效样本数和总和合并，极值相同时保留原显示顺序中首个极值时间。网络口径混合时省去网络汇总。`Partial`、`approximate` 任一源桶成立即保留。`Points` 和 `Events` 保留真实时间及维护、回填、事件标记。含 `PointIndex` 的快照引用同一响应 `host_metric_points` 中从零开始的归档点，读取其非空指标并合入 `Values` 中的补充指标。按索引和原始时间戳校验，不能借用同一时刻的原始均值。无索引的快照独立保留指标。曲线缺口使用服务端合并原始和归档覆盖后生成的断点，不从汇总值推断。
+
+## 监控实例列表读取
+
+默认列表只返回归属活跃 VPS 的待接入和已接入实例，按实例创建时间倒序。退役和全部范围保留所属 VPS 的实际生命周期。各范围均保留当前绑定的实时心跳证据和重连截止时间。
+
+列表一次读取最近 24 小时 CPU、内存、磁盘各 24 桶。相同快照和起止时刻下，三个指标与逐条原始观测合并归档的结果一致，指标顺序不影响结果。同一时刻的多条观测按样本 ID 升序分别累加，桶左边界计入新桶，末端及之后的原始观测归入最后一桶。CPU 有效标志为假或使用率、I/O 等待、窃取率任一不在 0–100 范围时，仅跳过 CPU。缺测为 `null`，有效零保留，合并后再四舍五入到一位小数。无观测的实例不生成趋势项。列表筛选不改变趋势接口的实例范围。
 
 ## Effective deployment settings: bounded ownership and notification reads
 

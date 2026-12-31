@@ -30,6 +30,7 @@ import {
   getAssetDecisionOverview,
   getAssetDecisionRecord,
   getMonitoringInstanceBaseline,
+  getMonitoringInstanceDetailFacts,
   getMonitoringInstanceRuntimeFacts,
   getMonitoringInstanceOnboarding,
   getMonitoringInstanceManagementReview,
@@ -335,6 +336,51 @@ const settingsUpdateBody = {
 describe('api helpers', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('restores exact archived snapshots while keeping concurrent raw values, gaps and independent events', async () => {
+    const at = '2026-01-01T00:00:00.000001Z'
+    const event = '2026-01-01T00:00:00.000002Z'
+    const points = [
+      { observed_at: at, sample_count: 10, cpu_usage_pct: 91 },
+      { observed_at: at, sample_count: 1, precision_seconds: 300, cpu_usage_pct: 0, net_in_bytes_per_sec: null },
+      { observed_at: event, sample_count: 1, precision_seconds: 300, cpu_usage_pct: 80 },
+      { observed_at: '2026-01-01T00:05:00Z', sample_count: 0, cpu_usage_pct: null },
+    ]
+    const detail = { monitoring_instance_id: 'mi_001', latest_host_sample: null, host_metric_points: points,
+      history_windows: [{ source_spans: [300], payload: {
+        Points: [{ At: at, PointIndex: 1, Backfilled: true, Values: { cpu_steal_pct: 2, net_in_bytes_per_sec: 50 } }],
+        Events: [{ At: event, PointIndex: 2, Maintenance: true }],
+      } }],
+    }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(detail))
+    const { signal } = new AbortController()
+    const result = await getMonitoringInstanceDetailFacts('mi_001', '30d', signal)
+    expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances/mi_001/runtime-facts?window=30d&projection=detail',
+      expect.objectContaining({ signal, credentials: 'include', cache: 'no-store' }))
+    expect(result.host_metric_points).toEqual(points)
+    const archive = result.history_windows![0]!.payload
+    expect(archive.Points![0]!.Values).toEqual({ cpu_usage_pct: 0, cpu_steal_pct: 2, net_in_bytes_per_sec: 50 })
+    expect(archive.Events![0]).toMatchObject({ At: event, Maintenance: true, Values: { cpu_usage_pct: 80 } })
+  })
+
+  it.each(['24h', '7d', '30d', '90d', '1y', 'all', 'realtime'])('refreshes %s without sharing stale snapshots', async window => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ read_at: '2026-01-01T00:00:00Z', host_metric_points: [] }))
+      .mockResolvedValueOnce(Response.json({ read_at: '2026-01-01T00:01:00Z', host_metric_points: [] }))
+    await getMonitoringInstanceDetailFacts('mi_001', window)
+    const next = await getMonitoringInstanceDetailFacts('mi_001', window)
+    expect(next.read_at).toBe('2026-01-01T00:01:00Z')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1]![0]).toBe(`/api/monitoring-instances/mi_001/runtime-facts?window=${window}${window === 'realtime' ? '' : '&projection=detail'}`)
+  })
+
+  it('rejects a snapshot reference to a different observation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+      host_metric_points: [{ observed_at: '2026-01-01T00:00:00Z', precision_seconds: 300 }],
+      history_windows: [{ source_spans: [300], payload: { Points: [{ At: '2026-01-01T00:00:01Z', PointIndex: 0 }] } }],
+    }))
+    await expect(getMonitoringInstanceDetailFacts('mi_001', '7d')).rejects.toThrow('归档快照与曲线点不一致')
   })
 
   it('requests only baseline points on demand and leaves the full 30d snapshot separate', async () => {

@@ -224,7 +224,7 @@ function detailFetch(
     const handled = respond(path, init)
     if (handled) return handled
     if (path === `/api/monitoring-instances/${monitoringInstanceId}`) return Promise.resolve(mockJSONResponse(record))
-    if (path === `/api/monitoring-instances/${monitoringInstanceId}/runtime-facts?window=24h`) {
+    if (path === `/api/monitoring-instances/${monitoringInstanceId}/runtime-facts?window=24h&projection=detail`) {
       return Promise.resolve(mockJSONResponse(emptyRuntimeFacts(monitoringInstanceId)))
     }
     if (path === `/api/incidents?object_type=monitoring_instance&object_id=${monitoringInstanceId}`) {
@@ -481,7 +481,7 @@ describe('MonitoringDetailPage', () => {
           current_primary_issue_summary: '',
         })))
       }
-      if (path === '/api/monitoring-instances/mi_slow/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_slow/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse({
           monitoring_instance_id: 'mi_slow',
           latest_host_sample: null,
@@ -576,7 +576,7 @@ describe('MonitoringDetailPage', () => {
       if (path === '/api/monitoring-instances/mi_metadata') {
         return Promise.resolve(mockJSONResponse(initialRecord))
       }
-      if (path === '/api/monitoring-instances/mi_metadata/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_metadata/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts('mi_metadata')))
       }
       if (path === '/api/incidents?object_type=monitoring_instance&object_id=mi_metadata') {
@@ -679,7 +679,7 @@ describe('MonitoringDetailPage', () => {
       if (path === '/api/monitoring-instances/mi_metadata_runtime') {
         return Promise.resolve(mockJSONResponse(currentRecord))
       }
-      if (path === '/api/monitoring-instances/mi_metadata_runtime/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_metadata_runtime/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts('mi_metadata_runtime')))
       }
       if (path === '/api/incidents?object_type=monitoring_instance&object_id=mi_metadata_runtime') {
@@ -769,7 +769,7 @@ describe('MonitoringDetailPage', () => {
       if (path === '/api/monitoring-instances/mi_manage') {
         return Promise.resolve(mockJSONResponse(record))
       }
-      if (path === '/api/monitoring-instances/mi_manage/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_manage/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts('mi_manage')))
       }
       if (path === '/api/incidents?object_type=monitoring_instance&object_id=mi_manage') {
@@ -860,7 +860,7 @@ describe('MonitoringDetailPage', () => {
       if (path === '/api/monitoring-instances/mi_retire') {
         return Promise.resolve(mockJSONResponse(initialRecord))
       }
-      if (path === '/api/monitoring-instances/mi_retire/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_retire/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts('mi_retire')))
       }
       if (path === '/api/incidents?object_type=monitoring_instance&object_id=mi_retire') {
@@ -945,7 +945,7 @@ describe('MonitoringDetailPage', () => {
       if (path === '/api/monitoring-instances/mi_stale') {
         return Promise.resolve(mockJSONResponse(currentRecord))
       }
-      if (path === '/api/monitoring-instances/mi_stale/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_stale/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts('mi_stale')))
       }
       if (path === '/api/incidents?object_type=monitoring_instance&object_id=mi_stale') {
@@ -1145,7 +1145,8 @@ describe('MonitoringDetailPage', () => {
       cache: 'no-store',
         credentials: 'include',
     })
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/monitoring-instances/mi_001/runtime-facts?window=24h', {
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/monitoring-instances/mi_001/runtime-facts?window=24h&projection=detail', {
+      signal: expect.any(AbortSignal),
       headers: { Accept: 'application/json' },
       cache: 'no-store',
         credentials: 'include',
@@ -1929,7 +1930,7 @@ describe('MonitoringDetailPage', () => {
           updated_at: '2026-04-24T09:05:00Z',
         }))
       }
-      if (path === '/api/monitoring-instances/mi_003/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_003/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse({
           monitoring_instance_id: 'mi_003',
           latest_host_sample: hostSampleRecord('mi_003', {
@@ -1988,7 +1989,7 @@ describe('MonitoringDetailPage', () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = String(input)
       if (path === '/api/monitoring-instances/mi_conflict') return Promise.resolve(mockJSONResponse(record))
-      if (path === '/api/monitoring-instances/mi_conflict/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_conflict/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts()))
       }
       if (path.startsWith('/api/incidents')) return Promise.resolve(mockJSONResponse([]))
@@ -3137,7 +3138,7 @@ describe('MonitoringDetailPage', () => {
       if (path === `/api/monitoring-instances/${targetId}`) {
         return Promise.resolve(mockJSONResponse(targetRecord))
       }
-      if (path === `/api/monitoring-instances/${targetId}/runtime-facts?window=24h`) {
+      if (path === `/api/monitoring-instances/${targetId}/runtime-facts?window=24h&projection=detail`) {
         return Promise.resolve(mockJSONResponse(emptyRuntimeFacts(targetId)))
       }
       if (path === `/api/incidents?object_type=monitoring_instance&object_id=${targetId}`) {
@@ -4335,7 +4336,8 @@ describe('MonitoringDetailPage', () => {
     )
 
     // Initial load fetches runtime facts with the default 24h window.
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/monitoring-instances/mi_calm/runtime-facts?window=24h', {
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/monitoring-instances/mi_calm/runtime-facts?window=24h&projection=detail', {
+      signal: expect.any(AbortSignal),
       headers: { Accept: 'application/json' },
       cache: 'no-store',
       credentials: 'include',
@@ -4347,7 +4349,7 @@ describe('MonitoringDetailPage', () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some((call) =>
-          call[0] === '/api/monitoring-instances/mi_calm/runtime-facts?window=7d',
+          call[0] === '/api/monitoring-instances/mi_calm/runtime-facts?window=7d&projection=detail',
         ),
       ).toBe(true),
     )
@@ -4363,10 +4365,10 @@ describe('MonitoringDetailPage', () => {
       net_out_bytes_per_sec: 20 * 1024 * 1024,
     })
     vi.stubGlobal('fetch', detailFetch('mi_net', activeMonitoringRecord('mi_net'), (path) => {
-      if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=24h') {
+      if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=24h&projection=detail') {
         return Promise.resolve(mockJSONResponse({ ...emptyRuntimeFacts('mi_net'), latest_host_sample: uplink }))
       }
-      if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=7d') {
+      if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=7d&projection=detail') {
         requested7d = true
         return held7d.promise
       }
@@ -4405,7 +4407,7 @@ describe('MonitoringDetailPage', () => {
       })
       vi.stubGlobal('WebSocket', MockRuntimeWebSocket)
       vi.stubGlobal('fetch', detailFetch('mi_net', activeMonitoringRecord('mi_net'), (path) => {
-        if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=24h') {
+        if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=24h&projection=detail') {
           return Promise.resolve(mockJSONResponse({ ...emptyRuntimeFacts('mi_net'), latest_host_sample: historical }))
         }
         if (path === '/api/monitoring-instances/mi_net/runtime-facts?window=realtime') {
@@ -5369,10 +5371,10 @@ describe('MonitoringDetailPage', () => {
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
         const path = String(input)
         if (path === '/api/monitoring-instances/mi_001') return mockJSONResponse(sampleDetail)
-        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=24h') {
+        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=24h&projection=detail') {
           return mockJSONResponse({ monitoring_instance_id: 'mi_001', latest_host_sample: null, recent_host_samples: [] })
         }
-        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=7d') {
+        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=7d&projection=detail') {
           return mockJSONResponse({ monitoring_instance_id: 'mi_001', latest_host_sample: null, recent_host_samples: [] })
         }
         if (path.startsWith('/api/incidents')) return mockJSONResponse([])
@@ -5439,7 +5441,8 @@ describe('MonitoringDetailPage', () => {
       expect(screen.getByTestId('location-probe')).toHaveTextContent('return_vps=vps_tokyo_origin')
       expect(screen.getByTestId('location-probe')).not.toHaveTextContent('window=')
       expect(screen.getByTestId('location-probe')).toHaveAttribute('data-state', JSON.stringify(navState))
-      expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances/mi_001/runtime-facts?window=24h', {
+      expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances/mi_001/runtime-facts?window=24h&projection=detail', {
+        signal: expect.any(AbortSignal),
         headers: { Accept: 'application/json' },
         cache: 'no-store',
         credentials: 'include',
@@ -5454,7 +5457,7 @@ describe('MonitoringDetailPage', () => {
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
         const path = String(input)
         if (path === '/api/monitoring-instances/mi_001') return mockJSONResponse(sampleDetail)
-        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=24h') {
+        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=24h&projection=detail') {
           return mockJSONResponse({ monitoring_instance_id: 'mi_001', latest_host_sample: null, recent_host_samples: [] })
         }
         if (path.startsWith('/api/incidents')) return mockJSONResponse([])
@@ -5537,7 +5540,7 @@ describe('MonitoringDetailPage', () => {
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
         const path = String(input)
         if (path === '/api/monitoring-instances/mi_001') return mockJSONResponse(sampleDetail)
-        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=24h') {
+        if (path === '/api/monitoring-instances/mi_001/runtime-facts?window=24h&projection=detail') {
           return mockJSONResponse({ monitoring_instance_id: 'mi_001', latest_host_sample: null, recent_host_samples: [] })
         }
         if (path.startsWith('/api/incidents') || path.startsWith('/api/events')) return mockJSONResponse([])
@@ -5717,7 +5720,7 @@ describe('MonitoringDetailPage', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const path = String(input)
         if (path === '/api/monitoring-instances/mi_retire_counts') return mockJSONResponse(record)
-        if (path === '/api/monitoring-instances/mi_retire_counts/runtime-facts?window=24h') {
+        if (path === '/api/monitoring-instances/mi_retire_counts/runtime-facts?window=24h&projection=detail') {
           return mockJSONResponse(emptyRuntimeFacts('mi_retire_counts'))
         }
         if (path.startsWith('/api/incidents') || path.startsWith('/api/events')) return mockJSONResponse([])

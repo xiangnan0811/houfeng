@@ -306,6 +306,7 @@ describe('MonitoringComparePage', () => {
       const path = String(input)
       if (path === '/api/monitoring-instances/mi_a') return mockJSONResponse(monitoringInstanceRecord('mi_a', 'Tokyo Edge'))
       if (path === '/api/monitoring-instances/mi_b') return mockJSONResponse(monitoringInstanceRecord('mi_b', 'Osaka Core'))
+      if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h&projection=detail') return mockJSONResponse(runtimeFacts('mi_a'))
       if (path === '/api/monitoring-instances/mi_a/runtime-facts?window=24h') return mockJSONResponse(runtimeFacts('mi_a'))
       if (path === '/api/monitoring-instances/mi_b/runtime-facts?window=24h') return mockJSONResponse(runtimeFacts('mi_b'))
       if (path === '/api/incidents?object_type=monitoring_instance&object_id=mi_a') return mockJSONResponse([])
@@ -370,7 +371,8 @@ describe('MonitoringComparePage', () => {
     expect(screen.getByTestId('detail-probe')).toHaveTextContent('/monitoring/mi_a?return_vps=vps_tokyo_origin')
     expect(screen.getByTestId('detail-probe')).not.toHaveTextContent('id=')
     expect(JSON.parse(screen.getByTestId('detail-probe').getAttribute('data-state')!)).toEqual(navState)
-    expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances/mi_a/runtime-facts?window=24h', {
+    expect(fetchMock).toHaveBeenCalledWith('/api/monitoring-instances/mi_a/runtime-facts?window=24h&projection=detail', {
+      signal: expect.any(AbortSignal),
       headers: { Accept: 'application/json' },
       cache: 'no-store',
       credentials: 'include',

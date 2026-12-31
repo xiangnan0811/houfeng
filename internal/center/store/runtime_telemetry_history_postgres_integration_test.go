@@ -59,23 +59,6 @@ func TestPostgresRuntimeHistoryIncludesOverlappingLateRawAndArchives(t *testing.
 	if facts.Window.SampleCount != 4 || facts.LatestHostSample == nil || facts.LatestHostSample.SyncBatchID != "live" {
 		t.Fatalf("summary/latest = %#v / %#v", facts.Window, facts.LatestHostSample)
 	}
-	baselineWindow := runtimefacts.WindowRequest{Key: "30d", StartedAt: now.Add(-30 * 24 * time.Hour), EndedAt: now, BucketCount: 720}
-	repo := NewPostgresRuntimeFactsRepository(db)
-	full, err := repo.GetMonitoringInstanceRuntimeFacts(ctx, id, baselineWindow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	baselineWindow.HostPointsOnly = true
-	baseline, err := repo.GetMonitoringInstanceRuntimeFacts(ctx, id, baselineWindow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(full.HostMetricPoints, baseline.HostMetricPoints) {
-		t.Fatal("baseline changed raw, late, archived or missing points")
-	}
-	if baseline.LatestHostSample != nil || len(baseline.HistoryWindows) != 0 || len(baseline.HeartbeatHistory) != 0 {
-		t.Fatal("baseline retained unrelated history")
-	}
 	foundReal := false
 	for _, p := range facts.HostMetricPoints {
 		if p.ObservedAt.Equal(points[0].At) && p.CPUUsagePct != nil && *p.CPUUsagePct == 100 && p.MemUsedPct != nil && *p.MemUsedPct == 10 && p.PrecisionSeconds == 300 {
@@ -143,6 +126,66 @@ func TestPostgresRuntimeHistoryIncludesOverlappingLateRawAndArchives(t *testing.
 	}
 	update()
 	checkGap(true)
+	// An event in the middle of a flat run isn't selected as a representative.
+	eventAt := before.Add(time.Minute)
+	eventRun := telemetry.Compress([]telemetry.Sample{
+		{At: before, Values: map[string]float64{"cpu_usage_pct": 0}},
+		{At: eventAt, Event: true, Values: map[string]float64{"cpu_usage_pct": 0}},
+		{At: before.Add(2 * time.Minute), Values: map[string]float64{"cpu_usage_pct": 0}},
+		{At: left}, {At: right}, {At: after},
+	})
+	for _, p := range eventRun.Points {
+		if p.At.Equal(eventAt) {
+			t.Fatal("fixture event unexpectedly selected as a representative")
+		}
+	}
+	b, err := json.Marshal(eventRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(ctx, `update telemetry_windows set payload=$3::jsonb where monitoring_instance_id=$1 and bucket_at=$2 and kind='host'`, id, day, string(b)); err != nil {
+		t.Fatal(err)
+	}
+	baselineWindow := runtimefacts.WindowRequest{Key: "30d", StartedAt: now.Add(-30 * 24 * time.Hour), EndedAt: now, BucketCount: 720}
+	repo := NewPostgresRuntimeFactsRepository(db)
+	full, err := repo.GetMonitoringInstanceRuntimeFacts(ctx, id, baselineWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineWindow.HostPointsOnly = true
+	baseline, err := repo.GetMonitoringInstanceRuntimeFacts(ctx, id, baselineWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(full.HostMetricPoints, baseline.HostMetricPoints) {
+		t.Fatal("baseline changed raw, late, archived or missing points")
+	}
+	if baseline.LatestHostSample != nil || len(baseline.HistoryWindows) != 0 || len(baseline.HeartbeatHistory) != 0 {
+		t.Fatal("baseline retained unrelated history")
+	}
+	var hasGap, hasEvent bool
+	for _, p := range full.HostMetricPoints {
+		if p.ObservedAt.Equal(bridge) && p.SampleCount == 0 {
+			hasGap = true
+		}
+		if p.ObservedAt.Equal(eventAt) && p.PrecisionSeconds == 86400 && p.CPUUsagePct != nil && *p.CPUUsagePct == 0 {
+			hasEvent = true
+		}
+	}
+	if !hasGap || !hasEvent {
+		t.Fatalf("gap=%v independent event=%v", hasGap, hasEvent)
+	}
+	// The oldest possible overlapping daily bucket must survive the index bound.
+	for _, delta := range []time.Duration{-time.Microsecond, 0} {
+		start := day.Add(24*time.Hour + delta)
+		windows, err := LoadTelemetryWindows(ctx, db, id, "host", start, day.Add(24*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(windows) == 1) != (delta < 0) {
+			t.Fatalf("daily overlap at %s: %d windows", delta, len(windows))
+		}
+	}
 	insertRuntimeFactsHostSample(t, ctx, db, id, bridge, now.Add(-time.Minute), "current", 20, 0, true, "bridge")
 	checkGap(false)
 	segments = []telemetry.Sample{{At: before}, {At: left}, {At: bridge, Backfilled: true}, {At: right}, {At: after}}

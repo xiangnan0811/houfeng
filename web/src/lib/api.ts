@@ -57,6 +57,7 @@ import type {
   TargetLifecycleReview,
   MonitoringInstanceRecord,
   MonitoringInstanceRuntimeFacts,
+  HostMetricPoint,
   MonitoringInstanceSparklinesResponse,
   MonitoringInstanceRuntimeSummariesResponse,
   ProbeItemRecord,
@@ -173,6 +174,32 @@ export function getMonitoringInstanceRuntimeFacts(monitoringInstanceId: string, 
   return requestJSON<MonitoringInstanceRuntimeFacts>(
     `/api/monitoring-instances/${monitoringInstanceId}/runtime-facts?window=${timeWindow}`,
   ).then(withHostEventPoints)
+}
+
+export async function getMonitoringInstanceDetailFacts(instanceId: string, timeWindow: string, signal?: AbortSignal): Promise<MonitoringInstanceRuntimeFacts> {
+  const query = new URLSearchParams({ window: timeWindow })
+  if (timeWindow !== 'realtime') query.set('projection', 'detail')
+  const facts = await requestJSON<MonitoringInstanceRuntimeFacts>(
+    `/api/monitoring-instances/${encodeURIComponent(instanceId)}/runtime-facts?${query}`,
+    signal ? { signal } : undefined,
+  )
+  // Restore snapshot-only readouts before any legacy event projection can
+  // collapse simultaneous raw and archived observations to one timestamp.
+  for (const window of facts.history_windows ?? []) {
+    for (const samples of [window.payload.Points, window.payload.Events]) {
+      for (const sample of samples ?? []) {
+        if (sample.PointIndex === undefined) continue
+        const point = facts.host_metric_points?.[sample.PointIndex]
+        if (!point?.precision_seconds || point.observed_at !== sample.At) throw new Error('归档快照与曲线点不一致')
+        const values = (sample.Values ??= {})
+        for (const key in point) {
+          const value = point[key as keyof HostMetricPoint]
+          if (typeof value === 'number' && key !== 'sample_count' && key !== 'precision_seconds') values[key] = value
+        }
+      }
+    }
+  }
+  return facts.history_windows?.[0]?.source_spans ? facts : withHostEventPoints(facts)
 }
 
 export function getMonitoringInstanceBaseline(monitoringInstanceId: string, signal?: AbortSignal) {

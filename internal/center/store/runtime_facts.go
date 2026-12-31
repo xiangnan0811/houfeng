@@ -67,17 +67,6 @@ const runtimeFactsLatestHostSampleSQL = `
 		order by hs.observed_at desc, hs.is_backfilled asc, hs.received_at desc, hs.id desc
 		limit 1`
 
-const runtimeFactsHostSampleWindowSummarySQL = `
-			select
-				min(observed_at),
-				max(observed_at),
-				count(*)::integer
-			from host_samples
-			where monitoring_instance_id = $1
-				and observed_at >= $2
-				and observed_at <= $3
-				and received_at <= $4`
-
 const runtimeFactsHostMetricPointsSQL = `
 		with bucketed as (
 			select
@@ -85,6 +74,7 @@ const runtimeFactsHostMetricPointsSQL = `
 					floor(extract(epoch from (observed_at - $2::timestamptz)) / $5::double precision)::integer,
 					$4 - 1
 				) as bucket,
+				observed_at,
 				cpu_usage_pct,
 				cpu_rates_valid,
 				mem_used_pct,
@@ -139,7 +129,8 @@ const runtimeFactsHostMetricPointsSQL = `
 			avg(bucketed.disk_read_bytes_per_sec)::double precision,
 			avg(bucketed.disk_write_bytes_per_sec)::double precision,
 			case when count(distinct bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) = 1
-				then min(bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) end
+				then min(bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) end,
+			min(bucketed.observed_at), max(bucketed.observed_at)
 		from generate_series(0, $4 - 1) as buckets(bucket)
 		left join bucketed on bucketed.bucket = buckets.bucket
 		group by buckets.bucket
@@ -346,10 +337,6 @@ func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx c
 		} else {
 			facts.LatestHostSample = &latest
 		}
-
-		if err := scanRuntimeWindowSummary(r.db.QueryRow(ctx, runtimeFactsHostSampleWindowSummarySQL, monitoringInstanceID, window.StartedAt, window.EndedAt, readAt), &facts.Window); err != nil {
-			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query host sample window summary for monitoring instance %q: %w", monitoringInstanceID, err)
-		}
 	}
 
 	bucketSeconds := window.EndedAt.Sub(window.StartedAt).Seconds() / float64(window.BucketCount)
@@ -360,7 +347,7 @@ func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx c
 	defer rows.Close()
 	for rows.Next() {
 		var point runtimefacts.HostMetricPoint
-		if err := scanHostMetricPoint(rows, &point); err != nil {
+		if err := scanHostMetricPoint(rows, &point, &facts.Window); err != nil {
 			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("scan host metric point for monitoring instance %q: %w", monitoringInstanceID, err)
 		}
 		facts.HostMetricPoints = append(facts.HostMetricPoints, point)
@@ -448,27 +435,9 @@ type runtimeFactsScanner interface {
 	Scan(...any) error
 }
 
-func scanRuntimeWindowSummary(scanner runtimeFactsScanner, summary *runtimefacts.RuntimeWindowSummary) error {
+func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMetricPoint, summary *runtimefacts.RuntimeWindowSummary) error {
 	var (
-		availableStartedAt sql.NullTime
-		availableEndedAt   sql.NullTime
-	)
-	if err := scanner.Scan(&availableStartedAt, &availableEndedAt, &summary.SampleCount); err != nil {
-		return err
-	}
-	if availableStartedAt.Valid {
-		startedAt := availableStartedAt.Time.UTC()
-		summary.AvailableStartedAt = &startedAt
-	}
-	if availableEndedAt.Valid {
-		endedAt := availableEndedAt.Time.UTC()
-		summary.AvailableEndedAt = &endedAt
-	}
-	return nil
-}
-
-func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMetricPoint) error {
-	var (
+		first, last          sql.NullTime
 		cpuUsagePct          sql.NullFloat64
 		memUsedPct           sql.NullFloat64
 		diskUsedPct          sql.NullFloat64
@@ -503,8 +472,18 @@ func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMe
 		&diskReadBytesPerSec,
 		&diskWriteBytesPerSec,
 		&networkRateScope,
+		&first, &last,
 	); err != nil {
 		return err
+	}
+	// Buckets arrive in order. Only actual observations establish coverage.
+	if first.Valid {
+		if summary.AvailableStartedAt == nil {
+			summary.AvailableStartedAt = new(first.Time.UTC())
+			summary.AvailableEndedAt = new(time.Time)
+		}
+		*summary.AvailableEndedAt = last.Time.UTC()
+		summary.SampleCount += point.SampleCount
 	}
 	point.CPUUsagePct = nullableFloat64Ptr(cpuUsagePct)
 	point.MemUsedPct = nullableFloat64Ptr(memUsedPct)

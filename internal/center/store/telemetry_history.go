@@ -33,9 +33,12 @@ type telemetryWindowQueryer interface {
 // only complete windows for counts and statistics, and may filter Points by At.
 // Profiles predating the optional telemetry table have no archived windows.
 func LoadTelemetryWindows(ctx context.Context, db telemetryWindowQueryer, instanceID, kind string, since, until time.Time) ([]TelemetryWindow, error) {
+	// Migration 0091 caps every source span at 86400 seconds. Bound the
+	// primary-key scan, then check the actual overlap for shorter windows.
 	rows, err := db.Query(ctx, `select kind, bucket_at, span_seconds, payload
 		from public.telemetry_windows
 		where monitoring_instance_id = $1 and kind = $2
+		  and bucket_at > $3::timestamptz - interval '86400 seconds'
 		  and bucket_at <= $4 and bucket_at + span_seconds * interval '1 second' > $3
 		order by bucket_at, span_seconds`, instanceID, kind, since, until)
 	if err != nil {

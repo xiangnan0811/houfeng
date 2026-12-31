@@ -511,7 +511,8 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 | 无选择且未打开批量操作 | 批量 bar 不渲染 |
 | 打开批量操作但未全选 | 显示范围/选择入口，不显示实际批量动作按钮 |
 
-- 监控详情默认使用 URL 中的历史窗口（缺省 24h）。所有窗口都连接同源 runtime-stream WebSocket，每个实例最多一条连接。实时窗口订阅采样和在线证据。24h、7d、30d、90d、1y、all 使用 `include_samples=false` 仅更新页头在线证据，图表保持所选历史快照。切换窗口或实例关闭旧连接，并丢弃旧连接的迟到消息。连接状态、可信心跳与主机采样是独立事实。样本、回填和握手成功不能证明可信在线，uptime 不由浏览器递增。命令抽屉在命令待完成时使用有界生命周期的轮询，其他页面不增加常驻轮询。
+- 监控详情从 URL 解析窗口（缺省 24h）。同一实例的 24h、7d、30d、90d、1y、all 共用一条 `include_samples=false` 的同源 runtime-stream WebSocket，仅更新页头在线证据。历史窗口互切只读取所选窗口的精简运行事实，保留在线证据和原有超时、重连计时，不因此重读实例。实时窗口读取完整快照并订阅采样和在线证据。实时与历史互切、切换实例或重置绑定时关闭旧连接，丢弃迟到消息；切换实例或重置绑定还须清除旧证据。
+- 新窗口、实例切换、刷新、绑定重置和离开详情会取消被替代的运行事实请求。取消不显示错误，旧响应不得覆盖新快照。手动刷新仍读取实例、所选窗口运行事实、异常及事件，在线证据单独重试。连接状态、可信心跳与主机采样是独立事实。样本、回填和握手成功不能证明可信在线，uptime 不由浏览器递增。命令抽屉在命令待完成时使用有界生命周期的轮询，其他页面不增加常驻轮询。
 - 详情 record、runtime-facts、settings、异常、事件与关联各自维护请求代次和局部错误/重试；新窗口未成功读取前不能把旧窗口数据标成新窗口。runtime-facts.read_at 是快照读取时间；最新样本来自服务端当前绑定投影，历史桶可保留旧观测。空桶及 network_rates_valid 非 true 的网络证据保持缺测，有效零值保留。较新的权威空快照可以清除旧绑定样本；迟到的较旧快照不能覆盖其 read_at 之后已收到的新实时证据。
 - 网络图未悬停时的当前读数来自所显示快照的最新原始主机样本，各时间窗口一致；该样本的网络速率缺测或快照没有原始样本时显示缺口，不使用同桶或更早的有效平均值。曲线和悬停读数仍来自历史桶。历史桶有同一口径的有效网络样本时返回 `network_rate_scope`，值为 `uplink`（选定上联）或 `legacy`（旧版接口合计）。一个桶内的有效网络样本同时含两种口径时，上下行均缺测，其他指标与样本数照常返回。网络趋势查询（sparklines）同样只统计有效速率并保留有效零；混合口径桶为空，相邻两个单一口径桶的口径不同时，新口径的首个桶留空以断开曲线，之后正常返回。
 
@@ -533,7 +534,7 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 
 - `GET /api/monitoring-instances` 和 `GET /api/monitoring-instances/{id}` 的实例记录可带 `heartbeat_reconnect_until?: string | null`，表示 Center 给出的 RFC3339 重连截止时间。仅当前、未归档、已接入、启用且已绑定的实例在截止前显示“等待重新连接”，并说明 Center 刚刚恢复，正在等待 Agent 上报新的可信心跳。缺省、空、无效或已经到期时按原规则展示。
 - 等待期间保留最后可信在线时间、已有活跃异常、级别、数量及摘要，不把等待计入正常，也不因旧心跳额外显示数据陈旧、心跳超时或失联。采样、连接中断和监控控制仍独立展示。服务端清空截止时间或到期后恢复原有判断，退出等待本身不代表活跃异常已经恢复。
-- 有等待实例时，可见列表只重读列表，详情只重读当前实例，每 5 秒检查一次，恢复可见时立即检查。详情在自动重连、手动重试或切换时间窗口后首次收到在线证据时重读一次，等待中的可信时间发生变化也触发重读。重读失败时在下一次有效在线证据到达后重试。WebSocket 消息格式不变，不能仅凭样本、回填、连接成功或在线时间推进提前解除等待。刷新失败保留上次结果并提示，截止时间仍生效。没有待重连实例时停止定时重读。详情后台重读不得覆盖资料、编辑令牌、管理确认、命令状态或历史图表。
+- 有等待实例时，可见列表只重读列表，详情只重读当前实例，每 5 秒检查一次，恢复可见时立即检查。详情在自动重连、手动重试在线证据或实时与历史互切后首次收到有效在线证据时重读一次实例，等待中的可信时间发生变化也触发重读。重读失败时在下一次有效在线证据到达后重试。WebSocket 消息格式不变，不能仅凭样本、回填、连接成功或在线时间推进提前解除等待。刷新失败保留上次结果并提示，截止时间仍生效。没有待重连实例时停止定时重读。详情后台重读不得覆盖资料、编辑令牌、管理确认、命令状态或历史图表。
 - `MonitoringPage.test.tsx`、`useMonitoringDetailSources.onlineEvidence.test.tsx` 和 `web/e2e/monitoring-online-evidence.spec.ts` 覆盖资格、正常筛选、已有异常、窄屏、重连发现、截止边界、读取失败和服务端提前清空后自动退出。
 
 ### 监控详情在线证据刷新与中断
@@ -556,19 +557,21 @@ MonitoringPage 是运行证据扫描页。主路径是 attention tabs → 可见
 
  Abnormal states use a filled notice well: 4px severity rail, tinted surface, mark + title + detail, and the action inside the well next to the copy (`查看事件`, `处置绑定冲突`). Binding conflict, active incidents, stale-without-incident, missing heartbeat on a bound instance, maintenance, pause, runtime-action error, and runtime-metric error share that surface. Never-bound stays the header CTA and does not add a missing-heartbeat well. Incident duration reads 已持续 N, not 持续 N 前. Provider-relation failures belong in the identity row, not here.
 
- The URL-backed default window is 24h, and the single range control sits in the resource-trend section head. It still governs the whole chart section. Every window opens the runtime WebSocket for online evidence; only realtime subscribes to samples. Historical charts retain their selected snapshot. The connection word sits beside the control, and connection status is not heartbeat evidence. Interrupted evidence is labelled as a previous read, with no current online conclusion.
+ The URL-backed default window is 24h, and the single range control sits in the resource-trend section head. It still governs the whole chart section. Historical windows share the instance’s online evidence stream and retain their selected snapshot. Only realtime subscribes to samples. The connection word sits beside the control, and connection status is not heartbeat evidence. Interrupted evidence is labelled as a previous read, with no current online conclusion.
 
 资源趋势使用同一时间轴的八行曲线，分别显示 CPU、内存与交换、磁盘容量、Inode、1/5/15 分钟负载、I/O 等待与磁盘繁忙、网络下行与上行、磁盘读取与写入。双序列共用纵轴。CPU 和 I/O 等待分行。聚焦放大一行时，其余行仍按同一时刻读数。鼠标悬停、点击锁定和键盘定位共用同一选择，Escape 解除锁定。切换实例或窗口清除旧选择。
 
 当前点、桶均值、归档实采和回填必须明确区分。缺样桶只保留时间位置，不计入最新、峰值、同期中位数或连线。真实零值仍显示。只有绑定样本或选中时刻的真实快照可以提供 CPU 窃取率。选择归档峰值时，其余指标显示同一时刻的值，不能各自取峰值。历史统计按指标有效样本数加权。心跳回填和实时接收分开计数，空窗口不伪造可用时间范围。只有最新网络快照时仍展示采样时间、速率及口径，曲线区明确显示无样本。运行时长不得由浏览器自行递增。
 
-详情和单图放大共享完整刻度、局部刻度与七日基线开关。完整刻度从零开始，局部刻度按本行所有曲线及已显示的基线留出余量。鼠标悬停、触摸点按和键盘定位在当前图内靠近选点显示时间和各序列读数，提示随左右空间换侧，避开选点。再次点按同一位置或在图上按 Escape 解除锁定。
+详情和单图放大共享完整刻度、局部刻度与七日基线开关。完整刻度从零开始，局部刻度按本行所有曲线及已显示的基线留出余量。鼠标悬停、触摸点按和键盘定位共用一个选中时刻。详情八行沿同一游标在各自图内就近显示读数，时间只标一次。八行无法同屏或空间不足时，在选点旁合并显示全部八组十四条序列，单图放大也使用这一浮层。提示随空间换侧，窄屏可移至选点上方或下方，保持选点可见且不溢出。缺测显示“—”，不借用其他时刻的值，保留真实零值和已开启的当前资源主线基线。再次点按同一位置或在图上按 Escape 解除锁定。
 
 历史窗口按显示桶宽判断相邻原始桶和归档实采点的连续性，密集归档不能使近期连续桶断线或被标成尾部无样本。实时窗口使用实际采样节奏。显式空桶、指标缺失和网络口径切换处保留断点，长时间空档不跨线。单个有效点也应可见。
 
 实时样本不足三个时，连线及尾部静默按生效主机采样档位判断。按规则顺序取首个命中实例标签且指定主机频率的覆盖值，否则使用全局档位。最快档兼容 3 秒和 5 秒采样。放大图注明显示点均值，混合窗口按点数统计，标明归档实采或桶均值。显示桶宽不代表归档点之间的时间间隔。
 
-七日基线由用户显式开启，当前 30 天窗口复用已加载的完整快照，否则按实例读取 `runtime-facts?window=30d&projection=baseline` 的 `host_metric_points`。单次失败提供重试，关闭或离开时取消在途读取，切换实例后旧响应不能覆盖新实例。前七天每天在同一时刻前后半小时内取该指标最近的一个有效点，跳过缺测，保留真实零值，至少四天有样本才取中位数。基线和归档读取不改变所选窗口和实时订阅。入口延迟与双机对比保持各自的坐标、数据源和独立缩放语义。
+原始桶和归档实采可以具有相同时间戳。键盘逐点移动保留来源，选择归档峰值时，统计、详情和放大图均显示对应实采点。
+
+七日基线由用户显式开启，当前 30 天窗口复用已加载的 `projection=detail` 曲线点，否则按实例读取 `runtime-facts?window=30d&projection=baseline` 的 `host_metric_points`。单次失败提供重试，关闭或离开时取消在途读取，切换实例后旧响应不能覆盖新实例。前七天每天在同一时刻前后半小时内取该指标最近的一个有效点，跳过缺测，保留真实零值，至少四天有样本才取中位数。基线和归档读取不改变所选窗口和实时订阅。入口延迟与双机对比保持各自的坐标、数据源和独立缩放语义。
 
 基线只对照每行主序列。即使与实测重合，也保留可辨的虚线与选点基线读数。详情按可绘制的曲线、放大图按当前指标区分读取中、失败、无数据和同期样本不足。长窗口标明最近 30 天的历史覆盖限制，缺少同期依据的部分留空。
 
