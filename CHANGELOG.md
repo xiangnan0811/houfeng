@@ -155,6 +155,13 @@
 * **web:** stabilize service Modal information groups and full-width entry copying, align stale observation source times and adjacent refresh actions, clarify actual report destinations and pending-cancellation billing dates, and prevent short dialogs from scrolling the main workspace underneath.
 * **web:** restore the monitoring detail mount guard during StrictMode effect replay so successful linked-VPS reads appear and the real VPS return link becomes available, while retaining route and request ownership guards.
 
+## [1.48.1](https://github.com/xiangnan0811/houfeng/compare/v1.48.0...v1.48.1) (2026-12-31)
+
+
+### Performance
+
+* **monitoring:** 精简列表和历史详情读取，联动显示八组趋势读数 ([#758](https://github.com/xiangnan0811/houfeng/issues/758)) ([ac0dc25](https://github.com/xiangnan0811/houfeng/commit/ac0dc25022886af2a9846b30990fed1d347a2fbb))
+
 ## [1.48.0](https://github.com/xiangnan0811/houfeng/compare/v1.47.0...v1.48.0) (2026-12-31)
 
 
