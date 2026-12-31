@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"houfeng/internal/center/recoveryimages"
+	"houfeng/internal/center/upgradebackup"
 )
 
 var beijing = time.FixedZone("Asia/Shanghai", 8*3600)
@@ -33,24 +34,26 @@ func (p policy) today(now time.Time) time.Time {
 }
 
 type archive struct {
-	ID      string    `json:"id"`
-	Kind    string    `json:"kind"`
-	Created time.Time `json:"created_at"`
-	Bytes   int64     `json:"bytes"`
-	SHA     string    `json:"sha256"`
+	ID       string    `json:"id"`
+	Kind     string    `json:"kind"`
+	Created  time.Time `json:"created_at"`
+	Bytes    int64     `json:"bytes"`
+	SHA      string    `json:"sha256"`
+	evidence upgradebackup.Evidence
 }
 
 type ledger struct {
-	Policy       policy
-	Daily        string
-	Covered      string
-	PendingSince time.Time
-	Manual       bool
-	RetryAt      time.Time
-	Error        string
-	Archives     []archive
-	Retiring     []string
-	Publishing   string
+	Policy          policy
+	Daily           string
+	Covered         string
+	PendingSince    time.Time
+	Manual          bool
+	RetryAt         time.Time
+	Error           string
+	Archives        []archive
+	UpgradeEvidence map[string]upgradebackup.Evidence `json:",omitempty"`
+	Retiring        []string
+	Publishing      string
 }
 
 // The slot belongs to the scheduled Beijing date, even if the host boots the
@@ -127,6 +130,15 @@ func (s *ledger) complete(a archive, revision string) {
 		}
 	}
 	s.Archives = kept
+	evidence := make(map[string]upgradebackup.Evidence, len(kept))
+	for _, item := range kept {
+		if item.ID == a.ID && a.evidence.Identity.DeploymentID != "" {
+			evidence[item.ID] = a.evidence
+		} else if old, ok := s.UpgradeEvidence[item.ID]; ok {
+			evidence[item.ID] = old
+		}
+	}
+	s.UpgradeEvidence = evidence
 }
 
 type manager struct {
@@ -233,10 +245,29 @@ func (m *manager) retire() error {
 	if len(m.state.Retiring) == 0 {
 		return nil
 	}
-	for _, id := range m.state.Retiring {
-		if err := m.removePair(id); err != nil {
-			return err
+	var remaining []string
+	removed := false
+	if err := upgradebackup.WithLock(m.root, func() error {
+		for _, id := range m.state.Retiring {
+			pinned, err := upgradebackup.IsPinned(m.root, id)
+			if err != nil {
+				return err
+			}
+			if pinned {
+				remaining = append(remaining, id)
+				continue
+			}
+			if err := m.removePair(id); err != nil {
+				return err
+			}
+			removed = true
 		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !removed {
+		return nil
 	}
 	if err := recoveryimages.Prune(m.export); err != nil {
 		return err
@@ -245,7 +276,7 @@ func (m *manager) retire() error {
 		return err
 	}
 	s := m.state
-	s.Retiring = nil
+	s.Retiring = remaining
 	return m.save(s)
 }
 func (m *manager) notify() {

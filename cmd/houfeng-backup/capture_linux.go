@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 	"houfeng/internal/center/composerecovery"
 	"houfeng/internal/center/recoveryimages"
+	"houfeng/internal/center/upgradebackup"
 )
 
 func dockerOutput(ctx context.Context, args ...string) (string, error) {
@@ -118,6 +119,7 @@ func (m *manager) create(parent context.Context, a archive) (archive, error) {
 	if err = recoveryimages.Link(m.export, a.ID, report.Identity, report.ScannerRef); err != nil {
 		return archive{}, err
 	}
+	a.evidence = upgradebackup.Evidence{Identity: report.Identity, ScannerRef: report.ScannerRef}
 	return publish(path, m.export, a)
 }
 func publish(path, dir string, a archive) (archive, error) {

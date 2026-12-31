@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -9,7 +10,99 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"houfeng/internal/center/recordbackup"
+	"houfeng/internal/center/upgradebackup"
 )
+
+func TestRetirementKeepsPinnedArchiveUntilRelease(t *testing.T) {
+	work := filepath.Join(t.TempDir(), "project")
+	root := work + ".backups"
+	export := filepath.Join(root, "export")
+	if err := os.MkdirAll(export, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := manager{root: root, export: export}
+	a := newArchive(time.Now(), "daily")
+	a.Bytes, a.SHA = 1, strings.Repeat("0", 64)
+	a.evidence = upgradebackup.Evidence{Identity: recordbackup.ComposeBundleIdentity{DeploymentID: "dp-test"}}
+	s := ledger{Policy: policy{true, "04:00", 1}}
+	s.complete(a, "revision")
+	if err := m.save(s); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(export, a.ID)
+	if err := os.WriteFile(path, []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pins := filepath.Join(root, "upgrade-pins")
+	if err := os.Mkdir(pins, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(struct {
+		Archive  archive                `json:"archive"`
+		Evidence upgradebackup.Evidence `json:"evidence"`
+	}{a, a.evidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pins, "op.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := newArchive(time.Now(), "manual")
+	otherPath := filepath.Join(export, other.ID)
+	if err := os.WriteFile(otherPath, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.Archives = nil
+	s.Retiring = []string{a.ID, other.ID}
+	if err := m.save(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.retire(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil || len(m.state.Retiring) != 1 {
+		t.Fatalf("pinned archive retired: %v", err)
+	}
+	if _, err := os.Stat(otherPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unrelated retirement blocked: %v", err)
+	}
+	if err := upgradebackup.Release(work, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.retire(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || len(m.state.Retiring) != 0 {
+		t.Fatalf("retirement after release: %v", err)
+	}
+}
+
+func TestCaptureEvidenceStaysPrivate(t *testing.T) {
+	a := newArchive(time.Now(), "manual")
+	a.evidence = upgradebackup.Evidence{Identity: recordbackup.ComposeBundleIdentity{DeploymentID: "dp-test"}}
+	s := ledger{Policy: policy{true, "04:00", 1}}
+	s.complete(a, "revision")
+	body, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored ledger
+	if err := json.Unmarshal(body, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.UpgradeEvidence[a.ID].Identity.DeploymentID != "dp-test" {
+		t.Fatal("missing catalog evidence")
+	}
+	public, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(public), "dp-test") {
+		t.Fatal("deployment evidence leaked into management API")
+	}
+}
 
 func TestBackupCalendarAndIdentityChanges(t *testing.T) {
 	now := time.Date(2026, 12, 18, 19, 59, 0, 0, time.UTC)
