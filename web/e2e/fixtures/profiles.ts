@@ -1330,6 +1330,10 @@ export function monitoringInstanceDetailProfile(monitoringInstanceId = 'mi_001')
       status: 200,
       body: runtimeFacts24h,
     },
+    [apiRouteKey('GET', `/api/monitoring-instances/${monitoringInstanceId}/runtime-facts?window=24h&projection=detail`)]: {
+      status: 200,
+      body: runtimeFacts24h,
+    },
     [apiRouteKey('GET', `/api/monitoring-instances/${monitoringInstanceId}/onboarding`)]: {
       status: 200,
       body: onboarding,

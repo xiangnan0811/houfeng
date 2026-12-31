@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -92,7 +93,7 @@ const getMonitoringInstanceSparklinesSQL = `
 	select monitoring_instance_id, ` + monitoringSparklineSampleColumns + `
 	from host_samples
 	where observed_at >= $1
-	order by monitoring_instance_id, observed_at asc`
+	order by monitoring_instance_id, observed_at, id`
 
 // Each sample has an instance foreign key. Enumerate those instances and scan
 // each time range in order so the instance/time index bounds the list read.
@@ -104,8 +105,46 @@ const getRecentMonitoringInstanceSparklinesSQL = `
 		from host_samples
 		where monitoring_instance_id = mi.monitoring_instance_id
 			and observed_at >= $1
-		order by observed_at asc
+		order by observed_at, id
 	) hs`
+
+// Keep the same per-instance ordered scan as the raw path. Sequence numbers
+// preserve its addition order (including ties) through the grouping sort.
+const listSparklineBucketsSQL = `
+	select mi.monitoring_instance_id, b.*
+	from monitoring_instances mi
+	cross join lateral (
+		select bucket,
+			coalesce(sum(cpu order by seq), 0), count(cpu),
+			coalesce(sum(mem order by seq), 0), count(mem),
+			coalesce(sum(disk order by seq), 0), count(disk)
+		from (
+			select width_bucket(observed_at, $2::timestamptz[]) as bucket,
+				row_number() over (order by observed_at, id) as seq,
+				case when cpu_rates_valid is not false and cpu_usage_pct between 0 and 100
+					and cpu_iowait_pct between 0 and 100 and cpu_steal_pct between 0 and 100
+					then cpu_usage_pct end as cpu,
+				case when mem_used_pct > '-Infinity' and mem_used_pct < 'Infinity' then mem_used_pct end as mem,
+				case when disk_used_pct > '-Infinity' and disk_used_pct < 'Infinity' then disk_used_pct end as disk
+			from host_samples
+			where monitoring_instance_id = mi.monitoring_instance_id and observed_at >= $1
+		) samples
+		group by bucket
+	) b`
+
+// width_bucket counts crossed thresholds. Find the first representable PostgreSQL
+// instant in each next bucket using the raw path's nanosecond float arithmetic.
+func listSparklineThresholds(since time.Time, duration time.Duration) []time.Time {
+	thresholds := make([]time.Time, 23)
+	for i := range thresholds {
+		at := since.Add(duration * time.Duration(i+1) / 24).Truncate(time.Microsecond)
+		if int(float64(at.Sub(since))/float64(duration)*24) <= i {
+			at = at.Add(time.Microsecond)
+		}
+		thresholds[i] = at
+	}
+	return thresholds
+}
 
 func (r *PostgresMonitoringInstanceSparklinesRepository) GetMonitoringInstanceSparklines(ctx context.Context, metrics []string, since time.Time, downsample int) (map[string]map[string][]*float64, error) {
 	if pool, ok := r.db.(*pgxpool.Pool); ok {
@@ -151,22 +190,31 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) getMonitoringInstanceSp
 		return nil, fmt.Errorf("downsample must be positive, got %d", downsample)
 	}
 
-	wantsNetwork := false
-	for _, metric := range metrics {
-		if metric == "net_in_bytes_per_sec" || metric == "net_out_bytes_per_sec" {
-			wantsNetwork = true
-			break
-		}
-	}
+	list := downsample == 24 && time.Since(since) < 48*time.Hour && len(metrics) == 3 &&
+		slices.Contains(metrics, "cpu_usage_pct") && slices.Contains(metrics, "mem_used_pct") && slices.Contains(metrics, "disk_used_pct")
+	return r.readSparklineHistory(ctx, metrics, since, time.Time{}, downsample, list)
+}
 
-	query := getMonitoringInstanceSparklinesSQL
-	// The list requests 24 hours. Allow for elapsed time since the handler
-	// picked the cutoff. Keep the bulk scan for 7- and 30-day requests,
-	// where separate instance scans can repeatedly visit the same pages.
-	if time.Since(since) < 48*time.Hour {
-		query = getRecentMonitoringInstanceSparklinesSQL
+func (r *PostgresMonitoringInstanceSparklinesRepository) readSparklineHistory(ctx context.Context, metrics []string, since, now time.Time, downsample int, list bool) (map[string]map[string][]*float64, error) {
+	var rows pgx.Rows
+	var err error
+	if list {
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if !now.After(since) {
+			return map[string]map[string][]*float64{}, nil
+		}
+		rows, err = r.db.Query(ctx, listSparklineBucketsSQL, since, listSparklineThresholds(since, now.Sub(since)))
+	} else {
+		// Longer windows can visit the same pages repeatedly with per-instance scans.
+		query := getMonitoringInstanceSparklinesSQL
+		if time.Since(since) < 48*time.Hour {
+			query = getRecentMonitoringInstanceSparklinesSQL
+		}
+		wantsNetwork := slices.Contains(metrics, "net_in_bytes_per_sec") || slices.Contains(metrics, "net_out_bytes_per_sec")
+		rows, err = r.db.Query(ctx, query, since, wantsNetwork, agentapi.HostNetworkUplinkVersionSuffix)
 	}
-	rows, err := r.db.Query(ctx, query, since, wantsNetwork, agentapi.HostNetworkUplinkVersionSuffix)
 	if err != nil {
 		return nil, fmt.Errorf("query host_samples for sparklines: %w", err)
 	}
@@ -219,12 +267,16 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) getMonitoringInstanceSp
 	}
 
 	// Pre-build a list of metric indices for efficient scanning.
-	metricIndices := make([]int, len(metrics))
-	for i, m := range metrics {
-		metricIndices[i] = metricIndex(m)
+	var metricIndices []int
+	if !list {
+		metricIndices = make([]int, len(metrics))
+		for i, m := range metrics {
+			metricIndices[i] = metricIndex(m)
+		}
 	}
-
-	now := time.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
 	windowDuration := now.Sub(since)
 	if windowDuration <= 0 {
 		return map[string]map[string][]*float64{}, nil
@@ -238,9 +290,32 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) getMonitoringInstanceSp
 	}
 	type metricAcc map[string][]bucketAcc // metric name -> bucket slice
 	monitoringInstanceAcc := make(map[string]metricAcc)
+	instance := func(id string) metricAcc {
+		ma := monitoringInstanceAcc[id]
+		if ma == nil {
+			ma = make(metricAcc, len(metrics))
+			for _, m := range metrics {
+				ma[m] = make([]bucketAcc, downsample)
+			}
+			monitoringInstanceAcc[id] = ma
+		}
+		return ma
+	}
 
 	for rows.Next() {
 		var monitoringInstanceID string
+		if list {
+			var bucket int
+			var cpu, mem, disk bucketAcc
+			if err := rows.Scan(&monitoringInstanceID, &bucket, &cpu.sum, &cpu.count, &mem.sum, &mem.count, &disk.sum, &disk.count); err != nil {
+				return nil, fmt.Errorf("scan sparkline bucket: %w", err)
+			}
+			ma := instance(monitoringInstanceID)
+			ma["cpu_usage_pct"][bucket] = cpu
+			ma["mem_used_pct"][bucket] = mem
+			ma["disk_used_pct"][bucket] = disk
+			continue
+		}
 		var observedAt time.Time
 		var cpuRatesValid sql.NullBool
 		var networkRatesValid, networkUplink sql.NullBool
@@ -290,15 +365,7 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) getMonitoringInstanceSp
 			bucketIdx = downsample - 1
 		}
 
-		// Initialize per-monitoring instance accumulator if needed.
-		ma, ok := monitoringInstanceAcc[monitoringInstanceID]
-		if !ok {
-			ma = make(metricAcc, len(metrics))
-			for _, m := range metrics {
-				ma[m] = make([]bucketAcc, downsample)
-			}
-			monitoringInstanceAcc[monitoringInstanceID] = ma
-		}
+		ma := instance(monitoringInstanceID)
 
 		// Accumulate each requested metric.
 		for i, m := range metrics {
@@ -364,14 +431,7 @@ func (r *PostgresMonitoringInstanceSparklinesRepository) getMonitoringInstanceSp
 			if bucketIdx >= downsample {
 				bucketIdx = downsample - 1
 			}
-			ma, ok := monitoringInstanceAcc[id]
-			if !ok {
-				ma = make(metricAcc, len(metrics))
-				for _, m := range metrics {
-					ma[m] = make([]bucketAcc, downsample)
-				}
-				monitoringInstanceAcc[id] = ma
-			}
+			ma := instance(id)
 			for _, m := range metrics {
 				stat, ok := window.Stats[m]
 				if !ok || stat.N == 0 {

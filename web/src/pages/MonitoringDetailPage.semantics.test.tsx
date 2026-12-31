@@ -262,11 +262,11 @@ describe('MonitoringDetailPage source semantics', () => {
   it('does not label a late 24h payload as 7d after a failed rapid window switch', async () => {
     const facts24 = deferred<Response>()
     const facts7 = deferred<Response>()
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const fetchMock = vi.fn<typeof fetch>((input) => {
       const path = String(input)
       if (path === '/api/monitoring-instances/mi_001') return Promise.resolve(mockJSONResponse(record()))
-      if (path.endsWith('runtime-facts?window=24h')) return facts24.promise
-      if (path.endsWith('runtime-facts?window=7d')) return facts7.promise
+      if (path.endsWith('runtime-facts?window=24h&projection=detail')) return facts24.promise
+      if (path.endsWith('runtime-facts?window=7d&projection=detail')) return facts7.promise
       if (path.includes('/incidents') || path.includes('/events')) return Promise.resolve(mockJSONResponse([]))
       return Promise.resolve(mockJSONResponse({ error: 'unhandled' }, 404))
     })
@@ -275,6 +275,10 @@ describe('MonitoringDetailPage source semantics', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Tokyo Edge' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '7d' }))
     await waitFor(() => expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('window=7d'))).toBe(true))
+    const previous = fetchMock.mock.calls.find(([url]) => String(url).includes('window=24h'))
+    const current = fetchMock.mock.calls.find(([url]) => String(url).includes('window=7d'))
+    expect(previous?.[1]?.signal?.aborted).toBe(true)
+    expect(current?.[1]?.signal?.aborted).toBe(false)
     await act(async () => {
       facts7.reject(new Error('7d failed'))
     })
@@ -310,8 +314,8 @@ describe('MonitoringDetailPage source semantics', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
       if (path === '/api/monitoring-instances/mi_001') return mockJSONResponse(record())
-      if (path.endsWith('runtime-facts?window=24h')) return mockJSONResponse(facts('24h'))
-      if (path.endsWith('runtime-facts?window=7d')) return mockJSONResponse({ error: '7d down' }, 500)
+      if (path.endsWith('runtime-facts?window=24h&projection=detail')) return mockJSONResponse(facts('24h'))
+      if (path.endsWith('runtime-facts?window=7d&projection=detail')) return mockJSONResponse({ error: '7d down' }, 500)
       if (path.includes('/incidents') || path.includes('/events')) return mockJSONResponse([])
       return mockJSONResponse({ error: 'unhandled' }, 404)
     })
@@ -332,8 +336,8 @@ describe('MonitoringDetailPage source semantics', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
       if (path === '/api/monitoring-instances/mi_001') return mockJSONResponse(record())
-      if (path.endsWith('runtime-facts?window=24h')) return mockJSONResponse(facts('24h'))
-      if (path.endsWith('runtime-facts?window=7d')) {
+      if (path.endsWith('runtime-facts?window=24h&projection=detail')) return mockJSONResponse(facts('24h'))
+      if (path.endsWith('runtime-facts?window=7d&projection=detail')) {
         return mockJSONResponse(facts('7d', {
           read_at: '2026-04-24T10:05:00Z',
           latest_host_sample: null,

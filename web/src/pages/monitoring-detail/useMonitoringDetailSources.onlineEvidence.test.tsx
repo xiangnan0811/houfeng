@@ -1,14 +1,14 @@
 import { act, renderHook } from '@testing-library/react'
 import { MemoryRouter, useSearchParams } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getMonitoringInstance, getMonitoringInstanceRuntimeFacts, getSettings } from '../../lib/api'
+import { getMonitoringInstance, getMonitoringInstanceDetailFacts, getSettings } from '../../lib/api'
 import type { HostSample, MonitoringInstanceRecord, MonitoringInstanceRuntimeFacts, SettingsRecord } from '../../lib/types'
 import { classifyHeartbeatFreshness } from '../monitoring/heartbeatFreshness'
 import { useMonitoringDetailSources } from './useMonitoringDetailSources'
 
 vi.mock('../../lib/api', async (original) => ({
   ...await original<typeof import('../../lib/api')>(),
-  getMonitoringInstance: vi.fn(), getMonitoringInstanceRuntimeFacts: vi.fn(), getSettings: vi.fn(),
+  getMonitoringInstance: vi.fn(), getMonitoringInstanceDetailFacts: vi.fn(), getSettings: vi.fn(),
 }))
 vi.mock('../../lib/observabilityApi', () => ({ listEvents: vi.fn().mockResolvedValue([]), listIncidents: vi.fn().mockResolvedValue([]) }))
 
@@ -32,11 +32,17 @@ const at = (seconds: number) => new Date(Date.parse(start) + seconds * 1000).toI
 function evidence(seconds = 0, heartbeatSeconds: number | null = seconds, id = 'mi_001') {
   return { type: 'online_evidence', monitoring_instance_id: id, last_trusted_online_at: heartbeatSeconds === null ? null : at(heartbeatSeconds), read_at: at(seconds) }
 }
-function sample(seconds = 0, backfilled = false): HostSample {
-  return { monitoring_instance_id: 'mi_001', observed_at: at(seconds), received_at: at(seconds + 1), sync_batch_id: `s-${seconds}`, is_backfilled: backfilled, cpu_usage_pct: seconds } as HostSample
+function sample(seconds = 0, backfilled = false, id = 'mi_001'): HostSample {
+  return { monitoring_instance_id: id, observed_at: at(seconds), received_at: at(seconds + 1), sync_batch_id: `s-${seconds}`, is_backfilled: backfilled, cpu_usage_pct: seconds } as HostSample
 }
-function facts(window = '24h'): MonitoringInstanceRuntimeFacts {
-  return { monitoring_instance_id: 'mi_001', read_at: at(0), latest_host_sample: sample(), recent_host_samples: [sample()], host_metric_points: [], window: { key: window, started_at: at(-86400), ended_at: at(0), sample_count: 1, bucket_count: 1, available_started_at: at(0), available_ended_at: at(0) } }
+function facts(window = '24h', id = 'mi_001', seconds = 0): MonitoringInstanceRuntimeFacts {
+  return { monitoring_instance_id: id, read_at: at(seconds), latest_host_sample: sample(seconds, false, id), recent_host_samples: [sample(seconds, false, id)], host_metric_points: [], window: { key: window, started_at: at(-86400), ended_at: at(0), sample_count: 1, bucket_count: 1, available_started_at: at(0), available_ended_at: at(0) } }
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
 }
 function setup(window = '24h') {
   return renderHook(({ id }) => {
@@ -55,7 +61,7 @@ beforeEach(() => {
   Socket.instances = []
   vi.stubGlobal('WebSocket', Socket)
   vi.mocked(getMonitoringInstance).mockImplementation(async (id) => ({ monitoring_instance_id: id, last_trusted_online_at: start, note: 'saved', updated_at: start, metadata_updated_at: start } as MonitoringInstanceRecord))
-  vi.mocked(getMonitoringInstanceRuntimeFacts).mockImplementation(async (_id, window) => facts(window))
+  vi.mocked(getMonitoringInstanceDetailFacts).mockImplementation(async (id, window) => facts(window, id))
   vi.mocked(getSettings).mockResolvedValue(settings)
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
@@ -131,9 +137,11 @@ describe('monitoring online evidence stream', () => {
     vi.mocked(getMonitoringInstance).mockResolvedValue(initial)
     const { result } = setup()
     await flush()
-    act(() => { currentSocket().open(); currentSocket().send(evidence(0, -300)) })
-    act(() => mode === 'manual' ? result.current.retryOnlineEvidence() : result.current.setTimeWindow('7d'))
+    const first = currentSocket()
+    act(() => { first.open(); first.send(evidence(0, -300)) })
+    act(() => mode === 'manual' ? result.current.retryOnlineEvidence() : result.current.setTimeWindow('realtime'))
     await flush()
+    expect(currentSocket()).not.toBe(first)
     vi.mocked(getMonitoringInstance).mockRejectedValueOnce(new Error('读取失败'))
     act(() => { currentSocket().open(); currentSocket().send(evidence(5, -300)) })
     await flush()
@@ -167,7 +175,7 @@ describe('monitoring online evidence stream', () => {
 
   it('seeds delayed initial history without losing a newer streamed sample', async () => {
     let resolve!: (value: MonitoringInstanceRuntimeFacts) => void
-    vi.mocked(getMonitoringInstanceRuntimeFacts).mockReturnValueOnce(new Promise((done) => { resolve = done }))
+    vi.mocked(getMonitoringInstanceDetailFacts).mockReturnValueOnce(new Promise((done) => { resolve = done }))
     const { result } = setup('realtime')
     await flush()
     act(() => {
@@ -179,7 +187,7 @@ describe('monitoring online evidence stream', () => {
     await act(async () => resolve({ ...facts('realtime'), recent_host_samples: [sample(-1800), sample(0)] }))
     expect(result.current.latestSample?.observed_at).toBe(at(20))
     expect(result.current.realtimeSamples.map((item) => item.observed_at)).toEqual([at(-1800), at(0), at(20)])
-    vi.mocked(getMonitoringInstanceRuntimeFacts).mockResolvedValueOnce({ ...facts('realtime'), read_at: at(25), latest_host_sample: null, recent_host_samples: [] })
+    vi.mocked(getMonitoringInstanceDetailFacts).mockResolvedValueOnce({ ...facts('realtime'), read_at: at(25), latest_host_sample: null, recent_host_samples: [] })
     act(() => result.current.retryRuntime())
     await flush()
     expect(result.current.latestSample).toBeNull()
@@ -375,11 +383,167 @@ describe('monitoring online evidence stream', () => {
     expect(result.current.onlineEvidence).toBeNull()
   })
 
+  it('reuses the same socket and preserves evidence without extra instance reads across historical windows', async () => {
+    const { result } = setup('24h')
+    await flush()
+    const socket = currentSocket()
+    act(() => { socket.open(); socket.send(evidence(10)) })
+    await flush()
+    const accepted = result.current.onlineEvidence
+    const instanceReads = vi.mocked(getMonitoringInstance).mock.calls.length
+
+    act(() => result.current.setTimeWindow('7d'))
+    await flush()
+    expect(Socket.instances).toHaveLength(1)
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(result.current.onlineEvidence).toBe(accepted)
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+    expect(result.current.loadedTimeWindow).toBe('7d')
+    expect(getMonitoringInstance).toHaveBeenCalledTimes(instanceReads)
+
+    act(() => { socket.send(evidence(20)); result.current.setTimeWindow('all') })
+    await flush()
+    expect(Socket.instances).toHaveLength(1)
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(result.current.onlineEvidence?.read_at).toBe(at(20))
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+    expect(result.current.loadedTimeWindow).toBe('all')
+    expect(getMonitoringInstance).toHaveBeenCalledTimes(instanceReads)
+  })
+
+  it('keeps expiry and reconnect timers continuous across historical window switches', async () => {
+    const { result } = setup('24h')
+    await flush()
+    const first = currentSocket()
+    act(() => { first.open(); first.send(evidence(0)) })
+    act(() => { vi.advanceTimersByTime(10000); result.current.setTimeWindow('7d') })
+    await flush()
+    expect(Socket.instances).toHaveLength(1)
+    expect(first.close).not.toHaveBeenCalled()
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+
+    act(() => vi.advanceTimersByTime(4999))
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+    expect(first.close).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(result.current.onlineEvidenceStatus).toBe('interrupted')
+    expect(first.close).toHaveBeenCalled()
+
+    act(() => { vi.advanceTimersByTime(1000); result.current.setTimeWindow('30d') })
+    await flush()
+    expect(Socket.instances).toHaveLength(1)
+    expect(result.current.onlineEvidenceStatus).toBe('interrupted')
+    act(() => vi.advanceTimersByTime(999))
+    expect(Socket.instances).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(1))
+    expect(Socket.instances).toHaveLength(2)
+    act(() => { currentSocket().open(); currentSocket().send(evidence(17)) })
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+    expect(result.current.onlineEvidence?.read_at).toBe(at(17))
+  })
+
+  it('keeps the initial no-evidence expiry timer continuous across historical window switches', async () => {
+    const { result } = setup('24h')
+    await flush()
+    const first = currentSocket()
+    act(() => { first.open(); vi.advanceTimersByTime(10000); result.current.setTimeWindow('7d') })
+    await flush()
+    expect(Socket.instances).toHaveLength(1)
+    expect(first.close).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(4999))
+    expect(result.current.onlineEvidenceStatus).toBe('connecting')
+    act(() => vi.advanceTimersByTime(1))
+    expect(result.current.onlineEvidenceStatus).toBe('unavailable')
+    expect(first.close).toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(30000))
+    expect(Socket.instances).toHaveLength(1)
+  })
+
+  it.each([
+    ['window', 'resolve'], ['window', 'reject'],
+    ['refresh', 'resolve'], ['refresh', 'reject'],
+    ['instance', 'resolve'], ['instance', 'reject'],
+    ['unmount', 'resolve'], ['unmount', 'reject'],
+  ] as const)('aborts pending detail facts on %s and ignores late %s', async (trigger, outcome) => {
+    const stale = deferred<MonitoringInstanceRuntimeFacts>()
+    vi.mocked(getMonitoringInstanceDetailFacts).mockReturnValueOnce(stale.promise)
+    const { result, rerender, unmount } = setup('24h')
+    await flush()
+    const signal = vi.mocked(getMonitoringInstanceDetailFacts).mock.calls[0]?.[2]
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
+
+    if (trigger === 'window') {
+      act(() => result.current.setTimeWindow('7d'))
+    } else if (trigger === 'refresh') {
+      vi.mocked(getMonitoringInstanceDetailFacts).mockResolvedValueOnce(facts('24h', 'mi_001', 10))
+      act(() => result.current.retryRuntime())
+    } else if (trigger === 'instance') {
+      rerender({ id: 'mi_002' })
+    } else {
+      unmount()
+    }
+    await flush()
+    expect(signal?.aborted).toBe(true)
+
+    const snapshot = result.current.state.runtimeFacts
+    const latest = result.current.latestSample
+    const loadedWindow = result.current.loadedTimeWindow
+    const readAt = result.current.snapshotReadAt
+    const loading = result.current.runtimeFactsLoading
+    if (trigger === 'window') expect(loadedWindow).toBe('7d')
+    if (trigger === 'refresh') expect(snapshot?.read_at).toBe(at(10))
+    if (trigger === 'instance') expect(snapshot?.monitoring_instance_id).toBe('mi_002')
+    if (trigger === 'unmount') expect(snapshot).toBeNull()
+    else expect(loading).toBe(false)
+
+    await act(async () => {
+      if (outcome === 'resolve') stale.resolve(facts('24h', 'mi_001', 99))
+      else stale.reject(new Error('stale failure'))
+    })
+    expect(result.current.state.runtimeFacts).toBe(snapshot)
+    expect(result.current.latestSample).toBe(latest)
+    expect(result.current.loadedTimeWindow).toBe(loadedWindow)
+    expect(result.current.snapshotReadAt).toBe(readAt)
+    expect(result.current.runtimeFactsError).toBeNull()
+    expect(result.current.runtimeFactsLoading).toBe(loading)
+  })
+
+  it('clears evidence and does not leak stream state when switching instances on a historical window', async () => {
+    const { result, rerender } = setup('24h')
+    await flush()
+    const first = currentSocket()
+    act(() => { first.open(); first.send(evidence(10)) })
+    await flush()
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+
+    rerender({ id: 'mi_002' })
+    expect(result.current.onlineEvidence).toBeNull()
+    expect(result.current.onlineEvidenceStatus).toBe('connecting')
+    expect(first.close).toHaveBeenCalled()
+    expect(Socket.instances).toHaveLength(2)
+    const second = currentSocket()
+    expect(second.url).toContain('/mi_002/')
+
+    act(() => { second.open(); second.send(evidence(20, 20, 'mi_001')) })
+    expect(result.current.onlineEvidence).toBeNull()
+    expect(result.current.onlineEvidenceStatus).toBe('connecting')
+
+    act(() => { second.disconnect(); vi.advanceTimersByTime(30000) })
+    expect(Socket.instances).toHaveLength(2)
+
+    act(() => result.current.retryOnlineEvidence())
+    act(() => { currentSocket().open(); currentSocket().send(evidence(30, 30, 'mi_002')) })
+    await flush()
+    expect(result.current.onlineEvidenceStatus).toBe('current')
+    expect(result.current.onlineEvidence?.monitoring_instance_id).toBe('mi_002')
+  })
+
   it('surfaces disconnect chart reread failure, retains the chart, and recovers through local retry', async () => {
     const { result } = setup('realtime')
     await flush()
     const chart = result.current.state.runtimeFacts
-    vi.mocked(getMonitoringInstanceRuntimeFacts).mockRejectedValueOnce(new Error('database down'))
+    vi.mocked(getMonitoringInstanceDetailFacts).mockRejectedValueOnce(new Error('database down'))
     act(() => { currentSocket().open(); currentSocket().send(evidence()); currentSocket().disconnect() })
     await flush()
     expect(result.current.runtimeFactsError).toBe('database down')
@@ -388,5 +552,9 @@ describe('monitoring online evidence stream', () => {
     await flush()
     expect(result.current.runtimeFactsError).toBeNull()
     expect(result.current.onlineEvidenceStatus).toBe('interrupted')
+    act(() => vi.advanceTimersByTime(2000))
+    expect(Socket.instances).toHaveLength(2)
+    act(() => { currentSocket().open(); currentSocket().send(evidence(2)) })
+    expect(result.current.onlineEvidenceStatus).toBe('current')
   })
 })

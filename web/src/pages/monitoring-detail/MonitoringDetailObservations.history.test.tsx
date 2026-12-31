@@ -340,8 +340,8 @@ describe('archive and heartbeat histories', () => {
     const t2 = '2026-01-10T02:00:00Z'
     const seriesPoints: HostMetricPoint[] = [
       { ...point(t0, 20, 12), swap_used_pct: 5 },
-      { ...point(t1, 55, 48), swap_used_pct: 15 },
-      { ...point(t2, 80, 91), swap_used_pct: 25 },
+      { ...point(t1, 55, 48), swap_used_pct: 15, disk_used_pct: 69 },
+      { ...point(t2, 80, 91), swap_used_pct: 25, cpu_iowait_pct: 0, load_1: 1, load_5: 2, load_15: 3 },
     ]
     const seriesWindow = {
       key: '24h', started_at: t0, ended_at: t2, bucket_count: 3,
@@ -356,7 +356,9 @@ describe('archive and heartbeat histories', () => {
     const memSlider = within(memLane).getByRole('slider', { name: '内存使用率' })
     fireEvent.keyDown(memSlider, { key: 'Home' })
     expect(region.querySelectorAll('.tb-cursor')).toHaveLength(8)
-    expect(region.querySelectorAll('.tb-tip')).toHaveLength(1)
+    expect(region.querySelectorAll('.tb-tip')).toHaveLength(8)
+    expect(region.querySelectorAll('.tb-tip time')).toHaveLength(1)
+    expect(lane('CPU 使用率').querySelector('.tb-tip')).toHaveTextContent('20.0%')
     const memTip = memLane.querySelector('.tb-tip')
     expect(memTip).toHaveTextContent(clock(Date.parse(t0)))
     expect(memTip).toHaveTextContent('12.0%')
@@ -367,6 +369,8 @@ describe('archive and heartbeat histories', () => {
     expect(memLane.querySelector('.tb-tip')).toHaveTextContent(clock(Date.parse(t1)))
     expect(memLane.querySelector('.tb-tip')).toHaveTextContent('48.0%')
     expect(memLane.querySelector('.tb-tip')).toHaveTextContent('15.0%')
+    expect(lane('CPU 使用率').querySelector('.tb-tip')).toHaveTextContent('55.0%')
+    expect(lane('磁盘使用率').querySelector('.tb-tip')).toHaveTextContent('69.0%')
 
     fireEvent.keyDown(memSlider, { key: 'Escape' })
     expect(region.querySelector('.tb-cursor')).toBeNull()
@@ -384,11 +388,25 @@ describe('archive and heartbeat histories', () => {
     const dialog = screen.getByRole('dialog', { name: '内存使用率' })
     const dialogPlot = within(dialog).getByRole('slider', { name: '内存使用率 放大曲线' })
     dialogPlot.getBoundingClientRect = () => new DOMRect(0, 0, 400, 200)
+    expect(dialogPlot.querySelector('[data-resource="cpu"]')).toHaveTextContent('55.0%')
     fireEvent.click(dialogPlot, { clientX: 400, clientY: 100 })
     const dialogTip = dialog.querySelector('.tb-tip')
     expect(dialogTip).toHaveTextContent(clock(Date.parse(t2)))
     expect(dialogTip).toHaveTextContent('91.0%')
     expect(dialogTip).toHaveTextContent('25.0%')
+    expect(dialogTip!.querySelectorAll('[data-resource]')).toHaveLength(8)
+    expect(dialogTip!.querySelectorAll('[data-field]')).toHaveLength(14)
+    expect(dialogTip!.querySelector('[data-resource="cpu"]')).toHaveTextContent('80.0%')
+    expect(dialogTip!.querySelector('[data-resource="disk"]')).toHaveTextContent('—')
+    expect(dialogTip!.querySelector('[data-field="cpu_iowait_pct"]')).toHaveTextContent('0.0%')
+    expect(dialogTip!.querySelector('[data-resource="load"]')).toHaveTextContent(/5 分钟 2\.00.*1 分 1\.00.*15 分 3\.00/)
+    fireEvent.click(dialogPlot, { clientX: 400, clientY: 100 })
+    expect(dialog.querySelector('.tb-tip')).toBeNull()
+    fireEvent.keyDown(dialogPlot, { key: 'Home' })
+    expect(dialogPlot.querySelector('[data-resource="cpu"]')).toHaveTextContent('20.0%')
+    fireEvent.keyDown(dialogPlot, { key: 'Escape' })
+    expect(dialog.querySelector('.tb-tip')).toBeNull()
+    expect(dialog).toBeVisible()
   })
 
   it('reports insufficient baseline samples when history is non-empty but covers fewer than four days', async () => {
@@ -549,6 +567,40 @@ describe('archive and heartbeat histories', () => {
     expect(history.getAllByText('实时 0 次')).toHaveLength(2)
     expect(within(history.getByRole('img')).queryByText(/^-\d/)).not.toBeInTheDocument()
   })
+  it('keeps the archived observation distinct from a raw average with the same timestamp', () => {
+    const historyWindows = [entry(start, {
+      Points: [{ At: peak, Values: { cpu_usage_pct: 0, mem_used_pct: 12 } }],
+      Stats: { cpu_usage_pct: { N: 1, Sum: 0, Min: 0, Max: 0, MinAt: peak, MaxAt: peak } },
+    })]
+    render(<MonitoringDetailObservations {...props} metricPoints={[rawPoint(peak, 91, 90), point(peak, 0, 12), point(next, 30, 31)]} historyWindows={historyWindows} />)
+    const slider = screen.getByRole('slider', { name: 'CPU 使用率' })
+    fireEvent.keyDown(slider, { key: 'Home' })
+    expect(slider).toHaveTextContent('91.0%')
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    expect(slider).toHaveAttribute('aria-valuenow', '1')
+    expect(lane('内存使用率').querySelector('.tb-tip')).toHaveTextContent('12.0%')
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    expect(slider).toHaveTextContent('30.0%')
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' })
+    fireEvent.click(slider, { clientX: 0 })
+    expect(slider.querySelector('.tb-tip')).toBeNull()
+    fireEvent.keyDown(slider, { key: 'Home' })
+    const stats = openStats()
+    fireEvent.click(stats.getByText(/归档统计 · 1/))
+    const select = stats.getByRole('button', { name: /CPU 使用率峰值/ })
+    expect(select).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(select)
+    expect(select).toHaveAttribute('aria-pressed', 'true')
+    expect(slider).toHaveAttribute('aria-valuenow', '1')
+    expect(stats.getByRole('row', { name: /CPU 使用率/ }).lastElementChild).toHaveTextContent('0.0%')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: '放大 CPU 使用率' }))
+    const zoom = screen.getByRole('slider', { name: 'CPU 使用率 放大曲线' })
+    expect(zoom.querySelector('[data-resource="cpu"]')).toHaveTextContent('0.0%')
+    fireEvent.click(zoom, { clientX: 0 })
+    expect(zoom.querySelector('.tb-tip')).toBeNull()
+  })
+
   it('keeps real CPU peak and simultaneous memory together, and weights by valid count', () => {
     const first = entry(start, {
       N: 2, Partial: true,

@@ -356,6 +356,8 @@ export type OnlineEvidenceStreamMessage = {
 }
 
 export type TelemetryPoint = {
+  /** Detail snapshots reference the original curve before any timestamp deduplication. */
+  PointIndex?: number
   At: string
   NetworkScope?: string
   Values?: Record<string, number>
@@ -376,6 +378,8 @@ export type TelemetryStat = {
 }
 
 export type TelemetryWindow = {
+  /** Source precisions represented by a detail projection's archive summary. */
+  source_spans?: number[]
   kind: 'host' | 'heartbeat'
   bucket_at: string
   approximate?: boolean
@@ -386,9 +390,9 @@ export type TelemetryWindow = {
     Last: string
     Backfilled: number
     Maintenance: number
-    Stats: Record<string, TelemetryStat> | null
-    Points: TelemetryPoint[] | null
-    Events: TelemetryPoint[] | null
+    Stats?: Record<string, TelemetryStat> | null
+    Points?: TelemetryPoint[] | null
+    Events?: TelemetryPoint[] | null
     NetworkScope?: string
     LiveFirst?: string
     LiveLast?: string

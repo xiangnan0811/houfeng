@@ -22,7 +22,7 @@ export function HostHistorySummary({ points, summary, window, hoveredAt, onSelec
   points: readonly HostMetricSeriesPoint[]
   summary: ArchiveSummary
   window: MonitoringRuntimeWindow | undefined
-  hoveredAt: string | null
+  hoveredAt: string | HostMetricSeriesPoint | null
   onSelect: (at: string | null) => void
 }) {
   const { hasRaw, empty, spans } = useMemo(() => {
@@ -37,7 +37,7 @@ export function HostHistorySummary({ points, summary, window, hoveredAt, onSelec
     return { hasRaw, empty, spans: [...precision].sort((a, b) => a - b) }
   }, [points, summary.spans])
   const width = displayBucketSeconds(window)
-  const point = hoveredAt ? points.find((p) => p.observed_at === hoveredAt) : undefined
+  const point = typeof hoveredAt === 'string' ? points.find(p => p.observed_at === hoveredAt) : hoveredAt
   const selected = point?.precision_seconds ? summary.snapshots.get(point.observed_at) : undefined
   if (!points.length && !summary.spans.length) return null
   return (
@@ -75,8 +75,8 @@ export function HostHistorySummary({ points, summary, window, hoveredAt, onSelec
                     <tr key={key}>
                       <th scope="row">{label}</th><td>{stat.N}</td><td>{format(stat.Sum / stat.N)}</td><td>{format(stat.Min)}</td><td>{format(stat.Max)}</td>
                       <td>{summary.snapshots.has(stat.MaxAt) ? (
-                        <button type="button" className="text-link" aria-label={`${label}峰值 ${when}`} aria-pressed={hoveredAt === stat.MaxAt}
-                          onClick={() => onSelect(hoveredAt === stat.MaxAt ? null : stat.MaxAt)}>{when}</button>
+                        <button type="button" className="text-link" aria-label={`${label}峰值 ${when}`} aria-pressed={selected?.At === stat.MaxAt}
+                          onClick={() => onSelect(selected?.At === stat.MaxAt ? null : stat.MaxAt)}>{when}</button>
                       ) : when}</td>
                       <td>{value == null ? '—' : format(value)}</td>
                     </tr>

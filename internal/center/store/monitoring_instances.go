@@ -55,7 +55,9 @@ func NewPostgresMonitoringInstanceRepositoryWithTokenHMACKey(db *pgxpool.Pool, h
 
 const monitoringInstanceSelectColumns = `
 	vps_id,
-	(select lifecycle_status from vps_assets owner where owner.vps_id = monitoring_instances.vps_id),
+	(select lifecycle_status from vps_assets owner where owner.vps_id = monitoring_instances.vps_id),` + monitoringInstanceFields
+
+const monitoringInstanceFields = `
 	(lifecycle_status <> '已退役'),
 	ever_connected,
 	last_trusted_online_at,
@@ -416,14 +418,17 @@ func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx conte
 		}
 		scope = normalized
 	}
-	filter := "and lifecycle_status in ('待接入', '已接入') and exists (select 1 from vps_assets v where v.vps_id = monitoring_instances.vps_id and v.lifecycle_status = 'active')"
+	filter := "and lifecycle_status in ('待接入', '已接入') and owner_lifecycle = 'active'"
 	switch scope {
 	case monitoringinstances.ListScopeArchived:
 		filter = "and lifecycle_status = '已退役'"
 	case monitoringinstances.ListScopeAll:
 		filter = ""
 	}
-	rows, err := r.db.Query(ctx, `select `+monitoringInstanceSelectColumns+heartbeatRecoveryReadColumns+` from monitoring_instances `+heartbeatRecoveryReadJoin+` where 1 = 1 `+filter+` order by monitoring_instances.created_at desc`)
+	rows, err := r.db.Query(ctx, `select vps_id, owner_lifecycle, `+monitoringInstanceFields+heartbeatRecoveryReadColumns+`
+		from monitoring_instances
+		join (select vps_id, lifecycle_status as owner_lifecycle from vps_assets) owner using (vps_id)
+		`+heartbeatRecoveryReadJoin+` where 1 = 1 `+filter+` order by monitoring_instances.created_at desc`)
 	if err != nil {
 		return nil, fmt.Errorf("query monitoring instances: %w", err)
 	}

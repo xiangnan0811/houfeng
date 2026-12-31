@@ -17,6 +17,9 @@ import (
 func TestMonitoringRuntimeFactsBaselineProjection(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	facts := runtimefacts.MonitoringInstanceRuntimeFacts{MonitoringInstanceID: "mi_001", ReadAt: start.Add(720 * time.Hour)}
+	facts.Window = runtimefacts.RuntimeWindowSummary{Key: "30d", StartedAt: start, EndedAt: facts.ReadAt, BucketCount: 720}
+	facts.LatestHostSample = &runtimefacts.HostSample{ObservedAt: facts.ReadAt.Add(-time.Minute), CPUUsagePct: 12}
+	facts.HeartbeatHistory = []runtimefacts.HistoryWindow{{Kind: "heartbeat", BucketAt: start, SpanSeconds: 3600, Approximate: true, Payload: telemetry.Heartbeats([]telemetry.Sample{{At: start}, {At: start.Add(30 * time.Second), Backfilled: true}, {At: start.Add(time.Minute)}})}}
 	// A dense 30d snapshot: 27 days of hourly display buckets with eight
 	// selected observations each, then 72 hourly raw buckets including a gap.
 	for hour := range 720 {
@@ -63,6 +66,7 @@ func TestMonitoringRuntimeFactsBaselineProjection(t *testing.T) {
 		return recorder.Body.Bytes()
 	}
 	full := read("window=30d", http.StatusOK)
+	detail := read("window=30d&projection=detail", http.StatusOK)
 	baseline := read("window=30d&projection=baseline", http.StatusOK)
 	var original, projected map[string]json.RawMessage
 	if err := json.Unmarshal(full, &original); err != nil {
@@ -80,10 +84,40 @@ func TestMonitoringRuntimeFactsBaselineProjection(t *testing.T) {
 		}
 	}
 	t.Logf("dense 30d: %d points, full %d bytes, baseline %d bytes (%.1f%% smaller)", len(facts.HostMetricPoints), len(full), len(baseline), 100*float64(len(full)-len(baseline))/float64(len(full)))
+	var slim map[string]json.RawMessage
+	if err := json.Unmarshal(detail, &slim); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"monitoring_instance_id", "read_at", "host_metric_points", "window", "latest_host_sample"} {
+		if !bytes.Equal(slim[field], original[field]) {
+			t.Fatalf("detail changed %s", field)
+		}
+	}
+	var decoded runtimefacts.MonitoringInstanceRuntimeFacts
+	if err := json.Unmarshal(detail, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.HistoryWindows) != 1 || len(decoded.HeartbeatHistory) != 1 {
+		t.Fatal("missing host summary or heartbeat")
+	}
+	archive := decoded.HistoryWindows[0].Payload
+	if archive.N != 5184 || archive.Stats["cpu_usage_pct"].Sum != 648*4*90 || !archive.Stats["cpu_usage_pct"].MaxAt.Equal(start.Add(7*time.Minute)) || len(archive.Events) != 648 {
+		t.Fatalf("incorrect aggregate or event count: %v %d", archive.Stats["cpu_usage_pct"], len(archive.Events))
+	}
+	beat := decoded.HeartbeatHistory[0]
+	if beat.Payload.N != 3 || beat.Payload.Backfilled != 1 || beat.Payload.Gaps != 1 || beat.Payload.MaxGapMS != 60000 || !beat.Payload.LiveLast.Equal(start.Add(time.Minute)) || !beat.Approximate {
+		t.Fatalf("heartbeat changed: %#v", beat)
+	}
+	t.Logf("dense 30d: detail %d bytes (%.1f%% smaller)", len(detail), 100*float64(len(full)-len(detail))/float64(len(full)))
+	if len(detail)*100 > len(full)*65 {
+		t.Fatal("detail saved less than 35% on dense archive")
+	}
+	read("window=realtime&projection=detail", http.StatusBadRequest)
 	read("window=7d&projection=baseline", http.StatusBadRequest)
 	read("window=30d&projection=unknown", http.StatusBadRequest)
 	repo.getMonitoringInstanceRuntimeFactsErr = monitoringinstances.ErrMonitoringInstanceNotFound
 	read("window=30d&projection=baseline", http.StatusNotFound)
+	read("window=30d&projection=detail", http.StatusNotFound)
 }
 
 func TestMonitoringRuntimeFactsExtendedWindows(t *testing.T) {

@@ -227,7 +227,7 @@ for (const contract of ROUTE_ACTIONS) {
     if (contract.owner === 'monitoring') {
       await expect(page.getByRole('heading', { name: 'Tokyo Monitor' })).toBeVisible()
       expect(api.requestCount('GET', '/api/monitoring-instances/mi_001')).toBeGreaterThan(0)
-      expect(api.requestCount('GET', '/api/monitoring-instances/mi_001/runtime-facts?window=24h')).toBeGreaterThan(0)
+      expect(api.requestCount('GET', '/api/monitoring-instances/mi_001/runtime-facts?window=24h&projection=detail')).toBeGreaterThan(0)
       await expect(page.getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true')
     }
     if (contract.owner === 'events') {
@@ -309,7 +309,7 @@ test('VPS overview creates the first monitoring instance and reaches its onboard
   const onboardingDrawer = page.getByRole('dialog', { name: '监控实例接入抽屉' })
   await expect(onboardingDrawer).toBeVisible()
   await expect.poll(() => (
-    api.requestCount('GET', '/api/monitoring-instances/mi_created/runtime-facts?window=24h')
+    api.requestCount('GET', '/api/monitoring-instances/mi_created/runtime-facts?window=24h&projection=detail')
   )).toBeGreaterThan(0)
   await expect(page.getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true')
   await api.assertRuntimeStreamConnected('mi_created', false)

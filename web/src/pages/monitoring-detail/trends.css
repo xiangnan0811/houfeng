@@ -154,13 +154,32 @@
   transform: translate(10px, -50%);
   pointer-events: none;
 }
-.tb-tip.is-left { transform: translate(calc(-100% - 10px), -50%) }
+.tb-tip-lane.is-left { transform: translate(calc(-100% - 10px), -50%) }
 .tb-tip time { color: var(--dim); font-weight: 400 }
 .tb-tip b { font-weight: 500 }
-.tb-tip :is(span, b)::before { content: ''; display: inline-block; width: 9px; margin-right: 4px; border-top: 2px solid var(--ink); vertical-align: middle }
-.tb-tip span:nth-of-type(2)::before { border-top: 1.5px dashed var(--chart-4) }
-.tb-tip span:nth-of-type(3)::before { border-top: 1.5px dotted var(--chart-3) }
+.tb-tip-lane :is(span, b)::before, .tb-tip-all b::before { content: ''; display: inline-block; width: 9px; margin-right: 4px; border-top: 2px solid var(--ink); vertical-align: middle }
+.tb-tip-lane span:nth-of-type(2)::before { border-top: 1.5px dashed var(--chart-4) }
+.tb-tip-lane span:nth-of-type(3)::before { border-top: 1.5px dotted var(--chart-3) }
 .tb-tip b::before { border-top: 1.5px dashed var(--text) }
+.tb-tip-all {
+  display: grid;
+  width: max-content;
+  max-width: min(322px, calc(100% + 32px));
+  padding: 5px 8px;
+  transform: none;
+  background: var(--raised);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--text) 12%, transparent);
+  line-height: 17px;
+}
+.tb-dialog .tb-tip-all { max-width: min(322px, calc(100% + 80px)) }
+.tb-tip-head, .tb-tip-row { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; justify-content: flex-end }
+.tb-tip-head { justify-content: space-between; padding-bottom: 2px; border-bottom: 1px solid var(--line-2) }
+.tb-tip-row strong { margin-right: auto; font: 500 11px/16px var(--font-sans); color: var(--sub) }
+.tb-tip-row.is-active strong { color: var(--accent); font-weight: 700 }
+.tb-tip-row [data-field] { white-space: nowrap }
+.tb-tip-all.is-split { background: transparent; border-color: transparent; box-shadow: none }
+.tb-tip-all.is-split > span { background: var(--raised); box-shadow: 5px 0 var(--raised), -5px 0 var(--raised) }
+.tb-tip-row.is-after-dot, .tb-tip-row.is-after-dot ~ .tb-tip-row { transform: translateY(20px) }
 
 /* Trailing data void */
 .tb-void { position: absolute; inset: 0 0 0 auto; border-left: 1px dashed color-mix(in srgb, var(--blue) 55%, transparent); background: repeating-linear-gradient(-45deg, transparent 0 4px, color-mix(in srgb, var(--blue) 14%, transparent) 4px 5px); pointer-events: none }
@@ -262,11 +281,19 @@
   .tb-dialog { gap: 10px }
   .tb-dialog__plot .tb-plot { height: 248px }
   .tb-dialog__active { gap: 4px 12px }
-  .tb-tip { gap: 0 8px; padding: 2px 4px; line-height: 14px; overflow-wrap: anywhere }
-  .tb-tip :is(span, b)::before { width: 7px; margin-right: 3px }
+  .tb-tip-all { padding: 3px 5px; line-height: 15px }
+  .tb-tip-head, .tb-tip-row { column-gap: 5px }
   .tb-dialog__ticks time:nth-of-type(even) { display: none }
   .tb-dialog__controls { gap: 6px }
   .tb-head > .tabs--pill .tab { padding-inline: 7px }
+}
+/* Reserve enough visible height above or below the cursor in a short split view. */
+@media (max-height: 500px) {
+  .modal-overlay:has(.tb-dialog) { padding: 4px }
+  .modal-content.tb-modal-xl:has(.tb-dialog) { max-height: calc(100dvh - 8px) }
+  .tb-modal-xl:has(.tb-dialog) .modal-header { padding-block: 2px }
+  .tb-tip-all { padding-block: 2px; line-height: 14px }
+  .tb-tip-row strong { line-height: 14px }
 }
 @media (pointer: coarse) {
   .tb-toggle, .tb-head > .tabs--pill .tab, .md-win-tabs .tabs--pill .tab { min-height: 32px }

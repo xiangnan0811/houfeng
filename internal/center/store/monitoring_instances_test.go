@@ -21,6 +21,43 @@ import (
 	"houfeng/internal/center/vpsassets"
 )
 
+func TestPostgresMonitoringInstanceListOwnerScopes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	db := openTemporaryRuntimeFactsPostgresDatabase(t, ctx)
+	now := time.Now().UTC()
+	for i, id := range []string{"old", "retired", "archived", "new"} {
+		insertRuntimeFactsMonitoringInstance(t, ctx, db, id, "fp", now)
+		if _, err := db.Exec(ctx, `update monitoring_instances set created_at=$2 where monitoring_instance_id=$1`, id, now.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(ctx, `update monitoring_instances set lifecycle_status='已退役' where monitoring_instance_id='retired';
+		update vps_assets set lifecycle_status='archived', archived_at=now() where vps_id='vps_archived'`); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewPostgresMonitoringInstanceRepository(db)
+	for scope, want := range map[monitoringinstances.ListScope][]string{
+		monitoringinstances.ListScopeActive:   {"new", "old"},
+		monitoringinstances.ListScopeArchived: {"retired"},
+		monitoringinstances.ListScopeAll:      {"new", "archived", "retired", "old"},
+	} {
+		got, err := repo.ListMonitoringInstances(ctx, scope)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("scope %q: count=%d err=%v", scope, len(got), err)
+		}
+		for i, id := range want {
+			owner := "active"
+			if id == "archived" {
+				owner = "archived"
+			}
+			if got[i].MonitoringInstanceID != id || got[i].VPSLifecycleStatus != owner || got[i].IsCurrent != (id != "retired") {
+				t.Fatalf("scope %q row %d: id=%q owner=%q current=%t", scope, i, got[i].MonitoringInstanceID, got[i].VPSLifecycleStatus, got[i].IsCurrent)
+			}
+		}
+	}
+}
+
 func TestBindingTransitionStoresPendingFingerprintMetadataOnCollision(t *testing.T) {
 	t.Parallel()
 

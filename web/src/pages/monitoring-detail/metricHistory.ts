@@ -104,7 +104,11 @@ export function archiveStats(windows: readonly TelemetryWindow[] | undefined): A
   for (const item of windows ?? []) {
     const { payload, span_seconds } = item
     approximate ||= !!item.approximate
-    spans.add(span_seconds)
+    if (item.source_spans) {
+      for (const span of item.source_spans) spans.add(span)
+    } else {
+      spans.add(span_seconds)
+    }
     count += payload.N
     backfilled += payload.Backfilled
     maintenance += payload.Maintenance
