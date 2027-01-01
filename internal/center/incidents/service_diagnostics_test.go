@@ -12,6 +12,7 @@ import (
 	"houfeng/internal/center/observations"
 	"houfeng/internal/center/runtimefacts"
 	"houfeng/internal/center/syncing"
+	"houfeng/internal/center/targets"
 )
 
 func TestAlertDiagnosticsSwallowedObjectErrors(t *testing.T) {
@@ -38,7 +39,7 @@ func TestAlertDiagnosticsConflictsCountBeforeWarningSuppression(t *testing.T) {
 	service.SetDiagnostics(&alerts)
 	now := time.Now()
 	for range 2 {
-		if err := service.evaluateObjectWithRetry(context.Background(), ObjectTypeTarget, "target", now, func(time.Time) evaluationAttemptResult {
+		if err := service.evaluateObjectWithRetry(context.Background(), diagnostics.PostSync, ObjectTypeTarget, "target", now, func(time.Time) evaluationAttemptResult {
 			return evaluationAttemptResult{conflict: true, err: ErrIncidentProjectionConflict}
 		}); err != nil {
 			t.Fatal(err)
@@ -67,6 +68,41 @@ func TestAlertDiagnosticsPeriodicSweepConflicts(t *testing.T) {
 	}
 }
 
+func TestAlertDiagnosticsConflictSourceAcrossEntrypoints(t *testing.T) {
+	var alerts diagnostics.Alerts
+	writer := &fakeMutationWriter{applyErrors: []error{
+		ErrIncidentProjectionConflict, nil, ErrIncidentProjectionConflict, ErrIncidentProjectionConflict,
+		ErrIncidentProjectionConflict, ErrIncidentProjectionConflict, ErrIncidentProjectionConflict, nil,
+	}}
+	repo := &fakeMonitoringInstanceRepo{listMonitoringInstancesResult: []monitoringinstances.Record{{MonitoringInstanceID: "mi"}}}
+	targetsRepo := &fakeTargetRepo{listTargetsResult: []targets.TargetRecord{{TargetID: "target"}}}
+	svc := NewService(repo, targetsRepo, &fakeSnapshotReader{}, writer, nil, nil, 0, 0)
+	svc.SetDiagnostics(&alerts)
+	batch := syncing.Batch{MonitoringInstanceID: "mi", Observations: observations.BatchWrite{ProbeObservations: []observations.ProbeObservationWrite{{TargetID: "target"}}}}
+	// Direct post-sync calls have no queued task marker.
+	if err := svc.AfterSuccessfulSync(t.Context(), batch, syncing.Result{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.EvaluatePeriodicState(t.Context(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got := alerts.Snapshot()
+	if got.Conflicts != 6 || got.Retries != 4 || got.Exhausted != 2 || got.Enqueued != 0 || got.Failed != 0 {
+		t.Fatalf("totals %+v", got)
+	}
+	p := got.ProjectionConflicts
+	for _, group := range []diagnostics.ConflictCounts{p.PostSync.MonitoringInstance, p.Periodic.Target} {
+		if group.Conflicts != 1 || group.Retries != 1 || group.Exhausted != 0 || group.LastExhaustedAt != nil {
+			t.Fatalf("expected successful retry, got %+v", group)
+		}
+	}
+	for _, group := range []diagnostics.ConflictCounts{p.PostSync.Target, p.Periodic.MonitoringInstance} {
+		if group.Conflicts != 2 || group.Retries != 1 || group.Exhausted != 1 || group.LastExhaustedAt == nil || group.LastExhaustedAt.IsZero() {
+			t.Fatalf("expected exhausted retry, got %+v", group)
+		}
+	}
+}
+
 func TestAlertDiagnosticsRecordFailureIsNotEvaluationFailure(t *testing.T) {
 	var alerts diagnostics.Alerts
 	writer := &fakeMutationWriter{appendErrors: []error{errors.New("record failed")}}
@@ -77,7 +113,7 @@ func TestAlertDiagnosticsRecordFailureIsNotEvaluationFailure(t *testing.T) {
 	task.Start()
 	policy := notificationPolicy{notifyOnStarted: true}
 	evaluation := classEvaluation{result: EvaluationResult{Notification: &NotificationDecision{ShouldSend: true, Reason: NotificationReasonStarted}}}
-	err := service.evaluateObjectWithRetry(ctx, ObjectTypeTarget, "target", time.Now(), func(time.Time) evaluationAttemptResult {
+	err := service.evaluateObjectWithRetry(ctx, diagnostics.PostSync, ObjectTypeTarget, "target", time.Now(), func(time.Time) evaluationAttemptResult {
 		return evaluationAttemptResult{appendNotification: true, evaluations: []classEvaluation{evaluation}, notificationPolicy: &policy}
 	})
 	task.Finish(nil) // The enclosing sync processor swallows object errors.
@@ -133,7 +169,7 @@ func TestAlertDiagnosticsInterruptedEvaluation(t *testing.T) {
 		task.Start()
 		service := NewService(nil, nil, nil, nil, nil, nil, 0, 0)
 		service.SetDiagnostics(&alerts)
-		err := service.evaluateObjectWithRetry(work, ObjectTypeTarget, "target", time.Now(), func(time.Time) evaluationAttemptResult {
+		err := service.evaluateObjectWithRetry(work, diagnostics.PostSync, ObjectTypeTarget, "target", time.Now(), func(time.Time) evaluationAttemptResult {
 			<-work.Done()
 			return evaluationAttemptResult{err: work.Err()}
 		})
@@ -167,7 +203,7 @@ func TestAlertDiagnosticsInterruptedSendAndRecord(t *testing.T) {
 				}
 				policy := notificationPolicy{notifyOnStarted: true}
 				evaluation := classEvaluation{result: EvaluationResult{Notification: &NotificationDecision{ShouldSend: true, Reason: NotificationReasonStarted}}}
-				err := service.evaluateObjectWithRetry(work, ObjectTypeTarget, "target", time.Now(), func(time.Time) evaluationAttemptResult {
+				err := service.evaluateObjectWithRetry(work, diagnostics.PostSync, ObjectTypeTarget, "target", time.Now(), func(time.Time) evaluationAttemptResult {
 					return evaluationAttemptResult{appendNotification: true, evaluations: []classEvaluation{evaluation}, notificationPolicy: &policy}
 				})
 				task.Finish(nil) // The enclosing sync processor swallows object errors.

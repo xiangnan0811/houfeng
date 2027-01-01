@@ -94,8 +94,8 @@ func (r fixedMonitoringInstanceRepository) GetMonitoringInstance(context.Context
 	return r.record, nil
 }
 
-func (r fixedMonitoringInstanceRepository) ListMonitoringInstances(context.Context, ...monitoringinstances.ListScope) ([]monitoringinstances.Record, error) {
-	return []monitoringinstances.Record{r.record}, nil
+func (r fixedMonitoringInstanceRepository) ListIncidentMonitoringInstanceIDs(context.Context) ([]string, error) {
+	return []string{r.record.MonitoringInstanceID}, nil
 }
 
 type fixedIncidentSnapshotReader struct {

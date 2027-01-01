@@ -4547,6 +4547,10 @@ describe('MonitoringDetailPage', () => {
       net_out_bytes_per_sec: 4096,
     })
     const secondSample = hostSampleRecord('mi_realtime', {
+      disk_await_ms: 23.17,
+      disk_queue_depth: 0,
+      io_psi_some_pct: 0.03,
+      io_psi_full_pct: null,
       observed_at: '2026-04-24T10:00:05Z',
       received_at: '2026-04-24T10:00:06Z',
       cpu_usage_pct: 42,
@@ -4574,7 +4578,10 @@ describe('MonitoringDetailPage', () => {
     })
 
     await waitFor(() => expect(container.querySelector('.tb-lane[data-lane="cpu"] .hf-readout')).toHaveTextContent('42.0%'))
-    expect(container.querySelectorAll('.tb-board path.tb-main').length).toBeGreaterThanOrEqual(4)
+    expect(container.querySelectorAll('.tb-board path.tb-main')).toHaveLength(11)
+    expect(screen.getByRole('slider', { name: '磁盘延迟' })).toHaveAttribute('aria-valuetext', expect.stringContaining('23.17 ms'))
+    expect(screen.getByRole('slider', { name: '队列深度' })).toHaveAttribute('aria-valuetext', expect.stringContaining('0.00 个'))
+    expect(screen.getByRole('slider', { name: 'I/O 压力' })).toHaveAttribute('aria-valuetext', expect.stringMatching(/some 0\.03%.*full —/))
 
     fireEvent.click(screen.getByRole('button', { name: '24h' }))
     await waitFor(() => expect(socket.close).toHaveBeenCalledTimes(1))

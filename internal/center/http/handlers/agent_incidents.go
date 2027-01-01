@@ -110,7 +110,8 @@ func (s *SyncIncidentTasks) release(id string, lane *incidentLane) {
 
 // Serialize only persistence + publication per instance. The next commit can
 // return its ACK while prior evaluations run, but cannot overtake their triggers.
-func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService, batch syncing.Batch, slot *syncLease) (syncing.Result, error) {
+func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService, batch syncing.Batch, slot *syncSlotLease) (syncing.Result, error) {
+	slot.tracking.SetHTTPStage(diagnostics.CommitWait)
 	id := batch.MonitoringInstanceID
 	lane := s.reserve(id)
 	if lane == nil {
@@ -138,6 +139,7 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 	stop := context.AfterFunc(s.ctx, cancelCommit)
 	defer stop()
 	defer cancelCommit()
+	slot.tracking.SetHTTPStage(diagnostics.Committing)
 	result, err := svc.SyncBatch(commitCtx, batch)
 	if err != nil || result.Disposition != syncing.ResultDispositionRecorded {
 		return result, err
@@ -147,17 +149,18 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 	accepted := syncing.Result{Disposition: result.Disposition, AcceptedAt: result.AcceptedAt}
 	previous, finished := lane.tail, make(chan struct{})
 	lane.tail = finished
-	work, cancel := syncing.NewIncidentTask(s.ctx)
+	slot.tracking.SetHTTPStage(diagnostics.Responding)
+	slot.startTask()
+	work, cancel := syncing.NewIncidentTask(diagnostics.WithSlot(s.ctx, slot.tracking))
 	work, task := s.diagnostics.Enqueue(work)
 	fence, _ := ctx.Value(syncFenceKey{}).(*syncLease)
 	if fence != nil {
 		fence.refs.Add(1)
 	}
-	slot.refs.Add(1)
 	handedOff = true
 	// The reservation keeps the WaitGroup nonzero even if shutdown has begun.
 	s.active.Go(func() {
-		defer slot.release()
+		defer slot.release(true)
 		if fence != nil {
 			defer fence.release()
 		}
@@ -170,6 +173,7 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 		}
 		// Never occupy a permit while waiting for the previous trigger. Keep
 		// queue time on the original deadline, including contention across lanes.
+		slot.tracking.SetTaskStage(diagnostics.PermitWait)
 		stage := "queue"
 		var taskErr error
 		if work.Err() == nil {
@@ -182,6 +186,7 @@ func (s *SyncIncidentTasks) syncBatch(ctx context.Context, svc AgentSyncService,
 		// Cancellation and permit availability can win the same select.
 		if work.Err() == nil {
 			stage = "evaluate"
+			slot.tracking.SetTaskStage(diagnostics.Evaluating)
 			task.Start()
 			taskErr = s.processor.AfterSuccessfulSync(work, trigger, accepted)
 			if taskErr != nil && work.Err() == nil {

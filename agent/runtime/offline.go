@@ -221,7 +221,13 @@ func (r *Runtime) checkpointOfflineBuffer(ctx context.Context) error {
 		return nil
 	}
 	request := r.offlineBuffer
-	if _, err := r.syncQueue.Enqueue(ctx, *request); err != nil {
+	enqueue := r.syncQueue.Enqueue
+	if queue, ok := r.syncQueue.(interface {
+		EnqueueOffline(context.Context, agentapi.SyncRequest) (string, error)
+	}); ok {
+		enqueue = queue.EnqueueOffline
+	}
+	if _, err := enqueue(ctx, *request); err != nil {
 		return &syncQueueOperationError{operation: "enqueue_offline", cause: err}
 	}
 	r.acknowledgePendingPayloads(len(request.CommandResults), len(request.IPQualityReports))

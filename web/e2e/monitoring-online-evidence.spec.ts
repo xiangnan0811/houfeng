@@ -132,13 +132,15 @@ test('archive comparison carries the selected history range to both panels and d
 test.describe('trend inspection', () => {
   test.use({ hasTouch: true })
   for (const [width, height] of [[390, 900], [390, 390], [390, 320], [320, 640]] as const) {
-    test(`all fourteen readings stay visible and clear of the point at ${width}x${height}`, async ({ page, api }) => {
+    test(`all eighteen readings stay visible and clear of the point at ${width}x${height}`, async ({ page, api }) => {
       await page.setViewportSize({ width, height })
       const base = profile('24h')
       const key = apiRouteKey('GET', `${recordPath}/runtime-facts?window=24h&projection=detail`)
-      const points = [bucket(START - 86400000, 1, 10, 'uplink'),
-        { ...bucket(START - 43200000, 1, 0, 'uplink'), mem_used_pct: 50, cpu_usage_pct: null },
-        bucket(START, 1, 20, 'uplink')]
+      const points = [
+        { ...bucket(START - 86400000, 1, 10, 'uplink'), disk_await_ms: 4.2, disk_queue_depth: 1.5, io_psi_some_pct: null, io_psi_full_pct: 0.3 },
+        { ...bucket(START - 43200000, 1, 0, 'uplink'), mem_used_pct: 50, cpu_usage_pct: null, disk_await_ms: 0, disk_queue_depth: null, io_psi_some_pct: 12.5, io_psi_full_pct: 0 },
+        { ...bucket(START, 1, 20, 'uplink'), disk_await_ms: null, disk_queue_depth: 0, io_psi_some_pct: 0, io_psi_full_pct: null },
+      ]
       api.useProfile({ ...base, [key]: { status: 200, body: { ...base[key]!.body as object, host_metric_points: points,
         window: { key: '24h', started_at: points[0]!.observed_at, ended_at: iso(START), bucket_count: 288,
           available_started_at: points[0]!.observed_at, available_ended_at: iso(START), sample_count: 3 } } } })
@@ -150,11 +152,18 @@ test.describe('trend inspection', () => {
         await plot.evaluate(el => el.scrollIntoView({ block: 'center' }))
         await plot.tap()
         const tip = plot.locator('.tb-tip-all')
-        await expect(tip.locator('[data-resource]')).toHaveCount(8)
-        await expect(tip.locator('[data-field]')).toHaveCount(14)
+        await expect(tip.locator('[data-resource]')).toHaveCount(11)
+        await expect(tip.locator('[data-field]')).toHaveCount(18)
         await expect(tip.locator('[data-field="cpu_usage_pct"]')).toHaveText('—')
         await expect(tip.locator('[data-field="mem_used_pct"]')).toContainText('50.0%')
         await expect(tip.locator('[data-field="net_in_bytes_per_sec"]')).toContainText('0 B/s')
+        await expect(tip.locator('[data-field="disk_await_ms"]')).toHaveText(/^0(?:\.0+)?\s*ms$/)
+        await expect(tip.locator('[data-field="disk_queue_depth"]')).toHaveText('—')
+        const psiRow = tip.locator('[data-resource]').filter({ has: page.locator('[data-field="io_psi_some_pct"]') })
+        await expect(psiRow).toHaveCount(1)
+        await expect(psiRow.locator('[data-field]')).toHaveCount(2)
+        await expect(psiRow.locator('[data-field="io_psi_some_pct"]')).toContainText('12.50%')
+        await expect(psiRow.locator('[data-field="io_psi_full_pct"]')).toContainText('0.00%')
         await expect.poll(() => plot.evaluate(el => {
           const panel = el.querySelector('.tb-tip-all')!
           const surfaces = panel.classList.contains('is-split') ? [...panel.children] : [panel]
@@ -174,6 +183,10 @@ test.describe('trend inspection', () => {
         await expect(tip).toHaveCount(0)
         await plot.press('Home')
         await expect(tip.locator('[data-field="cpu_usage_pct"]')).toHaveText('12.0%')
+        await expect(tip.locator('[data-field="disk_await_ms"]')).toHaveText(/^4\.20?\s*ms$/)
+        await expect(tip.locator('[data-field="disk_queue_depth"]')).toHaveText(/^1\.50?\s*个$/)
+        await expect(tip.locator('[data-field="io_psi_some_pct"]')).toContainText('—')
+        await expect(tip.locator('[data-field="io_psi_full_pct"]')).toContainText('0.30%')
         await plot.press('Escape')
         await expect(tip).toHaveCount(0)
         await expect(plot).toBeVisible()
@@ -223,6 +236,101 @@ test.describe('trend inspection', () => {
       await expect(region.getByRole('button', { name: '完整刻度' })).toHaveAttribute('aria-pressed', 'true')
     }
   })
+})
+
+test('desktop zoom and selection cover disk latency, queue depth and I/O pressure lanes', async ({ page, api }) => {
+  const base = profile('24h')
+  const key = apiRouteKey('GET', `${recordPath}/runtime-facts?window=24h&projection=detail`)
+  const points = [
+    { ...bucket(START - 86400000, 1, 10, 'uplink'), disk_await_ms: 4.2, disk_queue_depth: 1.5, io_psi_some_pct: null, io_psi_full_pct: 0.3 },
+    { ...bucket(START - 43200000, 1, 0, 'uplink'), disk_await_ms: 0, disk_queue_depth: null, io_psi_some_pct: 12.5, io_psi_full_pct: 0 },
+    { ...bucket(START, 1, 20, 'uplink'), disk_await_ms: null, disk_queue_depth: 0, io_psi_some_pct: 0, io_psi_full_pct: null },
+  ]
+  api.useProfile({ ...base, [key]: { status: 200, body: { ...base[key]!.body as object, host_metric_points: points,
+    window: { key: '24h', started_at: points[0]!.observed_at, ended_at: iso(START), bucket_count: 288,
+      available_started_at: points[0]!.observed_at, available_ended_at: iso(START), sample_count: 3 } } } })
+  await api.allowRuntimeStream(INSTANCE)
+  await page.goto(`/monitoring/${INSTANCE}`)
+
+  const region = page.getByRole('region', { name: '资源趋势' })
+  await expect(region.locator('.tb-lane')).toHaveCount(11)
+  for (const title of ['磁盘延迟', '队列深度', 'I/O 压力'] as const) {
+    await expect(region.getByRole('slider', { name: title, exact: true })).toBeVisible()
+    await expect(region.getByRole('button', { name: `放大 ${title}`, exact: true })).toBeVisible()
+  }
+
+  const latencyPlot = region.getByRole('slider', { name: '磁盘延迟', exact: true })
+  const queueLane = region.locator('.tb-lane').filter({ has: page.getByRole('slider', { name: '队列深度', exact: true }) })
+  const psiLane = region.locator('.tb-lane').filter({ has: page.getByRole('slider', { name: 'I/O 压力', exact: true }) })
+  await latencyPlot.scrollIntoViewIfNeeded()
+  const box = await latencyPlot.boundingBox()
+  if (!box) throw new Error('disk latency chart has no layout box')
+  await latencyPlot.click({ position: { x: box.width / 2, y: box.height / 2 } })
+  await expect(latencyPlot.locator('.tb-tip')).toContainText(/0(?:\.0+)?\s*ms/)
+  await expect(queueLane.locator('.hf-readout')).toHaveText('—')
+  await expect(psiLane.locator('.hf-readout')).toContainText('12.50%')
+  await expect(psiLane.locator('.tb-key > small')).toContainText('0.00%')
+
+  await region.getByRole('button', { name: '放大 磁盘延迟', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const latencyDialogPlot = dialog.getByRole('slider', { name: '磁盘延迟 放大曲线', exact: true })
+  const dialogTip = latencyDialogPlot.locator('.tb-tip-all')
+  await expect(dialogTip.locator('[data-resource]')).toHaveCount(11)
+  await expect(dialogTip.locator('[data-field]')).toHaveCount(18)
+  await expect(dialogTip.locator('.tb-tip-row.is-active [data-field="disk_await_ms"]')).toHaveText(/^0(?:\.0+)?\s*ms$/)
+  await expect(dialogTip.locator('[data-field="disk_queue_depth"]')).toHaveText('—')
+  await expect(dialogTip.locator('[data-field="io_psi_some_pct"]')).toContainText('12.50%')
+  await expect(dialogTip.locator('[data-field="io_psi_full_pct"]')).toContainText('0.00%')
+
+  await latencyDialogPlot.press('Home')
+  await expect(dialogTip.locator('[data-field="disk_await_ms"]')).toHaveText(/^4\.20?\s*ms$/)
+  await expect(dialogTip.locator('[data-field="disk_queue_depth"]')).toHaveText(/^1\.50?\s*个$/)
+  await expect(dialogTip.locator('[data-field="io_psi_some_pct"]')).toContainText('—')
+  await expect(dialogTip.locator('[data-field="io_psi_full_pct"]')).toContainText('0.30%')
+
+  await latencyDialogPlot.press('End')
+  await expect(dialogTip.locator('[data-field="disk_await_ms"]')).toHaveText('—')
+  await expect(dialogTip.locator('[data-field="disk_queue_depth"]')).toHaveText(/^0(?:\.0+)?\s*个$/)
+  await expect(dialogTip.locator('[data-field="io_psi_some_pct"]')).toContainText('0.00%')
+  await expect(dialogTip.locator('[data-field="io_psi_full_pct"]')).toContainText('—')
+
+  await latencyDialogPlot.press('Escape')
+  await expect(dialogTip).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  await region.getByRole('button', { name: '放大 队列深度', exact: true }).click()
+  const queueDialogPlot = dialog.getByRole('slider', { name: '队列深度 放大曲线', exact: true })
+  await queueDialogPlot.press('Home')
+  await expect(queueDialogPlot.locator('.tb-tip-row.is-active [data-field="disk_queue_depth"]')).toHaveText(/^1\.50?\s*个$/)
+  await expect(dialog.locator('.tb-dialog__active')).toContainText(/1\.50?\s*个/)
+  await queueDialogPlot.press('Escape')
+  await expect(queueDialogPlot.locator('.tb-tip-all')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  await region.getByRole('button', { name: '放大 I/O 压力', exact: true }).click()
+  const psiDialogPlot = dialog.getByRole('slider', { name: 'I/O 压力 放大曲线', exact: true })
+  await psiDialogPlot.press('Home')
+  await psiDialogPlot.press('ArrowRight')
+  const activePsiRow = psiDialogPlot.locator('.tb-tip-row.is-active')
+  await expect(activePsiRow.locator('[data-field]')).toHaveCount(2)
+  await expect(activePsiRow.locator('[data-field="io_psi_some_pct"]')).toContainText('12.50%')
+  await expect(activePsiRow.locator('[data-field="io_psi_full_pct"]')).toContainText('0.00%')
+  await expect.poll(() => psiDialogPlot.evaluate(plot => {
+    const tip = plot.querySelector('.tb-tip-all')!.getBoundingClientRect()
+    const bounds = plot.getBoundingClientRect()
+    return tip.top >= bounds.top && tip.bottom <= bounds.bottom
+  })).toBe(true)
+  await expect(dialog.locator('.tb-dialog__active')).toContainText('12.50%')
+  await expect(dialog.locator('.tb-dialog__active')).toContainText('0.00%')
+  await psiDialogPlot.press('Escape')
+  await expect(psiDialogPlot.locator('.tb-tip-all')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  await expectNoDocumentOverflow(page)
 })
 
 test('archive history keeps real samples aligned and exposes heartbeat gaps on desktop and mobile', async ({ page, api }) => {

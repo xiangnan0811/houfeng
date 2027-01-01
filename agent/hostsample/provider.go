@@ -37,6 +37,7 @@ type snapshot struct {
 	diskRead   uint64
 	diskWrite  uint64
 	diskBusyMS uint64
+	diskIO     *diskIOSnapshot
 }
 
 type networkInterfaceCounters struct {
@@ -63,6 +64,7 @@ type Provider struct {
 	checkInterface   func(string, int) bool
 	networkState     string
 	previous         *snapshot
+	lastIO           IODiagnostics
 }
 
 func New() *Provider {
@@ -113,10 +115,21 @@ func newWithPlatformDeps(goos string, readFile func(string) ([]byte, error), sta
 }
 
 func (p *Provider) Collect(observedAt time.Time) (agentapi.HostSamplePayload, error) {
+	p.lastIO = IODiagnostics{}
 	if p.goos == "darwin" {
 		return p.collectDarwin(observedAt)
 	}
-	return p.collectProcFS(observedAt)
+	sample, err := p.collectProcFS(observedAt)
+	if err != nil && p.previous != nil {
+		p.previous.diskIO = nil
+	}
+	return sample, err
+}
+
+// LastIODiagnostics returns the optional readings from the most recent Collect
+// call without sampling again. Failed collections leave all fields unavailable.
+func (p *Provider) LastIODiagnostics() IODiagnostics {
+	return p.lastIO
 }
 
 func (p *Provider) collectProcFS(observedAt time.Time) (agentapi.HostSamplePayload, error) {
@@ -166,7 +179,11 @@ func (p *Provider) collectProcFS(observedAt time.Time) (agentapi.HostSamplePaylo
 	if err != nil {
 		return agentapi.HostSamplePayload{}, fmt.Errorf("read /proc/diskstats: %w", err)
 	}
-	diskRead, diskWrite, diskBusyMS, err := parseDiskStats(diskRaw)
+	var diskIO *diskIOSnapshot
+	if p.goos == "linux" {
+		diskIO = &diskIOSnapshot{at: p.now(), devices: make(map[diskIdentity]diskIOCounters)}
+	}
+	diskRead, diskWrite, diskBusyMS, err := parseDiskStats(diskRaw, diskIO)
 	if err != nil {
 		return agentapi.HostSamplePayload{}, err
 	}
@@ -202,6 +219,15 @@ func (p *Provider) collectProcFS(observedAt time.Time) (agentapi.HostSamplePaylo
 		diskRead:   diskRead,
 		diskWrite:  diskWrite,
 		diskBusyMS: diskBusyMS,
+		diskIO:     diskIO,
+	}
+	if diskIO != nil {
+		if p.previous != nil {
+			p.lastIO.diskRates(p.previous.diskIO, diskIO)
+		}
+		if raw, err := p.readFile("/proc/pressure/io"); err == nil {
+			p.lastIO.readPressure(raw)
+		}
 	}
 	if p.previous != nil {
 		elapsedSeconds := observedAt.Sub(p.previous.observedAt).Seconds()
@@ -609,17 +635,20 @@ func (p *Provider) readNetworkSnapshot() *networkSnapshot {
 	return &networkSnapshot{counters: counters, at: at}
 }
 
-func parseDiskStats(raw []byte) (uint64, uint64, uint64, error) {
+func parseDiskStats(raw []byte, diskIO *diskIOSnapshot) (uint64, uint64, uint64, error) {
 	var totalRead, totalWrite, totalBusy uint64
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(line)
+		if len(fields) < 3 || skipDiskDevice(fields[2]) {
+			continue
+		}
+		if diskIO != nil {
+			diskIO.addDevice(fields)
+		}
 		if len(fields) < 14 {
 			continue
 		}
 		device := fields[2]
-		if skipDiskDevice(device) {
-			continue
-		}
 		readSectors, err := strconv.ParseUint(fields[5], 10, 64)
 		if err != nil {
 			return 0, 0, 0, fmt.Errorf("parse read sectors for %s: %w", device, err)

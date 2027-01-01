@@ -87,12 +87,12 @@ func (r *PostgresRetentionRepository) applyRetentionAttempt(ctx context.Context,
 	// Older supported database profiles do not have the telemetry table.
 	// Keep their existing retention behavior rather than referring to it.
 	if queryTx, ok := tx.(retentionQueryTx); ok {
-		var available bool
-		if err := tx.QueryRow(ctx, `select to_regclass('public.telemetry_windows') is not null`).Scan(&available); err != nil {
+		available, hostIO, err := telemetryCapabilities(ctx, tx)
+		if err != nil {
 			return retention.Result{}, fmt.Errorf("detect telemetry retention schema: %w", err)
 		}
 		if available {
-			result, err := applyTelemetryRetention(ctx, tx, queryTx, policy, now)
+			result, err := applyTelemetryRetention(ctx, tx, queryTx, policy, now, hostIO)
 			if err != nil {
 				return retention.Result{}, err
 			}

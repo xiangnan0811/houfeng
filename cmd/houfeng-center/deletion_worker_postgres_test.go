@@ -95,6 +95,9 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 	case "c91":
 		admitRuntime = migrate.AdmitOrdinaryComposeC91Runtime
 		admitWorkerACL = migrate.AdmitOrdinaryComposeC91DeletionWorker
+	case "c92":
+		admitRuntime = migrate.AdmitOrdinaryComposeC92Runtime
+		admitWorkerACL = migrate.AdmitOrdinaryComposeC92DeletionWorker
 	default:
 		t.Fatal("capability probe contract")
 	}
@@ -102,14 +105,14 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 		t.Fatal("capability probe runtime admission")
 	}
 	// Exercise the actual production default against each immutable catalog.
-	// It must admit the current C91 catalog and reject older generations.
-	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC91
+	// It must admit the current C92 catalog and reject older generations.
+	defaultAdmission := (bootstrapDeps{}).withDefaults().admitOrdinaryC92
 	defaultErr := defaultAdmission(ctx, pgxPostgresDB{pool: runtime})
-	if input.Contract == "c91" && defaultErr != nil {
-		t.Fatal("production C91 runtime admission failed")
+	if input.Contract == "c92" && defaultErr != nil {
+		t.Fatal("production C92 runtime admission failed")
 	}
-	if input.Contract != "c91" && defaultErr == nil {
-		t.Fatalf("production C91 runtime admission accepted %s catalog", input.Contract)
+	if input.Contract != "c92" && defaultErr == nil {
+		t.Fatalf("production C92 runtime admission accepted %s catalog", input.Contract)
 	}
 	if err := admitWorkerACL(ctx, worker); err != nil {
 		t.Fatal("capability probe worker admission")
@@ -277,7 +280,7 @@ func TestClientCapabilityProbeHelper(t *testing.T) {
 		}
 	}
 	var search *recordsearch.RebuildWorker
-	checkMatrix := input.Contract == "c88" || input.Contract == "c89" || input.Contract == "c90" || input.Contract == "c91"
+	checkMatrix := input.Contract == "c88" || input.Contract == "c89" || input.Contract == "c90" || input.Contract == "c91" || input.Contract == "c92"
 	if checkMatrix {
 		search, err = recordsearch.NewRebuildWorker(store.NewPostgresRecordSearchRebuildStore(runtime, centerGate), recordsearch.RebuildWorkerOptions{
 			OwnerID: "rso_readiness_test", OwnerLeaseDuration: recordsearch.DefaultRebuildLeaseDuration,

@@ -209,8 +209,8 @@ func composeRestoreVerifyCurrent(ctx context.Context, pool *pgxpool.Pool, state 
 	if err := composeBackupImportSnapshot(ctx, tx, snapshotID); err != nil {
 		return err
 	}
-	snapshot, err := migrate.ReadOrdinaryComposeC91SnapshotInTransaction(ctx, tx)
-	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || snapshot.LegacyC90 {
+	snapshot, err := migrate.ReadOrdinaryComposeC92SnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || snapshot.LegacyC90 || snapshot.LegacyC91 {
 		return errors.New("restore APP catalog differs from current build")
 	}
 	var proof ordinaryUpgradeIntent

@@ -156,6 +156,12 @@ describe('runtimeObservation', () => {
     expect(point.swap_used_pct).toBe(4)
     expect(point.load_1).toBe(0.9)
     expect(point.disk_busy_pct).toBe(6)
+    expect(point.disk_await_ms).toBeNull()
+    expect(point.disk_queue_depth).toBeNull()
+    expect(point.io_psi_some_pct).toBeNull()
+    expect(point.io_psi_full_pct).toBeNull()
+    const io = { disk_await_ms: 17.4, disk_queue_depth: 0.27, io_psi_some_pct: 0.03, io_psi_full_pct: 0 }
+    expect(hostSampleToMetricPoint(sample(io))).toMatchObject(io)
     expect(hostSampleToMetricPoint(sample({ net_in_bytes_per_sec: 8, network_rates_valid: false })).net_in_bytes_per_sec).toBeNull()
   })
 

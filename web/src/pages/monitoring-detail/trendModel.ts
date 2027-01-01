@@ -10,14 +10,14 @@ export type LaneSpec = {
   key: string
   title: string
   shortTitle?: string
-  unit: '%' | 'rate' | ''
+  unit: '%' | 'rate' | '' | 'ms' | '个' | 'psi'
   color: string
   series: Array<{ field: Field; label: string }>
   threshold?: keyof MetricThresholds
   hint: string
 }
 
-export const LANES: LaneSpec[] = [
+export const BASE_LANES: LaneSpec[] = [
   { key: 'cpu', title: 'CPU 使用率', shortTitle: 'CPU', unit: '%', color: 'var(--chart-1)', series: [{ field: 'cpu_usage_pct', label: '使用' }], threshold: 'cpu', hint: 'CPU 使用率可能包含也可能不包含 I/O 等待时间，两者分开显示。' },
   { key: 'mem', title: '内存使用率', shortTitle: '内存', unit: '%', color: 'var(--chart-2)', series: [{ field: 'mem_used_pct', label: '使用' }, { field: 'swap_used_pct', label: '交换' }], threshold: 'mem', hint: '内存占用和交换都是 0–100%，共用一张图，阈值按内存判断。' },
   { key: 'disk', title: '磁盘使用率', shortTitle: '磁盘', unit: '%', color: 'var(--chart-3)', series: [{ field: 'disk_used_pct', label: '使用' }], threshold: 'disk', hint: '磁盘容量占用，不是 Inode，也不是磁盘繁忙。' },
@@ -28,6 +28,19 @@ export const LANES: LaneSpec[] = [
   { key: 'io', title: '磁盘读取', shortTitle: '磁盘 I/O', unit: 'rate', color: 'var(--chart-1)', series: [{ field: 'disk_read_bytes_per_sec', label: '读' }, { field: 'disk_write_bytes_per_sec', label: '写' }], hint: '磁盘读与写速率，共用纵轴。' },
 ]
 
+export const LANES: LaneSpec[] = [
+  ...BASE_LANES,
+  { key: 'await', title: '磁盘延迟', shortTitle: '磁盘延迟', unit: 'ms', color: 'var(--chart-2)',
+    series: [{ field: 'disk_await_ms', label: '延迟' }],
+    hint: '采样区间内读写请求的合计耗时增量除以完成请求数。没有完成请求时延迟缺测。' },
+  { key: 'queue', title: '队列深度', shortTitle: '队列深度', unit: '个', color: 'var(--chart-3)',
+    series: [{ field: 'disk_queue_depth', label: '队列' }],
+    hint: '采样区间内平均在途的磁盘 I/O 请求数，包含正在处理和排队的请求。' },
+  { key: 'psi', title: 'I/O 压力', shortTitle: 'I/O 压力', unit: 'psi', color: 'var(--chart-5)',
+    series: [{ field: 'io_psi_some_pct', label: 'some' }, { field: 'io_psi_full_pct', label: 'full' }],
+    hint: '内核 PSI 的 10 秒平均值（avg10）。some 表示至少一个任务因 I/O 停顿的时间占比，full 表示所有非空闲任务同时停顿的时间占比。' },
+]
+
 export const known = (v: number | null | undefined): v is number => v != null && Number.isFinite(v)
 
 export const readings = (value: number | null | undefined, unit: LaneSpec['unit']): [string, string] => {
@@ -36,7 +49,7 @@ export const readings = (value: number | null | undefined, unit: LaneSpec['unit'
     const parts = formatBytesPerSecond(value).split(' ')
     return [parts[0] ?? '—', parts[1] ?? '']
   }
-  return [value.toFixed(unit === '%' ? 1 : 2), unit]
+  return [value.toFixed(unit === '%' ? 1 : 2), unit === 'psi' ? '%' : unit]
 }
 
 export const spell = (value: number | null | undefined, unit: LaneSpec['unit']) => {
@@ -48,7 +61,7 @@ export const spellDelta = (change: number | null, unit: LaneSpec['unit']): strin
   if (change == null || !Number.isFinite(change)) return '—'
   const sign = change > 0 ? '+' : change < 0 ? '−' : ''
   const abs = Math.abs(change)
-  if (unit === '%') return `${sign}${abs.toFixed(1)} 个百分点`
+  if (unit === '%' || unit === 'psi') return `${sign}${readings(abs, unit)[0]} 个百分点`
   return `${sign}${spell(abs, unit)}`
 }
 
@@ -68,15 +81,17 @@ export function domainOf(points: readonly Point[], lane: LaneSpec, local = false
   }
   for (const point of points) for (const series of lane.series) include(point[series.field])
   if (baseline) for (const value of baseline) include(value)
-  if (!Number.isFinite(min)) return [0, lane.unit === '%' ? 100 : 1]
+  const percent = lane.unit === '%' || lane.unit === 'psi'
+  if (!Number.isFinite(min)) return [0, percent ? 100 : 1]
   if (local) {
     const span = max - min
     const pad = Math.max(lane.unit === 'rate' ? Math.max(1024, max * 0.08) : 0.04, span * 0.16)
     const lo = Math.max(0, min - pad)
-    const hi = lane.unit === '%' ? Math.min(100, max + pad) : max + pad
+    const hi = percent ? Math.min(100, max + pad) : max + pad
     return hi > lo ? [lo, hi] : [Math.max(0, lo - 0.5), hi + 0.5]
   }
-  return [0, niceMax(max * (lane.unit === 'rate' ? 1.08 : 1.18))]
+  const high = niceMax(max * (lane.unit === 'rate' ? 1.08 : 1.18))
+  return [0, lane.unit === 'psi' ? Math.min(100, high) : high]
 }
 
 export function nearest(points: readonly { t: number }[], time: number): number {

@@ -316,7 +316,7 @@ func appACLCurrentTransitionContainsMigration(transition appACLCurrentTransition
 }
 
 func appACLCurrentTransitionAppliesHeartbeatPolicyMigration(transition appACLCurrentTransition) (bool, error) {
-	if ordinaryC91TransitionSuffix(transition) {
+	if ordinaryC92TransitionSuffix(transition) || ordinaryC91TransitionSuffix(transition) {
 		return false, nil
 	}
 	if (transition.profile == appACLCurrentProfileP89 && equalAppACLCurrentMigrationNames(transition.successor.names, []string{ordinaryComposeC90Migration})) ||

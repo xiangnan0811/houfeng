@@ -1,6 +1,7 @@
 package hostsample_test
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -143,6 +144,9 @@ func sequencedReadFile(files map[string][]string) func(string) ([]byte, error) {
 	index := map[string]int{}
 	return func(path string) ([]byte, error) {
 		values := files[path]
+		if len(values) == 0 {
+			return nil, os.ErrNotExist
+		}
 		i := index[path]
 		if i >= len(values) {
 			i = len(values) - 1

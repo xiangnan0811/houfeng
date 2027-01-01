@@ -102,34 +102,36 @@ type ContainerInfo struct {
 }
 
 type HostSamplePayload struct {
-	ObservedAt           time.Time       `json:"observed_at"`
-	AgentVersion         string          `json:"agent_version"`
-	Fingerprint          string          `json:"fingerprint"`
-	SyncBatchID          string          `json:"sync_batch_id"`
-	CPUUsagePct          float64         `json:"cpu_usage_pct"`
-	CPURatesValid        *bool           `json:"cpu_rates_valid,omitempty"`
-	Load1                float64         `json:"load_1"`
-	Load5                float64         `json:"load_5"`
-	Load15               float64         `json:"load_15"`
-	MemUsedPct           float64         `json:"mem_used_pct"`
-	MemAvailableBytes    int64           `json:"mem_available_bytes"`
-	MemTotalBytes        int64           `json:"mem_total_bytes"`
-	SwapUsedPct          float64         `json:"swap_used_pct"`
-	DiskUsedPct          float64         `json:"disk_used_pct"`
-	DiskTotalBytes       int64           `json:"disk_total_bytes"`
-	InodeUsedPct         float64         `json:"inode_used_pct"`
-	NetInBytesPerSec     int64           `json:"net_in_bytes_per_sec"`
-	NetOutBytesPerSec    int64           `json:"net_out_bytes_per_sec"`
-	NetworkRatesValid    *bool           `json:"network_rates_valid,omitempty"`
-	CPUIOWaitPct         float64         `json:"cpu_iowait_pct"`
-	CPUStealPct          float64         `json:"cpu_steal_pct"`
-	DiskReadBytesPerSec  int64           `json:"disk_read_bytes_per_sec"`
-	DiskWriteBytesPerSec int64           `json:"disk_write_bytes_per_sec"`
-	DiskBusyPct          float64         `json:"disk_busy_pct"`
-	UptimeSeconds        int64           `json:"uptime_seconds"`
-	MaintenanceContext   bool            `json:"maintenance_context,omitempty"`
-	IsBackfilled         bool            `json:"is_backfilled,omitempty"`
-	Containers           []ContainerInfo `json:"containers,omitempty"`
+	// HostIO travels separately from the immutable v2 payload and queue.
+	HostIO               *HostIODiagnostics `json:"-"`
+	ObservedAt           time.Time          `json:"observed_at"`
+	AgentVersion         string             `json:"agent_version"`
+	Fingerprint          string             `json:"fingerprint"`
+	SyncBatchID          string             `json:"sync_batch_id"`
+	CPUUsagePct          float64            `json:"cpu_usage_pct"`
+	CPURatesValid        *bool              `json:"cpu_rates_valid,omitempty"`
+	Load1                float64            `json:"load_1"`
+	Load5                float64            `json:"load_5"`
+	Load15               float64            `json:"load_15"`
+	MemUsedPct           float64            `json:"mem_used_pct"`
+	MemAvailableBytes    int64              `json:"mem_available_bytes"`
+	MemTotalBytes        int64              `json:"mem_total_bytes"`
+	SwapUsedPct          float64            `json:"swap_used_pct"`
+	DiskUsedPct          float64            `json:"disk_used_pct"`
+	DiskTotalBytes       int64              `json:"disk_total_bytes"`
+	InodeUsedPct         float64            `json:"inode_used_pct"`
+	NetInBytesPerSec     int64              `json:"net_in_bytes_per_sec"`
+	NetOutBytesPerSec    int64              `json:"net_out_bytes_per_sec"`
+	NetworkRatesValid    *bool              `json:"network_rates_valid,omitempty"`
+	CPUIOWaitPct         float64            `json:"cpu_iowait_pct"`
+	CPUStealPct          float64            `json:"cpu_steal_pct"`
+	DiskReadBytesPerSec  int64              `json:"disk_read_bytes_per_sec"`
+	DiskWriteBytesPerSec int64              `json:"disk_write_bytes_per_sec"`
+	DiskBusyPct          float64            `json:"disk_busy_pct"`
+	UptimeSeconds        int64              `json:"uptime_seconds"`
+	MaintenanceContext   bool               `json:"maintenance_context,omitempty"`
+	IsBackfilled         bool               `json:"is_backfilled,omitempty"`
+	Containers           []ContainerInfo    `json:"containers,omitempty"`
 }
 
 // CPURatesUsable accepts legacy rates only when the entire CPU group is in range.
@@ -323,15 +325,17 @@ type CommandResult struct {
 }
 
 type SyncResponse struct {
-	SessionID      string                      `json:"session_id"`
-	ProducerID     string                      `json:"producer_id"`
-	BatchSequence  int64                       `json:"batch_sequence"`
-	BatchDigest    string                      `json:"batch_digest"`
-	Disposition    string                      `json:"disposition"`
-	RetiredThrough int64                       `json:"retired_through"`
-	StopCollection bool                        `json:"stop_collection"`
-	AcceptedAt     time.Time                   `json:"accepted_at"`
-	Status         string                      `json:"status"`
-	Plan           *SyncPlan                   `json:"plan,omitempty"`
-	Upgrade        *agentupgrade.SyncDirective `json:"upgrade,omitempty"`
+	// Local confirmation state for a negotiated optional diagnostic. Not a v2 fact.
+	HostIOConfirmed *bool                       `json:"-"`
+	SessionID       string                      `json:"session_id"`
+	ProducerID      string                      `json:"producer_id"`
+	BatchSequence   int64                       `json:"batch_sequence"`
+	BatchDigest     string                      `json:"batch_digest"`
+	Disposition     string                      `json:"disposition"`
+	RetiredThrough  int64                       `json:"retired_through"`
+	StopCollection  bool                        `json:"stop_collection"`
+	AcceptedAt      time.Time                   `json:"accepted_at"`
+	Status          string                      `json:"status"`
+	Plan            *SyncPlan                   `json:"plan,omitempty"`
+	Upgrade         *agentupgrade.SyncDirective `json:"upgrade,omitempty"`
 }

@@ -456,13 +456,17 @@ func TestOrdinaryColdConsecutiveUpgrades(t *testing.T) {
 	}) {
 		t.FailNow()
 	}
+	c84Old, c84Target := os.Getenv("HOUFENG_ORDINARY_C84_OLD_IMAGE"), os.Getenv("HOUFENG_ORDINARY_C84_TARGET_IMAGE")
+	if c84Old == "" || c84Target == "" || c84Old == c84Target {
+		t.Fatal("two distinct historical C84 images are required")
+	}
 	if !t.Run("C83ToC84", func(t *testing.T) {
-		f.coldCurrentSuccessor(t, ctx, os.Getenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE"), 83, 84, "", recordID, content)
+		f.coldCurrentSuccessor(t, ctx, c84Old, 83, 84, "c84-old-", recordID, content)
 	}) {
 		t.FailNow()
 	}
 	if !t.Run("C84ToC84", func(t *testing.T) {
-		f.coldCurrentSuccessor(t, ctx, os.Getenv("HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE"), 84, 84, "", recordID, content)
+		f.coldCurrentSuccessor(t, ctx, c84Target, 84, 84, "c84-target-", recordID, content)
 	}) {
 		t.FailNow()
 	}

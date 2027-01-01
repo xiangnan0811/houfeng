@@ -4,6 +4,7 @@ import type { HostMetricSeriesPoint } from '../../components/monitoring-detail/m
 import { formatBytes, formatBytesPerSecond, formatNumber, formatPercent, formatUptime } from '../../lib/format'
 import type { MonitoringRuntimeWindow } from '../../lib/types'
 import { type ArchiveSummary, displayBucketSeconds, durationLabel } from './metricHistory'
+import { spell } from './trendModel'
 
 const metrics: Record<string, [string, (value: number) => string]> = {
   cpu_usage_pct: ['CPU 使用率', formatPercent], mem_used_pct: ['内存使用率', formatPercent],
@@ -11,6 +12,10 @@ const metrics: Record<string, [string, (value: number) => string]> = {
   load_1: ['1 分钟负载', formatNumber], load_5: ['5 分钟负载', formatNumber], load_15: ['15 分钟负载', formatNumber],
   swap_used_pct: ['交换', formatPercent], cpu_iowait_pct: ['I/O 等待', formatPercent], cpu_steal_pct: ['CPU 被窃取', formatPercent],
   disk_busy_pct: ['磁盘繁忙', formatPercent], net_in_bytes_per_sec: ['网络下行', formatBytesPerSecond],
+  disk_await_ms: ['磁盘延迟', value => spell(value, 'ms')],
+  disk_queue_depth: ['队列深度', value => spell(value, '个')],
+  io_psi_some_pct: ['I/O 压力 some · avg10', value => spell(value, 'psi')],
+  io_psi_full_pct: ['I/O 压力 full · avg10', value => spell(value, 'psi')],
   net_out_bytes_per_sec: ['网络上行', formatBytesPerSecond], disk_read_bytes_per_sec: ['磁盘读', formatBytesPerSecond],
   disk_write_bytes_per_sec: ['磁盘写', formatBytesPerSecond], mem_available_bytes: ['可用内存', formatBytes],
   mem_total_bytes: ['内存总量', formatBytes], disk_total_bytes: ['磁盘总量', formatBytes], uptime_seconds: ['运行时长', formatUptime],

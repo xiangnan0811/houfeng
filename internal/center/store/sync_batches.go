@@ -116,6 +116,7 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 	}
 	receivedAt := r.nowUTC()
 	liveAdvanced := replay.liveAt != nil
+	hostIOPersisted := false
 	if liveAdvanced {
 		if _, err := tx.Exec(ctx, `update monitoring_agent_sessions set last_trusted_online_at=$2,ever_connected=true where session_id=$1`, batch.SessionID, *replay.liveAt); err != nil {
 			return syncing.Result{}, fmt.Errorf("touch session online evidence: %w", err)
@@ -160,7 +161,8 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 			SessionID: batch.SessionID, ProducerID: batch.ProducerID, BatchSequence: batch.BatchSequence,
 			BatchDigest: digest, RetiredThrough: replay.retiredThrough,
 			Disposition: disposition, StopCollection: stop, AcceptedAt: receivedAt, Plan: plan,
-			Upgrade: upgrade,
+			Upgrade:         upgrade,
+			HostIOPersisted: hostIOPersisted,
 			LiveCollectionAllowed: liveAdvanced && syncState.Capability == "full" && !syncState.SuppressWritesAndPlan() &&
 				(disposition == syncing.ResultDispositionRecorded || (batch.BatchSequence == 0 && disposition == syncing.ResultDispositionSuppressed)),
 		}, nil
@@ -201,7 +203,11 @@ func (r *PostgresSyncRepository) applyBatch(ctx context.Context, batch syncing.B
 	if err != nil {
 		return syncing.Result{}, err
 	}
-	if err := recordObservationBatch(ctx, tx, observationBatch); err != nil {
+	hostIOPersisted, err = hostIOBatchAvailable(ctx, tx, observationBatch)
+	if err != nil {
+		return syncing.Result{}, err
+	}
+	if err := recordObservationBatchWithHostIO(ctx, tx, observationBatch, hostIOPersisted); err != nil {
 		return syncing.Result{}, err
 	}
 	if err := recordIPQualityReports(ctx, tx, r.newIPQualityReportID, batch.IPQualityReports, receivedAt); err != nil {

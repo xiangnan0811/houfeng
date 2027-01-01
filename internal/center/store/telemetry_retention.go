@@ -37,14 +37,14 @@ type telemetryRaw struct {
 	sample   telemetry.Sample
 }
 
-func applyTelemetryRetention(ctx context.Context, tx retentionTx, q retentionQueryTx, policy retention.Policy, now time.Time) (retention.Result, error) {
+func applyTelemetryRetention(ctx context.Context, tx retentionTx, q retentionQueryTx, policy retention.Policy, now time.Time, hostIO bool) (retention.Result, error) {
 	now = now.UTC()
 	rawCutoff := now.Add(-72 * time.Hour)
 	probeCutoff := now.AddDate(0, 0, -policy.RawLayerDays)
 	aggregateCutoff := startOfUTCDay(now.AddDate(0, 0, -policy.AggregateLayerDays))
 	var result retention.Result
 
-	hosts, err := loadTelemetryHosts(ctx, q, rawCutoff, now)
+	hosts, err := loadTelemetryHosts(ctx, q, rawCutoff, now, hostIO)
 	if err != nil {
 		return result, err
 	}
@@ -198,7 +198,7 @@ const telemetryPreserveLegacyEventSQL = ` and (not h.is_backfilled or not exists
  and (case when jsonb_typeof(e.payload->'event_at')='string'
    then (e.payload->>'event_at')::timestamptz else e.created_at end)=h.observed_at))`
 
-const telemetryHostRowsSQL = `
+const telemetryHostValuesSQL = `
  select h.id, h.monitoring_instance_id, h.observed_at, h.received_at, h.agent_version,
         h.is_backfilled, h.maintenance_context, h.cpu_rates_valid, h.network_rates_valid,
         jsonb_build_object('cpu_usage_pct',h.cpu_usage_pct,'load_1',h.load_1,'load_5',h.load_5,'load_15',h.load_15,
@@ -206,7 +206,11 @@ const telemetryHostRowsSQL = `
           'swap_used_pct',h.swap_used_pct,'disk_used_pct',h.disk_used_pct,'disk_total_bytes',h.disk_total_bytes,
           'inode_used_pct',h.inode_used_pct,'net_in_bytes_per_sec',h.net_in_bytes_per_sec,'net_out_bytes_per_sec',h.net_out_bytes_per_sec,
           'cpu_iowait_pct',h.cpu_iowait_pct,'cpu_steal_pct',h.cpu_steal_pct,'disk_read_bytes_per_sec',h.disk_read_bytes_per_sec,
-          'disk_write_bytes_per_sec',h.disk_write_bytes_per_sec,'disk_busy_pct',h.disk_busy_pct,'uptime_seconds',h.uptime_seconds)
+          'disk_write_bytes_per_sec',h.disk_write_bytes_per_sec,'disk_busy_pct',h.disk_busy_pct,'uptime_seconds',h.uptime_seconds`
+const telemetryHostIOSQL = `,
+          'disk_await_ms',h.disk_await_ms,'disk_queue_depth',h.disk_queue_depth,
+          'io_psi_some_pct',h.io_psi_some_pct,'io_psi_full_pct',h.io_psi_full_pct`
+const telemetryHostSourceSQL = `)
  from monitoring_instances mi
  left join lateral (select latest.id from host_samples latest
      where latest.monitoring_instance_id=mi.monitoring_instance_id and mi.binding_fingerprint <> ''
@@ -219,8 +223,12 @@ const telemetryHostRowsSQL = `
    order by h.observed_at, h.id limit $2) h
  limit $2`
 
-func loadTelemetryHosts(ctx context.Context, q retentionQueryTx, cutoff, now time.Time) ([]telemetryRaw, error) {
-	rows, err := q.Query(ctx, telemetryHostRowsSQL, cutoff, telemetryRetentionBatch, now)
+func loadTelemetryHosts(ctx context.Context, q retentionQueryTx, cutoff, now time.Time, hostIO bool) ([]telemetryRaw, error) {
+	query := telemetryHostValuesSQL + telemetryHostSourceSQL
+	if hostIO {
+		query = telemetryHostValuesSQL + telemetryHostIOSQL + telemetryHostSourceSQL
+	}
+	rows, err := q.Query(ctx, query, cutoff, telemetryRetentionBatch, now)
 	if err != nil {
 		return nil, fmt.Errorf("select host telemetry: %w", err)
 	}
@@ -242,6 +250,12 @@ func loadTelemetryHosts(ctx context.Context, q retentionQueryTx, cutoff, now tim
 			var value float64
 			if string(encoded) != "null" && json.Unmarshal(encoded, &value) == nil && !math.IsNaN(value) && !math.IsInf(value, 0) {
 				if (name == "mem_total_bytes" || name == "disk_total_bytes") && value <= 0 {
+					continue
+				}
+				if (name == "disk_await_ms" || name == "disk_queue_depth") && value < 0 {
+					continue
+				}
+				if (name == "io_psi_some_pct" || name == "io_psi_full_pct") && (value < 0 || value > 100) {
 					continue
 				}
 				r.sample.Values[name] = value

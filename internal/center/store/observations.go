@@ -54,7 +54,11 @@ func (r *PostgresObservationRepository) RecordBatch(ctx context.Context, batch o
 		}
 	}
 
-	if err := recordObservationBatch(ctx, tx, batch); err != nil {
+	hostIO, err := hostIOBatchAvailable(ctx, tx, batch)
+	if err != nil {
+		return err
+	}
+	if err := recordObservationBatchWithHostIO(ctx, tx, batch, hostIO); err != nil {
 		return err
 	}
 
@@ -69,11 +73,63 @@ type sqlExec interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
-func recordObservationBatch(ctx context.Context, exec sqlExec, batch observations.BatchWrite) error {
+// hostIOBatchAvailable avoids a catalog lookup for ordinary batches. A zero
+// reading is present when its pointer is non-nil.
+func hostIOBatchAvailable(ctx context.Context, q hostIOSchemaQueryer, batch observations.BatchWrite) (bool, error) {
+	for _, sample := range batch.HostSamples {
+		if sample.DiskAwaitMS != nil || sample.DiskQueueDepth != nil || sample.IOPSISomePct != nil || sample.IOPSIFullPct != nil {
+			return HostIOColumnsAvailable(ctx, q)
+		}
+	}
+	return false, nil
+}
+
+func recordObservationBatchWithHostIO(ctx context.Context, exec sqlExec, batch observations.BatchWrite, hostIO bool) error {
 	for _, sample := range batch.HostSamples {
 		containersJSON, err := marshalContainers(sample.Containers)
 		if err != nil {
 			return fmt.Errorf("marshal containers for host sample: %w", err)
+		}
+		columns, values := "", ""
+		if hostIO {
+			columns = ", disk_await_ms, disk_queue_depth, io_psi_some_pct, io_psi_full_pct"
+			values = ", $31, $32, $33, $34"
+		}
+		args := make([]any, 0, 34)
+		args = append(args,
+			sample.MonitoringInstanceID,
+			sample.ObservedAt,
+			sample.ReceivedAt,
+			sample.AgentVersion,
+			sample.Fingerprint,
+			sample.CPUUsagePct,
+			normalizeCPURatesValidMarker(sample.CPURatesValid, sample.CPUUsagePct, sample.CPUIOWaitPct, sample.CPUStealPct),
+			sample.Load1,
+			sample.Load5,
+			sample.Load15,
+			sample.MemUsedPct,
+			sample.MemAvailableBytes,
+			sample.MemTotalBytes,
+			sample.SwapUsedPct,
+			sample.DiskUsedPct,
+			sample.DiskTotalBytes,
+			sample.InodeUsedPct,
+			sample.NetInBytesPerSec,
+			sample.NetOutBytesPerSec,
+			sample.NetworkRatesValid,
+			sample.CPUIOWaitPct,
+			sample.CPUStealPct,
+			sample.DiskReadBytesPerSec,
+			sample.DiskWriteBytesPerSec,
+			sample.DiskBusyPct,
+			sample.UptimeSeconds,
+			sample.MaintenanceContext,
+			sample.IsBackfilled,
+			sample.SyncBatchID,
+			containersJSON,
+		)
+		if hostIO {
+			args = append(args, sample.DiskAwaitMS, sample.DiskQueueDepth, sample.IOPSISomePct, sample.IOPSIFullPct)
 		}
 		if _, err := exec.Exec(ctx, `
 			insert into host_samples (
@@ -106,42 +162,11 @@ func recordObservationBatch(ctx context.Context, exec sqlExec, batch observation
 				maintenance_context,
 				is_backfilled,
 				sync_batch_id,
-				containers
+				containers`+columns+`
 			) values (
 				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-				$16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30
-			)`,
-			sample.MonitoringInstanceID,
-			sample.ObservedAt,
-			sample.ReceivedAt,
-			sample.AgentVersion,
-			sample.Fingerprint,
-			sample.CPUUsagePct,
-			normalizeCPURatesValidMarker(sample.CPURatesValid, sample.CPUUsagePct, sample.CPUIOWaitPct, sample.CPUStealPct),
-			sample.Load1,
-			sample.Load5,
-			sample.Load15,
-			sample.MemUsedPct,
-			sample.MemAvailableBytes,
-			sample.MemTotalBytes,
-			sample.SwapUsedPct,
-			sample.DiskUsedPct,
-			sample.DiskTotalBytes,
-			sample.InodeUsedPct,
-			sample.NetInBytesPerSec,
-			sample.NetOutBytesPerSec,
-			sample.NetworkRatesValid,
-			sample.CPUIOWaitPct,
-			sample.CPUStealPct,
-			sample.DiskReadBytesPerSec,
-			sample.DiskWriteBytesPerSec,
-			sample.DiskBusyPct,
-			sample.UptimeSeconds,
-			sample.MaintenanceContext,
-			sample.IsBackfilled,
-			sample.SyncBatchID,
-			containersJSON,
-		); err != nil {
+				$16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30`+values+`
+			)`, args...); err != nil {
 			return fmt.Errorf("insert host sample: %w", err)
 		}
 	}

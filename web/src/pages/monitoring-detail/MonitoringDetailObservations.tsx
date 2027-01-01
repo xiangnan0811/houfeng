@@ -18,6 +18,7 @@ import { archiveStats, displayBucketSeconds, durationLabel, heartbeatStats, host
 import { withReturnVPSQuery } from './monitoringDetailHelpers'
 import { hostCPURate, hostNetworkRate, hostSampleNetworkRateScope } from './runtimeObservation'
 import {
+  BASE_LANES,
   baselineAt,
   breach,
   breachSpan,
@@ -85,12 +86,14 @@ const dated = (points: readonly HostMetricSeriesPoint[]): Point[] =>
 
 function formatAxisTop(high: number, unit: LaneSpec['unit']): string {
   if (unit === 'rate') return formatCompactRateAxis(high)
+  if (unit === 'psi') return `${Number(high.toFixed(2))}%`
+  if (unit === 'ms' || unit === '个') return String(Number(high.toFixed(2)))
   if (unit === '%') return `${Number(high.toFixed(high < 10 ? 1 : 0))}%`
   return String(Number(high.toFixed(high < 10 ? 1 : 0)))
 }
 
 function scaleLabel(value: number, range: number, unit: LaneSpec['unit']) {
-  if (unit === 'rate' || range >= 0.4) return spell(value, unit)
+  if ((unit !== '%' && unit !== '') || range >= 0.4) return spell(value, unit)
   return `${value.toFixed(2)}${unit}`
 }
 
@@ -135,7 +138,12 @@ function PointTip({ board, index, lane, baseline, active, combined = false }: {
       const left = !fits ? Math.max(minX, Math.min(maxX, px - width / 2))
         : right > maxX || (x > 50 && leftSide >= minX) ? leftSide : right
       const preferred = fits ? py - height / 2 : py + 10 <= maxY ? py + 10 : py - height - 10
-      let top = Math.max(minY, Math.min(maxY, preferred))
+      // Keep the overlay inside the plot when there is room beside the cursor.
+      const plotTop = Math.max(minY, 0)
+      const plotBottom = Math.min(maxY, rect.height - height)
+      let top = fits && plotBottom >= plotTop
+        ? Math.max(plotTop, Math.min(plotBottom, preferred))
+        : Math.max(minY, Math.min(maxY, preferred))
       let split = -1
       if (!fits && py + 10 > maxY && py - height - 10 < minY) {
         // Keep the plot stationary under a finger. Open a gap between rows
@@ -173,7 +181,7 @@ function PointTip({ board, index, lane, baseline, active, combined = false }: {
   if (combined) return (
     <span ref={tip} className={cx('tb-tip tb-tip-all', x > 50 && 'is-left', position.split >= 0 && 'is-split')} aria-hidden="true" {...visualAttrs({ left: position.left, top: position.top })}>
       <span className="tb-tip-head">{time}{base}</span>
-      {LANES.map((resource, i) => (
+      {board.lanes.map((resource, i) => (
         <span key={resource.key} data-resource={resource.key} className={cx('tb-tip-row', resource === lane && 'is-active', i === position.split && 'is-after-dot')}>
           <strong>{resource.shortTitle}</strong>
           {resource.series.map(s => <span key={s.field} data-field={s.field}>{resource.series.length > 1 && `${s.label} `}{spell(p[s.field], resource.unit)}</span>)}
@@ -230,7 +238,6 @@ function heartbeatFooterLabel(
   )
 }
 
-/** 八条曲线共用一条时间轴：同一时刻的读数永远竖着对齐，不用在图之间来回找。 */
 function ActivityMoreLink({ subjectBase, returnVPSId }: { subjectBase: string; returnVPSId: string | null | undefined }) {
   const location = useLocation()
   return (
@@ -272,6 +279,12 @@ export function MonitoringDetailObservations({
   const { records } = capabilityFlagsForSession(auth)
 
   const points = useMemo(() => dated(metricPoints), [metricPoints])
+  const readout = useMemo(() => hostChartReadout(points, networkSample, null), [points, networkSample])
+  const lanes = useMemo(() => {
+    const hasIO = (p: HostMetricSeriesPoint | HostSample) => known(p.disk_await_ms) || known(p.disk_queue_depth)
+      || known(p.io_psi_some_pct) || known(p.io_psi_full_pct)
+    return (readout.hasArchive && networkSample && hasIO(networkSample)) || points.some(hasIO) ? LANES : BASE_LANES
+  }, [points, networkSample, readout.hasArchive])
   const summary = useMemo(() => archiveStats(historyWindows), [historyWindows])
   const beats = useMemo(() => (heartbeatHistory?.length ? heartbeatStats(heartbeatHistory, range) : null), [heartbeatHistory, range])
   const [hover, setHover] = useState<number | null>(null)
@@ -290,10 +303,17 @@ export function MonitoringDetailObservations({
   })
   const [baselineRetryKey, setBaselineRetryKey] = useState(0)
   const [dialog, setDialog] = useState<'stats' | 'read' | LaneSpec | null>(null)
-  const [previous, setPrevious] = useState({ instanceId, timeWindow })
+  const [previous, setPrevious] = useState({ instanceId, timeWindow, lanes })
 
+  if (previous.lanes !== lanes || previous.timeWindow !== timeWindow || previous.instanceId !== instanceId) {
+    setPrevious({ instanceId, timeWindow, lanes })
+    // A rolling realtime window can lose its last I/O observation.
+    if (dialog && typeof dialog === 'object' && !lanes.includes(dialog)) setDialog(null)
+    if (focus && !lanes.some(lane => lane.key === focus)) setFocus(null)
+    if (!lanes.some(lane => lane.key === activeLane)) setActiveLane('cpu')
+  }
   if (previous.timeWindow !== timeWindow || previous.instanceId !== instanceId) {
-    setPrevious({ instanceId, timeWindow })
+    setActiveLane('cpu')
     setHover(null)
     setPinned(null)
   }
@@ -327,15 +347,15 @@ export function MonitoringDetailObservations({
   const baselines = useMemo(() => {
     const curves = new Map<string, (number | null)[]>()
     if (baseline && history?.length) {
-      for (const lane of LANES) {
+      for (const lane of lanes) {
         const field = lane.series[0]!.field
         const values = points.map(p => p.sample_count && known(p[field]) ? baselineAt(history, p.t, field) : null)
         if (values.some(known)) curves.set(lane.key, values)
       }
     }
     return curves
-  }, [baseline, history, points])
-  const domains = useMemo(() => new Map(LANES.map(lane => [lane.key, domainOf(points, lane, scale === 'local', baselines.get(lane.key))])), [points, scale, baselines])
+  }, [baseline, history, points, lanes])
+  const domains = useMemo(() => new Map(lanes.map(lane => [lane.key, domainOf(points, lane, scale === 'local', baselines.get(lane.key))])), [points, scale, baselines, lanes])
   const readAt = snapshotReadAt?.getTime()
   const bucket = displayBucketSeconds(range)
 
@@ -368,15 +388,9 @@ export function MonitoringDetailObservations({
     return first
   }, [points, pinned, hover])
   const row = at != null ? points[at] ?? null : null
-  const readout = useMemo(() => hostChartReadout(points, networkSample, null), [points, networkSample])
   const lost = !waitingForHeartbeat && heartbeatFreshness?.kind === 'stale'
-  const latest = useMemo(() => {
-    for (let i = points.length - 1; i >= 0; i--) {
-      const p = points[i]!
-      if (p.sample_count > 0) return p
-    }
-    return null
-  }, [points])
+  const latestIndex = useMemo(() => points.findLastIndex(p => p.sample_count > 0), [points])
+  const latest = points[latestIndex] ?? null
   const silence = latest ? axis.end - latest.t : 0
   // One missed 5 s sample is jitter, not a gap worth drawing.
   const trailing = latest && Number.isFinite(axis.period) && silence > Math.max(axis.period * 1.8, 60_000) ? x(latest.t) : null
@@ -433,6 +447,9 @@ export function MonitoringDetailObservations({
     mem: known(pick('mem_available_bytes')) ? `可用 ${formatBytes(pick('mem_available_bytes'))}` : null,
     disk: known(diskAvail) && known(diskTotal) ? `可用 ${formatBytes(diskAvail)} / ${formatBytes(diskTotal)}` : known(diskTotal) ? `共 ${formatBytes(diskTotal)}` : null,
     inode: '根分区 /',
+    await: '读写请求平均耗时',
+    queue: '平均在途请求数',
+    psi: '主线 some · avg10',
     iowait: iowaitUnavailable ? 'CPU 采样不可用' : null,
   }
 
@@ -512,6 +529,8 @@ export function MonitoringDetailObservations({
 
   const alertTone = alert && thresholds ? toneAt(points.at(-1)![alert.lane.series[0]!.field], thresholds[alert.lane.threshold!]) : 'alert'
   const board: Board = {
+    lanes,
+    latestIndex: latestIndex < 0 ? null : latestIndex,
     points,
     axis,
     thresholds,
@@ -665,7 +684,7 @@ export function MonitoringDetailObservations({
       ) : (
         <div
           ref={boardRef}
-          className={cx('tb-board', beats && 'has-beats', tall && 'is-tall', focus && 'has-focus', loading && 'is-loading')}
+          className={cx('tb-board', lanes === LANES && 'has-io', beats && 'has-beats', tall && 'is-tall', focus && 'has-focus', loading && 'is-loading')}
         >
           <div className="tb-axis">
             <div className="tb-axis__tools">
@@ -674,7 +693,7 @@ export function MonitoringDetailObservations({
                 className="tb-axis__btn"
                 aria-pressed={tall}
                 onClick={() => setTall(v => !v)}
-                title={tall ? '恢复首屏完整显示八图' : '展开全部八条曲线以便细看波动'}
+                title={tall ? '恢复默认高度' : '加高全部曲线以便细看波动'}
               >
                 <Icon name="expand" size={11} />
                 {tall ? '适应窗口' : '全部加高'}
@@ -723,7 +742,7 @@ export function MonitoringDetailObservations({
             </div>
           </div>
 
-          {LANES.map(lane => {
+          {lanes.map(lane => {
             const leadField = lane.series[0]!.field
             const lead = value(leadField)
             const t = lane.threshold ? thresholds?.[lane.threshold] : undefined
@@ -881,6 +900,7 @@ export function MonitoringDetailObservations({
 
       <footer className="tb-foot">
         {heartbeatFooterLabel(heartbeatFreshness, snapshotReadAt, waitingForHeartbeat, onlineEvidenceStatus)}
+        {!empty && lanes === BASE_LANES ? <span>本窗口暂无磁盘延迟、队列深度和 I/O 压力数据</span> : null}
         {sample ? (
           <span>已运行 {formatSampledUptime(sample.uptime_seconds)}</span>
         ) : null}
@@ -969,7 +989,7 @@ export function MonitoringDetailObservations({
             </tr>
           </thead>
           <tbody>
-            {LANES.map(lane => {
+            {lanes.map(lane => {
               const field = lane.series[0]!.field
               const v = value(field)
               const change = deltaAt(points, activeTime, v, field, axis.period)
@@ -1048,6 +1068,8 @@ export function MonitoringDetailObservations({
 }
 
 type Board = {
+  lanes: LaneSpec[]
+  latestIndex: number | null
   points: Point[]
   axis: { start: number; end: number; period: number; bucketMs: number }
   thresholds: MetricThresholds | null
@@ -1210,7 +1232,8 @@ function LaneDialog({
     : ([['最低', minIdx], ['最高', maxIdx], ['末次', lastIdx]] as const)
   const mean = valid.length ? valid.reduce((sum, i) => sum + points[i]![field]!, 0) / valid.length : null
 
-  const activeIdx = at ?? lastIdx
+  // An idle interval can have a queue or PSI reading without a completed request.
+  const activeIdx = at ?? (BASE_LANES.includes(lane) ? lastIdx : board.latestIndex)
   const row = activeIdx != null ? points[activeIdx] ?? null : null
   const activeVal = row ? row[field] ?? null : null
   const activeBase = activeIdx == null ? null : board.baselines.get(lane.key)?.[activeIdx]
@@ -1243,8 +1266,8 @@ function LaneDialog({
   const deltaParts: [string, string] =
     activeDelta == null || !Number.isFinite(activeDelta)
       ? ['—', '']
-      : lane.unit === '%'
-        ? [`${activeDelta > 0 ? '+' : activeDelta < 0 ? '−' : ''}${Math.abs(activeDelta).toFixed(1)}`, '个百分点']
+      : lane.unit === '%' || lane.unit === 'psi'
+        ? [`${activeDelta > 0 ? '+' : activeDelta < 0 ? '−' : ''}${readings(Math.abs(activeDelta), lane.unit)[0]}`, '个百分点']
         : (() => {
             const [num, unit] = readings(Math.abs(activeDelta), lane.unit)
             return [`${activeDelta > 0 ? '+' : activeDelta < 0 ? '−' : ''}${num}`, unit]

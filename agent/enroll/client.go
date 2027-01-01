@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"houfeng/internal/contracts/agentapi"
@@ -18,8 +19,10 @@ import (
 )
 
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL            string
+	httpClient         *http.Client
+	hostIOEnabled      atomic.Bool
+	hostIOBlockedUntil atomic.Int64
 }
 
 type RemoteError struct {
@@ -51,7 +54,7 @@ func NewClient(baseURL string) *Client {
 
 func (c *Client) Enroll(ctx context.Context, request agentapi.EnrollmentRequest) (*agentapi.EnrollmentResponse, error) {
 	response := &agentapi.EnrollmentResponse{}
-	if err := c.postJSON(ctx, agentapi.EnrollPath, request, response); err != nil {
+	if _, err := c.postJSON(ctx, agentapi.EnrollPath, request, response, nil); err != nil {
 		return nil, err
 	}
 	return response, nil
@@ -86,10 +89,11 @@ func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 		return failure
 	}
 	var health struct {
-		Name                      string `json:"name"`
-		Status                    string `json:"status"`
-		AgentSyncProtocolRevision int    `json:"agent_sync_protocol_revision"`
-		AgentSyncReplayWindow     int64  `json:"agent_sync_replay_window"`
+		Name                      string          `json:"name"`
+		Status                    string          `json:"status"`
+		AgentSyncProtocolRevision int             `json:"agent_sync_protocol_revision"`
+		AgentSyncReplayWindow     int64           `json:"agent_sync_replay_window"`
+		AgentHostIORevision       json.RawMessage `json:"agent_host_io_revision"`
 	}
 	const maxHealthBytes = 64 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBytes+1))
@@ -110,6 +114,8 @@ func (c *Client) CheckSyncProtocol(ctx context.Context) error {
 		health.AgentSyncReplayWindow != agentapi.SyncReplayWindow {
 		return trace.failure("incompatible_protocol", resp.StatusCode, errors.New("incompatible Center health capabilities"))
 	}
+	// Optional capabilities cannot make an otherwise valid v2 peer incompatible.
+	c.hostIOEnabled.Store(string(health.AgentHostIORevision) == strconv.Itoa(agentapi.HostIORevision))
 	return nil
 }
 
@@ -133,8 +139,44 @@ func (c *Client) Sync(ctx context.Context, request agentapi.SyncRequest) (*agent
 			headers[au.ReportHeader] = encodedHeader
 		}
 	}
-	if err := c.postJSON(ctx, agentapi.SyncPath, syncRequestPayloadFrom(request), response, headers); err != nil {
+	var expected string
+	enabled := c.hostIOEnabled.Load()
+	if enabled && request.BatchSequence > 0 && len(request.HostSamples) > 0 && time.Now().Unix() >= c.hostIOBlockedUntil.Load() {
+		if digest, err := agentapi.CanonicalSyncBatchDigest(request); err == nil {
+			if header, ack := agentapi.EncodeHostIO(request.HostSamples, digest); header != "" {
+				headers[agentapi.HostIOHeader], expected = header, ack
+			}
+		}
+	}
+	reply, err := c.postJSON(ctx, agentapi.SyncPath, syncRequestPayloadFrom(request), response, headers)
+	if err != nil {
+		// A proxy can reject the extra header before the Center sees the body.
+		// Keep the entry and retry through the normal scheduler without the
+		// extension. Only a bare v2 rejection can then discard the entry.
+		if expected != "" {
+			stage, elapsed, status := FailureDetails(err)
+			switch status {
+			case http.StatusBadRequest, http.StatusForbidden, http.StatusRequestEntityTooLarge, http.StatusRequestHeaderFieldsTooLarge:
+				c.hostIOBlockedUntil.Store(time.Now().Add(30 * time.Minute).Unix())
+				return nil, &requestFailure{stage: stage, elapsed: elapsed, status: status, cause: errors.New("retry without optional host I/O header")}
+			}
+		}
 		return nil, err
+	}
+	// A Center switch between two successful syncs need not cause an outage.
+	// Old Centers omit the capability, independently of the proxy cooldown.
+	revisions := reply.Values(agentapi.HostIORevisionHeader)
+	c.hostIOEnabled.Store(len(revisions) == 1 && revisions[0] == strconv.Itoa(agentapi.HostIORevision))
+	if expected != "" {
+		values := reply.Values(agentapi.HostIOAckHeader)
+		response.HostIOConfirmed = new(response.Disposition == agentapi.SyncDispositionRecorded && len(values) == 1 && values[0] == expected)
+	} else if enabled {
+		for i := range request.HostSamples {
+			if request.HostSamples[i].HostIO != nil {
+				response.HostIOConfirmed = new(false)
+				break
+			}
+		}
 	}
 	return response, nil
 }
@@ -173,48 +215,46 @@ func syncRequestPayloadFrom(request agentapi.SyncRequest) syncRequestPayload {
 	}
 }
 
-func (c *Client) postJSON(ctx context.Context, path string, requestBody any, responseBody any, extraHeaders ...map[string]string) error {
+func (c *Client) postJSON(ctx context.Context, path string, requestBody any, responseBody any, headers map[string]string) (http.Header, error) {
 	payload, err := json.Marshal(requestBody)
 	if err != nil {
-		return fmt.Errorf("marshal request: %w", err)
+		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for _, headers := range extraHeaders {
-		for key, value := range headers {
-			req.Header.Set(key, value)
-		}
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
 
 	req, trace := traceRequest(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return trace.failure("", 0, err)
+		return nil, trace.failure("", 0, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= http.StatusBadRequest {
 		body, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
-			return trace.failure("read_response", resp.StatusCode, readErr)
+			return nil, trace.failure("read_response", resp.StatusCode, readErr)
 		}
 
-		return trace.failure("http_status", resp.StatusCode, decodeRemoteError(resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Now()))
+		return nil, trace.failure("http_status", resp.StatusCode, decodeRemoteError(resp.StatusCode, body, resp.Header.Get("Retry-After"), time.Now()))
 	}
 
 	if err := json.NewDecoder(responseReader{resp.Body}).Decode(responseBody); err != nil {
 		var readErr *responseReadError
 		if errors.As(err, &readErr) {
-			return trace.failure("read_response", resp.StatusCode, err)
+			return nil, trace.failure("read_response", resp.StatusCode, err)
 		}
-		return trace.failure("decode_response", resp.StatusCode, err)
+		return nil, trace.failure("decode_response", resp.StatusCode, err)
 	}
 
-	return nil
+	return resp.Header, nil
 }
 
 func decodeRemoteError(statusCode int, body []byte, retryAfterHeader string, now time.Time) error {

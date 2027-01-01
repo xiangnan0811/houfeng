@@ -16,6 +16,8 @@ var signals = [...]signal{
 	{"cpu_usage_pct", 5, .15}, {"cpu_iowait_pct", 3, .15}, {"cpu_steal_pct", 3, .15},
 	{"mem_used_pct", 3, .04}, {"mem_available_bytes", 128 << 20, .1},
 	{"disk_used_pct", .25, .003}, {"disk_busy_pct", 10, .2},
+	{"disk_await_ms", 1, .15}, {"disk_queue_depth", .1, .15},
+	{"io_psi_some_pct", 1, .15}, {"io_psi_full_pct", 1, .15},
 	{"net_in_bytes_per_sec", 128 << 10, .25}, {"net_out_bytes_per_sec", 128 << 10, .25},
 	{"disk_read_bytes_per_sec", 1 << 20, .25}, {"disk_write_bytes_per_sec", 1 << 20, .25},
 }

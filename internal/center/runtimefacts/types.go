@@ -34,6 +34,10 @@ type HostSample struct {
 	DiskReadBytesPerSec  int64                    `json:"disk_read_bytes_per_sec"`
 	DiskWriteBytesPerSec int64                    `json:"disk_write_bytes_per_sec"`
 	DiskBusyPct          float64                  `json:"disk_busy_pct"`
+	DiskAwaitMS          *float64                 `json:"disk_await_ms"`
+	DiskQueueDepth       *float64                 `json:"disk_queue_depth"`
+	IOPSISomePct         *float64                 `json:"io_psi_some_pct"`
+	IOPSIFullPct         *float64                 `json:"io_psi_full_pct"`
 	UptimeSeconds        int64                    `json:"uptime_seconds"`
 	MaintenanceContext   bool                     `json:"maintenance_context"`
 	IsBackfilled         bool                     `json:"is_backfilled"`
@@ -76,6 +80,10 @@ type HostMetricPoint struct {
 	Load15               *float64  `json:"load_15"`
 	SwapUsedPct          *float64  `json:"swap_used_pct"`
 	DiskBusyPct          *float64  `json:"disk_busy_pct"`
+	DiskAwaitMS          *float64  `json:"disk_await_ms"`
+	DiskQueueDepth       *float64  `json:"disk_queue_depth"`
+	IOPSISomePct         *float64  `json:"io_psi_some_pct"`
+	IOPSIFullPct         *float64  `json:"io_psi_full_pct"`
 	DiskReadBytesPerSec  *float64  `json:"disk_read_bytes_per_sec"`
 	DiskWriteBytesPerSec *float64  `json:"disk_write_bytes_per_sec"`
 }

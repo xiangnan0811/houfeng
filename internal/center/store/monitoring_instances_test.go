@@ -56,6 +56,13 @@ func TestPostgresMonitoringInstanceListOwnerScopes(t *testing.T) {
 			}
 		}
 	}
+	ids, err := repo.ListIncidentMonitoringInstanceIDs(ctx)
+	if err != nil {
+		t.Fatalf("list incident monitoring instance IDs: %v", err)
+	}
+	if len(ids) != 2 || ids[0] != "new" || ids[1] != "old" {
+		t.Fatalf("incident monitoring instance IDs = %v, want [new old]", ids)
+	}
 }
 
 func TestBindingTransitionStoresPendingFingerprintMetadataOnCollision(t *testing.T) {

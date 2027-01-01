@@ -711,3 +711,196 @@ describe('archive and heartbeat histories', () => {
       entry(next, { LiveFirst: '2026-01-01T00:00:10.010Z', LiveLast: next })]).gaps).toBe(0)
   })
 })
+
+describe('disk latency, queue depth and I/O pressure trends', () => {
+  type DiskReadings = Partial<Pick<HostMetricPoint, 'disk_await_ms' | 'disk_queue_depth' | 'io_psi_some_pct' | 'io_psi_full_pct'>>
+
+  const diskLanes = ['磁盘延迟', '队列深度', 'I/O 压力']
+  const t0 = Date.parse('2026-01-10T00:00:00Z')
+  const hourly = (i: number) => new Date(t0 + i * 3_600_000).toISOString()
+  const sampled = (i: number, readings: DiskReadings, sample_count = 1): HostMetricPoint =>
+    ({ ...rawPoint(hourly(i), 20 + new Date(hourly(i)).getUTCHours(), 40, sample_count), ...readings })
+  function view(metricPoints: HostMetricPoint[]) {
+    const last = metricPoints.length - 1
+    const range = {
+      key: '24h', started_at: hourly(0), ended_at: hourly(last), bucket_count: last,
+      available_started_at: hourly(0), available_ended_at: hourly(last), sample_count: last + 1,
+    }
+    return <MonitoringDetailObservations {...props} timeWindow="24h" window={range} metricPoints={metricPoints} />
+  }
+  const trends = () => screen.getByRole('region', { name: '资源趋势' })
+  const field = (root: ParentNode, name: string) => root.querySelector(`[data-field="${name}"]`)
+
+  function openZoom(title: string) {
+    fireEvent.click(screen.getByRole('button', { name: `放大 ${title}` }))
+    const dialog = screen.getByRole('dialog', { name: title })
+    return { dialog, plot: within(dialog).getByRole('slider', { name: `${title} 放大曲线` }) }
+  }
+
+  beforeEach(() => {
+    fetchBaseline.mockReset()
+  })
+
+  it('reads all 11 groups and 18 series at the selected moment in the lanes and the zoom', () => {
+    const others: Partial<HostMetricPoint> = {
+      swap_used_pct: 5, disk_used_pct: 69, inode_used_pct: 4, load_1: 1, load_5: 2, load_15: 3,
+      cpu_iowait_pct: 6, disk_busy_pct: 30, net_in_bytes_per_sec: 100, net_out_bytes_per_sec: 200,
+      disk_read_bytes_per_sec: 300, disk_write_bytes_per_sec: 400, network_rate_scope: 'uplink',
+    }
+    render(view([
+      { ...sampled(0, { disk_await_ms: 12.34, disk_queue_depth: 1.25, io_psi_some_pct: 7.5, io_psi_full_pct: 2.5 }), ...others },
+      { ...sampled(1, { disk_await_ms: 45.67, disk_queue_depth: 3.75, io_psi_some_pct: 18.5, io_psi_full_pct: 9.5 }), ...others },
+    ]))
+    expect(within(trends()).getAllByRole('slider')).toHaveLength(11)
+
+    // Selecting in an existing lane must move the new lanes to the same moment.
+    fireEvent.keyDown(screen.getByRole('slider', { name: 'CPU 使用率' }), { key: 'Home' })
+    expect(trends().querySelectorAll('.tb-cursor')).toHaveLength(11)
+    expect(trends().querySelectorAll('.tb-tip')).toHaveLength(11)
+    expect(trends().querySelectorAll('.tb-tip time')).toHaveLength(1)
+    expect(lane('磁盘延迟').querySelector('.tb-tip')).toHaveTextContent(/12\.34\s*ms/)
+    expect(lane('队列深度').querySelector('.tb-tip')).toHaveTextContent(/1\.25\s*个/)
+    expect(lane('I/O 压力').querySelector('.tb-tip')).toHaveTextContent(/some 7\.50%.*full 2\.50%/)
+    expect(screen.getByRole('slider', { name: 'I/O 压力' }).getAttribute('aria-valuetext')).toMatch(/some 7\.50%.*full 2\.50%/)
+
+    const { dialog, plot } = openZoom('磁盘延迟')
+    fireEvent.keyDown(plot, { key: 'End' })
+    const tip = dialog.querySelector('.tb-tip-all')!
+    const fields = [...tip.querySelectorAll('[data-field]')]
+    expect(tip.querySelectorAll('[data-resource]')).toHaveLength(11)
+    expect(new Set(fields.map(el => el.getAttribute('data-field'))).size).toBe(18)
+    expect(fields).toHaveLength(18)
+    for (const el of fields) expect(el).not.toHaveTextContent('—')
+    expect(field(tip, 'cpu_usage_pct')).toHaveTextContent('21.0%')
+    expect(field(tip, 'disk_await_ms')).toHaveTextContent(/45\.67\s*ms/)
+    expect(field(tip, 'disk_queue_depth')).toHaveTextContent(/3\.75\s*个/)
+    expect(field(tip, 'io_psi_some_pct')).toHaveTextContent('18.50%')
+    expect(field(tip, 'io_psi_full_pct')).toHaveTextContent('9.50%')
+    expect(field(tip, 'io_psi_some_pct')!.closest('[data-resource]')).toBe(field(tip, 'io_psi_full_pct')!.closest('[data-resource]'))
+  })
+
+  it('draws real zeros but breaks each series only where its own reading is missing', () => {
+    const values = { disk_await_ms: 8, disk_queue_depth: 2, io_psi_some_pct: 6, io_psi_full_pct: 3 }
+    render(view([
+      sampled(0, { disk_await_ms: 0, disk_queue_depth: 0, io_psi_some_pct: 0, io_psi_full_pct: 0 }),
+      // An idle disk completes no requests: latency is unknown while the queue is truly empty.
+      sampled(1, { disk_await_ms: null, disk_queue_depth: 0, io_psi_some_pct: 0 }),
+      // An empty bucket must not expose whatever its counters contain.
+      sampled(2, { disk_await_ms: 99, disk_queue_depth: 99, io_psi_some_pct: 99, io_psi_full_pct: 99 }, 0),
+      sampled(3, values),
+      sampled(4, values),
+    ]))
+    const segments = (title: string, path: string) => subpaths(lane(title).querySelector(path)?.getAttribute('d'))
+    const await_ = segments('磁盘延迟', '.tb-main')
+    const queue = segments('队列深度', '.tb-main')
+    const some = segments('I/O 压力', '.tb-main')
+    const full = segments('I/O 压力', '.tb-side')
+    expect(await_.map(s => s.length)).toEqual([1, 2])
+    expect(queue.map(s => s.length)).toEqual([2, 2])
+    expect(some.map(s => s.length)).toEqual([2, 2])
+    expect(full.map(s => s.length)).toEqual([1, 2])
+    for (const zeros of [await_[0]!, queue[0]!, some[0]!, full[0]!]) for (const p of zeros) expect(p.y).toBeCloseTo(100, 1)
+
+    const { dialog, plot } = openZoom('磁盘延迟')
+    const reading = (name: string) => field(dialog.querySelector('.tb-tip-all')!, name)
+    fireEvent.keyDown(plot, { key: 'Home' })
+    expect(reading('disk_await_ms')).toHaveTextContent(/(^|[^\d.])0(\.0+)?\s*ms$/)
+    expect(reading('disk_queue_depth')).toHaveTextContent(/(^|[^\d.])0(\.0+)?\s*个$/)
+    expect(reading('io_psi_some_pct')).toHaveTextContent(/(^|[^\d.])0\.00%$/)
+    expect(reading('io_psi_full_pct')).toHaveTextContent(/(^|[^\d.])0\.00%$/)
+    fireEvent.keyDown(plot, { key: 'ArrowRight' })
+    expect(reading('disk_await_ms')).toHaveTextContent(/—$/)
+    expect(reading('disk_queue_depth')).toHaveTextContent(/(^|[^\d.])0(\.0+)?\s*个$/)
+    expect(reading('io_psi_some_pct')).toHaveTextContent(/(^|[^\d.])0\.00%$/)
+    expect(reading('io_psi_full_pct')).toHaveTextContent(/—$/)
+    fireEvent.keyDown(plot, { key: 'ArrowRight' })
+    for (const name of Object.keys(values)) expect(reading(name)).toHaveTextContent(/—$/)
+  })
+
+  it('selects an archived event with its own readings instead of the raw bucket at the same timestamp', () => {
+    const history = entry(start, {
+      Events: [{ At: peak, Values: { cpu_usage_pct: 98, disk_await_ms: 12.5, disk_queue_depth: 0, io_psi_some_pct: 7.5 } }],
+      Stats: { disk_await_ms: { N: 1, Sum: 12.5, Min: 12.5, Max: 12.5, MinAt: peak, MaxAt: peak } },
+    })
+    const projected = withHostEventPoints({
+      monitoring_instance_id: 'mi_001', latest_host_sample: null, history_windows: [history],
+      host_metric_points: [
+        { ...rawPoint(peak, 50, 50), disk_await_ms: 77, disk_queue_depth: 77, io_psi_some_pct: 77, io_psi_full_pct: 77 },
+        point(next, 8, 91),
+      ],
+    })
+    render(<MonitoringDetailObservations {...props} metricPoints={projected.host_metric_points!} historyWindows={[history]} />)
+    const stats = openStats()
+    fireEvent.click(stats.getByText(/归档统计 · 1/))
+    fireEvent.click(stats.getByRole('button', { name: /延迟.*峰值/ }))
+    expect(stats.getByRole('row', { name: /延迟/ }).lastElementChild).toHaveTextContent(/^12\.50?\s*ms$/)
+    expect(stats.getByText(/实采 · 5 分钟归档 · 事件/)).toBeVisible()
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    const { dialog } = openZoom('I/O 压力')
+    const tip = dialog.querySelector('.tb-tip-all')!
+    expect(tip.querySelector('time')).toHaveAttribute('datetime', peak)
+    expect(field(tip, 'cpu_usage_pct')).toHaveTextContent('98.0%')
+    expect(field(tip, 'disk_await_ms')).toHaveTextContent(/12\.50?\s*ms/)
+    expect(field(tip, 'disk_queue_depth')).toHaveTextContent(/(^|[^\d.])0(\.0+)?\s*个$/)
+    expect(field(tip, 'io_psi_some_pct')).toHaveTextContent('7.50%')
+    expect(field(tip, 'io_psi_full_pct')).toHaveTextContent(/—$/)
+  })
+
+  it('draws each baseline from its own valid days, keeping zero distinct from too few samples', async () => {
+    const history = [4, 3, 2, 1].flatMap(day => [0, 1].map(i =>
+      sampled(i - day * 24, { disk_await_ms: day * 10, disk_queue_depth: day === 4 ? null : 2, io_psi_some_pct: 0 }),
+    ))
+    fetchBaseline.mockResolvedValueOnce(baselineResponse('mi_001', hourly(1), history))
+    const current = { disk_await_ms: 12.5, disk_queue_depth: 1.5, io_psi_some_pct: 7.5, io_psi_full_pct: 2.5 }
+    render(view([sampled(0, current), sampled(1, current)]))
+    fireEvent.click(screen.getByRole('button', { name: '七日基线' }))
+    await waitFor(() => expect(lane('磁盘延迟').querySelector('path.tb-base')?.getAttribute('d')).toMatch(/^M.*L/))
+    expect(lane('I/O 压力').querySelector('path.tb-base')?.getAttribute('d')).toMatch(/^M.*L/)
+    expect(lane('队列深度').querySelector('path.tb-base')?.getAttribute('d') ?? '').toBe('')
+
+    fireEvent.keyDown(screen.getByRole('slider', { name: '磁盘延迟' }), { key: 'Home' })
+    expect(lane('磁盘延迟').querySelector('.tb-tip')).toHaveTextContent(/基线 25(\.0+)?\s*ms/)
+    expect(lane('队列深度').querySelector('.tb-tip')).toHaveTextContent('基线 —')
+    expect(lane('I/O 压力').querySelector('.tb-tip')).toHaveTextContent('基线 0.00%')
+  })
+
+  it('reports no latency baseline when history predates the metric while other baselines still draw', async () => {
+    const history = [4, 3, 2, 1].flatMap(day => [0, 1].map(i => sampled(i - day * 24, {})))
+    fetchBaseline.mockResolvedValueOnce(baselineResponse('mi_001', hourly(1), history))
+    render(view([sampled(0, { disk_await_ms: 12.5 }), sampled(1, { disk_await_ms: 12.5 })]))
+    fireEvent.click(screen.getByRole('button', { name: '七日基线' }))
+    await waitFor(() => expect(lane('CPU 使用率').querySelector('path.tb-base')?.getAttribute('d')).toMatch(/^M.*L/))
+    const { dialog } = openZoom('磁盘延迟')
+    expect(within(dialog).getByText('无七日基线数据')).toBeVisible()
+    expect(dialog.querySelector('path.tb-base')?.getAttribute('d') ?? '').toBe('')
+  })
+
+  it.each<[string, HostMetricPoint[]]>([
+    ['omits the fields', [sampled(0, {}), sampled(1, {})]],
+    ['reports null', [0, 1].map(i => sampled(i, { disk_await_ms: null, disk_queue_depth: null, io_psi_some_pct: null, io_psi_full_pct: null }))],
+    ['has them only in an empty bucket', [sampled(0, {}), sampled(1, { disk_await_ms: 0, disk_queue_depth: 0, io_psi_some_pct: 0, io_psi_full_pct: 0 }, 0)]],
+  ])('keeps 8 groups and 14 series when an old agent %s, then adds all three groups after an upgrade', (_, metricPoints) => {
+    const { rerender } = render(view(metricPoints))
+    expect(within(trends()).getAllByRole('slider')).toHaveLength(8)
+    for (const title of diskLanes) expect(screen.queryByRole('slider', { name: title })).not.toBeInTheDocument()
+
+    const legacy = openZoom('CPU 使用率')
+    fireEvent.keyDown(legacy.plot, { key: 'Home' })
+    expect(legacy.dialog.querySelectorAll('.tb-tip-all [data-resource]')).toHaveLength(8)
+    expect(legacy.dialog.querySelectorAll('.tb-tip-all [data-field]')).toHaveLength(14)
+    fireEvent.click(within(legacy.dialog).getByRole('button', { name: '关闭' }))
+
+    // A single real zero anywhere in the window is enough to prove support.
+    rerender(view([sampled(0, {}), sampled(1, { io_psi_full_pct: 0 })]))
+    expect(within(trends()).getAllByRole('slider')).toHaveLength(11)
+    for (const title of diskLanes) expect(screen.getByRole('slider', { name: title })).toBeVisible()
+    const upgraded = openZoom('CPU 使用率')
+    fireEvent.keyDown(upgraded.plot, { key: 'Home' })
+    const tip = upgraded.dialog.querySelector('.tb-tip-all')!
+    expect(tip.querySelectorAll('[data-resource]')).toHaveLength(11)
+    expect(tip.querySelectorAll('[data-field]')).toHaveLength(18)
+    expect(field(tip, 'cpu_usage_pct')).toHaveTextContent('20.0%')
+    expect(field(tip, 'io_psi_full_pct')).toHaveTextContent(/—$/)
+  })
+})

@@ -12,17 +12,20 @@
   .st-diag-grid b { margin-left: auto; font-family: var(--font-mono); font-weight: 500 }
   .st-diag-grid .hf-meter { flex: 0 0 100% }
   .st-diag details { margin-top: 12px; border-top: 1px solid var(--line) }
-  .st-diag summary { padding: 12px 0 0; color: var(--sub); font-size: 13px; cursor: pointer }
+  .st-diag summary { padding: 6px 0; color: var(--sub); font-size: 13px; cursor: pointer }
   .st-diag summary:hover, .st-diag details[open] summary { color: var(--accent) }
   .st-diag details[open] summary { margin-bottom: 14px }
   .st-diag details dd { font-size: 14px }
-  .st-diag-chart { margin-top: 16px }
+  .st-diag-chart, .st-diag-grid + .st-diag-values { margin-top: 16px }
   .st-diag-chart p { margin-top: 6px; font-size: 12px; color: var(--dim) }
   .st-diag-scroll { overflow-x: auto }
   .st-diag table { width: 100%; text-align: right; border-collapse: collapse; white-space: nowrap; font-size: 13px }
   .st-diag th, .st-diag td { padding: 8px; border-bottom: 1px solid var(--line); font-weight: 400 }
   .st-diag th { color: var(--sub) }
   .st-diag th:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; min-width: 10em }
+  .st-diag-compact th:first-child { min-width: 6.5em }
+  .st-diag-compact td { white-space: normal }
+  .st-diag-compact small { display: inline-block; margin-left: 4px; color: var(--sub); font-size: 12px; white-space: nowrap }
   @media (max-width: 960px) {
     .st-diag-values { grid-template-columns: repeat(2, minmax(0, 1fr)) }
     .st-diag-line span { margin-left: 0; flex-basis: 100% }
@@ -34,7 +37,16 @@
     .st-diag-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
     .st-diag-grid { grid-template-columns: minmax(0, 1fr) }
     .st-diag-values dd { font-size: 14px }
+    .st-diag-values dt { text-wrap: balance }
+    .st-diag-compact th, .st-diag-compact td { padding-inline: 4px }
+    .st-diag-compact small { display: block; margin-left: 0 }
     .st-diag summary { min-height: 44px }
     .st-diag details { margin-top: 8px }
+  }
+  @media (max-width: 380px) {
+    .st-diag-conflicts tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(5.5em, 1.8fr); align-items: center; border-bottom: 1px solid var(--line) }
+    .st-diag-conflicts :is(th, td) { padding: 5px 2px; border: 0; overflow-wrap: anywhere; white-space: normal }
+    .st-diag-conflicts th:first-child { grid-column: 1 / -1; padding: 8px 0 0 }
+    .st-diag-conflicts tbody th { color: var(--fg); font-weight: 550 }
   }
 }

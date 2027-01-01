@@ -47,6 +47,35 @@ func TestQuietAndCorrelatedBursts(t *testing.T) {
 	}
 }
 
+func TestHostIOBurstsPreserveSampleIdentityAndEvents(t *testing.T) {
+	for _, key := range []string{"disk_await_ms", "disk_queue_depth", "io_psi_some_pct", "io_psi_full_pct"} {
+		t.Run(key, func(t *testing.T) {
+			rows := series(100)
+			for i := range rows {
+				rows[i].Values[key] = 0
+			}
+			delete(rows[10].Values, key)
+			rows[46].Event = true
+			rows[47].Values[key] = 45
+			rows[47].Backfilled = true
+			w := Merge(Compress(rows[:60]), Compress(rows[60:]))
+			stat := w.Stats[key]
+			if stat.N != 99 || stat.Backfilled != 1 || stat.Sum != 45 || stat.Min != 0 || !stat.MaxAt.Equal(rows[47].At) {
+				t.Fatalf("invalid burst statistics: %#v", stat)
+			}
+			if len(w.Points) > 8 || len(w.Events) != 1 || !w.Events[0].At.Equal(rows[46].At) {
+				t.Fatalf("representatives=%d protected events=%d", len(w.Points), len(w.Events))
+			}
+			for _, p := range w.Points {
+				if p.At.Equal(rows[47].At) && p.Values[key] == 45 && p.Values["uptime_seconds"] == 141 && p.Backfilled {
+					return
+				}
+			}
+			t.Fatal("lost the real I/O spike snapshot")
+		})
+	}
+}
+
 func TestDiskStepsAndEvents(t *testing.T) {
 	rows := series(100)
 	for i := range rows {

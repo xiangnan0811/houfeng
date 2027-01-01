@@ -55,7 +55,7 @@ func ordinaryPrepareAutomaticPin(ctx context.Context, request ordinaryUpgradeReq
 
 func ordinaryAutomaticCompatible(previous *ordinaryReadyPredecessor, captured ordinaryUpgradeIntent) bool {
 	if previous == nil || captured.Previous == nil || *captured.Previous != previous.link ||
-		!ordinaryIntentC91(previous.intent) || !ordinaryIntentC91(captured) ||
+		!ordinaryIntentC92(previous.intent) || !ordinaryIntentC92(captured) ||
 		captured.Predecessor.CatalogClass != ordinaryPredecessorC81 ||
 		captured.Target.C81Identity != previous.intent.Target.C81Identity ||
 		previous.intent.Request.RecoverLocalBoot || captured.Request.AcceptRecoveredLocalBoot ||

@@ -37,6 +37,9 @@ func TestCollectDarwinReturnsCoreMetricsWithoutProcFS(t *testing.T) {
 	)
 
 	sample, err := provider.Collect(time.Unix(1776819954, 0))
+	if diagnostics := provider.LastIODiagnostics(); diagnostics != (IODiagnostics{}) {
+		t.Fatalf("Darwin diagnostics = %+v, want unavailable", diagnostics)
+	}
 	if err != nil {
 		t.Fatalf("Collect() error = %v", err)
 	}

@@ -8,27 +8,53 @@ import (
 	"time"
 )
 
+// EvaluationSource identifies the evaluator that lost the CAS, not the writer.
+type EvaluationSource string
+
+const (
+	PostSync EvaluationSource = "post_sync"
+	Periodic EvaluationSource = "periodic"
+)
+
+type ConflictCounts struct {
+	Conflicts       int64      `json:"conflicts"`
+	Retries         int64      `json:"retries"`
+	Exhausted       int64      `json:"exhausted"`
+	LastExhaustedAt *time.Time `json:"last_exhausted_at"`
+}
+
+type ObjectConflicts struct {
+	MonitoringInstance ConflictCounts `json:"monitoring_instance"`
+	Target             ConflictCounts `json:"target"`
+}
+
+type ProjectionConflicts struct {
+	PostSync ObjectConflicts `json:"post_sync"`
+	Periodic ObjectConflicts `json:"periodic"`
+}
+
 // AlertSnapshot contains process-lifetime counters and current task gauges.
 type AlertSnapshot struct {
-	Queued               int64 `json:"queued"`
-	Running              int64 `json:"running"`
-	Enqueued             int64 `json:"enqueued"`
-	Completed            int64 `json:"completed"`
-	Failed               int64 `json:"failed"`
-	TimedOut             int64 `json:"timed_out"`
-	Canceled             int64 `json:"canceled"`
-	AvgQueueMS           int64 `json:"avg_queue_ms"`
-	MaxQueueMS           int64 `json:"max_queue_ms"`
-	AvgRunMS             int64 `json:"avg_run_ms"`
-	MaxRunMS             int64 `json:"max_run_ms"`
-	RunMeasurements      int64 `json:"run_measurements"`
-	EvaluationErrors     int64 `json:"evaluation_errors"`
-	Conflicts            int64 `json:"conflicts"`
-	Retries              int64 `json:"retries"`
-	Exhausted            int64 `json:"exhausted"`
-	NotificationFailures int64 `json:"notification_failures"`
-	RecordFailures       int64 `json:"record_failures"`
-	QueueTimeouts        int64 `json:"queue_timeouts"`
+	ProjectionConflicts  ProjectionConflicts `json:"projection_conflicts"`
+	Queued               int64               `json:"queued"`
+	Running              int64               `json:"running"`
+	Enqueued             int64               `json:"enqueued"`
+	Completed            int64               `json:"completed"`
+	Failed               int64               `json:"failed"`
+	TimedOut             int64               `json:"timed_out"`
+	Canceled             int64               `json:"canceled"`
+	AvgQueueMS           int64               `json:"avg_queue_ms"`
+	MaxQueueMS           int64               `json:"max_queue_ms"`
+	AvgRunMS             int64               `json:"avg_run_ms"`
+	MaxRunMS             int64               `json:"max_run_ms"`
+	RunMeasurements      int64               `json:"run_measurements"`
+	EvaluationErrors     int64               `json:"evaluation_errors"`
+	Conflicts            int64               `json:"conflicts"`
+	Retries              int64               `json:"retries"`
+	Exhausted            int64               `json:"exhausted"`
+	NotificationFailures int64               `json:"notification_failures"`
+	RecordFailures       int64               `json:"record_failures"`
+	QueueTimeouts        int64               `json:"queue_timeouts"`
 }
 
 // Alerts is safe for concurrent use; its zero value is ready to use.
@@ -155,19 +181,32 @@ func (a *Alerts) EvaluationError(ctx context.Context) {
 }
 
 // Conflict records a projection conflict and whether it will be retried.
-func (a *Alerts) Conflict(ctx context.Context, retry bool) {
+func (a *Alerts) Conflict(ctx context.Context, source EvaluationSource, target, retry bool) {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	objects := &a.snapshot.ProjectionConflicts.PostSync
+	if source == Periodic {
+		objects = &a.snapshot.ProjectionConflicts.Periodic
+	}
+	group := &objects.MonitoringInstance
+	if target {
+		group = &objects.Target
+	}
+	group.Conflicts++
 	a.snapshot.Conflicts++
 	if retry {
+		group.Retries++
 		a.snapshot.Retries++
 	} else {
+		now := time.Now().UTC()
+		group.LastExhaustedAt = &now
+		group.Exhausted++
 		a.snapshot.Exhausted++
 		markAlertTaskFailed(ctx)
 	}
-	a.mu.Unlock()
 }
 
 // NotificationFailure records one failed delivery.

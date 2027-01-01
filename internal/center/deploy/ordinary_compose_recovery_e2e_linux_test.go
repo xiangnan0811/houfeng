@@ -71,8 +71,8 @@ func TestOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Chmod(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed}
+	source := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "source"), project: "hfrecoverys" + id, operation: "recoverys" + id, password: coldRandom(t, 24), overlay: "compose.proxy-" + mode + ".yaml", targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed, targetC92: !mixed}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfrecoveryt" + id, operation: "recoveryt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed, targetC92: !mixed}
 	workerPassword, proxyName := recoveryStartOrdinarySource(t, ctx, source, target, sourceImage, mode, mixed)
 	if !mixed {
 		recoveryAssertC87Source(t, ctx, source, sourceImage)
@@ -388,7 +388,7 @@ commit;`)))
 			pending.assertSettled(t, ctx, target)
 		}
 	} else {
-		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90, source.targetC91)
+		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90, source.targetC91, source.targetC92)
 		retained.assertRestored(t, ctx, target, targetDB)
 		retained.assertCollected(t, ctx, target, targetDB, workerPassword, backup, parent+"/retained-collected.age", keyPath, identity.Recipient().String(), agentDir)
 	}
@@ -574,8 +574,8 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	source := newOrdinaryColdFixtureMode(t, ctx, release, candidate, mode)
 	if !mixed {
 		var predecessor ordinaryTargetContract
-		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC91 {
-			t.Fatal("managed same-build fixture requires the C84 predecessor and C91 target contracts")
+		if err := json.Unmarshal(source.probeContract(t, filepath.Join(source.work, "released-admin")), &predecessor); err != nil || predecessor.SchemaVersion != 84 || !source.targetC92 {
+			t.Fatal("managed same-build fixture requires the C84 predecessor and C92 target contracts")
 		}
 	}
 	if mixed {
@@ -632,7 +632,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 	if err := os.Mkdir(parent, 0755); err != nil {
 		t.Fatal(err)
 	}
-	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed}
+	target := &ordinaryColdFixture{ctx: ctx, work: filepath.Join(parent, "target"), project: "hfmanagedt" + id, operation: "managedt" + id, overlay: source.overlay, targetC88: !mixed, targetC89: !mixed, targetC90: !mixed, targetC91: !mixed, targetC92: !mixed}
 	t.Cleanup(func() { target.cleanup(t) })
 	if mode == "network" {
 		target.proxyNetwork = target.project + "-proxy"
@@ -911,7 +911,7 @@ func TestManagedOrdinaryComposeRecoveryE2E(t *testing.T) {
 		recoveryAssertSchema(t, ctx, targetDB, true)
 		forwardProof.assertRestored(t, ctx, target)
 	} else {
-		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90, source.targetC91)
+		recoveryAssertC87Ledger(t, ctx, targetDB, source.targetC88, source.targetC89, source.targetC90, source.targetC91, source.targetC92)
 	}
 	if targetDB == sourceDB || recoverySystemID(t, ctx, targetDB) == sourceSystem {
 		t.Fatal("managed restore did not create an independent database")
@@ -1370,10 +1370,10 @@ func recoveryAssertC87Source(t *testing.T, ctx context.Context, source *ordinary
 	if len(ids) != 1 || strings.TrimSpace(string(coldCommand(t, ctx, "/usr/bin/docker", "inspect", "--format", "{{.Image}}", ids[0]))) != image {
 		t.Fatal("recovery source is not running the candidate image")
 	}
-	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source), source.targetC88, source.targetC89, source.targetC90, source.targetC91)
+	recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, source), source.targetC88, source.targetC89, source.targetC90, source.targetC91, source.targetC92)
 }
 
-func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targetC88, targetC89, targetC90, targetC91 bool) {
+func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targetC88, targetC89, targetC90, targetC91 bool, c92 ...bool) {
 	t.Helper()
 	query := `select count(*) filter (where name='0085_ordinary_compose_retained_attachment_gc.sql')::text || '|' ||
 		count(*) filter (where name='0087_record_deletion_s3_v2.sql')::text || '|' ||
@@ -1381,19 +1381,23 @@ func recoveryAssertC87Ledger(t *testing.T, ctx context.Context, db string, targe
 		count(*) filter (where name='0089_record_trash_policy_opt_in.sql')::text || '|' ||
 		count(*) filter (where name='0090_record_pdf_cleanup.sql')::text || '|' ||
 		count(*) filter (where name='0091_telemetry_windows.sql')::text || '|' ||
+		count(*) filter (where name='0092_host_io_pressure.sql')::text || '|' ||
 		count(*) filter (where name like '0086\_%' escape '\')::text from public.schema_migrations`
-	want := "1|1|0|0|0|0|0"
+	want := "1|1|0|0|0|0|0|0"
 	if targetC88 {
-		want = "1|1|1|0|0|0|0"
+		want = "1|1|1|0|0|0|0|0"
 	}
 	if targetC89 {
-		want = "1|1|1|1|0|0|0"
+		want = "1|1|1|1|0|0|0|0"
 	}
 	if targetC90 {
-		want = "1|1|1|1|1|0|0"
+		want = "1|1|1|1|1|0|0|0"
 	}
 	if targetC91 {
-		want = "1|1|1|1|1|1|0"
+		want = "1|1|1|1|1|1|0|0"
+	}
+	if len(c92) > 0 && c92[0] {
+		want = "1|1|1|1|1|1|1|0"
 	}
 	if got := strings.TrimSpace(string(recoveryFixtureSQL(t, ctx, db, query))); got != want {
 		t.Fatalf("recovery database does not contain the expected ordinary ledger: %s", got)

@@ -78,7 +78,7 @@ HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
 These checks cannot establish erasure of offline devices or downloaded copies.
 These unqualified fixtures keep the public permanent deletion routes closed.
 
-### Ordinary C90 installation, managed upgrades and recovery
+### Ordinary installation, managed upgrades and recovery
 
 Use the Linux amd64, rootful Docker and offline ClamAV setup above with
 `docker:29-dind`, `postgres:16.12`, `clamav/clamav:1.4.3` and `clamav/clamav:1.4.7`. Keep the published
@@ -116,7 +116,7 @@ HOUFENG_RECORD_PLATFORM_POSTGRES_IMAGE=postgres:16.12 \
   go test -count=1 -v ./internal/center/store -run '^TestPostgresIntegration(C88ProductionCapabilities|RecordTrashPolicyIssuer)$'
 ```
 
-For C90 acceptance, also cover direct cold upgrades from exact C89, PDF jobs
+For C92 acceptance, also cover direct cold upgrades from exact C89, PDF jobs
 that were previewed, published or revoked, and pending PDF file or dispatched
 write obligations. Verify manual and policy issuance reject unresolved legacy
 file identity before fencing, and that prepare applies the same check. Exercise
@@ -124,7 +124,7 @@ safe continuation and worker takeover of already-issued work, terminal replay,
 and a subsequent backup. Check rule and activation preservation on upgrade and
 automatic cleanup disabled after same-image restore. These are required cases,
 not a claim that this runner or candidate has passed them. C89 archives do not
-restore across images into C90; the existing C83→C84 exception is unchanged.
+restore across images into C92; the existing C83→C84 exception is unchanged.
 
 The separate PDF continuity fixture uses an immutable locally available Linux
 amd64 C89 image ID and the same offline inputs:
@@ -135,7 +135,7 @@ HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
   HOUFENG_WORKER_COMPOSE_E2E=pdf-continuity bash scripts/test-ordinary-compose-recovery.sh
 ```
 
-It selects the isolated C89 pending-PDF to managed C90 upgrade and same-image
+It selects the isolated C89 pending-PDF to managed C92 upgrade and same-image
 restore case. Preserve its private evidence; invoking it is not a passing result.
 After restore, prior-incarnation artifacts remain ineligible for V2 purge even
 when restore provenance can support ordinary GC.
@@ -167,6 +167,25 @@ nested daemon. Supply `HOUFENG_ORDINARY_COLD_CLAMDB` with the path to real local
 `main.cvd`, `daily.cvd`, and `bytecode.cvd` files, and pre-load `docker:29-dind`,
 `postgres:16.12`, `clamav/clamav:1.4.3`, and `clamav/clamav:1.4.7`.
 
+To validate C91 to C92 independently, select an immutable local C91 image
+(for example the Linux amd64 image of v1.48.1) and build the target from the
+checkout. This route uses the isolated daemon and real signature inputs above.
+It does not require the C84 historical images.
+
+```bash
+HOUFENG_ORDINARY_COLD_CLAMDB=/path/to/clamdb \
+HOUFENG_ORDINARY_C91_IMAGE="$(docker image inspect --format '{{.Id}}' linnea7171/houfeng:v1.48.1)" \
+  bash scripts/test-ordinary-cold-upgrade.sh --c91-only
+```
+
+Require an explicit pass for the C91 case. Check that automatic replacement
+requests a cold copy before publishing an intent, the migration appends one
+source and one manifest, the signed membership and old samples survive, and
+replaying the same request preserves the result. Replay the old Agent batch,
+then send the four new readings through the sync API and check their stored
+values after a second replay. Use the same-image recovery fixture to verify restored
+readings and use the S3 fixture for the object-storage upgrade path.
+
 For the historical chain, use locally available `linnea7171/houfeng:v1.28.0`
 (C81), `linnea7171/houfeng:v1.31.0` (C82), and the published v1.33.3 Linux
 amd64 image (C83). The C83 image may be untagged or loaded from an existing
@@ -184,9 +203,15 @@ source from `ddd8892517c508f0b2efd1f5cd8eb11fdfb53319`. If you supply a local
 archive via `HOUFENG_ORDINARY_COLD_RELEASE_SOURCE`, use a plain Git tar archive
 of that commit with SHA-256 `ab4ec6eb2256cb2dd893c4b29424dcf866f818e8007b29c845705eb6fc61c7a7`.
 The C81→C82 and C82→C83 assertions use the versioned released images. The
-current-checkout C84 candidate follows the exact C83 READY predecessor and then
-a different current image replaces it with the same migration and privilege
+first C84 image follows the exact C83 READY predecessor and then
+a different C84 image replaces it with the same migration and privilege
 contract. Exact replay uses the same request for each completed operation.
+The runner selects v1.35.0 and v1.36.0 for the two C84 targets, using the
+Compose files packaged in each image. To include the historical C90 to C91
+upgrade, supply `HOUFENG_ORDINARY_C90_IMAGE`. Its default C91 target is
+v1.48.1. For these defaults the runner uses cached Linux amd64 images by ID
+or pulls the pinned release digests before building. Offline runs need the
+same images cached locally.
 
 To run the released predecessor, the consecutive READY transitions, the
 database-network fence, and the custom host-port cutover and cutback:

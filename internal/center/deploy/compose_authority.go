@@ -32,11 +32,6 @@ var (
 	ErrComposeAuthorityServe     = errors.New("serve Compose Records authority health endpoint failed")
 )
 
-type composeAuthorityRuntimeDependencies struct {
-	loadState func(string) (recordauthority.VerifiedComposeState, error)
-	heartbeat func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState, time.Time) (time.Time, error)
-}
-
 type composeAuthorityRuntime struct {
 	root     string
 	baseline recordauthority.VerifiedComposeState
@@ -58,14 +53,15 @@ func (ticker systemComposeAuthorityTicker) C() <-chan time.Time { return ticker.
 func (ticker systemComposeAuthorityTicker) Stop()               { ticker.ticker.Stop() }
 
 type composeAuthorityServiceDependencies struct {
-	loadState     func(string) (recordauthority.VerifiedComposeState, error)
-	startupGate   func(context.Context, string) error
-	openPostgres  func(context.Context, composePostgresEndpoint) (*pgxpool.Pool, error)
-	closePostgres func(*pgxpool.Pool)
-	listen        func(string, string) (net.Listener, error)
-	now           func() time.Time
-	heartbeat     func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState, time.Time) (time.Time, error)
-	newTicker     func(time.Duration) composeAuthorityTicker
+	loadState         func(string) (recordauthority.VerifiedComposeState, error)
+	startupGate       func(context.Context, string) error
+	openPostgres      func(context.Context, composePostgresEndpoint) (*pgxpool.Pool, error)
+	closePostgres     func(*pgxpool.Pool)
+	listen            func(string, string) (net.Listener, error)
+	now               func() time.Time
+	withVerifiedState func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState, func(recordauthority.VerifiedComposeState) error) error
+	heartbeat         func(context.Context, *pgxpool.Pool, recordauthority.VerifiedComposeState, time.Time) (time.Time, error)
+	newTicker         func(time.Duration) composeAuthorityTicker
 }
 
 // RunComposeAuthority runs the fixed single-host authority. It owns only the
@@ -83,11 +79,11 @@ func RunComposeAuthority(ctx context.Context) error {
 		closePostgres: func(pool *pgxpool.Pool) {
 			pool.Close()
 		},
-		listen: net.Listen,
-		now:    func() time.Time { return time.Now().UTC() },
-		heartbeat: func(ctx context.Context, pool *pgxpool.Pool, state recordauthority.VerifiedComposeState, issuedAt time.Time) (time.Time, error) {
-			var expiry time.Time
-			err := withDefaultComposeManagementGuard(ctx, pool, OrdinaryComposeGuardRoot, func(maintenance *SourceMaintenanceConfig) error {
+		listen:    net.Listen,
+		now:       func() time.Time { return time.Now().UTC() },
+		heartbeat: heartbeatComposeAuthorityAt,
+		withVerifiedState: func(ctx context.Context, pool *pgxpool.Pool, state recordauthority.VerifiedComposeState, apply func(recordauthority.VerifiedComposeState) error) error {
+			return withDefaultComposeManagementGuard(ctx, pool, OrdinaryComposeGuardRoot, func(maintenance *SourceMaintenanceConfig) error {
 				current, err := recordauthority.LoadComposeState(composeAuthorityStateRoot)
 				if err != nil || !sameVerifiedComposeAuthorityState(current, state) ||
 					recordauthority.VerifyActivationReceipt(composeAuthorityStateRoot, current) != nil {
@@ -120,13 +116,8 @@ func RunComposeAuthority(ctx context.Context) error {
 				if _, err := inspectPublishedComposeBirthLaunch(ctx, pool, current, maintenance, filepath.Dir(composeCenterDeploymentIDPath), true, normalComposeExecutablePaths()); err != nil {
 					return ErrComposeAuthorityHeartbeat
 				}
-				expiry, err = heartbeatComposeAuthorityAt(ctx, pool, current, issuedAt)
-				return err
+				return apply(current)
 			})
-			if err != nil {
-				return time.Time{}, ErrComposeAuthorityHeartbeat
-			}
-			return expiry, nil
 		},
 		newTicker: func(interval time.Duration) composeAuthorityTicker {
 			return systemComposeAuthorityTicker{ticker: time.NewTicker(interval)}
@@ -142,7 +133,7 @@ func runComposeAuthorityWithDependencies(
 ) error {
 	if ctx == nil || !validComposeAuthorityStateRoot(stateRoot) || !validComposeAuthorityHealthAddress(healthAddress) ||
 		deps.loadState == nil || deps.openPostgres == nil || deps.closePostgres == nil || deps.listen == nil ||
-		deps.now == nil || deps.heartbeat == nil || deps.newTicker == nil {
+		deps.now == nil || deps.withVerifiedState == nil || deps.heartbeat == nil || deps.newTicker == nil {
 		return ErrComposeAuthorityLoadState
 	}
 	state, err := deps.loadState(stateRoot)
@@ -200,11 +191,7 @@ func runComposeAuthorityWithDependencies(
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	runtimeDeps := composeAuthorityRuntimeDependencies{
-		loadState: deps.loadState,
-		heartbeat: deps.heartbeat,
-	}
-	if err := runtime.renew(ctx, pool, deps.now(), runtimeDeps); err != nil {
+	if err := runtime.renew(ctx, pool, deps); err != nil {
 		return ErrComposeAuthorityHeartbeat
 	}
 	ticker := deps.newTicker(composeAuthorityRefreshInterval)
@@ -218,7 +205,7 @@ func runComposeAuthorityWithDependencies(
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C():
-			if err := runtime.renew(ctx, pool, deps.now(), runtimeDeps); err != nil {
+			if err := runtime.renew(ctx, pool, deps); err != nil {
 				return ErrComposeAuthorityHeartbeat
 			}
 		case serveErr := <-serveResult:
@@ -266,34 +253,46 @@ func newComposeAuthorityRuntime(root string, baseline recordauthority.VerifiedCo
 func (runtime *composeAuthorityRuntime) renew(
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	issuedAt time.Time,
-	deps composeAuthorityRuntimeDependencies,
+	deps composeAuthorityServiceDependencies,
 ) error {
-	if runtime == nil || pool == nil || deps.loadState == nil || deps.heartbeat == nil {
+	if runtime == nil || pool == nil || deps.loadState == nil || deps.now == nil || deps.withVerifiedState == nil || deps.heartbeat == nil {
 		return errors.New("Compose Records authority renewal dependencies are invalid")
 	}
 	state, err := deps.loadState(runtime.root)
 	if err != nil || !sameVerifiedComposeAuthorityState(state, runtime.baseline) {
 		return errors.New("Compose Records authority durable state verification failed")
 	}
-	var wantExpiry time.Time
-	if state.MembershipVersion == 2 {
-		_, wantExpiry, err = recordauthority.MarshalMembershipHeartbeatCommandV2(state, issuedAt)
-	} else {
-		_, wantExpiry, err = recordauthority.MarshalMembershipHeartbeatCommandV1(state, issuedAt)
-	}
-	if err != nil {
-		return errors.New("Compose Records authority heartbeat command is invalid")
-	}
-	gotExpiry, err := deps.heartbeat(ctx, pool, state, issuedAt)
-	if err != nil {
-		return errors.New("Compose Records authority database heartbeat failed")
-	}
-	if !gotExpiry.UTC().Equal(wantExpiry) {
-		return errors.New("Compose Records authority database heartbeat receipt is invalid")
+	var expiry time.Time
+	err = deps.withVerifiedState(ctx, pool, state, func(current recordauthority.VerifiedComposeState) error {
+		// Lock contention and launch verification must not age the command
+		// before it reaches PostgreSQL's issue-time check.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		issuedAt := deps.now()
+		var wantExpiry time.Time
+		var err error
+		if current.MembershipVersion == 2 {
+			_, wantExpiry, err = recordauthority.MarshalMembershipHeartbeatCommandV2(current, issuedAt)
+		} else {
+			_, wantExpiry, err = recordauthority.MarshalMembershipHeartbeatCommandV1(current, issuedAt)
+		}
+		if err != nil {
+			return err
+		}
+		got, err := deps.heartbeat(ctx, pool, current, issuedAt)
+		if err != nil || !got.Equal(wantExpiry) {
+			return ErrComposeAuthorityHeartbeat
+		}
+		expiry = wantExpiry
+		return nil
+	})
+	// The guard also verifies its identity after the callback returns.
+	if err != nil || expiry.IsZero() {
+		return ErrComposeAuthorityHeartbeat
 	}
 	runtime.mu.Lock()
-	runtime.expiresAt = wantExpiry
+	runtime.expiresAt = expiry
 	runtime.mu.Unlock()
 	return nil
 }

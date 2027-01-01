@@ -82,9 +82,12 @@ type Result struct {
 	// Set only after a committed live sync authenticated with writable full
 	// permission. Suppression/replay alone does not imply collection permission.
 	LiveCollectionAllowed bool
-	AcceptedAt            time.Time
-	Plan                  agentplan.SyncPlan
-	Upgrade               *agentupgrade.SyncDirective
+	// The post-sync stream receives the input batch, which can include I/O
+	// readings omitted by a legacy database. Only a committed write sets this.
+	HostIOPersisted bool `json:"-"`
+	AcceptedAt      time.Time
+	Plan            agentplan.SyncPlan
+	Upgrade         *agentupgrade.SyncDirective
 }
 
 type PostSyncProcessor interface {

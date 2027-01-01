@@ -140,7 +140,19 @@ func TestOrdinaryImageContainerProvenance(t *testing.T) {
 func assertOrdinaryCurrentMigrations(t *testing.T, contract ordinaryTargetContract) {
 	t.Helper()
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
-	identity, err := migrate.CompileOrdinaryComposeC91SourceIdentity(composeDatabaseName, roles)
+	identity, err := migrate.CompileOrdinaryComposeC92SourceIdentity(composeDatabaseName, roles)
+	if contract.SchemaVersion == 84 {
+		identity, err = migrate.CompileAppACLCurrentSourceIdentity(composeDatabaseName, roles)
+	}
+	if contract.SchemaVersion == 85 {
+		identity, err = migrate.CompileOrdinaryComposeC85SourceIdentity(composeDatabaseName, roles)
+	}
+	if contract.SchemaVersion == 87 {
+		identity, err = migrate.CompileOrdinaryComposeC87SourceIdentity(composeDatabaseName, roles)
+	}
+	if contract.SchemaVersion == 91 {
+		identity, err = migrate.CompileOrdinaryComposeC91SourceIdentity(composeDatabaseName, roles)
+	}
 	if contract.SchemaVersion == 90 {
 		identity, err = migrate.CompileOrdinaryComposeC90SourceIdentity(composeDatabaseName, roles)
 	}
@@ -150,7 +162,8 @@ func assertOrdinaryCurrentMigrations(t *testing.T, contract ordinaryTargetContra
 	if contract.SchemaVersion == 88 {
 		identity, err = migrate.CompileOrdinaryComposeC88SourceIdentity(composeDatabaseName, roles)
 	}
-	if err != nil || !contract.RecordDeletionWorker || contract.SchemaVersion != identity.SchemaVersion || !bytes.Equal(contract.CanonicalMigrationSet, identity.CanonicalMigrationSet) || !bytes.Equal(contract.CanonicalPrivilegeSet, identity.CanonicalPrivilegeSet) {
+	// The pinned C84 releases predate the worker. Later ordinary contracts require it.
+	if err != nil || contract.RecordDeletionWorker != (contract.SchemaVersion != 84) || contract.SchemaVersion != identity.SchemaVersion || !bytes.Equal(contract.CanonicalMigrationSet, identity.CanonicalMigrationSet) || !bytes.Equal(contract.CanonicalPrivilegeSet, identity.CanonicalPrivilegeSet) {
 		t.Fatal("contract does not match its ordinary compiler identity")
 	}
 }
@@ -164,8 +177,8 @@ func TestOrdinaryTargetContractWriterUsesCurrentCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SchemaVersion != 91 {
-		t.Fatal("current writer did not select C91")
+	if got.SchemaVersion != 92 {
+		t.Fatal("current writer did not select C92")
 	}
 	assertOrdinaryCurrentMigrations(t, got)
 	privileges, err := migrate.ParseCanonicalPrivilegeSetBodyV2(got.CanonicalPrivilegeSet)

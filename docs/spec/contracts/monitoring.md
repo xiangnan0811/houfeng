@@ -16,6 +16,12 @@
 
 详情 `history_windows` 无归档时为空数组，否则为请求范围内的一条主机归档汇总。`bucket_at` 是请求起点，`source_spans` 列出原显示桶的来源精度，`span_seconds` 为其中最粗值。统计按各指标有效样本数和总和合并，极值相同时保留原显示顺序中首个极值时间。网络口径混合时省去网络汇总。`Partial`、`approximate` 任一源桶成立即保留。`Points` 和 `Events` 保留真实时间及维护、回填、事件标记。含 `PointIndex` 的快照引用同一响应 `host_metric_points` 中从零开始的归档点，读取其非空指标并合入 `Values` 中的补充指标。按索引和原始时间戳校验，不能借用同一时刻的原始均值。无索引的快照独立保留指标。曲线缺口使用服务端合并原始和归档覆盖后生成的断点，不从汇总值推断。
 
+### 主机 I/O 观测
+
+`latest_host_sample`、`recent_host_samples`、`host_metric_points` 和实时 `host_sample` 均可携带四项独立可空的观测。`disk_await_ms` 为采样区间内读写请求的平均延迟（毫秒），没有完成请求时缺测。`disk_queue_depth` 为区间平均在途请求数。`io_psi_some_pct` 和 `io_psi_full_pct` 为内核 I/O PSI 的 `avg10` 百分比。延迟与队列取有限非负数，压力取有限的 0–100。有效零保留，缺测不补零，不与 CPU 或网络有效标志联动。
+
+历史桶分别对每项有值的样本求算术平均，延迟不按完成请求数重新加权。归档按每项有效样本计数和统计，四项参与现有代表点选择，独立事件和真实缺口规则不变。旧归档缺少指标键时该项缺测。迟到回填按观测时间归入历史，保留回填标记，不追发通知。完整、详情和基线共用同一曲线。旧库缺少完整四列时不启用新指标读写，实时流不得发布未持久化的指标。旧 Agent 缺少字段时继续接收其他观测。
+
 ## 监控实例列表读取
 
 默认列表只返回归属活跃 VPS 的待接入和已接入实例，按实例创建时间倒序。退役和全部范围保留所属 VPS 的实际生命周期。各范围均保留当前绑定的实时心跳证据和重连截止时间。
@@ -438,6 +444,8 @@ type commandAuditActorResponse struct {
 - `agent_replay_states` 的持久退休 floor 与 `agent_batch_receipts` 有界 digest 收据共同阻止重复 raw append；只有 `recorded` 运行常规 post-sync incident 处理。`exact_duplicate`、`suppressed`、`deferred` 不重复评估；暂停/维护/退役/归档对象的行政恢复仍由生命周期操作和 incident sweep 收敛。超窗口 `deferred` 可以提交独立 live/control，但不写事实、执行命令或返回 plan。
 - 所有 current/latest consumer 必须优先事件时间，再 live-over-backfill、接收时间与稳定主键；Go normalizer 使用相同前三项的 stable sort，完全同值保留 SQL 稳定键顺序。历史 analytics 不得被误改为只保留 latest。
 - 每次 incident attempt 先读取 opaque object row version，再读取对象、active incidents、settings 与本轮所需的 raw facts（见上文告警评估读取范围）；token 不解析、不排序、不持久化，也不进入日志、API 或 event payload。
+- 周期巡检沿用当前可见范围和顺序枚举 ID，逐对象重新读事实。Target 仅需管理状态，不依赖页面探测新鲜度。每次完整实例评估从同一份有效设置读取阈值、通知策略、采样档位和标签覆盖，冲突重评重新读取。每次 recorded 的独立评估、回填来源、恢复证据和空投影的版本保护保持不变。
+- `alerts.projection_conflicts` 按 `post_sync`、`periodic` 和 `monitoring_instance`、`target` 分四组。每组从本次启动累计 `conflicts`、`retries`、`exhausted`，首次冲突计一次重试，再次冲突计一次耗尽并记录 `last_exhausted_at`（尚未耗尽为 `null`）。各组合计与原总数一致，日志限频不影响计数。来源表示遭遇版本冲突的评估方，不能据此判断并发写入者。HTTP `sync.conflicts` 另计。
 - writer guard token 不匹配时，在 active delete/upsert、event insert、summary update、notification append/dispatch 和 commit 之前返回 typed conflict；成功 mutation 才替换 active set、写 events、更新 object summary 并自然推进 `xmin`。
 - 周期心跳巡检没有既有或新心跳事件、状态变更和通知时，按写入时相同的活动事件及绑定采样证据检查持久化健康、计数和首要问题。汇总一致则只读结束，保留其他活动事件及对象版本；不一致仍用本轮原始版本保护修复。已有心跳事件、行政关闭和同步后完整评估不走此捷径。
 - service 对首次 typed conflict 只做一次完整重读/重评；retry 时间使用 `max(originalTriggerTime, serviceNow)`。第二次 conflict 脱敏、60 秒按对象类型限频记录并安全 yield，已提交 sync response/plan 仍返回成功。实例心跳由后续巡检或实时同步重评，磁盘、资源和主机趋势依赖后续完整评估，短暂变化可能错过，不承诺补发。
@@ -529,7 +537,9 @@ replaceActive(ctx, tx, mutation.Active)
 - settings 校验必须限制 `seconds * time.Second`、`2 * heartbeat interval` 与 `4 * N` 的平台安全上界，domain policy validation 也拒绝越界直接构造；missed-interval 转换必须饱和，不能因 `int` 宽度回绕。
 - active heartbeat incident 只在 `started_at` 之后收到 3 个不同 `sync_batch_id` 的 non-backfilled live receipts 后恢复；排序和 gap 均使用服务端 `received_at`，相邻 gap 必须 `<= 2 * heartbeat interval`。1/2 个 receipt、duplicate batch、backfill、pre-incident、超 gap、query error 或单纯提高阈值都保留 active incident。
 - PostgreSQL reader 必须先建立 `recent_live AS MATERIALIZED`：限定 monitoring instance、`received_at > started_at`、`is_backfilled = false`，按 `received_at desc, id desc` 排序，并在任何 WindowAgg/去重前 `limit $3`；arg3 固定为 `3 * syncing.MaxBatchItems = 768`。随后才按 `sync_batch_id` 去重并最终 `limit 3`；只 scan batch ID/received time，所有 query/scan/iteration error 用 `%w` 保留 cause。每个 accepted batch 最多 256 条 heartbeat，因此 768 行足以包含最近三个批次的证据；同时间戳以 `id` 稳定决胜，不假设时间唯一。绕过 ingress 上限的 legacy/direct write 至多令查询少取 distinct batch、延迟恢复，不能制造恢复，保持 fail closed。严格 PostgreSQL 证据必须先对大历史 `ANALYZE`，再以 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` 递归证明 heartbeat relation 使用 `idx_monitoring_instance_heartbeats_live_received` 的有序 `Index Scan` / `Index Only Scan`；禁止该 relation 的 Seq/Bitmap 路径，并固定约束 scan rows×loops、filter removals 与 shared hit/read blocks。既有 latest/current ordering 不得改变。
-- 心跳通知只在 post-commit delivery 边界格式化为 `VPS/监控实例：<安全名称或未命名监控实例>（<稳定 ID>）`、事件标签和原 evaluator summary。名称处理固定为：CR/LF 与控制字符替换为空白、bidi controls 移除、Unicode 空白折叠并 trim；最多 80 个 rune，超限以单个 `…` 结尾且总长仍不超过 80，净化后空值 fallback。领域 event summary 保持简洁，Telegram/飞书 dispatch 文本必须与对应 `notification_records.summary` 完全一致。行政恢复继续零通知。
+- 心跳缺失按实例独立判定。Center 接收证据只补充摘要，同时缺失的实例数不参与判定。接收检查恢复不能解除心跳事件。沿用实际缺失计时区间 `(当前绑定最后一次非回填心跳的服务端接收时间, 评估时间]`，重连等待到期仍未重新连接时从截止时间起算。只有 Agent 侧时间时保留原判定，接收证据记为不足。
+- 使用进程内接收观察的最新快照。检查时间不得晚于评估时间，超过 15 秒失效。区间内最近一次故障明确为同步限流、容量不足、内部处理或持久化失败时，说明同期 Center 曾有接收异常，包括已知但尚未写入健康行的故障。故障之后重新开始且仍有效的连续健康检查可说明检查已恢复。只有连续健康检查覆盖缺失起点且没有同期故障时，才提示检查 Agent 及网络。观察过期、时钟异常、覆盖不足或无法判定时说明证据不足。不将全局故障归因于某台实例，不据此判定主机离线。
+- 心跳事件开始和升级时，活动异常、事件及通知使用同一次评估的摘要。同级重新评估缺失时可更新活动摘要，不重发通知或改写历史事件。通知仅在提交后格式化为 `VPS/监控实例：<安全名称或未命名监控实例>（<稳定 ID>）`、事件标签（心跳缺失、心跳缺失升级、心跳恢复）和摘要。名称处理固定为：CR/LF 与控制字符替换为空白、bidi controls 移除、Unicode 空白折叠并 trim；最多 80 个 rune，超限以单个 `…` 结尾且总长仍不超过 80，净化后空值 fallback。Telegram/飞书 dispatch 文本必须与对应 `notification_records.summary` 完全一致。行政恢复继续零通知。
 - `0063` 把 `center_settings.incident_defaults` 列默认值改为 12，只将现有全局顶层值 3 更新为 12 并推进 `updated_at`；全局 20/其他值与 `override_rules` 中显式 3 保持不变。partial covering index 固定为 non-backfilled `(monitoring_instance_id, received_at desc, id desc) INCLUDE(sync_batch_id)`，迁移可重复执行。
 - `0063` 在 current APP ACL registry 注册 explicit empty fragment；`Privileges` callback 必须非 nil 且返回 nil，不能借恢复查询扩张 runtime privilege。不得修改历史 migration。
 

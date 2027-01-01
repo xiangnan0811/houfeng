@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../../components/atoms'
 import { PageState } from '../../components/PageState'
 import { ApiError, getCenterDiagnostics } from '../../lib/api'
-import type { CenterDiagnostics } from '../../lib/centerDiagnostics'
+import type { CenterDiagnostics, SlotStage, SlotStages } from '../../lib/centerDiagnostics'
 import { formatBytes, formatBytesPerSecond, formatDateTime, formatPercent } from '../../lib/format'
 import { useVisibleRefresh } from '../../lib/useVisibleRefresh'
 import { Meter, Panel, Spark } from '../../ui'
@@ -17,6 +17,10 @@ const faults: Record<string, string> = {
   reception_fault: '接收端故障', settings_load: '读取保留设置失败', settings_invalid: '保留设置无效', apply: '执行保留任务失败',
 }
 const passStatus = { idle: '等待首次执行', running: '执行中', success: '已完成', failed: '执行失败', skipped: '锁被占用，本轮跳过', canceled: '已取消' }
+const slotStages: [SlotStage, string][] = [
+  ['receiving', '读取请求'], ['commit_wait', '等待提交'], ['committing', '保存数据'], ['responding', '发送响应'],
+  ['predecessor_wait', '等待前序任务'], ['permit_wait', '等待执行许可'], ['evaluating', '评估告警'], ['notifying', '发送通知'], ['recording', '记录通知结果'],
+]
 const clock = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 function stamp(at: string | null) { return at && Number.isFinite(Date.parse(at)) ? clock.format(new Date(at)) : '尚无' }
 function duration(seconds: number) {
@@ -26,11 +30,21 @@ function duration(seconds: number) {
   const hours = Math.floor(mins / 60)
   return hours < 24 ? `${hours} 小时 ${mins % 60} 分` : `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
 }
+function elapsed(ms: number) {
+  if (ms < 1000) return `${ms} ms`
+  return ms < 60_000 ? `${(ms / 1000).toFixed(1)} 秒` : duration(Math.floor(ms / 1000))
+}
 function Figures({ items }: { items: [string, ReactNode][] }) {
   return <dl className="st-diag-values">{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}</dl>
 }
-function Capacity({ data }: { data: CenterDiagnostics }) {
+function StageCell({ stage }: { stage: SlotStages[SlotStage] }) {
+  return <td>{stage.count > 0 ? <>{stage.count} <small>{elapsed(stage.oldest_ms)}</small></> : 0}</td>
+}
+function Capacity({ data, stale }: { data: CenterDiagnostics; stale: boolean }) {
   const { sync: s, alerts: a, pool: p } = data
+  const now = stale ? '上次读取' : '当前'
+  const { slot_stages: stages, slot_ownership: owners, last_capacity_exhaustion: exhaustion } = s
+  const conflicts = a.projection_conflicts
   const window = s.window_seconds ? `近 ${s.window_seconds} 秒` : '刚启动'
   const agents = s.active_agents
   const requests = s.requests > 0
@@ -45,6 +59,19 @@ function Capacity({ data }: { data: CenterDiagnostics }) {
         <div><span>全局已放行 · {s.budget_seconds} 秒</span><b>{s.admitted} / {s.global_limit}</b><Meter value={s.admitted} max={s.global_limit} tone={s.admitted >= s.global_limit ? 'alert' : undefined} /></div>
         <div><span>共享槽位 · 峰值 {s.peak_inflight}</span><b>{s.inflight} / {s.slot_limit}</b><Meter value={s.inflight} max={s.slot_limit} tone={s.inflight === s.slot_limit ? 'alert' : s.peak_inflight === s.slot_limit ? 'notice' : undefined} /></div>
       </div>
+      {owners && <Figures items={[
+        [`仅处理请求 · ${now}`, owners.http_only], [`请求与告警重叠 · ${now}`, owners.overlap], [`仅后台告警 · ${now}`, owners.task_only],
+        ['槽位耗尽 · 启动以来', s.capacity_exhausted_total == null ? null : `${s.capacity_exhausted_total} 次`],
+      ]} />}
+      {exhaustion === null && <p>本次启动以来没有发生槽位耗尽。</p>}
+      {exhaustion && <p className={s.capacity_exhausted ? 'st-diag-warning' : undefined}>
+        最近一次槽位耗尽 {stamp(exhaustion.at)} · 当时占用 {exhaustion.inflight} / {exhaustion.slot_limit}，其中仅处理请求 {exhaustion.slot_ownership.http_only}，请求与告警重叠 {exhaustion.slot_ownership.overlap}，仅后台告警 {exhaustion.slot_ownership.task_only}。{stale ? '截至上次读取，窗口内' : '当前窗口内'}{s.capacity_exhausted ? `共 ${s.capacity_exhausted} 次。` : '未再发生，这是历史现场。'}
+      </p>}
+      {stages && <details><summary>槽位阶段 · {now}{exhaustion && '与最近一次耗尽'}</summary>
+        <div className="st-diag-scroll" role="region" aria-label="槽位阶段" tabIndex={0}><table className="st-diag-compact"><thead><tr><th scope="col">阶段</th><th scope="col">{now}</th>{exhaustion && <th scope="col">耗尽时</th>}</tr></thead>
+          <tbody>{slotStages.map(([key, label]) => <tr key={key}><th scope="row">{label}</th><StageCell stage={stages[key]} />{exhaustion && <StageCell stage={exhaustion.slot_stages[key]} />}</tr>)}</tbody></table></div>
+        <p>数字为槽位数，时间为其中在该阶段停留最久的一个。每个槽位只计入一个阶段，请求与告警重叠时按告警阶段统计。等待提交和等待前序任务都在等同一实例的上一批。{exhaustion && '耗尽现场保留到下次耗尽或 Center 重启。'}</p>
+      </details>}
       <details><summary>请求结果与拒绝原因</summary><Figures items={[
         ['写入', s.recorded], ['重复', s.exact_duplicate], ['抑制', s.suppressed], ['延期', s.deferred],
         ['限流 429', s.rate_limited], ['槽位耗尽 503', s.capacity_exhausted], ['备份冻结 503', s.frozen], ['服务停止', s.stopping],
@@ -67,6 +94,14 @@ function Capacity({ data }: { data: CenterDiagnostics }) {
         ['执行均值 / 最长', a.run_measurements ? `${a.avg_run_ms} / ${a.max_run_ms} ms` : null],
         ['对象评估失败', a.evaluation_errors], ['投影冲突 / 重试', `${a.conflicts} / ${a.retries}`], ['通知发送失败', a.notification_failures], ['通知记录失败', a.record_failures],
       ]} /><p>超时、取消计入任务失败。对象、投影和通知按各自操作计数，投影统计还包含周期巡检。</p></details>
+      {conflicts && <details><summary>投影冲突 · 按来源与对象</summary>
+        <div className="st-diag-scroll" role="region" aria-label="投影冲突来源" tabIndex={0}><table className="st-diag-compact st-diag-conflicts"><thead><tr><th scope="col">来源与对象</th><th scope="col">冲突</th><th scope="col">重试</th><th scope="col">耗尽</th><th scope="col">最近耗尽</th></tr></thead>
+          <tbody>{([
+            ['同步后 · 监控实例', conflicts.post_sync.monitoring_instance], ['同步后 · 探测目标', conflicts.post_sync.target],
+            ['周期巡检 · 监控实例', conflicts.periodic.monitoring_instance], ['周期巡检 · 探测目标', conflicts.periodic.target],
+          ] as const).map(([label, group]) => <tr key={label}><th scope="row">{label}</th><td>{group.conflicts}</td><td>{group.retries}</td><td>{group.exhausted}</td><td>{stamp(group.last_exhausted_at)}</td></tr>)}</tbody></table></div>
+        <p>次数从本次启动累计，最近耗尽是历史时间。来源指遇到冲突的评估，不代表与它竞争的写入方。首次冲突会重试，再次冲突计为耗尽。</p>
+      </details>}
     </Panel>
     <Panel title="主库连接池" meta="本次启动以来">
       <Figures items={[
@@ -189,7 +224,7 @@ export default function CenterDiagnosticsSection() {
       {alerts.queued === 0 && alerts.failed > 0 && <p>本次启动以来有 {alerts.failed} 个后台任务未成功，详见后台告警。</p>}
       <p>最近检查 {stamp(receiver.checked_at)}{receiver.healthy_since && ` · 连续健康始于 ${stamp(receiver.healthy_since)}`}{receiver.last_fault && ` · 最近异常 ${faults[receiver.last_fault] ?? '接收异常'}（${stamp(receiver.last_fault_at)}）`}</p>
     </Panel>
-    <Capacity data={data} />
+    <Capacity data={data} stale={!!failure} />
     <Storage data={data} />
     <Traffic data={data} />
   </div>

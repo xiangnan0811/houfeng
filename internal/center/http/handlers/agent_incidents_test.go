@@ -168,7 +168,8 @@ func TestAgentSyncCommittedPoolHeadroomAndSharedCapacity(t *testing.T) {
 			commits++
 			return recorded(b), nil
 		})
-		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks})
+		var slots diagnostics.Sync
+		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks, Diagnostics: &slots})
 		start := time.Now()
 		for i := range 40 {
 			request, release := handlers.WithSyncFence(ctx, func() { releases.Add(1) })
@@ -184,11 +185,20 @@ func TestAgentSyncCommittedPoolHeadroomAndSharedCapacity(t *testing.T) {
 		if got := alerts.Snapshot(); got.Running != 3 || got.Queued != 29 || commits != 32 || releases.Load() != 8 || time.Since(start) != 3*time.Second {
 			t.Fatalf("blocked: alerts=%+v commits=%d releases=%d elapsed=%v", got, commits, releases.Load(), time.Since(start))
 		}
+		busy := slots.Snapshot()
+		last := busy.LastCapacityExhaustion
+		if last == nil || last.Inflight != 32 || last.SlotOwnership.TaskOnly != 32 || last.SlotStages.Evaluating.Count != 3 || last.SlotStages.PermitWait.Count != 29 || busy.CapacityExhausted != 8 {
+			t.Fatalf("saturated: %+v last=%+v", busy, last)
+		}
 		time.Sleep(200 * time.Millisecond)
 		close(unlock)
 		synctest.Wait()
 		if got := alerts.Snapshot(); got.Completed != 32 || got.Failed != 0 || got.Queued != 0 || got.Running != 0 || releases.Load() != 40 {
 			t.Fatalf("drained: alerts=%+v releases=%d", got, releases.Load())
+		}
+		time.Sleep(61 * time.Second)
+		if got := slots.Snapshot(); got.Inflight != 0 || got.CapacityExhausted != 0 || got.CapacityExhaustedTotal != 8 || got.LastCapacityExhaustion == nil || *got.LastCapacityExhaustion != *last {
+			t.Fatalf("drained past rolling window: %+v", got)
 		}
 	})
 }

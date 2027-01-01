@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"houfeng/internal/center/diagnostics"
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/runtimefacts"
 	centersettings "houfeng/internal/center/settings"
@@ -358,7 +359,7 @@ func TestTargetWithoutEvidencePreservesProjectionWithoutSettingsRead(t *testing.
 	snapshots := &targetEvidenceSnapshots{fakeSnapshotReader: &fakeSnapshotReader{activeByObject: map[string][]IncidentRecord{"target:target": {previous}}}}
 	writer := &fakeMutationWriter{}
 	svc := NewSettingsBackedService(nil, &fakeTargetRepo{}, snapshots, writer, nil, settings, nil, time.Minute, time.Minute)
-	if err := svc.evaluateTarget(t.Context(), "target", now); err != nil {
+	if err := svc.evaluateTarget(t.Context(), "target", now, diagnostics.PostSync); err != nil {
 		t.Fatalf("empty evidence read settings: %v", err)
 	}
 	if len(writer.mutations) != 1 || len(writer.mutations[0].Active) != 1 || writer.mutations[0].Active[0] != previous || len(writer.mutations[0].Events) != 0 {
@@ -366,12 +367,12 @@ func TestTargetWithoutEvidencePreservesProjectionWithoutSettingsRead(t *testing.
 	}
 	baselineErr := errors.New("baseline unavailable")
 	snapshots.baselineErr = baselineErr
-	if err := svc.evaluateTarget(t.Context(), "target", now); !errors.Is(err, baselineErr) {
+	if err := svc.evaluateTarget(t.Context(), "target", now, diagnostics.PostSync); !errors.Is(err, baselineErr) {
 		t.Fatalf("empty evidence masked baseline error: %v", err)
 	}
 	snapshots.baselineErr = nil
 	snapshots.trend.Head = &runtimefacts.ProbeObservation{ObservedAt: now}
-	if err := svc.evaluateTarget(t.Context(), "target", now); !errors.Is(err, settingsErr) {
+	if err := svc.evaluateTarget(t.Context(), "target", now, diagnostics.PostSync); !errors.Is(err, settingsErr) {
 		t.Fatalf("trend-only evidence should read settings: %v", err)
 	}
 }
@@ -392,7 +393,7 @@ func TestTargetRetryUsesOnePolicySnapshotPerAttempt(t *testing.T) {
 	notifier := &fakeNotifier{}
 	svc := NewSettingsBackedService(&fakeMonitoringInstanceRepo{}, &fakeTargetRepo{}, snapshots, writer, notifier, settings, nil, time.Minute, time.Minute)
 	svc.now = func() time.Time { return now }
-	if err := svc.evaluateTarget(context.Background(), "target", now); err != nil {
+	if err := svc.evaluateTarget(context.Background(), "target", now, diagnostics.PostSync); err != nil {
 		t.Fatal(err)
 	}
 	if len(writer.mutations) != 2 || mutationsContainIncident(writer.mutations[:1], IncidentTargetTLSExpiry) || !mutationsContainIncident(writer.mutations[1:], IncidentTargetTLSExpiry) {

@@ -43,6 +43,7 @@ func TestMonitoringRuntimeFactsBaselineProjection(t *testing.T) {
 				"disk_used_pct": 48, "inode_used_pct": 15, "cpu_iowait_pct": 0.8, "disk_busy_pct": 3.6,
 				"load_1": 1.5, "load_15": 0.9, "swap_used_pct": 0, "net_in_bytes_per_sec": 420000,
 				"net_out_bytes_per_sec": 38000, "disk_read_bytes_per_sec": 2048, "disk_write_bytes_per_sec": 4096,
+				"disk_await_ms": 24.5, "disk_queue_depth": 1.5, "io_psi_some_pct": 11.25, "io_psi_full_pct": 0,
 			}
 			samples = append(samples, telemetry.Sample{At: timestamp, ReceivedAt: timestamp, Values: values, Event: i == 3})
 			facts.HostMetricPoints = append(facts.HostMetricPoints, runtimefacts.HostMetricPoint{
@@ -50,6 +51,7 @@ func TestMonitoringRuntimeFactsBaselineProjection(t *testing.T) {
 				DiskUsedPct: new(48.0), InodeUsedPct: new(15.0), CPUIOWaitPct: new(0.8), DiskBusyPct: new(3.6),
 				Load1: new(1.5), Load15: new(0.9), SwapUsedPct: new(0.0), NetInBytesPerSec: new(420000.0),
 				NetOutBytesPerSec: new(38000.0), DiskReadBytesPerSec: new(2048.0), DiskWriteBytesPerSec: new(4096.0),
+				DiskAwaitMS: new(24.5), DiskQueueDepth: new(1.5), IOPSISomePct: new(11.25), IOPSIFullPct: new(0.0),
 			})
 		}
 		facts.HistoryWindows = append(facts.HistoryWindows, runtimefacts.HistoryWindow{Kind: "host", BucketAt: at, SpanSeconds: 300, Payload: telemetry.Compress(samples)})
@@ -101,6 +103,17 @@ func TestMonitoringRuntimeFactsBaselineProjection(t *testing.T) {
 		t.Fatal("missing host summary or heartbeat")
 	}
 	archive := decoded.HistoryWindows[0].Payload
+	for _, key := range []string{"disk_await_ms", "disk_queue_depth", "io_psi_some_pct", "io_psi_full_pct"} {
+		if archive.Stats[key].N != 5184 {
+			t.Fatalf("missing %s statistics", key)
+		}
+		if _, exists := archive.Points[0].Values[key]; exists {
+			t.Fatalf("duplicated %s in indexed snapshot", key)
+		}
+	}
+	if !bytes.Contains(slim["host_metric_points"], []byte(`"io_psi_full_pct":0`)) || !bytes.Contains(slim["host_metric_points"], []byte(`"disk_await_ms":24.5`)) {
+		t.Fatal("missing projected I/O values")
+	}
 	if archive.N != 5184 || archive.Stats["cpu_usage_pct"].Sum != 648*4*90 || !archive.Stats["cpu_usage_pct"].MaxAt.Equal(start.Add(7*time.Minute)) || len(archive.Events) != 648 {
 		t.Fatalf("incorrect aggregate or event count: %v %d", archive.Stats["cpu_usage_pct"], len(archive.Events))
 	}

@@ -33,6 +33,52 @@ func TestSyncDiagnosticsAdmissionReadDoesNotMutateLimiter(t *testing.T) {
 	}
 }
 
+func TestSyncGateConcurrentOwnershipAndExhaustion(t *testing.T) {
+	var metrics diagnostics.Sync
+	metrics.Configure(nil, 2, 0, 0, 0, nil)
+	gate := newAgentSyncInflightGate(2)
+	gate.metrics = &metrics
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Go(func() {
+			for range 100 {
+				slot := gate.acquire()
+				if slot == nil {
+					continue
+				}
+				slot.tracking.SetHTTPStage(diagnostics.Responding)
+				slot.startTask()
+				if worker%2 == 0 {
+					slot.release(false)
+					slot.release(true)
+				} else {
+					slot.release(true)
+					slot.release(false)
+				}
+			}
+		})
+	}
+	for range 500 {
+		s := metrics.Snapshot()
+		stages := s.SlotStages
+		count := stages.Receiving.Count + stages.CommitWait.Count + stages.Committing.Count + stages.Responding.Count + stages.PredecessorWait.Count + stages.PermitWait.Count + stages.Evaluating.Count + stages.Notifying.Count + stages.Recording.Count
+		if s.Inflight > 2 || count != s.Inflight || s.SlotOwnership.HTTPOnly+s.SlotOwnership.Overlap+s.SlotOwnership.TaskOnly != s.Inflight {
+			t.Fatalf("live lease invariant: %+v", s)
+		}
+		if last := s.LastCapacityExhaustion; last != nil {
+			v := last.SlotStages
+			count = v.Receiving.Count + v.CommitWait.Count + v.Committing.Count + v.Responding.Count + v.PredecessorWait.Count + v.PermitWait.Count + v.Evaluating.Count + v.Notifying.Count + v.Recording.Count
+			if last.Inflight != 2 || count != last.Inflight || last.SlotOwnership.HTTPOnly+last.SlotOwnership.Overlap+last.SlotOwnership.TaskOnly != last.Inflight {
+				t.Fatalf("exhaustion lease invariant: %+v", last)
+			}
+		}
+	}
+	wg.Wait()
+	if s := metrics.Snapshot(); s.Inflight != 0 {
+		t.Fatalf("leaked slots: %+v", s)
+	}
+}
+
 func TestSyncDiagnosticsSlotPeakDoesNotExceedGate(t *testing.T) {
 	var metrics diagnostics.Sync
 	gate := newAgentSyncInflightGate(1)
@@ -43,8 +89,8 @@ func TestSyncDiagnosticsSlotPeakDoesNotExceedGate(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 500 {
-				if gate.acquire() {
-					gate.release()
+				if slot := gate.acquire(); slot != nil {
+					slot.release(false)
 				}
 				if snapshot := metrics.Snapshot(); snapshot.Inflight > 1 || snapshot.PeakInflight > 1 {
 					t.Errorf("inconsistent gate metrics: %+v", snapshot)
