@@ -59,6 +59,22 @@ func TestRouterHealthz(t *testing.T) {
 	}
 }
 
+func TestRouterHealthHostIOCapability(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		router := newTestRouter(centerhttp.RouterOptions{HostIOEnabled: enabled})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/healthz", nil))
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		revision, ok := body["agent_host_io_revision"]
+		if ok != enabled || enabled && string(revision) != "1" {
+			t.Fatalf("enabled=%v revision=%s", enabled, revision)
+		}
+	}
+}
+
 func TestRouterPrefersMonitoringInstancesAPIOverSPAFallback(t *testing.T) {
 	dir := t.TempDir()
 	indexPath := filepath.Join(dir, "index.html")

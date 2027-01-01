@@ -42,12 +42,12 @@ var errNotificationSuppressed = errors.New("incident notification suppressed")
 type MonitoringInstanceRepository interface {
 	GetMonitoringInstance(context.Context, string) (monitoringinstances.Record, error)
 	MonitoringInstanceSummaryCurrent(context.Context, string) (bool, error)
-	ListMonitoringInstances(context.Context, ...monitoringinstances.ListScope) ([]monitoringinstances.Record, error)
+	ListIncidentMonitoringInstanceIDs(context.Context) ([]string, error)
 }
 
 type TargetRepository interface {
-	GetTarget(context.Context, string) (targets.TargetRecord, error)
-	ListTargets(context.Context) ([]targets.TargetRecord, error)
+	GetIncidentTargetState(context.Context, string) (targets.TargetRecord, error)
+	ListIncidentTargetIDs(context.Context) ([]string, error)
 }
 
 type SnapshotReader interface {
@@ -278,6 +278,7 @@ func notificationDispatcherFor(notifier Notifier) NotificationDispatcher {
 
 type Service struct {
 	diagnostics               *diagnostics.Alerts
+	heartbeatReceiver         func() HeartbeatReceiverSnapshot
 	monitoringInstances       MonitoringInstanceRepository
 	targets                   TargetRepository
 	snapshots                 SnapshotReader
@@ -345,7 +346,7 @@ func (s *Service) AfterSuccessfulSync(ctx context.Context, batch syncing.Batch, 
 			s.diagnostics.Interrupted(ctx, ctx.Err())
 			break
 		}
-		if err := s.evaluateTarget(ctx, targetID, evaluationTime()); err != nil {
+		if err := s.evaluateTarget(ctx, targetID, evaluationTime(), diagnostics.PostSync); err != nil {
 			s.logger.Error("evaluate target incidents after sync failed", "target_id", targetID, "error", incidentFailureReason(err))
 		}
 	}
@@ -391,12 +392,12 @@ func (s *Service) EvaluatePeriodicState(ctx context.Context, now time.Time) erro
 	if s.targets == nil {
 		return nil
 	}
-	targetRecords, err := s.targets.ListTargets(ctx)
+	targetIDs, err := s.targets.ListIncidentTargetIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("list targets for periodic sweep: %w", err)
 	}
-	for _, target := range targetRecords {
-		if err := s.evaluateTarget(ctx, target.TargetID, now); err != nil {
+	for _, id := range targetIDs {
+		if err := s.evaluateTarget(ctx, id, now, diagnostics.Periodic); err != nil {
 			return err
 		}
 	}
@@ -404,12 +405,12 @@ func (s *Service) EvaluatePeriodicState(ctx context.Context, now time.Time) erro
 }
 
 func (s *Service) EvaluateStaleMonitoringInstances(ctx context.Context, now time.Time) error {
-	records, err := s.monitoringInstances.ListMonitoringInstances(ctx)
+	ids, err := s.monitoringInstances.ListIncidentMonitoringInstanceIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("list monitoring instances for stale sweep: %w", err)
 	}
-	for _, record := range records {
-		if err := s.evaluateMonitoringInstanceHeartbeatOnly(ctx, record.MonitoringInstanceID, now); err != nil {
+	for _, id := range ids {
+		if err := s.evaluateMonitoringInstanceHeartbeatOnly(ctx, id, now); err != nil {
 			return err
 		}
 	}
@@ -442,7 +443,7 @@ func shouldRecoverIncidentsForTarget(record targets.TargetRecord) bool {
 }
 
 func (s *Service) evaluateMonitoringInstanceHeartbeatOnly(ctx context.Context, monitoringInstanceID string, now time.Time) error {
-	return s.evaluateObjectWithRetry(ctx, ObjectTypeMonitoringInstance, monitoringInstanceID, now, func(attemptNow time.Time) evaluationAttemptResult {
+	return s.evaluateObjectWithRetry(ctx, diagnostics.Periodic, ObjectTypeMonitoringInstance, monitoringInstanceID, now, func(attemptNow time.Time) evaluationAttemptResult {
 		return s.evaluateMonitoringInstanceHeartbeatOnlyAttempt(ctx, monitoringInstanceID, attemptNow)
 	})
 }
@@ -474,7 +475,7 @@ func (s *Service) evaluateMonitoringInstanceWithTrigger(ctx context.Context, mon
 	if syncing.IsIncidentTask(ctx) {
 		prior = s.hostChecks.take(monitoringInstanceID)
 	}
-	return s.evaluateObjectWithRetry(ctx, ObjectTypeMonitoringInstance, monitoringInstanceID, now, func(attemptNow time.Time) evaluationAttemptResult {
+	return s.evaluateObjectWithRetry(ctx, diagnostics.PostSync, ObjectTypeMonitoringInstance, monitoringInstanceID, now, func(attemptNow time.Time) evaluationAttemptResult {
 		result := s.evaluateMonitoringInstanceAttempt(ctx, monitoringInstanceID, attemptNow, heartbeatTrigger, prior)
 		prior = hostCheck{}
 		return result
@@ -560,7 +561,7 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 		return s.applyEvaluationAttempt(ctx, mutation, nil, false)
 	}
 	previousByClass := incidentsByClass(previous)
-	policySnapshot, err := s.resolveIncidentPolicySnapshot(ctx)
+	policySnapshot, resourcePolicy, err := s.hostEvaluationPolicies(ctx, record.Labels, now)
 	if err != nil {
 		return evaluationAttemptResult{err: err}
 	}
@@ -571,10 +572,6 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 		if err != nil {
 			return evaluationAttemptResult{err: err}
 		}
-	}
-	resourcePolicy, err := s.resourcePressurePolicy(ctx, record.Labels, now)
-	if err != nil {
-		return evaluationAttemptResult{err: err}
 	}
 	latest, err := s.snapshots.GetLatestDiskSample(ctx, monitoringInstanceID, now.Add(-30*time.Minute))
 	if err != nil {
@@ -641,8 +638,8 @@ func (s *Service) evaluateMonitoringInstanceAttempt(ctx context.Context, monitor
 	return result
 }
 
-func (s *Service) evaluateTarget(ctx context.Context, targetID string, now time.Time) error {
-	return s.evaluateObjectWithRetry(ctx, ObjectTypeTarget, targetID, now, func(attemptNow time.Time) evaluationAttemptResult {
+func (s *Service) evaluateTarget(ctx context.Context, targetID string, now time.Time, source diagnostics.EvaluationSource) error {
+	return s.evaluateObjectWithRetry(ctx, source, ObjectTypeTarget, targetID, now, func(attemptNow time.Time) evaluationAttemptResult {
 		return s.evaluateTargetAttempt(ctx, targetID, attemptNow)
 	})
 }
@@ -652,7 +649,7 @@ func (s *Service) evaluateTargetAttempt(ctx context.Context, targetID string, no
 	if err != nil {
 		return evaluationAttemptResult{err: err}
 	}
-	target, err := s.targets.GetTarget(ctx, targetID)
+	target, err := s.targets.GetIncidentTargetState(ctx, targetID)
 	if err != nil {
 		if errors.Is(err, targets.ErrTargetNotFound) {
 			return evaluationAttemptResult{err: ErrIncidentProjectionObjectNotFound}
@@ -721,7 +718,7 @@ type evaluationAttemptResult struct {
 	err                error
 }
 
-func (s *Service) evaluateObjectWithRetry(ctx context.Context, objectType ObjectType, objectID string, triggerNow time.Time, attempt func(time.Time) evaluationAttemptResult) error {
+func (s *Service) evaluateObjectWithRetry(ctx context.Context, source diagnostics.EvaluationSource, objectType ObjectType, objectID string, triggerNow time.Time, attempt func(time.Time) evaluationAttemptResult) error {
 	attemptNow := triggerNow
 	for attemptNumber := 0; attemptNumber < 2; attemptNumber++ {
 		result := attempt(attemptNow)
@@ -742,7 +739,7 @@ func (s *Service) evaluateObjectWithRetry(ctx context.Context, objectType Object
 			s.diagnostics.Interrupted(ctx, ctx.Err())
 			return result.err
 		}
-		s.diagnostics.Conflict(ctx, attemptNumber == 0)
+		s.diagnostics.Conflict(ctx, source, objectType == ObjectTypeTarget, attemptNumber == 0)
 		if attemptNumber == 0 {
 			freshNow := s.now()
 			if freshNow.After(triggerNow) {
@@ -753,7 +750,7 @@ func (s *Service) evaluateObjectWithRetry(ctx context.Context, objectType Object
 			continue
 		}
 		s.diagnostics.EvaluationError(ctx)
-		s.warnProjectionConflictRetryExhausted(objectType)
+		s.warnProjectionConflictRetryExhausted(source, objectType)
 		return nil
 	}
 	return nil
@@ -811,7 +808,7 @@ func buildAdministrativeRecoveryMutation(objectType ObjectType, objectID, expect
 	}
 }
 
-func (s *Service) warnProjectionConflictRetryExhausted(objectType ObjectType) {
+func (s *Service) warnProjectionConflictRetryExhausted(source diagnostics.EvaluationSource, objectType ObjectType) {
 	now := s.now()
 	s.projectionConflictWarnMu.Lock()
 	last := s.projectionConflictWarnAt[objectType]
@@ -824,6 +821,7 @@ func (s *Service) warnProjectionConflictRetryExhausted(objectType ObjectType) {
 	s.logger.Error(
 		"incident projection conflict retry exhausted",
 		"error", ErrIncidentProjectionConflict,
+		"source", source,
 		"object_type", objectType,
 		"classification", "concurrent_update",
 	)
@@ -990,16 +988,30 @@ func (s *Service) sweepIntervalFor(ctx context.Context) time.Duration {
 	return time.Duration(validated.SweepIntervalSeconds) * time.Second
 }
 
-func (s *Service) resourcePressurePolicy(ctx context.Context, labels []string, now time.Time) (ResourcePressurePolicy, error) {
-	settings := centersettings.Default()
-	if s.settingsRepo != nil {
-		current, err := s.settingsRepo.GetSettings(ctx)
+// One effective settings read per full attempt keeps cadence and thresholds
+// consistent. A CAS retry enters here again with the new labels and policy.
+func (s *Service) hostEvaluationPolicies(ctx context.Context, labels []string, now time.Time) (incidentPolicySnapshot, ResourcePressurePolicy, error) {
+	if s.settingsRepo == nil {
+		policy, err := s.resolveIncidentPolicySnapshot(ctx)
 		if err != nil {
-			return ResourcePressurePolicy{}, fmt.Errorf("read center settings for resource pressure: %w", err)
+			return incidentPolicySnapshot{}, ResourcePressurePolicy{}, err
 		}
-		settings = current
+		resource, err := resourcePressurePolicy(centersettings.Default(), labels, now)
+		return policy, resource, err
 	}
+	settings, err := s.settingsRepo.GetSettings(ctx)
+	if err != nil {
+		return incidentPolicySnapshot{}, ResourcePressurePolicy{}, fmt.Errorf("read center settings for resource pressure: %w", err)
+	}
+	resource, err := resourcePressurePolicy(settings, labels, now)
+	if err != nil {
+		return incidentPolicySnapshot{}, ResourcePressurePolicy{}, err
+	}
+	policy, err := incidentPolicyFromDefaults(settings.IncidentDefaults)
+	return policy, resource, err
+}
 
+func resourcePressurePolicy(settings centersettings.CenterSettings, labels []string, now time.Time) (ResourcePressurePolicy, error) {
 	tier := centersettings.ResolveHostSampleFrequencyTier(settings.HostSampleFrequencyTier, labels, settings.OverrideRules)
 	var interval time.Duration
 	switch tier {
@@ -1058,6 +1070,10 @@ func (s *Service) resolveIncidentPolicySnapshot(ctx context.Context) (incidentPo
 		defaults = settings.IncidentDefaults
 	}
 
+	return incidentPolicyFromDefaults(defaults)
+}
+
+func incidentPolicyFromDefaults(defaults centersettings.IncidentDefaults) (incidentPolicySnapshot, error) {
 	validated, err := centersettings.ValidateIncidentDefaults(defaults)
 	if err != nil {
 		return incidentPolicySnapshot{}, fmt.Errorf("validate incident policy settings: %w", err)
@@ -1087,6 +1103,9 @@ func (s *Service) evaluateHeartbeat(ctx context.Context, record *monitoringinsta
 		if previous != nil && result.Transition != TransitionEscalated {
 			return noop(previous), nil
 		}
+		if result.Current != nil {
+			result = s.describeHeartbeatLoss(result, deadline, now)
+		}
 		return result, nil
 	}
 
@@ -1102,7 +1121,13 @@ func (s *Service) evaluateHeartbeat(ctx context.Context, record *monitoringinsta
 			return EvaluationResult{}, fmt.Errorf("list recent live heartbeat receipts for %q: %w", record.MonitoringInstanceID, err)
 		}
 	}
-	return EvaluateMonitoringInstanceHeartbeatMissing(previous, record.MonitoringInstanceID, now, last, policy, receipts), nil
+	result := EvaluateMonitoringInstanceHeartbeatMissing(previous, record.MonitoringInstanceID, now, last, policy, receipts)
+	if result.Current != nil && last != nil && HeartbeatIsStale(now, *last, policy) {
+		// LastHeartbeatAt may be a backfilled Agent timestamp. Only the live
+		// receipt can establish the start of a Center observation interval.
+		result = s.describeHeartbeatLoss(result, record.LastLiveHeartbeatAt, now)
+	}
+	return result, nil
 }
 
 func (s *Service) notificationPolicyFor(ctx context.Context) notificationPolicy {
@@ -1192,7 +1217,9 @@ func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objec
 		base.Summary = deliverySummary
 		shouldSend := decision.ShouldSend && policy.enabled(decision.Reason)
 		if shouldSend && s.dispatcher != nil {
+			finishSending := diagnostics.EnterSlotStage(ctx, diagnostics.Notifying)
 			deliveries := s.dispatcher.Dispatch(ctx, deliverySummary)
+			finishSending()
 			for _, delivery := range deliveries {
 				if delivery.Status == DeliveryStatusFailed || delivery.Status == "" {
 					s.diagnostics.NotificationFailure(ctx)
@@ -1211,6 +1238,7 @@ func (s *Service) appendNotificationRecordsWithPolicy(ctx context.Context, objec
 	if len(records) == 0 {
 		return nil
 	}
+	defer diagnostics.EnterSlotStage(ctx, diagnostics.Recording)()
 	writeCtx, cancel := syncing.IncidentRecordContext(ctx)
 	defer cancel()
 	err := s.writer.AppendNotificationRecords(writeCtx, records)
@@ -1232,9 +1260,9 @@ func incidentNotificationDeliverySummary(evaluation classEvaluation, objectType 
 	var eventLabel string
 	switch decision.Reason {
 	case NotificationReasonStarted:
-		eventLabel = "心跳失联"
+		eventLabel = "心跳缺失"
 	case NotificationReasonEscalated:
-		eventLabel = "心跳失联升级"
+		eventLabel = "心跳缺失升级"
 	case NotificationReasonRecovered:
 		eventLabel = "心跳恢复"
 	default:

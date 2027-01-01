@@ -23,7 +23,18 @@ const runtimeFactsMonitoringInstanceExistsSQL = `
 		from monitoring_instances
 		where monitoring_instance_id = $1`
 
-const runtimeFactsLatestHostSampleSQL = `
+// Keep the scan shape identical on older profiles. PostgreSQL resolves column
+// names at parse time, so a CASE around a missing column would still fail.
+const missingHostIO = `null::float8 as disk_await_ms, null::float8 as disk_queue_depth,
+	null::float8 as io_psi_some_pct, null::float8 as io_psi_full_pct`
+
+const observedHostIO = `case when hs.disk_await_ms >= 0 and hs.disk_await_ms < 'Infinity'::float8 then hs.disk_await_ms end as disk_await_ms,
+	case when hs.disk_queue_depth >= 0 and hs.disk_queue_depth < 'Infinity'::float8 then hs.disk_queue_depth end as disk_queue_depth,
+	case when hs.io_psi_some_pct between 0 and 100 then hs.io_psi_some_pct end as io_psi_some_pct,
+	case when hs.io_psi_full_pct between 0 and 100 then hs.io_psi_full_pct end as io_psi_full_pct`
+
+const runtimeFactsLatestHostSampleSQL = latestSampleColumns + missingHostIO + latestSampleSource
+const latestSampleColumns = `
 		select
 			hs.monitoring_instance_id,
 			hs.observed_at,
@@ -54,7 +65,8 @@ const runtimeFactsLatestHostSampleSQL = `
 			hs.maintenance_context,
 			hs.is_backfilled,
 			hs.sync_batch_id,
-			hs.containers
+			hs.containers, `
+const latestSampleSource = `
 		from host_samples hs
 		join monitoring_instances mi on mi.monitoring_instance_id = hs.monitoring_instance_id
 		where hs.monitoring_instance_id = $1
@@ -67,7 +79,8 @@ const runtimeFactsLatestHostSampleSQL = `
 		order by hs.observed_at desc, hs.is_backfilled asc, hs.received_at desc, hs.id desc
 		limit 1`
 
-const runtimeFactsHostMetricPointsSQL = `
+const runtimeFactsHostMetricPointsSQL = bucketSampleColumns + missingHostIO + bucketSampleAggregation
+const bucketSampleColumns = `
 		with bucketed as (
 			select
 				least(
@@ -92,8 +105,9 @@ const runtimeFactsHostMetricPointsSQL = `
 				swap_used_pct,
 				disk_busy_pct,
 				disk_read_bytes_per_sec,
-				disk_write_bytes_per_sec
-			from host_samples
+				disk_write_bytes_per_sec, `
+const bucketSampleAggregation = `
+			from host_samples hs
 			where monitoring_instance_id = $1
 				and observed_at >= $2
 				and observed_at <= $3
@@ -130,13 +144,16 @@ const runtimeFactsHostMetricPointsSQL = `
 			avg(bucketed.disk_write_bytes_per_sec)::double precision,
 			case when count(distinct bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) = 1
 				then min(bucketed.network_rate_scope) filter (where bucketed.network_rates_valid is true) end,
-			min(bucketed.observed_at), max(bucketed.observed_at)
+			min(bucketed.observed_at), max(bucketed.observed_at),
+			avg(bucketed.disk_await_ms), avg(bucketed.disk_queue_depth),
+			avg(bucketed.io_psi_some_pct), avg(bucketed.io_psi_full_pct)
 		from generate_series(0, $4 - 1) as buckets(bucket)
 		left join bucketed on bucketed.bucket = buckets.bucket
 		group by buckets.bucket
 		order by buckets.bucket asc`
 
-const runtimeFactsRecentHostSamplesSQL = `
+const runtimeFactsRecentHostSamplesSQL = recentSampleColumns + missingHostIO + recentSampleSource
+const recentSampleColumns = `
 		select
 			monitoring_instance_id,
 			observed_at,
@@ -167,8 +184,9 @@ const runtimeFactsRecentHostSamplesSQL = `
 			maintenance_context,
 			is_backfilled,
 			sync_batch_id,
-			containers
-		from host_samples
+			containers, `
+const recentSampleSource = `
+		from host_samples hs
 		where monitoring_instance_id = $1
 			and observed_at >= $2
 			and observed_at <= $3
@@ -261,6 +279,7 @@ type PostgresRuntimeFactsRepository struct {
 	db                  runtimeFactsQueryer
 	readHistory         bool
 	hasTelemetryWindows bool
+	hasHostIO           bool
 }
 
 func NewPostgresRuntimeFactsRepository(db *pgxpool.Pool) *PostgresRuntimeFactsRepository {
@@ -276,11 +295,11 @@ func (r *PostgresRuntimeFactsRepository) GetMonitoringInstanceRuntimeFacts(ctx c
 			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("begin runtime history snapshot: %w", err)
 		}
 		defer tx.Rollback(ctx)
-		var hasWindows bool
-		if err := tx.QueryRow(ctx, `select to_regclass('public.telemetry_windows') is not null`).Scan(&hasWindows); err != nil {
+		hasWindows, hasHostIO, err := telemetryCapabilities(ctx, tx)
+		if err != nil {
 			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("detect telemetry history: %w", err)
 		}
-		snapshot := &PostgresRuntimeFactsRepository{db: tx, readHistory: true, hasTelemetryWindows: hasWindows}
+		snapshot := &PostgresRuntimeFactsRepository{db: tx, readHistory: true, hasTelemetryWindows: hasWindows, hasHostIO: hasHostIO}
 		facts, err := snapshot.getMonitoringInstanceRuntimeFacts(ctx, monitoringInstanceID, window)
 		if err != nil {
 			return runtimefacts.MonitoringInstanceRuntimeFacts{}, err
@@ -329,9 +348,15 @@ func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx c
 		HostMetricPoints:  make([]runtimefacts.HostMetricPoint, 0, window.BucketCount),
 		RecentHostSamples: make([]runtimefacts.HostSample, 0),
 	}
+	latestSQL, recentSQL, bucketSQL := runtimeFactsLatestHostSampleSQL, runtimeFactsRecentHostSamplesSQL, runtimeFactsHostMetricPointsSQL
+	if r.hasHostIO {
+		latestSQL = latestSampleColumns + observedHostIO + latestSampleSource
+		recentSQL = recentSampleColumns + observedHostIO + recentSampleSource
+		bucketSQL = bucketSampleColumns + observedHostIO + bucketSampleAggregation
+	}
 	if !window.HostPointsOnly {
 		var latest runtimefacts.HostSample
-		if err := scanHostSample(r.db.QueryRow(ctx, runtimeFactsLatestHostSampleSQL, monitoringInstanceID, readAt), &latest); errors.Is(err, pgx.ErrNoRows) {
+		if err := scanHostSample(r.db.QueryRow(ctx, latestSQL, monitoringInstanceID, readAt), &latest); errors.Is(err, pgx.ErrNoRows) {
 		} else if err != nil {
 			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query latest host sample for monitoring instance %q: %w", monitoringInstanceID, err)
 		} else {
@@ -340,7 +365,7 @@ func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx c
 	}
 
 	bucketSeconds := window.EndedAt.Sub(window.StartedAt).Seconds() / float64(window.BucketCount)
-	rows, err := r.db.Query(ctx, runtimeFactsHostMetricPointsSQL, monitoringInstanceID, window.StartedAt, window.EndedAt, window.BucketCount, bucketSeconds, readAt, agentapi.HostNetworkUplinkVersionSuffix)
+	rows, err := r.db.Query(ctx, bucketSQL, monitoringInstanceID, window.StartedAt, window.EndedAt, window.BucketCount, bucketSeconds, readAt, agentapi.HostNetworkUplinkVersionSuffix)
 	if err != nil {
 		return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query host metric points for monitoring instance %q: %w", monitoringInstanceID, err)
 	}
@@ -357,7 +382,7 @@ func (r *PostgresRuntimeFactsRepository) getMonitoringInstanceRuntimeFacts(ctx c
 	}
 
 	if window.Key == "realtime" {
-		recentRows, err := r.db.Query(ctx, runtimeFactsRecentHostSamplesSQL, monitoringInstanceID, window.StartedAt, window.EndedAt, readAt)
+		recentRows, err := r.db.Query(ctx, recentSQL, monitoringInstanceID, window.StartedAt, window.EndedAt, readAt)
 		if err != nil {
 			return runtimefacts.MonitoringInstanceRuntimeFacts{}, fmt.Errorf("query recent host samples for monitoring instance %q: %w", monitoringInstanceID, err)
 		}
@@ -473,6 +498,7 @@ func scanHostMetricPoint(scanner runtimeFactsScanner, point *runtimefacts.HostMe
 		&diskWriteBytesPerSec,
 		&networkRateScope,
 		&first, &last,
+		&point.DiskAwaitMS, &point.DiskQueueDepth, &point.IOPSISomePct, &point.IOPSIFullPct,
 	); err != nil {
 		return err
 	}
@@ -550,6 +576,7 @@ func scanHostSample(scanner runtimeFactsScanner, sample *runtimefacts.HostSample
 		&sample.IsBackfilled,
 		&sample.SyncBatchID,
 		&containersJSON,
+		&sample.DiskAwaitMS, &sample.DiskQueueDepth, &sample.IOPSISomePct, &sample.IOPSIFullPct,
 	); err != nil {
 		return err
 	}

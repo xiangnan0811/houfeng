@@ -126,8 +126,65 @@ func ordinaryIntentC91(intent ordinaryUpgradeIntent) bool {
 	return err == nil && contract.SchemaVersion == 91
 }
 
+func ordinaryIntentC92(intent ordinaryUpgradeIntent) bool {
+	contract, err := ordinaryDecodeTargetContract(intent.Target.ContractWire)
+	return err == nil && contract.SchemaVersion == 92
+}
+
 func ordinaryPinnedPredecessor(class string) bool {
-	return class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact || class == ordinaryPredecessorC83Exact || class == ordinaryPredecessorC84Exact || class == ordinaryPredecessorC85Exact || class == ordinaryPredecessorC87Exact || class == ordinaryPredecessorC88Exact || class == ordinaryPredecessorC89Exact || class == ordinaryPredecessorC90Exact
+	return class == ordinaryPredecessorC81Exact || class == ordinaryPredecessorC82Exact || class == ordinaryPredecessorC83Exact || class == ordinaryPredecessorC84Exact || class == ordinaryPredecessorC85Exact || class == ordinaryPredecessorC87Exact || class == ordinaryPredecessorC88Exact || class == ordinaryPredecessorC89Exact || class == ordinaryPredecessorC90Exact || class == ordinaryPredecessorC91Exact
+}
+
+func ordinaryPredecessorVersion(class string) uint64 {
+	switch class {
+	case ordinaryPredecessorC81Exact:
+		return 81
+	case ordinaryPredecessorC82Exact:
+		return 82
+	case ordinaryPredecessorC83Exact:
+		return 83
+	case ordinaryPredecessorC84Exact:
+		return 84
+	case ordinaryPredecessorC85Exact:
+		return 85
+	case ordinaryPredecessorC87Exact:
+		return 87
+	case ordinaryPredecessorC88Exact:
+		return 88
+	case ordinaryPredecessorC89Exact:
+		return 89
+	case ordinaryPredecessorC90Exact:
+		return 90
+	case ordinaryPredecessorC91Exact:
+		return 91
+	}
+	return 0
+}
+
+func ordinaryPredecessorSupportsTarget(class string, version uint64) bool {
+	switch class {
+	case ordinaryPredecessorC81Exact:
+		return version == 82
+	case ordinaryPredecessorC82Exact:
+		return version == 83
+	case ordinaryPredecessorC83Exact:
+		return version == 84
+	case ordinaryPredecessorC84Exact:
+		return version == 85 || version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92
+	case ordinaryPredecessorC85Exact:
+		return version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92
+	case ordinaryPredecessorC87Exact:
+		return version == 88 || version == 89 || version == 90 || version == 91 || version == 92
+	case ordinaryPredecessorC88Exact:
+		return version == 89 || version == 90 || version == 91 || version == 92
+	case ordinaryPredecessorC89Exact:
+		return version == 90 || version == 91 || version == 92
+	case ordinaryPredecessorC90Exact:
+		return version == 91 || version == 92
+	case ordinaryPredecessorC91Exact:
+		return version == 92
+	}
+	return false
 }
 
 // Validate immutable local bindings. Authenticity of the signed predecessor,
@@ -189,7 +246,7 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if !ordinaryNamespaceBaselineMatches(intent.Namespace) {
 		return errOrdinaryUpgrade
 	}
-	override, err := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent))
+	override, err := ordinaryComposeOverride(ordinaryManagedRenderRequest(intent), intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent) || ordinaryIntentC92(intent))
 	if err != nil || ordinaryDigestHex(override) != intent.Recipe.OverrideSHA256 {
 		return errOrdinaryUpgrade
 	}
@@ -215,7 +272,7 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if err != nil || contract.SourceIdentitySHA256 != target.C81Identity {
 		return errOrdinaryUpgrade
 	}
-	if contract.RecordDeletionWorker != (target.WorkerSHA256 != "") || (contract.RecordDeletionWorker && contract.SchemaVersion != 84 && contract.SchemaVersion != 85 && contract.SchemaVersion != 87 && contract.SchemaVersion != 88 && contract.SchemaVersion != 89 && contract.SchemaVersion != 90 && contract.SchemaVersion != 91) || ((contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91) && !contract.RecordDeletionWorker) || (target.WorkerSHA256 != "" && !fenceID.MatchString(target.WorkerSHA256)) {
+	if contract.RecordDeletionWorker != (target.WorkerSHA256 != "") || (contract.RecordDeletionWorker && contract.SchemaVersion != 84 && contract.SchemaVersion != 85 && contract.SchemaVersion != 87 && contract.SchemaVersion != 88 && contract.SchemaVersion != 89 && contract.SchemaVersion != 90 && contract.SchemaVersion != 91 && contract.SchemaVersion != 92) || ((contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91 || contract.SchemaVersion == 92) && !contract.RecordDeletionWorker) || (target.WorkerSHA256 != "" && !fenceID.MatchString(target.WorkerSHA256)) {
 		return errOrdinaryUpgrade
 	}
 	if contract.SchemaVersion == 87 && p.CatalogClass != ordinaryPredecessorC81 && p.CatalogClass != ordinaryPredecessorC84Exact && p.CatalogClass != ordinaryPredecessorC85Exact {
@@ -233,7 +290,10 @@ func ordinaryValidateIntent(intent ordinaryUpgradeIntent) error {
 	if contract.SchemaVersion == 91 && p.CatalogClass != ordinaryPredecessorC81 && p.CatalogClass != ordinaryPredecessorC84Exact && p.CatalogClass != ordinaryPredecessorC85Exact && p.CatalogClass != ordinaryPredecessorC87Exact && p.CatalogClass != ordinaryPredecessorC88Exact && p.CatalogClass != ordinaryPredecessorC89Exact && p.CatalogClass != ordinaryPredecessorC90Exact {
 		return errOrdinaryUpgrade
 	}
-	if (p.CatalogClass == ordinaryPredecessorC81Exact && contract.SchemaVersion != 82) || (p.CatalogClass == ordinaryPredecessorC82Exact && contract.SchemaVersion != 83) || (p.CatalogClass == ordinaryPredecessorC83Exact && contract.SchemaVersion != 84) || (p.CatalogClass == ordinaryPredecessorC84Exact && ((contract.SchemaVersion != 85 && contract.SchemaVersion != 87 && contract.SchemaVersion != 88 && contract.SchemaVersion != 89 && contract.SchemaVersion != 90 && contract.SchemaVersion != 91) || !p.RegistryOpened || p.RegistryRevision <= 0)) || (p.CatalogClass == ordinaryPredecessorC85Exact && ((contract.SchemaVersion != 87 && contract.SchemaVersion != 88 && contract.SchemaVersion != 89 && contract.SchemaVersion != 90 && contract.SchemaVersion != 91) || !p.RegistryOpened || p.RegistryRevision <= 0)) || (p.CatalogClass == ordinaryPredecessorC87Exact && (contract.SchemaVersion != 88 && contract.SchemaVersion != 89 && contract.SchemaVersion != 90 && contract.SchemaVersion != 91 || !p.RegistryOpened || p.RegistryRevision <= 0)) || (p.CatalogClass == ordinaryPredecessorC88Exact && (contract.SchemaVersion != 89 && contract.SchemaVersion != 90 && contract.SchemaVersion != 91 || !p.RegistryOpened || p.RegistryRevision <= 0)) || (p.CatalogClass == ordinaryPredecessorC89Exact && (contract.SchemaVersion != 90 && contract.SchemaVersion != 91 || !p.RegistryOpened || p.RegistryRevision <= 0)) || (p.CatalogClass == ordinaryPredecessorC90Exact && (contract.SchemaVersion != 91 || !p.RegistryOpened || p.RegistryRevision <= 0)) {
+	if contract.SchemaVersion == 92 && p.CatalogClass != ordinaryPredecessorC81 && !ordinaryPredecessorSupportsTarget(p.CatalogClass, 92) {
+		return errOrdinaryUpgrade
+	}
+	if ordinaryPinnedPredecessor(p.CatalogClass) && (!ordinaryPredecessorSupportsTarget(p.CatalogClass, contract.SchemaVersion) || ((p.CatalogClass == ordinaryPredecessorC84Exact || p.CatalogClass == ordinaryPredecessorC85Exact || p.CatalogClass == ordinaryPredecessorC87Exact || p.CatalogClass == ordinaryPredecessorC88Exact || p.CatalogClass == ordinaryPredecessorC89Exact || p.CatalogClass == ordinaryPredecessorC90Exact || p.CatalogClass == ordinaryPredecessorC91Exact) && (!p.RegistryOpened || p.RegistryRevision <= 0))) {
 		return errOrdinaryUpgrade
 	}
 	systemID, err := strconv.ParseUint(intent.Physical.SystemIdentifier, 10, 64)

@@ -82,16 +82,26 @@ func TestAgentIncidentDiagnosticsSuccessfulReservedTail(t *testing.T) {
 		done := make(chan struct{})
 		go func() { _ = tasks.Run(ctx); close(done) }()
 		repo := incidentRepoFunc(func(_ context.Context, b syncing.Batch) (syncing.Result, error) { return recorded(b), nil })
-		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks})
+		var slots diagnostics.Sync
+		h := handlers.AgentSyncWithOptions(syncing.NewService(repo), handlers.AgentEndpointOptions{IncidentTasks: tasks, Diagnostics: &slots})
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, incidentRequest(1, 1))
 		if w.Code != 200 {
 			t.Fatalf("ACK: %d", w.Code)
 		}
-		time.Sleep(14 * time.Second)
+		synctest.Wait()
+		if current := slots.Snapshot(); current.SlotStages.Notifying.Count != 1 || current.SlotOwnership.TaskOnly != 1 {
+			t.Fatalf("after ACK: %+v", current)
+		}
+		time.Sleep(13200 * time.Millisecond)
+		synctest.Wait()
+		if current := slots.Snapshot(); current.SlotStages.Recording.Count != 1 || current.Inflight != 1 {
+			t.Fatalf("reserved tail: %+v", current)
+		}
+		time.Sleep(800 * time.Millisecond)
 		synctest.Wait()
 		got := alerts.Snapshot()
-		if writer.records != 1 || got.Completed != 1 || got.Failed != 0 || got.TimedOut != 0 || got.Canceled != 0 || got.RunMeasurements != 1 || got.MaxRunMS != 13500 {
+		if slots.Snapshot().Inflight != 0 || writer.records != 1 || got.Completed != 1 || got.Failed != 0 || got.TimedOut != 0 || got.Canceled != 0 || got.RunMeasurements != 1 || got.MaxRunMS != 13500 {
 			t.Fatalf("reserved-tail records=%d counters: %+v", writer.records, got)
 		}
 		cancel()

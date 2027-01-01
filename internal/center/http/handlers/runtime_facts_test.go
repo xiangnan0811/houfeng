@@ -496,6 +496,10 @@ func TestMonitoringInstanceRuntimeStreamWritesAgentShapedSamplesWithZeroReceived
 
 	batch := agentShapedSyncingBatchWithHostSample("mi_001", 17)
 	result := runtimefactsTestResult()
+	result.HostIOPersisted = true
+	batch.Observations.HostSamples[0].DiskAwaitMS = new(8.5)
+	batch.Observations.HostSamples[0].DiskQueueDepth = new(0.0)
+	batch.Observations.HostSamples[0].IOPSISomePct = new(0.25)
 	if !batch.Observations.HostSamples[0].ReceivedAt.IsZero() {
 		t.Fatal("agent-shaped fixture must leave ReceivedAt zero")
 	}
@@ -513,6 +517,9 @@ func TestMonitoringInstanceRuntimeStreamWritesAgentShapedSamplesWithZeroReceived
 	}
 	if message.Sample.CPUUsagePct != 17 {
 		t.Fatalf("CPUUsagePct = %v, want 17", message.Sample.CPUUsagePct)
+	}
+	if s := message.Sample; s.DiskAwaitMS == nil || *s.DiskAwaitMS != 8.5 || s.DiskQueueDepth == nil || *s.DiskQueueDepth != 0 || s.IOPSISomePct == nil || *s.IOPSISomePct != 0.25 || s.IOPSIFullPct != nil {
+		t.Fatalf("stream I/O sample = %#v", s)
 	}
 	if !message.Sample.ReceivedAt.Equal(result.AcceptedAt) || !message.ReceivedAt.Equal(result.AcceptedAt) {
 		t.Fatalf("received timestamps = sample=%v message=%v, want AcceptedAt %v", message.Sample.ReceivedAt, message.ReceivedAt, result.AcceptedAt)

@@ -1,3 +1,11 @@
+export type SlotStage = 'receiving' | 'commit_wait' | 'committing' | 'responding' | 'predecessor_wait' | 'permit_wait' | 'evaluating' | 'notifying' | 'recording'
+/** Every slot is in exactly one stage; the background task's stage wins while both owners hold it. */
+export type SlotStages = Record<SlotStage, { count: number; oldest_ms: number }>
+export type SlotOwnership = { http_only: number; overlap: number; task_only: number }
+export type CapacityExhaustion = { at: string; slot_limit: number; inflight: number; slot_stages: SlotStages; slot_ownership: SlotOwnership }
+export type ConflictCounts = { conflicts: number; retries: number; exhausted: number; last_exhausted_at: string | null }
+type ObjectConflicts = { monitoring_instance: ConflictCounts; target: ConflictCounts }
+
 export type CenterDiagnostics = {
   version: string
   started_at: string
@@ -20,12 +28,17 @@ export type CenterDiagnostics = {
     capacity_exhausted: number; frozen: number; database_errors: number; internal_errors: number
     invalid: number; unauthorized: number; conflicts: number; stopping: number; write_errors: number
     release_requests: number; release_bytes: number; release_write_errors: number
+    // Absent from an older Center. A null exhaustion means none since this start.
+    slot_stages?: SlotStages; slot_ownership?: SlotOwnership
+    capacity_exhausted_total?: number; last_capacity_exhaustion?: CapacityExhaustion | null
   }
   alerts: {
     queued: number; running: number; enqueued: number; completed: number; failed: number; timed_out: number
     canceled: number; run_measurements: number; avg_queue_ms: number; max_queue_ms: number; avg_run_ms: number; max_run_ms: number
     evaluation_errors: number; conflicts: number; retries: number; exhausted: number
     notification_failures: number; record_failures: number; queue_timeouts: number
+    /** Absent from an older Center. Grouped by the evaluation that lost, not by the competing writer. */
+    projection_conflicts?: { post_sync: ObjectConflicts; periodic: ObjectConflicts }
   }
   retention: {
     status: 'idle' | 'running' | 'success' | 'failed' | 'skipped' | 'canceled'

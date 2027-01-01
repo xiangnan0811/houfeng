@@ -228,23 +228,45 @@ func newAgentSyncInflightGate(max int) *agentSyncInflightGate {
 	return &agentSyncInflightGate{slots: make(chan struct{}, max)}
 }
 
-func (g *agentSyncInflightGate) acquire() bool {
+func (g *agentSyncInflightGate) acquire() *syncSlotLease {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	select {
 	case g.slots <- struct{}{}:
-		g.metrics.AcquireSlot()
-		return true
+		return &syncSlotLease{gate: g, tracking: g.metrics.AcquireSlot(), http: true}
 	default:
-		return false
+		g.metrics.RecordCapacityExhaustion()
+		return nil
 	}
 }
 
-func (g *agentSyncInflightGate) release() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	<-g.slots
-	g.metrics.ReleaseSlot()
+// The gate lock keeps ownership, diagnostics and physical admission in sync.
+type syncSlotLease struct {
+	gate       *agentSyncInflightGate
+	tracking   *diagnostics.Slot
+	http, task bool
+}
+
+func (l *syncSlotLease) startTask() {
+	l.gate.mu.Lock()
+	defer l.gate.mu.Unlock()
+	l.task = true
+	l.tracking.StartTask(diagnostics.PredecessorWait)
+}
+
+func (l *syncSlotLease) release(task bool) {
+	l.gate.mu.Lock()
+	defer l.gate.mu.Unlock()
+	if task {
+		l.task = false
+		l.tracking.EndTask()
+	} else {
+		l.http = false
+		l.tracking.EndHTTP()
+	}
+	if !l.http && !l.task {
+		<-l.gate.slots
+	}
 }
 
 func rejectAgentUnavailable(w http.ResponseWriter) {
@@ -325,9 +347,10 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		}
 		originalWriter := w
 		var event diagnostics.SyncEvent
+		var measured *syncResponseWriter
 		if opts.Diagnostics != nil {
 			started := time.Now()
-			measured := &syncResponseWriter{ResponseWriter: w}
+			measured = &syncResponseWriter{ResponseWriter: w}
 			body := &syncBodyReader{ReadCloser: r.Body}
 			w = measured
 			r.Body = body
@@ -364,14 +387,17 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			writeAgentAPIError(w, http.StatusUnauthorized, agentapi.ErrorCodeInvalidSyncToken, "invalid sync token")
 			return
 		}
-		if !inflight.acquire() {
+		slot := inflight.acquire()
+		if slot == nil {
 			event.Outcome = "capacity_exhausted"
 			receptionFailure(r.Context(), "sync_capacity_exhausted")
 			rejectAgentUnavailable(w)
 			return
 		}
-		slot := newSyncLease(inflight.release)
-		defer slot.release()
+		defer slot.release(false)
+		if measured != nil {
+			measured.slot = slot.tracking
+		}
 		protocolHeaders := r.Header.Values(agentapi.SyncProtocolHeader)
 		if len(protocolHeaders) != 1 || protocolHeaders[0] != strconv.Itoa(agentapi.SyncProtocolRevision) {
 			writeAgentAPIError(w, http.StatusUpgradeRequired, agentapi.ErrorCodeSyncProtocolRequired, "sync protocol required")
@@ -401,6 +427,10 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		}
 		batch := syncBatchFromRequest(req)
 		batch.PayloadDigest = digest
+		var hostIOAck string
+		if values := r.Header.Values(agentapi.HostIOHeader); len(values) == 1 {
+			hostIOAck = attachHostIO(batch.Observations.HostSamples, values[0], digest)
+		}
 		if req.LiveSignal != nil {
 			batch.UpgradeReport = upgradeReportFromHeader(r.Header.Values(agentupgrade.ReportHeader))
 		}
@@ -414,6 +444,7 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			if opts.IncidentTasks != nil {
 				result, err = opts.IncidentTasks.syncBatch(r.Context(), svc, batch, slot)
 			} else {
+				slot.tracking.SetHTTPStage(diagnostics.Committing)
 				result, err = svc.SyncBatch(r.Context(), batch)
 			}
 		}
@@ -461,6 +492,9 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 		if result.Disposition != syncing.ResultDispositionDeferred {
 			plan = syncPlanToAPI(result.Plan)
 		}
+		if hostIOAck != "" && result.HostIOPersisted && result.Disposition == syncing.ResultDispositionRecorded {
+			w.Header().Set(agentapi.HostIOAckHeader, hostIOAck)
+		}
 		writeJSON(w, http.StatusOK, agentapi.SyncResponse{
 			SessionID:      result.SessionID,
 			ProducerID:     result.ProducerID,
@@ -475,6 +509,16 @@ func AgentSyncWithOptions(svc AgentSyncService, opts AgentEndpointOptions) http.
 			Upgrade:        result.Upgrade,
 		})
 	})
+}
+
+// A corrupt or unsupported optional header cannot invalidate a v2 batch.
+func attachHostIO(samples []observations.HostSampleWrite, header string, digest [32]byte) string {
+	readings, ack := agentapi.DecodeHostIO(header, digest, len(samples))
+	for i, d := range readings {
+		samples[i].DiskAwaitMS, samples[i].DiskQueueDepth = d.DiskAwaitMS, d.DiskQueueDepth
+		samples[i].IOPSISomePct, samples[i].IOPSIFullPct = d.IOPSISomePct, d.IOPSIFullPct
+	}
+	return ack
 }
 
 func syncHasBackfill(req agentapi.SyncRequest) bool {
@@ -517,17 +561,20 @@ type syncResponseWriter struct {
 	status     int
 	bytes      int64
 	writeError bool
+	slot       *diagnostics.Slot
 }
 
 func (w *syncResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *syncResponseWriter) WriteHeader(status int) {
 	if w.status == 0 {
+		w.slot.SetHTTPStage(diagnostics.Responding)
 		w.status = status
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 func (w *syncResponseWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
+		w.slot.SetHTTPStage(diagnostics.Responding)
 		w.status = http.StatusOK
 	}
 	n, err := w.ResponseWriter.Write(p)
@@ -539,6 +586,7 @@ func (w *syncResponseWriter) Write(p []byte) (int, error) {
 }
 func (w *syncResponseWriter) ReadFrom(r io.Reader) (int64, error) {
 	if w.status == 0 {
+		w.slot.SetHTTPStage(diagnostics.Responding)
 		w.status = http.StatusOK
 	}
 	var n int64

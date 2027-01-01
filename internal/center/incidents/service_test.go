@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"houfeng/internal/center/diagnostics"
 	"houfeng/internal/center/monitoringinstances"
 	"houfeng/internal/center/observations"
 	"houfeng/internal/center/runtimefacts"
@@ -62,8 +63,12 @@ func (f *fakeMonitoringInstanceRepo) GetMonitoringInstance(_ context.Context, mo
 	}
 	return f.getMonitoringInstanceResult, nil
 }
-func (f *fakeMonitoringInstanceRepo) ListMonitoringInstances(context.Context, ...monitoringinstances.ListScope) ([]monitoringinstances.Record, error) {
-	return f.listMonitoringInstancesResult, nil
+func (f *fakeMonitoringInstanceRepo) ListIncidentMonitoringInstanceIDs(context.Context) ([]string, error) {
+	ids := make([]string, len(f.listMonitoringInstancesResult))
+	for i, record := range f.listMonitoringInstancesResult {
+		ids[i] = record.MonitoringInstanceID
+	}
+	return ids, nil
 }
 
 type fakeTargetRepo struct {
@@ -74,11 +79,15 @@ type fakeTargetRepo struct {
 	trace              *[]string
 }
 
-func (f *fakeTargetRepo) ListTargets(context.Context) ([]targets.TargetRecord, error) {
-	return f.listTargetsResult, nil
+func (f *fakeTargetRepo) ListIncidentTargetIDs(context.Context) ([]string, error) {
+	ids := make([]string, len(f.listTargetsResult))
+	for i, record := range f.listTargetsResult {
+		ids[i] = record.TargetID
+	}
+	return ids, nil
 }
 
-func (f *fakeTargetRepo) GetTarget(_ context.Context, targetID string) (targets.TargetRecord, error) {
+func (f *fakeTargetRepo) GetIncidentTargetState(_ context.Context, targetID string) (targets.TargetRecord, error) {
 	appendIncidentTestTrace(f.trace, "get:target:"+targetID)
 	if errs := f.getTargetErrors[targetID]; len(errs) > 0 {
 		err := errs[0]
@@ -697,7 +706,7 @@ func TestServiceMonitoringInstanceProjectionConflictRereadsAndRetriesOnce(t *tes
 	}
 	notifier := &fakeNotifier{}
 	settings := centersettings.Default()
-	settingsRepo := &tracedSettingsRepository{settings: settings, settingsSequence: []centersettings.CenterSettings{settings, settings, settings, settings}, trace: &trace}
+	settingsRepo := &tracedSettingsRepository{settings: settings, settingsSequence: []centersettings.CenterSettings{settings, settings}, trace: &trace}
 	service := NewSettingsBackedService(repo, &fakeTargetRepo{}, snapshots, writer, notifier, settingsRepo, slog.Default(), time.Minute, time.Minute)
 	service.now = func() time.Time { return now }
 
@@ -724,7 +733,6 @@ func TestServiceMonitoringInstanceProjectionConflictRereadsAndRetriesOnce(t *tes
 		"version:monitoring_instance:" + monitoringInstanceID,
 		"get:monitoring_instance:" + monitoringInstanceID,
 		"active:monitoring_instance:" + monitoringInstanceID,
-		"settings",
 		"settings",
 		"host:" + monitoringInstanceID,
 		"host-window:" + monitoringInstanceID,
@@ -851,7 +859,7 @@ func TestServiceTargetProjectionConflictRereadsAndRetriesOnce(t *testing.T) {
 	service := NewService(&fakeMonitoringInstanceRepo{}, targetRepo, snapshots, writer, notifier, slog.Default(), time.Minute, time.Minute)
 	service.now = func() time.Time { return now }
 
-	if err := service.evaluateTarget(context.Background(), targetID, now); err != nil {
+	if err := service.evaluateTarget(context.Background(), targetID, now, diagnostics.PostSync); err != nil {
 		t.Fatalf("evaluateTarget() error = %v", err)
 	}
 
@@ -1036,7 +1044,7 @@ func TestServiceProjectionConflictWarningLimiterIsThreadSafe(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			service.warnProjectionConflictRetryExhausted(ObjectTypeMonitoringInstance)
+			service.warnProjectionConflictRetryExhausted(diagnostics.PostSync, ObjectTypeMonitoringInstance)
 		}()
 	}
 	wait.Wait()
@@ -1817,7 +1825,7 @@ func TestServiceResourcePressurePolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			service := &Service{settingsRepo: tt.settingsRepo}
-			got, err := service.resourcePressurePolicy(context.Background(), tt.labels, now)
+			_, got, err := service.hostEvaluationPolicies(context.Background(), tt.labels, now)
 			if tt.wantErrorText != "" {
 				if err == nil || err.Error() != tt.wantErrorText {
 					t.Fatalf("resourcePressurePolicy() error = %v, want %q", err, tt.wantErrorText)
@@ -1850,7 +1858,7 @@ func TestTargetNotificationPolicyOnlyForDecisions(t *testing.T) {
 	settings := &countedNotificationSettings{}
 	writer := &fakeMutationWriter{}
 	svc := NewSettingsBackedService(nil, &fakeTargetRepo{}, &fakeSnapshotReader{}, writer, nil, settings, slog.Default(), time.Minute, time.Minute)
-	if err := svc.evaluateTarget(t.Context(), "tg_001", time.Now()); err != nil {
+	if err := svc.evaluateTarget(t.Context(), "tg_001", time.Now(), diagnostics.PostSync); err != nil {
 		t.Fatal(err)
 	}
 	if settings.reads != 0 || len(writer.mutations) != 1 || len(writer.notifications) != 0 {
@@ -2016,16 +2024,16 @@ func TestServiceHeartbeatNotificationIncludesMonitoringInstanceIdentity(t *testi
 		{
 			name:          "started",
 			lastHeartbeat: now.Add(-12 * 5 * time.Second),
-			eventLabel:    "心跳失联",
-			detail:        "最近 12 个心跳周期未收到心跳",
+			eventLabel:    "心跳缺失",
+			detail:        "最近 12 个心跳周期未收到心跳。Center 接收证据不足，原因待确认。",
 			eventType:     EventIncidentStarted,
 		},
 		{
 			name:          "escalated",
 			lastHeartbeat: now.Add(-24 * 5 * time.Second),
 			previous:      heartbeatActiveIncidentForTest("mi_identity", SeverityNotice, now.Add(-time.Hour)),
-			eventLabel:    "心跳失联升级",
-			detail:        "最近 24 个心跳周期未收到心跳",
+			eventLabel:    "心跳缺失升级",
+			detail:        "最近 24 个心跳周期未收到心跳。Center 接收证据不足，原因待确认。",
 			eventType:     EventIncidentEscalated,
 		},
 		{
@@ -2164,7 +2172,7 @@ func TestHeartbeatNotificationDeliverySanitizesAndBoundsMonitoringInstanceDispla
 				t.Fatalf("appendNotificationRecordsWithPolicy() error = %v", err)
 			}
 
-			wantSummary := fmt.Sprintf("VPS/监控实例：%s（%s）\n事件：心跳失联\n详情：%s", tt.wantName, monitoringInstanceID, detail)
+			wantSummary := fmt.Sprintf("VPS/监控实例：%s（%s）\n事件：心跳缺失\n详情：%s", tt.wantName, monitoringInstanceID, detail)
 			if len(dispatcher.summaries) != 1 || dispatcher.summaries[0] != wantSummary {
 				t.Fatalf("dispatcher summaries = %#v, want sanitized %q", dispatcher.summaries, wantSummary)
 			}
@@ -2364,7 +2372,7 @@ func TestServiceAfterSuccessfulSyncSuppressesHeartbeatTransitionsForExplicitAllB
 			},
 			trace: &trace,
 		}
-		settingsRepo := &tracedSettingsRepository{settings: settings, settingsSequence: []centersettings.CenterSettings{settings, settings, settings, settings}, trace: &trace}
+		settingsRepo := &tracedSettingsRepository{settings: settings, settingsSequence: []centersettings.CenterSettings{settings, settings}, trace: &trace}
 		writer := &fakeMutationWriter{applyErrors: []error{ErrIncidentProjectionConflict, nil}, trace: &trace}
 		service := NewSettingsBackedService(repo, &fakeTargetRepo{}, snapshots, writer, nil, settingsRepo, slog.Default(), 5*time.Second, time.Minute)
 		service.now = func() time.Time { return now.Add(time.Second) }
@@ -2383,8 +2391,8 @@ func TestServiceAfterSuccessfulSyncSuppressesHeartbeatTransitionsForExplicitAllB
 		if got := snapshots.liveHeartbeatReceiptCalls[monitoringInstanceID]; got != 0 {
 			t.Fatalf("receipt reads = %d, want 0 across all-backfill CAS attempts", got)
 		}
-		if got := strings.Count(strings.Join(trace, "|"), "settings"); got != 4 {
-			t.Fatalf("trace = %#v, want policy and cadence settings reads on both attempts", trace)
+		if got := strings.Count(strings.Join(trace, "|"), "settings"); got != 2 {
+			t.Fatalf("trace = %#v, want one shared policy and cadence read per attempt", trace)
 		}
 	})
 }
@@ -2989,7 +2997,7 @@ func TestServiceHeartbeatPolicySettingsFailureFailsClosed(t *testing.T) {
 		writer := &fakeMutationWriter{}
 		notifier := &fakeNotifier{}
 		repo := &fakeMonitoringInstanceRepo{getMonitoringInstanceResult: record}
-		settingsRepo := &fakeSettingsRepository{persistedIncidentDefaultsErr: settingsErr}
+		settingsRepo := &fakeSettingsRepository{getSettingsErr: settingsErr}
 		var logOutput bytes.Buffer
 		service := NewSettingsBackedService(repo, &fakeTargetRepo{}, &fakeSnapshotReader{}, writer, notifier, settingsRepo, slog.New(slog.NewTextHandler(&logOutput, nil)), 5*time.Second, time.Minute)
 
@@ -3998,10 +4006,10 @@ func TestServiceMaintenanceTargetRecoveriesAreSilent(t *testing.T) {
 	service := NewService(monitoringInstanceRepo, targetRepo, snapshots, writer, notifier, slog.Default(), 30*time.Second, time.Minute)
 	service.now = func() time.Time { return now }
 
-	if err := service.evaluateTarget(context.Background(), "tg_probe", now); err != nil {
+	if err := service.evaluateTarget(context.Background(), "tg_probe", now, diagnostics.PostSync); err != nil {
 		t.Fatalf("evaluateTarget(tg_probe) error = %v", err)
 	}
-	if err := service.evaluateTarget(context.Background(), "tg_tls", now); err != nil {
+	if err := service.evaluateTarget(context.Background(), "tg_tls", now, diagnostics.PostSync); err != nil {
 		t.Fatalf("evaluateTarget(tg_tls) error = %v", err)
 	}
 

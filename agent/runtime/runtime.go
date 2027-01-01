@@ -235,6 +235,7 @@ type Runtime struct {
 	currentPlan           *agentapi.SyncPlan
 	collectionStopped     bool
 	lastHostSampleAt      time.Time
+	lastHostIOWarning     time.Time
 	pendingResults        []agentexec.Result
 	pendingIPReports      []agentapi.IPQualityReportPayload
 	now                   func() time.Time
@@ -618,6 +619,9 @@ func (r *Runtime) enqueueAndFlush(ctx context.Context, request agentapi.SyncRequ
 	r.acknowledgePendingPayloads(len(request.CommandResults), len(request.IPQualityReports))
 	round, err := r.flushSyncQueue(ctx, currentEntryID, authority)
 	if err != nil {
+		if cache, ok := r.syncQueue.(interface{ PersistHostIO(context.Context, string) }); ok && !errors.Is(err, syncqueue.ErrAmbiguousDurability) {
+			cache.PersistHostIO(ctx, currentEntryID)
+		}
 		return round, fmt.Errorf("flush sync queue: %w", err)
 	}
 	return round, nil
@@ -731,6 +735,13 @@ func (r *Runtime) flushSyncQueueEntry(ctx context.Context, entry syncqueue.Entry
 	}
 	if response.Disposition == agentapi.SyncDispositionDeferred {
 		return "", &syncPolicyError{kind: syncFailureKindRemote, action: syncQueueActionRetry, cause: errSyncQueueReplayRetry}
+	}
+	if response.HostIOConfirmed != nil && !*response.HostIOConfirmed {
+		now := r.now()
+		if r.lastHostIOWarning.IsZero() || now.Sub(r.lastHostIOWarning) >= time.Minute {
+			r.lastHostIOWarning = now
+			r.logger.Warn("optional host I/O diagnostics unconfirmed", "disposition", response.Disposition)
+		}
 	}
 	if err := r.syncQueue.Delete(ctx, entry.ID); err != nil {
 		return "", &syncQueueOperationError{operation: "delete_acknowledged", cause: err}
@@ -1208,6 +1219,13 @@ func (r *Runtime) collectHostSample(observedAt time.Time, fingerprint, syncBatch
 	if err != nil {
 		r.logger.Error("collect host sample failed", "error", err)
 		return nil
+	}
+	if provider, ok := r.hostSampleProvider.(interface {
+		LastIODiagnostics() hostsample.IODiagnostics
+	}); ok {
+		if d := provider.LastIODiagnostics(); d != (hostsample.IODiagnostics{}) {
+			sample.HostIO = new(agentapi.HostIODiagnostics(d))
+		}
 	}
 	sample.ObservedAt = observedAt
 	sample.AgentVersion = agentVersion + agentapi.HostNetworkUplinkVersionSuffix

@@ -138,6 +138,13 @@ func recoveryPrepareAgentContinuity(t *testing.T, f *ordinaryColdFixture, parent
 		t.Fatal("cannot decode initial Agent queue")
 	}
 	recoveryReplayAgent(t, f, db, token, entries[0].Request)
+	if f.targetC92 {
+		batch := entries[0].Request.ProducerID + ":1"
+		recoveryFixtureSQL(t, f.ctx, db, `update public.host_samples set disk_await_ms=12.5,disk_queue_depth=0,io_psi_some_pct=4.5,io_psi_full_pct=0.25 where sync_batch_id='`+batch+`'`)
+		if strings.TrimSpace(string(recoveryFixtureSQL(t, f.ctx, db, `select count(*) from public.host_samples where sync_batch_id='`+batch+`' and disk_await_ms=12.5 and disk_queue_depth=0 and io_psi_some_pct=4.5 and io_psi_full_pct=0.25`))) != "1" {
+			t.Fatal("C92 recovery source did not store the four readings")
+		}
+	}
 	path := filepath.Join(dir, session, "sync-queue.json")
 	queue := syncqueue.NewFileStore(path, syncqueue.Options{})
 	if err := queue.OpenSession(f.ctx, session); err != nil {

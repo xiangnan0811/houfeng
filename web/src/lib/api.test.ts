@@ -343,8 +343,8 @@ describe('api helpers', () => {
     const event = '2026-01-01T00:00:00.000002Z'
     const points = [
       { observed_at: at, sample_count: 10, cpu_usage_pct: 91 },
-      { observed_at: at, sample_count: 1, precision_seconds: 300, cpu_usage_pct: 0, net_in_bytes_per_sec: null },
-      { observed_at: event, sample_count: 1, precision_seconds: 300, cpu_usage_pct: 80 },
+      { observed_at: at, sample_count: 1, precision_seconds: 300, cpu_usage_pct: 0, net_in_bytes_per_sec: null, disk_queue_depth: 0, disk_await_ms: null },
+      { observed_at: event, sample_count: 1, precision_seconds: 300, cpu_usage_pct: 80, disk_await_ms: 2.8, io_psi_some_pct: 0.04, io_psi_full_pct: 0 },
       { observed_at: '2026-01-01T00:05:00Z', sample_count: 0, cpu_usage_pct: null },
     ]
     const detail = { monitoring_instance_id: 'mi_001', latest_host_sample: null, host_metric_points: points,
@@ -360,8 +360,8 @@ describe('api helpers', () => {
       expect.objectContaining({ signal, credentials: 'include', cache: 'no-store' }))
     expect(result.host_metric_points).toEqual(points)
     const archive = result.history_windows![0]!.payload
-    expect(archive.Points![0]!.Values).toEqual({ cpu_usage_pct: 0, cpu_steal_pct: 2, net_in_bytes_per_sec: 50 })
-    expect(archive.Events![0]).toMatchObject({ At: event, Maintenance: true, Values: { cpu_usage_pct: 80 } })
+    expect(archive.Points![0]!.Values).toEqual({ cpu_usage_pct: 0, cpu_steal_pct: 2, net_in_bytes_per_sec: 50, disk_queue_depth: 0 })
+    expect(archive.Events![0]).toMatchObject({ At: event, Maintenance: true, Values: { cpu_usage_pct: 80, disk_await_ms: 2.8, io_psi_some_pct: 0.04, io_psi_full_pct: 0 } })
   })
 
   it.each(['24h', '7d', '30d', '90d', '1y', 'all', 'realtime'])('refreshes %s without sharing stale snapshots', async window => {

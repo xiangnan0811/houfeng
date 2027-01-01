@@ -1,5 +1,4 @@
 @layer pages {
-/* Eight-lane shared-timeline telemetry instrument. Fits all 8 lanes above the fold at 1440x900 for both normal and abnormal hosts. */
 .tb { --key: 234px; --scale: 46px }
 
 /* Header toolbar */
@@ -38,20 +37,23 @@
 .md-stream.is-connecting i, .md-stream.is-reconnecting i { background: var(--t-alert) }
 .md-stream.is-disconnected i { background: var(--t-stale) }
 
-/* Shared timeline board: explicit 8-lane row budget so normal & abnormal hosts fit inside 1440x900 */
+/* Extra I/O lanes grow the board, preserving plot height and the shared axis. */
 .tb-board {
+  --rows: 8;
+  --extra: 0px;
   display: grid;
-  grid-template-rows: 26px repeat(8, minmax(56px, 1fr));
-  height: clamp(500px, calc(100dvh - var(--head-h) - 216px), 636px);
+  grid-template-rows: 26px repeat(var(--rows), minmax(56px, 1fr));
+  height: calc(clamp(500px, 100dvh - var(--head-h) - 216px, 636px) + var(--extra));
   border-top: 1px solid var(--line);
   transition: opacity var(--quick);
 }
+.tb-board.has-io { --rows: 11; --extra: 168px }
 .tb-board.has-beats {
-  grid-template-rows: 26px repeat(8, minmax(52px, 1fr)) 36px;
+  grid-template-rows: 26px repeat(var(--rows), minmax(52px, 1fr)) 36px;
 }
 .tb-board.is-loading { opacity: .55 }
-.tb-board.is-tall { height: auto; grid-template-rows: 26px repeat(8, 128px) }
-.tb-board.is-tall.has-beats { grid-template-rows: 26px repeat(8, 128px) 38px }
+.tb-board.is-tall { height: auto; grid-template-rows: 26px repeat(var(--rows), 128px) }
+.tb-board.is-tall.has-beats { grid-template-rows: 26px repeat(var(--rows), 128px) 38px }
 .tb-board.has-focus { height: auto; grid-template-rows: 26px; grid-auto-rows: auto }
 .has-focus .tb-lane { height: 58px }
 .has-focus .tb-lane.is-focus { height: 224px; background: color-mix(in srgb, var(--accent) 4.5%, transparent) }
@@ -294,6 +296,14 @@
   .tb-modal-xl:has(.tb-dialog) .modal-header { padding-block: 2px }
   .tb-tip-all { padding-block: 2px; line-height: 14px }
   .tb-tip-row strong { line-height: 14px }
+  /* Pair adjacent single readings only when both fit. The split stays between flex lines. */
+  .tb-tip-all:has([data-resource="psi"]) { display: flex; column-gap: 8px }
+  .tb-tip-all > :is(.tb-tip-head, .tb-tip-row) { flex: 1 0 100% }
+  .tb-tip-all > .tb-tip-row:is([data-resource="disk"], [data-resource="inode"], [data-resource="await"], [data-resource="queue"]) { flex-basis: max-content; justify-content: flex-start }
+  .tb-tip-all > .tb-tip-row:is([data-resource="disk"], [data-resource="inode"], [data-resource="await"], [data-resource="queue"]) strong { margin-right: 0 }
+  .tb-dialog__scale { margin-block: 0 }
+  .tb-dialog__plot .tb-plot { height: min(248px, calc(100dvh - 98px)) }
+  .tb-tip-all.is-split > .tb-tip-row { box-shadow: 4px 0 var(--raised), -4px 0 var(--raised) }
 }
 @media (pointer: coarse) {
   .tb-toggle, .tb-head > .tabs--pill .tab, .md-win-tabs .tabs--pill .tab { min-height: 32px }

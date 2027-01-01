@@ -57,23 +57,27 @@ export function VPSOverviewAnomalies({ vpsId, anomalies: source, heartbeatLostSi
           const { tone, icon } = SEVERITY[anomaly.severity] ?? SEVERITY.info!
           const note = unlinked ? unlinked.impact ?? unlinked.reason : lost ? null : folded ? folded.title : detail?.summary
           const showSource = !unlinked && !folded && from.summary && !anomaly.title.includes(from.summary)
+          const actions = (
+            <div className="as-alert__actions">
+              {anomaly.primary_action ? <AnomalyAction vpsId={vpsId} ruleId={anomaly.rule_id} action={anomaly.primary_action} onCommand={onCommand} /> : null}
+              {anomaly.secondary_actions.map((action) => (
+                <AnomalyAction key={action.id} vpsId={vpsId} ruleId={anomaly.rule_id} action={action} onCommand={onCommand} />
+              ))}
+              {folded?.primary_action ? <AnomalyAction vpsId={vpsId} ruleId={folded.rule_id} action={folded.primary_action} onCommand={onCommand} /> : null}
+            </div>
+          )
           return (
             <li key={anomaly.rule_id} className="as-alert" data-tone={lost ? 'stale' : tone}>
               <Icon name={lost ? 'clock' : icon} size={18} />
               <div className="as-alert__body">
                 <h3>{lost ? '心跳过期' : anomaly.title}</h3>
                 {lost && heartbeatLostSince
-                  ? <p>最后心跳 <Timestamp value={heartbeatLostSince} mode="relative" />，此后没有新的监控数据。{folded ? folded.title : ''}</p>
+                  ? <p>最后心跳 <Timestamp value={heartbeatLostSince} mode="relative" />，此后未收到新的可信实时心跳。{folded ? folded.title : ''}</p>
                   : note || showSource ? <p>{[note, showSource ? from.summary : null].filter(Boolean).join(' · ')}</p> : null}
                 <VPSDiagnostics items={diagnostics} />
+                {folded ? actions : null}
               </div>
-              <div className="as-alert__actions">
-                {anomaly.primary_action ? <AnomalyAction vpsId={vpsId} ruleId={anomaly.rule_id} action={anomaly.primary_action} onCommand={onCommand} /> : null}
-                {anomaly.secondary_actions.map((action) => (
-                  <AnomalyAction key={action.id} vpsId={vpsId} ruleId={anomaly.rule_id} action={action} onCommand={onCommand} />
-                ))}
-                {folded?.primary_action ? <AnomalyAction vpsId={vpsId} ruleId={folded.rule_id} action={folded.primary_action} onCommand={onCommand} /> : null}
-              </div>
+              {folded ? null : actions}
             </li>
           )
         })}

@@ -165,7 +165,8 @@ func projectDetailSnapshot(s telemetry.Sample, indexes map[time.Time]int, points
 	p := &points[i]
 	for name, value := range s.Values {
 		switch name {
-		case "cpu_usage_pct", "mem_used_pct", "disk_used_pct", "inode_used_pct", "load_1", "load_5", "load_15", "cpu_iowait_pct", "swap_used_pct", "disk_busy_pct", "disk_read_bytes_per_sec", "disk_write_bytes_per_sec":
+		case "cpu_usage_pct", "mem_used_pct", "disk_used_pct", "inode_used_pct", "load_1", "load_5", "load_15", "cpu_iowait_pct", "swap_used_pct", "disk_busy_pct", "disk_read_bytes_per_sec", "disk_write_bytes_per_sec",
+			"disk_await_ms", "disk_queue_depth", "io_psi_some_pct", "io_psi_full_pct":
 			continue
 		case "net_in_bytes_per_sec", "net_out_bytes_per_sec":
 			// Mixed scopes intentionally omit the rate from the curve only.

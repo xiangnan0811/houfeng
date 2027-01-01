@@ -93,7 +93,7 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 		return err
 	}
 	phase = ordinaryNativeConverge
-	if ordinaryIntentC90(intent) || ordinaryIntentC91(intent) {
+	if ordinaryIntentC90(intent) || ordinaryIntentC91(intent) || ordinaryIntentC92(intent) {
 		var predecessor [32]byte
 		if ordinaryPinnedPredecessor(p.CatalogClass) {
 			decoded, decodeErr := hex.DecodeString(p.CatalogManifestSHA256)
@@ -105,6 +105,8 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 			carry := ordinaryC90CarriedPredecessor
 			if ordinaryIntentC91(intent) {
 				carry = ordinaryC91CarriedPredecessor
+			} else if ordinaryIntentC92(intent) {
+				carry = ordinaryC92CarriedPredecessor
 			}
 			carried, carryErr := carry(ctx, migrator.pool)
 			if carryErr != nil {
@@ -117,6 +119,8 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 		converge := migrate.ConvergeOrdinaryComposeC90
 		if ordinaryIntentC91(intent) {
 			converge = migrate.ConvergeOrdinaryComposeC91
+		} else if ordinaryIntentC92(intent) {
+			converge = migrate.ConvergeOrdinaryComposeC92
 		}
 		if _, err := converge(ctx, migrator.pool, composeRuntimeRole, composeAdminRole, composeDeletionWorkerRole, predecessor); err != nil {
 			return err
@@ -233,7 +237,7 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
 	phase = ordinaryNativeProject
 	var receipt []byte
-	if ordinaryIntentC90(intent) || ordinaryIntentC91(intent) {
+	if ordinaryIntentC90(intent) || ordinaryIntentC91(intent) || ordinaryIntentC92(intent) {
 		var predecessor *[32]byte
 		if ordinaryPinnedPredecessor(p.CatalogClass) {
 			var pinned [32]byte
@@ -247,6 +251,8 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 			carry := ordinaryC90CarriedPredecessor
 			if ordinaryIntentC91(intent) {
 				carry = ordinaryC91CarriedPredecessor
+			} else if ordinaryIntentC92(intent) {
+				carry = ordinaryC92CarriedPredecessor
 			}
 			predecessor, err = carry(ctx, migrator.pool)
 			if err != nil {
@@ -256,6 +262,8 @@ func ordinaryParticipantTransition(ctx context.Context, intent ordinaryUpgradeIn
 		project := migrate.ProjectOrdinaryComposeC90MembershipV2
 		if ordinaryIntentC91(intent) {
 			project = migrate.ProjectOrdinaryComposeC91MembershipV2
+		} else if ordinaryIntentC92(intent) {
+			project = migrate.ProjectOrdinaryComposeC92MembershipV2
 		}
 		receipt, err = project(ctx, migrator.pool, roles, actualActivation, actualRotation, predecessor)
 	} else if ordinaryIntentC89(intent) {
@@ -463,6 +471,26 @@ func ordinaryParticipantRegistryExpected(registry *composeBirthLaunchRegistry, m
 	old := registry.revision == p.RegistryRevision && manifest == p.RegistryManifestSHA256 && bytes.Equal(registry.centerBytes, p.CenterLaunch) && bytes.Equal(registry.processorBytes, p.ProcessorLaunch)
 	target := manifest == head && (registry.revision == p.RegistryRevision || registry.revision == p.RegistryRevision+1) && bytes.Equal(registry.centerBytes, intent.Target.CenterLaunch) && bytes.Equal(registry.processorBytes, intent.Target.ProcessorLaunch)
 	return old || target
+}
+
+func ordinaryC92CarriedPredecessor(ctx context.Context, pool *pgxpool.Pool) (*[32]byte, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, errOrdinaryUpgrade
+	}
+	defer tx.Rollback(context.Background())
+	snapshot, err := migrate.ReadOrdinaryComposeC92SnapshotInTransaction(ctx, tx)
+	if err != nil || snapshot.LegacyC84 || snapshot.LegacyC85 || snapshot.LegacyC87 || snapshot.LegacyC88 || snapshot.LegacyC89 || snapshot.LegacyC90 || snapshot.LegacyC91 || len(snapshot.Manifest.Manifests) == 0 {
+		return nil, errOrdinaryUpgrade
+	}
+	previous := snapshot.Manifest.Manifests[len(snapshot.Manifest.Manifests)-1].PreviousManifestDigest
+	if err := tx.Commit(ctx); err != nil {
+		return nil, errOrdinaryUpgrade
+	}
+	if previous == ([32]byte{}) {
+		return nil, nil
+	}
+	return &previous, nil
 }
 
 func ordinaryC91CarriedPredecessor(ctx context.Context, pool *pgxpool.Pool) (*[32]byte, error) {

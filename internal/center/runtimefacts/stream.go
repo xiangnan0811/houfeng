@@ -97,6 +97,10 @@ func (h *StreamHub) AfterSuccessfulSync(_ context.Context, batch syncing.Batch, 
 		if sample.ReceivedAt.IsZero() {
 			continue
 		}
+		if !result.HostIOPersisted {
+			sample.DiskAwaitMS, sample.DiskQueueDepth = nil, nil
+			sample.IOPSISomePct, sample.IOPSIFullPct = nil, nil
+		}
 		h.publishHostSample(hostSampleFromWrite(sample))
 	}
 	return nil
@@ -164,6 +168,10 @@ func hostSampleFromWrite(sample observations.HostSampleWrite) HostSample {
 		DiskReadBytesPerSec:  sample.DiskReadBytesPerSec,
 		DiskWriteBytesPerSec: sample.DiskWriteBytesPerSec,
 		DiskBusyPct:          sample.DiskBusyPct,
+		DiskAwaitMS:          sample.DiskAwaitMS,
+		DiskQueueDepth:       sample.DiskQueueDepth,
+		IOPSISomePct:         sample.IOPSISomePct,
+		IOPSIFullPct:         sample.IOPSIFullPct,
 		UptimeSeconds:        sample.UptimeSeconds,
 		MaintenanceContext:   sample.MaintenanceContext,
 		IsBackfilled:         sample.IsBackfilled,

@@ -248,7 +248,7 @@ func ProjectOrdinaryComposeC91MembershipV2(ctx context.Context, db *pgxpool.Pool
 	if predecessor != nil && *predecessor == ([32]byte{}) {
 		return nil, fmt.Errorf("ordinary C91 projection predecessor is zero")
 	}
-	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, predecessor, nil, false, false, false, false, false, true)
+	return projectComposeMembershipV2(ctx, db, roles, activation, rotation, predecessor, nil, false, false, false, false, false, true, false)
 }
 func ReadOrdinaryComposeC91SnapshotInTransaction(ctx context.Context, tx pgx.Tx) (OrdinaryComposeAppACLSnapshot, error) {
 	if ctx == nil || tx == nil {

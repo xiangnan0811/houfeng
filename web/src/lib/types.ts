@@ -270,7 +270,15 @@ export type ContainerInfo = {
   mem_pct?: number
 }
 
-export type HostSample = {
+type HostIOObservations = {
+  disk_await_ms?: number | null
+  disk_queue_depth?: number | null
+  /** Kernel I/O pressure avg10 percentages. */
+  io_psi_some_pct?: number | null
+  io_psi_full_pct?: number | null
+}
+
+export type HostSample = HostIOObservations & {
   monitoring_instance_id: string
   observed_at: string
   received_at: string
@@ -319,7 +327,7 @@ export type MonitoringRuntimeWindow = {
  */
 export type NetworkRateScope = 'uplink' | 'legacy'
 
-export type HostMetricPoint = {
+export type HostMetricPoint = HostIOObservations & {
   observed_at: string
   precision_seconds?: number
   sample_count: number

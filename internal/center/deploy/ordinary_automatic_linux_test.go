@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"houfeng/internal/center/platformmigrate"
+	"houfeng/internal/center/store/migrate"
 )
 
 func automaticTestContract(t *testing.T, version uint64, migration string) ([]byte, string) {
@@ -37,9 +40,9 @@ func TestOrdinaryReleaseMajor(t *testing.T) {
 }
 
 func TestOrdinaryAutomaticCompatibility(t *testing.T) {
-	wire, identity := automaticTestContract(t, 91, "migration")
-	oldWire, _ := automaticTestContract(t, 90, "migration")
-	otherWire, otherIdentity := automaticTestContract(t, 91, "different")
+	wire, identity := automaticTestContract(t, 92, "migration")
+	oldWire, _ := automaticTestContract(t, 91, "migration")
+	otherWire, otherIdentity := automaticTestContract(t, 92, "different")
 	prior := ordinaryReadyPredecessor{link: ordinaryIntentLink{OperationID: "previous", IntentSHA256: strings.Repeat("a", 64)}, intent: ordinaryUpgradeIntent{Target: ordinaryTargetIntent{ContractWire: wire, C81Identity: identity}, Recipe: ordinaryComposeRecipe{Compose: ordinaryRecipeFile{Inode: 1}, Environment: ordinaryEnvironmentIdentity{Inode: 2}, ProxyName: "proxy", Proxy: ordinaryRecipeFile{Inode: 3}}}}
 	captured := ordinaryUpgradeIntent{Previous: &prior.link, Target: ordinaryTargetIntent{ContractWire: wire, C81Identity: identity}, Predecessor: ordinaryPredecessorIntent{CatalogClass: ordinaryPredecessorC81}, Recipe: prior.intent.Recipe}
 	cases := []struct {
@@ -49,7 +52,7 @@ func TestOrdinaryAutomaticCompatibility(t *testing.T) {
 	}{
 		{"same current contract", func(*ordinaryReadyPredecessor, *ordinaryUpgradeIntent) {}, true},
 		{"schema migration", func(_ *ordinaryReadyPredecessor, next *ordinaryUpgradeIntent) {
-			next.Predecessor.CatalogClass = ordinaryPredecessorC90Exact
+			next.Predecessor.CatalogClass = ordinaryPredecessorC91Exact
 		}, false},
 		{"old predecessor", func(p *ordinaryReadyPredecessor, _ *ordinaryUpgradeIntent) { p.intent.Target.ContractWire = oldWire }, false},
 		{"changed migration identity", func(_ *ordinaryReadyPredecessor, next *ordinaryUpgradeIntent) {
@@ -79,6 +82,63 @@ func TestOrdinaryAutomaticCompatibility(t *testing.T) {
 	}
 	if ordinaryAutomaticCompatible(nil, captured) {
 		t.Fatal("missing READY predecessor accepted")
+	}
+}
+
+func TestOrdinaryAutomaticRealC91AndC92Identities(t *testing.T) {
+	roles := platformmigrate.AppRoleSetV2{CenterRuntime: composeRuntimeRole, PlatformAdmin: composeAdminRole, DeletionWorker: composeDeletionWorkerRole, Migrator: composeMigratorRole}
+	c91, err := migrate.CompileOrdinaryComposeC91SourceIdentity(composeDatabaseName, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c92, err := migrate.CompileOrdinaryComposeC92SourceIdentity(composeDatabaseName, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := func(identity migrate.AppACLCurrentSourceIdentity) ([]byte, string) {
+		contract := ordinaryTargetContract{Version: 1, NativeProtocolVersion: ordinaryNativeProtocolVersion, SchemaVersion: identity.SchemaVersion, RecordDeletionWorker: true, CanonicalMigrationSet: identity.CanonicalMigrationSet, CanonicalPrivilegeSet: identity.CanonicalPrivilegeSet}
+		contract.SourceIdentitySHA256 = ordinaryContractDigest(contract.CanonicalMigrationSet, contract.CanonicalPrivilegeSet)
+		body, err := json.Marshal(contract)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(body, '\n'), contract.SourceIdentitySHA256
+	}
+	oldWire, oldID := wire(c91)
+	newWire, newID := wire(c92)
+	prior := ordinaryReadyPredecessor{link: ordinaryIntentLink{OperationID: "previous", IntentSHA256: strings.Repeat("a", 64)}, intent: ordinaryUpgradeIntent{Target: ordinaryTargetIntent{ContractWire: oldWire, C81Identity: oldID}}}
+	next := ordinaryUpgradeIntent{Previous: &prior.link, Target: ordinaryTargetIntent{ContractWire: newWire, C81Identity: newID}, Predecessor: ordinaryPredecessorIntent{CatalogClass: ordinaryPredecessorC91Exact}}
+	if ordinaryAutomaticCompatible(&prior, next) {
+		t.Fatal("real C91 to C92 migration accepted without a cold copy")
+	}
+	if err := ordinaryAutomaticSelect(t.Context(), &prior, next, ordinaryAutomaticPin{}); !errors.Is(err, ErrOrdinaryColdRequired) {
+		t.Fatalf("real C91 to C92 migration must require a cold copy: %v", err)
+	}
+	prior.intent.Target.ContractWire, prior.intent.Target.C81Identity = newWire, newID
+	next.Predecessor.CatalogClass = ordinaryPredecessorC81
+	if !ordinaryAutomaticCompatible(&prior, next) {
+		t.Fatal("identical real C92 identities rejected")
+	}
+	prior.intent.Target.ContractWire, prior.intent.Target.C81Identity = oldWire, oldID
+	next.Target.ContractWire, next.Target.C81Identity = oldWire, oldID
+	if ordinaryAutomaticCompatible(&prior, next) {
+		t.Fatal("historical C91 identities accepted for automatic route")
+	}
+}
+
+func TestOrdinaryC92ExactPredecessors(t *testing.T) {
+	for _, class := range []string{ordinaryPredecessorC84Exact, ordinaryPredecessorC85Exact, ordinaryPredecessorC87Exact, ordinaryPredecessorC88Exact, ordinaryPredecessorC89Exact, ordinaryPredecessorC90Exact, ordinaryPredecessorC91Exact} {
+		if !ordinaryPinnedPredecessor(class) || !ordinaryPredecessorSupportsTarget(class, 92) {
+			t.Errorf("C92 rejected exact predecessor %s", class)
+		}
+	}
+	for _, class := range []string{ordinaryPredecessorC81Exact, ordinaryPredecessorC82Exact, ordinaryPredecessorC83Exact, "c86-exact", "c92-exact"} {
+		if ordinaryPredecessorSupportsTarget(class, 92) {
+			t.Errorf("C92 accepted unsupported predecessor %s", class)
+		}
+	}
+	if ordinaryPredecessorSupportsTarget(ordinaryPredecessorC91Exact, 91) || ordinaryPredecessorSupportsTarget(ordinaryPredecessorC91Exact, 93) {
+		t.Fatal("C91 exact predecessor accepted an unsupported successor")
 	}
 }
 

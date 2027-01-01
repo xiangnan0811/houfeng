@@ -101,6 +101,10 @@ type FileStore struct {
 	poison         error
 	attempts       map[string]int
 	storedAttempts map[string]int
+	hostIO         map[string]hostIORecord
+	hostIOFile     os.FileInfo
+	hostIOSaved    int
+	coreBytes      int
 	// Per-store hooks keep fault injection independent of other queues.
 	rename   func(string, string) error
 	syncFile func(*os.File) error
@@ -243,6 +247,7 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 	if err != nil && !missing {
 		return err
 	}
+	s.coreBytes = len(payload)
 	if existingOnly {
 		if missing {
 			return os.ErrNotExist
@@ -259,6 +264,7 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 		}
 		s.session = session
 		s.indexAttempts(state)
+		s.loadHostIO(state)
 		opened = true
 		return nil
 	}
@@ -283,6 +289,8 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 		}
 	}
 	if !bootstrap && state.SessionID != session {
+		// Make the old optional cache reclaimable before retiring this session.
+		s.loadHostIO(state)
 		state.Entries = []Entry{}
 		state.RetiredBatchFloor = state.LastAllocatedBatchSeq
 		if err := s.writeEnvelope(ctx, state); err != nil {
@@ -302,6 +310,7 @@ func (s *FileStore) OpenSession(ctx context.Context, session string) error {
 	}
 	s.session = session
 	s.indexAttempts(state)
+	s.loadHostIO(state)
 	opened = true
 	return nil
 }
@@ -316,6 +325,10 @@ func (s *FileStore) releaseLock() error {
 	s.session = ""
 	s.attempts = nil
 	s.storedAttempts = nil
+	s.hostIO = nil
+	s.hostIOFile = nil
+	s.hostIOSaved = 0
+	s.coreBytes = 0
 	return errors.Join(unlockErr, closeErr)
 }
 
@@ -328,6 +341,19 @@ func (s *FileStore) Close() error {
 		state, flushErr = s.readEnvelope()
 		if flushErr == nil {
 			flushErr = s.writeWithAttempts(context.Background(), state)
+		}
+	}
+	if s.lock != nil && s.poison == nil {
+		changed := false
+		for id, record := range s.hostIO {
+			if !record.persist || !record.saved {
+				record.persist = true
+				s.hostIO[id] = record
+				changed = true
+			}
+		}
+		if changed {
+			s.saveHostIO()
 		}
 	}
 	return errors.Join(s.poison, flushErr, s.releaseLock())
@@ -387,6 +413,15 @@ func (s *FileStore) ReserveLiveSequences(ctx context.Context, count int64) (int6
 }
 
 func (s *FileStore) Enqueue(ctx context.Context, request agentapi.SyncRequest) (string, error) {
+	return s.enqueue(ctx, request, false)
+}
+
+// EnqueueOffline checkpoints optional host diagnostics along with offline work.
+func (s *FileStore) EnqueueOffline(ctx context.Context, request agentapi.SyncRequest) (string, error) {
+	return s.enqueue(ctx, request, true)
+}
+
+func (s *FileStore) enqueue(ctx context.Context, request agentapi.SyncRequest, offline bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ready(ctx); err != nil {
@@ -428,6 +463,15 @@ func (s *FileStore) Enqueue(ctx context.Context, request agentapi.SyncRequest) (
 	if err := s.writeEnvelope(ctx, state); err != nil {
 		return "", err
 	}
+	changed := s.retainHostIO(state)
+	if record, ok := makeHostIORecord(state.Entries[len(state.Entries)-1]); ok {
+		record.persist = offline || len(request.HostSamples) > 1
+		s.hostIO[id] = record
+		changed = changed || record.persist
+	}
+	if changed {
+		s.saveHostIO()
+	}
 	return id, nil
 }
 
@@ -460,6 +504,9 @@ func (s *FileStore) List(ctx context.Context) ([]Entry, error) {
 		return nil, err
 	}
 	s.applyAttempts(&state)
+	for i := range state.Entries {
+		s.attachHostIO(&state.Entries[i])
+	}
 	return state.Entries, nil
 }
 
@@ -505,7 +552,18 @@ func (s *FileStore) MarkAttempt(ctx context.Context, id string) error {
 		return errors.New("sync queue attempt count overflow")
 	}
 	s.attempts[id]++
+	s.persistHostIO(id)
 	return nil
+}
+
+// PersistHostIO checkpoints optional diagnostics when replay is deferred.
+// Cache failures never change the queue operation's outcome.
+func (s *FileStore) PersistHostIO(_ context.Context, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock != nil && s.poison == nil {
+		s.persistHostIO(id)
+	}
 }
 
 func (s *FileStore) Prune(ctx context.Context) error {
@@ -555,7 +613,13 @@ func (s *FileStore) mutate(ctx context.Context, mutation func(*envelope) (bool, 
 	if !changed {
 		return ctx.Err()
 	}
-	return s.writeWithAttempts(ctx, state)
+	if err := s.writeWithAttempts(ctx, state); err != nil {
+		return err
+	}
+	if s.retainHostIO(state) {
+		s.saveHostIO()
+	}
+	return nil
 }
 
 // Diagnostic counts must not prevent a durable ACK or evict another entry.
@@ -811,6 +875,29 @@ func (s *FileStore) writeEnvelope(ctx context.Context, state envelope) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if s.hostIOFile != nil && s.hostIOFile.Size() > int64(s.opts.MaxBytes-len(payload)) {
+		s.removeHostIO()
+	}
+	err = s.commitEnvelope(ctx, payload)
+	// The temporary file has been closed and unlinked on a pre-rename error.
+	// Never retry a visible rename with ambiguous directory durability.
+	if s.poison == nil && s.hostIOFile != nil && (errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)) {
+		s.removeHostIO()
+		if s.hostIOFile == nil {
+			err = s.commitEnvelope(ctx, payload)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s.coreBytes = len(payload)
+	if s.session != "" {
+		s.indexAttempts(state)
+	}
+	return nil
+}
+
+func (s *FileStore) commitEnvelope(ctx context.Context, payload []byte) error {
 	dir := filepath.Dir(s.path)
 	file, err := os.CreateTemp(dir, ".sync-buffer-*.tmp")
 	if err != nil {
@@ -846,9 +933,6 @@ func (s *FileStore) writeEnvelope(ctx context.Context, state envelope) error {
 			s.poison = fmt.Errorf("%w: %v", ErrAmbiguousDurability, err)
 			return s.poison
 		}
-	}
-	if s.session != "" {
-		s.indexAttempts(state)
 	}
 	return nil
 }
@@ -934,6 +1018,9 @@ func cloneRequest(request agentapi.SyncRequest) agentapi.SyncRequest {
 	cloned := request
 	cloned.Heartbeats = append([]agentapi.MonitoringInstanceHeartbeat(nil), request.Heartbeats...)
 	cloned.HostSamples = append([]agentapi.HostSamplePayload(nil), request.HostSamples...)
+	for i := range cloned.HostSamples {
+		cloned.HostSamples[i].HostIO = cloneHostIO(request.HostSamples[i].HostIO)
+	}
 	cloned.ProbeObservations = append([]agentapi.ProbeObservationPayload(nil), request.ProbeObservations...)
 	cloned.IPQualityReports = cloneIPQualityReports(request.IPQualityReports)
 	return cloned

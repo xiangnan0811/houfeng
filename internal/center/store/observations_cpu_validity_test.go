@@ -35,7 +35,7 @@ func TestRecordObservationBatchNormalizesCPUValidityWithoutChangingValues(t *tes
 		{CPUUsagePct: math.NaN(), CPUIOWaitPct: 4, CPUStealPct: 5},
 	}}
 
-	if err := recordObservationBatch(context.Background(), exec, batch); err != nil {
+	if err := recordObservationBatchWithHostIO(context.Background(), exec, batch, false); err != nil {
 		t.Fatalf("recordObservationBatch() error = %v", err)
 	}
 	if len(exec.calls) != len(batch.HostSamples) {

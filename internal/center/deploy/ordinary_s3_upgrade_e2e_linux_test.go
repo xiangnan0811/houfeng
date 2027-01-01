@@ -217,6 +217,9 @@ func TestOrdinaryS3ColdUpgradeE2E(t *testing.T) {
 	if f.targetC91 {
 		addedMigrations++
 	}
+	if f.targetC92 {
+		addedMigrations++
+	}
 	if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(newLedgerText), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(newManifestText), &newManifests) != nil || len(newLedger) != len(oldLedger)+addedMigrations || len(newManifests) != len(oldManifests)+1 {
 		t.Fatal("C84 transition did not append the expected migrations and manifest")
 	}
@@ -243,10 +246,13 @@ func TestOrdinaryS3ColdUpgradeE2E(t *testing.T) {
 	if f.targetC91 {
 		binding = "compose_membership_c91_binding"
 	}
+	if f.targetC92 {
+		binding = "compose_membership_c92_binding"
+	}
 	if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.`+binding+` b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
 		t.Fatal("binding does not retain the signed C84 predecessor")
 	}
-	recoveryAssertC87Ledger(t, ctx, db, f.targetC88, f.targetC89, f.targetC90, f.targetC91)
+	recoveryAssertC87Ledger(t, ctx, db, f.targetC88, f.targetC89, f.targetC90, f.targetC91, f.targetC92)
 	info, err := os.Lstat(workerSecret)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o040 {
 		t.Fatal("C87 S3 worker password was not privately staged")

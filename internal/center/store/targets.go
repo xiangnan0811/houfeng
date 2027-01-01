@@ -159,6 +159,27 @@ func scanProbeItem(row targetScanner) (targets.ProbeItemRecord, error) {
 	return record, nil
 }
 
+func (r *PostgresTargetRepository) ListIncidentTargetIDs(ctx context.Context) ([]string, error) {
+	rows, err := r.db.Query(ctx, `select target_id from targets where `+targetCurrentVisibilitySQL("targets")+` order by created_at desc`)
+	if err != nil {
+		return nil, fmt.Errorf("query incident target IDs: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan incident target ID: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate incident target IDs: %w", err)
+	}
+	return ids, nil
+}
+
 func (r *PostgresTargetRepository) ListTargets(ctx context.Context) ([]targets.TargetRecord, error) {
 	return r.ListTargetsByScope(ctx, targets.ListScopeCurrent)
 }
@@ -251,6 +272,19 @@ func (r *PostgresTargetRepository) UpdateTargetMetadata(ctx context.Context, tar
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return targets.TargetRecord{}, fmt.Errorf("commit target metadata update %q: %w", targetID, err)
+	}
+	return record, nil
+}
+
+func (r *PostgresTargetRepository) GetIncidentTargetState(ctx context.Context, targetID string) (targets.TargetRecord, error) {
+	var record targets.TargetRecord
+	err := r.db.QueryRow(ctx, `select target_id, lifecycle_status, run_status from targets where target_id = $1`, targetID).
+		Scan(&record.TargetID, &record.LifecycleStatus, &record.RunStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return targets.TargetRecord{}, targets.ErrTargetNotFound
+	}
+	if err != nil {
+		return targets.TargetRecord{}, fmt.Errorf("query incident target state %q: %w", targetID, err)
 	}
 	return record, nil
 }

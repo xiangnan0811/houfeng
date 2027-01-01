@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"houfeng/agent/enroll"
+	centerhttp "houfeng/internal/center/http"
 	"houfeng/internal/center/http/handlers"
 	"houfeng/internal/contracts/agentapi"
 )
@@ -30,7 +31,7 @@ func TestClientCheckSyncProtocolReadsActualHealth(t *testing.T) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("health check sent sync credentials")
 		}
-		handlers.Healthz("test")(w, r)
+		handlers.Healthz("test", false)(w, r)
 	}))
 	defer server.Close()
 	if err := enroll.NewClient(server.URL).CheckSyncProtocol(context.Background()); err != nil {
@@ -38,6 +39,39 @@ func TestClientCheckSyncProtocolReadsActualHealth(t *testing.T) {
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("health requests=%d, want 1", got)
+	}
+}
+
+func TestHostIOCapabilityChangesDuringContinuousSync(t *testing.T) {
+	var supported atomic.Bool
+	seen := make(chan bool, 1)
+	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get(agentapi.HostIOHeader) != ""
+		_ = json.NewEncoder(w).Encode(agentapi.SyncResponse{Disposition: agentapi.SyncDispositionRecorded})
+	})
+	old := centerhttp.New(centerhttp.RouterOptions{AgentSyncHandler: serve})
+	current := centerhttp.New(centerhttp.RouterOptions{AgentSyncHandler: serve, HostIOEnabled: true})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if supported.Load() {
+			current.ServeHTTP(w, r)
+		} else {
+			old.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	c := enroll.NewClient(server.URL)
+	if err := c.CheckSyncProtocol(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct{ enabled, want bool }{{false, false}, {true, false}, {true, true}, {false, true}, {false, false}} {
+		supported.Store(tc.enabled)
+		_, err := c.Sync(t.Context(), agentapi.SyncRequest{BatchSequence: int64(i + 1), HostSamples: []agentapi.HostSamplePayload{{HostIO: &agentapi.HostIODiagnostics{DiskAwaitMS: new(1.0)}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := <-seen; got != tc.want {
+			t.Fatalf("sync %d: header=%t want %t", i, got, tc.want)
+		}
 	}
 }
 
@@ -110,7 +144,7 @@ func TestClientCheckSyncProtocolClassifiesUnavailableSeparately(t *testing.T) {
 }
 
 func TestClientCheckSyncProtocolPropagatesTransportAndContextErrors(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(handlers.Healthz("test")))
+	server := httptest.NewServer(http.HandlerFunc(handlers.Healthz("test", false)))
 	url := server.URL
 	server.Close()
 	if err := enroll.NewClient(url).CheckSyncProtocol(context.Background()); err == nil {

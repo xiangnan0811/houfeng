@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -92,11 +94,45 @@ func TestPostgresIntegrationTargetDashboardProjectionAndCoverage(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("insert target projection associations: %v", err)
 	}
+	if _, err := fixture.db.Exec(ctx, `
+		with ranked as (select target_id, row_number() over (order by target_id) as n from targets)
+		update targets set created_at = now() - ranked.n * interval '1 second'
+		from ranked where targets.target_id = ranked.target_id
+	`); err != nil {
+		t.Fatalf("set target creation order: %v", err)
+	}
 
 	targetRepo := NewPostgresTargetRepository(pool)
 	current, err := targetRepo.ListTargetsByScope(ctx, targets.ListScopeCurrent)
 	if err != nil {
 		t.Fatalf("list current targets: %v", err)
+	}
+	incidentIDs, err := targetRepo.ListIncidentTargetIDs(ctx)
+	if err != nil {
+		t.Fatalf("list incident target IDs: %v", err)
+	}
+	wantIncidentIDs := make([]string, 0, len(current))
+	for _, record := range current {
+		wantIncidentIDs = append(wantIncidentIDs, record.TargetID)
+	}
+	if !reflect.DeepEqual(incidentIDs, wantIncidentIDs) {
+		t.Fatalf("incident target IDs = %v, want %v", incidentIDs, wantIncidentIDs)
+	}
+	for _, tc := range []struct{ id, lifecycle, run string }{
+		{"tg_normal", "active", "启用"},
+		{"tg_maintenance", "active", "维护中"},
+		{"tg_paused", "active", "暂停"},
+		{"tg_archived_only", "active", "启用"},
+		{"tg_retired", "retired", "启用"},
+	} {
+		got, err := targetRepo.GetIncidentTargetState(ctx, tc.id)
+		want := targets.TargetRecord{TargetID: tc.id, LifecycleStatus: tc.lifecycle, RunStatus: tc.run}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("incident target state %q = %+v, err=%v, want %+v", tc.id, got, err, want)
+		}
+	}
+	if _, err := targetRepo.GetIncidentTargetState(ctx, "tg_missing"); !errors.Is(err, targets.ErrTargetNotFound) {
+		t.Fatalf("missing incident target state error = %v, want ErrTargetNotFound", err)
 	}
 	currentIDs := make(map[string]targets.TargetRecord, len(current))
 	for _, record := range current {

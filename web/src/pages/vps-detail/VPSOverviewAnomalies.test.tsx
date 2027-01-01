@@ -69,10 +69,43 @@ describe('VPSOverviewAnomalies contract', () => {
     expect(screen.getByRole('heading', { name: '心跳过期' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '存在未关闭事件' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '监控异常' })).not.toBeInTheDocument()
-    expect(screen.getByText(/此后没有新的监控数据/)).toBeInTheDocument()
+    expect(screen.getByText(/此后未收到新的可信实时心跳/)).toBeInTheDocument()
+    expect(screen.queryByText(/此后没有新的监控数据/)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: '查看监控' })).toHaveAttribute('href', '/monitoring/mi_001')
     expect(screen.getByRole('link', { name: '查看事件' })).toHaveAttribute('href', '/events?object_type=monitoring_instance&object_id=mi_001')
     expect(screen.getByRole('heading', { name: 'IP 质量采集不完整' })).toBeInTheDocument()
+  })
+
+  it('keeps backend heartbeat evidence inside the closed diagnostic without inferring a cause', () => {
+    const summary = '最近 12 个心跳周期未收到心跳。同期 Center 曾出现接收异常，原因待确认。'
+    render(
+      <MemoryRouter>
+        <VPSOverviewAnomalies
+          vpsId="vps_001"
+          heartbeatLostSince="2026-10-09T04:36:59Z"
+          anomalies={[
+            anomaly({ detail: summary, primary_action: { id: 'open_monitoring', label: '查看监控', route: '/monitoring/mi_001' } }),
+            anomaly({
+              rule_id: 'monitoring.incidents.open.v1',
+              severity: 'warning',
+              title: '存在未关闭事件',
+              detail: summary,
+              primary_action: { id: 'open_incidents', label: '查看事件', route: '/events?object_type=monitoring_instance&object_id=mi_001' },
+            }),
+          ]}
+          onCommand={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('heading', { name: '心跳过期' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '存在未关闭事件' })).not.toBeInTheDocument()
+    expect(screen.getByText(/此后未收到新的可信实时心跳/)).toBeInTheDocument()
+    const details = screen.getByText(summary).closest('details')
+    expect(details).not.toBeNull()
+    expect(details).not.toHaveAttribute('open')
+    expect(screen.getByRole('link', { name: '查看监控' })).toHaveAttribute('href', '/monitoring/mi_001')
+    expect(screen.getByRole('link', { name: '查看事件' })).toHaveAttribute('href', '/events?object_type=monitoring_instance&object_id=mi_001')
   })
 
   it('keeps the raw monitoring anomalies when the heartbeat is not stale', () => {

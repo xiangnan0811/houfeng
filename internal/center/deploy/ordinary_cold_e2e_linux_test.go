@@ -348,7 +348,7 @@ type ordinaryColdFixture struct {
 	overlay, proxyNetwork                                                             string
 	previousOperation                                                                 string
 	targetWorker                                                                      bool
-	targetC85, targetC87, targetC88, targetC89, targetC90, targetC91                  bool
+	targetC85, targetC87, targetC88, targetC89, targetC90, targetC91, targetC92       bool
 }
 
 func coldCommand(t *testing.T, ctx context.Context, args ...string) []byte {
@@ -693,7 +693,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	f.targetProcessorHash = f.extractImageBinary(t, targetImage, "houfeng-content-processor", f.work+"/target-processor")
 	targetProcessor := f.targetProcessorHash
 	if released {
-		t.Log("released v1.27.5 producer image; migrations are checked on the target")
+		t.Log("using the released producer image and its packaged recipe")
 	} else if baseRecipe != "" {
 		t.Log("using the retained predecessor recipe and candidate target recipe")
 	} else if oldImage == os.Getenv("HOUFENG_ORDINARY_COLD_OLD_BASE_IMAGE") {
@@ -717,11 +717,12 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	}
 	f.targetWorker = contract.RecordDeletionWorker
 	f.targetC85 = contract.SchemaVersion == 85
-	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91
-	f.targetC88 = contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91
-	f.targetC89 = contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91
-	f.targetC90 = contract.SchemaVersion == 90 || contract.SchemaVersion == 91
-	f.targetC91 = contract.SchemaVersion == 91
+	f.targetC87 = contract.SchemaVersion == 87 || contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91 || contract.SchemaVersion == 92
+	f.targetC88 = contract.SchemaVersion == 88 || contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91 || contract.SchemaVersion == 92
+	f.targetC89 = contract.SchemaVersion == 89 || contract.SchemaVersion == 90 || contract.SchemaVersion == 91 || contract.SchemaVersion == 92
+	f.targetC90 = contract.SchemaVersion == 90 || contract.SchemaVersion == 91 || contract.SchemaVersion == 92
+	f.targetC91 = contract.SchemaVersion == 91 || contract.SchemaVersion == 92
+	f.targetC92 = contract.SchemaVersion == 92
 	if committed := os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE"); committed != "" && targetImage == committed {
 		if contract.SchemaVersion != 81 {
 			t.Fatalf("released v1.28.0 target schema version = %d, want 81", contract.SchemaVersion)
@@ -729,7 +730,7 @@ func newOrdinaryColdFixtureMode(t *testing.T, ctx context.Context, oldImage, tar
 	} else {
 		assertOrdinaryCurrentMigrations(t, contract)
 	}
-	t.Logf("image IDs old=%s target=%s; center SHA256 old=%x target=%x; processor SHA256 old=%x target=%x; target identity=%s", oldImage, targetImage, f.oldCenterHash, f.targetCenterHash, oldProcessor, targetProcessor, contract.SourceIdentitySHA256)
+	t.Logf("image IDs old=%s target=%s; center SHA256 old=%x target=%x; processor SHA256 old=%x target=%x; target C%d identity=%s", oldImage, targetImage, f.oldCenterHash, f.targetCenterHash, oldProcessor, targetProcessor, contract.SchemaVersion, contract.SourceIdentitySHA256)
 	f.compose(t, "up", "-d")
 	f.waitHTTP(t)
 	if released || baseRecipe != "" {
@@ -2212,7 +2213,7 @@ func (f *ordinaryColdFixture) coldCutBeforeRetry(t *testing.T, stage string, bef
 	if stage == "intent" || stage == "override" {
 		request, err := ordinaryReadRequestFile(f.request)
 		intent := f.coldIntent(t)
-		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent))
+		expected, expectedErr := ordinaryComposeOverride(request, intent.LocalBootContinuity.Valid(), intent.Target.WorkerSHA256 != "", ordinaryIntentC85(intent), ordinaryIntentC87(intent) || ordinaryIntentC88(intent) || ordinaryIntentC89(intent) || ordinaryIntentC90(intent) || ordinaryIntentC91(intent) || ordinaryIntentC92(intent))
 		actual, readErr := os.ReadFile(filepath.Join(op, "compose-override.yaml"))
 		if err != nil || expectedErr != nil || readErr != nil || !bytes.Equal(actual, expected) {
 			t.Fatal("exact retry did not preserve the canonical Compose override")
@@ -2295,7 +2296,8 @@ func TestOrdinaryColdReleasedPredecessor(t *testing.T) {
 	if os.Getenv("HOUFENG_ORDINARY_COLD_E2E") != "1" {
 		t.Skip("requires the isolated ordinary cold Docker fixture")
 	}
-	released, target := os.Getenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE"), os.Getenv("HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE")
+	// The signed V1 to V2 rotation belongs to the released C80 to C81 edge.
+	released, target := os.Getenv("HOUFENG_ORDINARY_COLD_RELEASE_IMAGE"), os.Getenv("HOUFENG_ORDINARY_COLD_COMMITTED_IMAGE")
 	if os.Geteuid() != 0 || released == "" || target == "" || released == target {
 		t.Fatal("missing released and final target images")
 	}

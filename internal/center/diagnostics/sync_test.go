@@ -68,9 +68,9 @@ func TestSyncConcurrentRecordAndSnapshot(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 100 {
-				metrics.AcquireSlot()
+				slot := metrics.AcquireSlot()
 				metrics.Record(SyncEvent{Outcome: "success", LiveInstance: "one"})
-				metrics.ReleaseSlot()
+				slot.EndHTTP()
 				_ = metrics.Snapshot()
 			}
 		}()

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ActiveIncidentRecord, HostSample, MonitoringInstanceRecord } from '../../lib/types'
@@ -121,7 +121,107 @@ describe('MonitoringDetailNotices', () => {
     expect(container.querySelector('.text-link')).toBeNull()
   })
 
-  it('does not add a second stale strip when the incident is already a heartbeat timeout', () => {
+  it('does not add a second stale strip when the incident is monitoring_instance_heartbeat_missing', () => {
+    const summary = '最近 12 个心跳周期未收到心跳。同期 Center 曾出现接收异常，原因待确认。'
+    renderNotices({
+      monitoringInstance: instance({
+        current_health_status: '告警',
+        current_active_incident_count: 1,
+        current_primary_issue_summary: summary,
+      }),
+      incidents: [{
+        incident_id: 'inc_hb',
+        incident_class: 'monitoring_instance_heartbeat_missing',
+        object_type: 'monitoring_instance',
+        object_id: 'mi_001',
+        severity: '告警',
+        started_at: '2026-04-24T09:00:00Z',
+        last_evaluated_at: '2026-04-24T10:00:00Z',
+        source_summary: summary,
+      }],
+      heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
+    })
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查看事件' })).toBeInTheDocument()
+    expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    '最近 12 个心跳周期未收到心跳。同期 Center 接收检查正常，请检查该 Agent 及网络。',
+    '最近 12 个心跳周期未收到心跳。Center 接收证据不足，原因待确认。',
+    '最近 12 个心跳周期未收到心跳。同期 Center 曾出现接收异常，接收检查已恢复。',
+  ])('preserves backend heartbeat evidence summary verbatim: %s', (summary) => {
+    renderNotices({
+      monitoringInstance: instance({
+        current_health_status: '严重',
+        current_active_incident_count: 1,
+        current_primary_issue_summary: '',
+      }),
+      incidents: [{
+        incident_id: 'inc_hb',
+        incident_class: 'monitoring_instance_heartbeat_missing',
+        object_type: 'monitoring_instance',
+        object_id: 'mi_001',
+        severity: '严重',
+        started_at: '2026-04-24T09:00:00Z',
+        last_evaluated_at: '2026-04-24T10:00:00Z',
+        source_summary: summary,
+      }],
+      heartbeatFreshness: { kind: 'missing' },
+      sample: null,
+    })
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.queryByText('还没有来自这台主机的心跳')).not.toBeInTheDocument()
+    expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
+  })
+
+  it('recognizes monitoring_instance_heartbeat_missing by class even without heartbeat prose', () => {
+    renderNotices({
+      monitoringInstance: instance({
+        current_health_status: '告警',
+        current_active_incident_count: 1,
+        current_primary_issue_summary: '最近周期未收到上报',
+      }),
+      incidents: [{
+        incident_id: 'inc_hb',
+        incident_class: 'monitoring_instance_heartbeat_missing',
+        object_type: 'monitoring_instance',
+        object_id: 'mi_001',
+        severity: '告警',
+        started_at: '2026-04-24T09:00:00Z',
+        last_evaluated_at: '2026-04-24T10:00:00Z',
+        source_summary: '最近周期未收到上报',
+      }],
+      heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
+    })
+    expect(screen.getByText('最近周期未收到上报')).toBeInTheDocument()
+    expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
+  })
+
+  it('does not treat prose or legacy heartbeat_stale class as monitoring_instance_heartbeat_missing', () => {
+    const first = renderNotices({
+      monitoringInstance: instance({
+        current_health_status: '告警',
+        current_active_incident_count: 1,
+        current_primary_issue_summary: '业务心跳检查接口超时',
+      }),
+      incidents: [{
+        incident_id: 'inc_app',
+        incident_class: 'monitoring_instance_resource_pressure',
+        object_type: 'monitoring_instance',
+        object_id: 'mi_001',
+        severity: '告警',
+        started_at: '2026-04-24T09:00:00Z',
+        last_evaluated_at: '2026-04-24T10:00:00Z',
+        source_summary: '业务心跳检查接口超时',
+      }],
+      heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
+    })
+    expect(screen.getByText('业务心跳检查接口超时')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '另有 1 条' }))
+    expect(screen.getByText('心跳过期')).toBeInTheDocument()
+    first.unmount()
+
     renderNotices({
       monitoringInstance: instance({
         current_health_status: '告警',
@@ -129,7 +229,7 @@ describe('MonitoringDetailNotices', () => {
         current_primary_issue_summary: '心跳超时',
       }),
       incidents: [{
-        incident_id: 'inc_hb',
+        incident_id: 'inc_legacy',
         incident_class: 'heartbeat_stale',
         object_type: 'monitoring_instance',
         object_id: 'mi_001',
@@ -141,7 +241,79 @@ describe('MonitoringDetailNotices', () => {
       heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
     })
     expect(screen.getByText('心跳超时')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '查看事件' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '另有 1 条' }))
+    expect(screen.getByText('心跳过期')).toBeInTheDocument()
+  })
+
+  it('keeps another primary issue ahead when heartbeat missing is also active', () => {
+    renderNotices({
+      monitoringInstance: instance({
+        current_health_status: '严重',
+        current_active_incident_count: 2,
+        current_primary_issue_summary: '磁盘使用率持续超过阈值',
+      }),
+      incidents: [
+        {
+          incident_id: 'inc_disk',
+          incident_class: 'monitoring_instance_disk_pressure',
+          object_type: 'monitoring_instance',
+          object_id: 'mi_001',
+          severity: '严重',
+          started_at: '2026-04-24T08:00:00Z',
+          last_evaluated_at: '2026-04-24T10:00:00Z',
+          source_summary: '磁盘使用率持续超过阈值',
+        },
+        {
+          incident_id: 'inc_hb',
+          incident_class: 'monitoring_instance_heartbeat_missing',
+          object_type: 'monitoring_instance',
+          object_id: 'mi_001',
+          severity: '告警',
+          started_at: '2026-04-24T09:00:00Z',
+          last_evaluated_at: '2026-04-24T10:00:00Z',
+          source_summary: '最近 12 个心跳周期未收到心跳。Center 接收证据不足，原因待确认。',
+        },
+      ],
+      heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
+    })
+    expect(screen.getByText('磁盘使用率持续超过阈值')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('活跃 2')
+    expect(screen.queryByRole('button', { name: /另有/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
+  })
+
+  it('preserves reconnect waiting and maintenance notices alongside heartbeat missing state', () => {
+    const waiting = renderNotices({
+      waitingForHeartbeat: true,
+      heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
+    })
+    expect(screen.getByText('等待重新连接')).toBeInTheDocument()
+    expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
+    waiting.unmount()
+
+    renderNotices({
+      monitoringInstance: instance({
+        monitoring_status: '维护中',
+        current_health_status: '告警',
+        current_active_incident_count: 1,
+        current_primary_issue_summary: '最近 12 个心跳周期未收到心跳。同期 Center 曾出现接收异常，原因待确认。',
+      }),
+      incidents: [{
+        incident_id: 'inc_hb',
+        incident_class: 'monitoring_instance_heartbeat_missing',
+        object_type: 'monitoring_instance',
+        object_id: 'mi_001',
+        severity: '告警',
+        started_at: '2026-04-24T09:00:00Z',
+        last_evaluated_at: '2026-04-24T10:00:00Z',
+        source_summary: '最近 12 个心跳周期未收到心跳。同期 Center 曾出现接收异常，原因待确认。',
+      }],
+      heartbeatFreshness: { kind: 'stale', at: '2026-04-24T09:00:00Z' },
+    })
+    expect(screen.getByText('最近 12 个心跳周期未收到心跳。同期 Center 曾出现接收异常，原因待确认。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '另有 1 条' }))
+    expect(screen.getByText('维护中')).toBeInTheDocument()
+    expect(screen.getByText('观测继续，异常通知已抑制')).toBeInTheDocument()
     expect(screen.queryByText('心跳过期')).not.toBeInTheDocument()
   })
 

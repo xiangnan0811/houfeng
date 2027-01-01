@@ -73,7 +73,7 @@ type bootstrapDeps struct {
 	openPostgres                func(context.Context, string) (postgresDB, error)
 	applyMigrations             func(context.Context, postgresDB) error
 	admitRuntime                func(context.Context, postgresDB) error
-	admitOrdinaryC91            func(context.Context, postgresDB) error
+	admitOrdinaryC92            func(context.Context, postgresDB) error
 	loadRuntimeLaunch           func(string, string) (recordbirth.LaunchBinding, [32]byte, error)
 	verifyRuntimeLaunch         func(context.Context, *pgxpool.Pool, *recordbirth.PostgresAuthority, recordbirth.LaunchBinding) error
 	newRecordAdmissionGate      func(config.CenterConfig) (store.AdmissionGate, error)
@@ -214,6 +214,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		}
 	}
 
+	var hostIOEnabled bool
 	switch cfg.RecordPlatformMode {
 	case config.RecordPlatformModeLegacy:
 		if err := deps.applyMigrations(ctx, db); err != nil {
@@ -222,7 +223,8 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	case config.RecordPlatformModeRuntimeAdmission:
 		admit := deps.admitRuntime
 		if deletionWorkerWired(os.Getenv("HOUFENG_RECORD_DELETION_WORKER_WIRED"), cfg.Attachment.BlobBackend, launch) {
-			admit = deps.admitOrdinaryC91
+			admit = deps.admitOrdinaryC92
+			hostIOEnabled = true // Only the admitted ordinary C92 profile has the four columns.
 		}
 		if err := admit(ctx, db); err != nil {
 			return nil, nil, fmt.Errorf("admit app runtime: %w", err)
@@ -359,6 +361,13 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 		storage: store.NewDiagnosticSampler(db.Pool()), local: diagnostics.NewLocal(upgradeSvc.ReleaseCache()),
 	}
 	incidentSvc.SetDiagnostics(&diag.alerts)
+	incidentSvc.SetHeartbeatReceiver(func() incidentservice.HeartbeatReceiverSnapshot {
+		snapshot := receiver.DiagnosticSnapshot()
+		return incidentservice.HeartbeatReceiverSnapshot{
+			Status: snapshot.Status, CheckedAt: snapshot.CheckedAt, HealthySince: snapshot.HealthySince,
+			LastFault: snapshot.LastFault, LastFaultAt: snapshot.LastFaultAt,
+		}
+	})
 	incidentTasks.SetDiagnostics(&diag.alerts)
 	syncSvc := syncing.NewService(syncRepo, syncing.NewCompositePostSyncProcessor(nil, streamHub)).
 		WithIPQualityCollectCoordinator(ipQualityCollectRequests)
@@ -492,6 +501,7 @@ func bootstrapCenter(ctx context.Context, cfg config.CenterConfig, version strin
 	backupClient := handlers.NewBackupClient("/run/houfeng-backup/manage.sock")
 	router := deps.newRouter(centerhttp.RouterOptions{
 		Version:                                   version,
+		HostIOEnabled:                             hostIOEnabled,
 		WebDistDir:                                cfg.WebDistDir,
 		DashboardHandler:                          handlers.Dashboard(dashboardRepo),
 		EventsHandler:                             handlers.Events(dashboardRepo),
@@ -1583,9 +1593,9 @@ func (d bootstrapDeps) withDefaults() bootstrapDeps {
 			return migrate.AdmitAppACLCurrentRuntime(ctx, db.Pool())
 		}
 	}
-	if d.admitOrdinaryC91 == nil {
-		d.admitOrdinaryC91 = func(ctx context.Context, db postgresDB) error {
-			return migrate.AdmitOrdinaryComposeC91Runtime(ctx, db.Pool())
+	if d.admitOrdinaryC92 == nil {
+		d.admitOrdinaryC92 = func(ctx context.Context, db postgresDB) error {
+			return migrate.AdmitOrdinaryComposeC92Runtime(ctx, db.Pool())
 		}
 	}
 	if d.ensureSearchGeneration == nil {

@@ -357,9 +357,13 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 				added++
 				binding = "compose_membership_c91_binding"
 			}
+			if f.targetC92 {
+				added++
+				binding = "compose_membership_c92_binding"
+			}
 			managedLifecyclePrefix(t, originalLedger, query(ledgerSQL), added, "migration")
 			managedLifecyclePrefix(t, originalManifests, query(manifestsSQL), 1, "manifest")
-			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), true, f.targetC89, f.targetC90, f.targetC91)
+			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), true, f.targetC89, f.targetC90, f.targetC91, f.targetC92)
 			if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.`+binding+` b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
 				t.Fatal("current binding does not carry the signed predecessor manifest")
 			}
@@ -373,6 +377,9 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 			}
 			if f.targetC91 {
 				targetSchema = 91
+			}
+			if f.targetC92 {
+				targetSchema = 92
 			}
 			t.Logf("PASS %s signed C%d to C%d: data, namespace, ledger, manifest and Agent", fixtureMode, lifecycleSchema, targetSchema)
 		}
@@ -397,6 +404,9 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 				addedMigrations++
 			}
 			if f.targetC91 {
+				addedMigrations++
+			}
+			if f.targetC92 {
 				addedMigrations++
 			}
 			if json.Unmarshal([]byte(originalLedger), &oldLedger) != nil || json.Unmarshal([]byte(query(ledgerSQL)), &newLedger) != nil || json.Unmarshal([]byte(originalManifests), &oldManifests) != nil || json.Unmarshal([]byte(query(manifestsSQL)), &newManifests) != nil || len(newLedger) != len(oldLedger)+addedMigrations || len(newManifests) != len(oldManifests)+1 {
@@ -425,10 +435,13 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 			if f.targetC91 {
 				binding = "compose_membership_c91_binding"
 			}
+			if f.targetC92 {
+				binding = "compose_membership_c92_binding"
+			}
 			if query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+originalHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.`+binding+` b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
 				t.Fatal("carry did not bind the pinned C85 predecessor")
 			}
-			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), f.targetC88, f.targetC89, f.targetC90, f.targetC91)
+			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), f.targetC88, f.targetC89, f.targetC90, f.targetC91, f.targetC92)
 		}
 	}
 	info, err := os.Lstat(admissionPath)
@@ -637,8 +650,8 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 	if lifecycle {
 		successorWorkerHash = f.extractImageBinary(t, successor, "houfeng-record-deletion-worker", filepath.Join(f.work, "successor-worker"))
 		var contract ordinaryTargetContract
-		if err := json.Unmarshal(f.probeContract(t, f.admin), &contract); err != nil || contract.SchemaVersion != 91 || !contract.RecordDeletionWorker {
-			t.Fatal("managed successor is not a worker-capable C91 image")
+		if err := json.Unmarshal(f.probeContract(t, f.admin), &contract); err != nil || contract.SchemaVersion != 92 || !contract.RecordDeletionWorker {
+			t.Fatal("managed successor is not a worker-capable C92 image")
 		}
 		assertOrdinaryCurrentMigrations(t, contract)
 	}
@@ -730,12 +743,12 @@ func TestManagedLocalBootSameBoot(t *testing.T) {
 		}
 		successorHead := query(`select encode(manifest_digest,'hex') from public.app_acl_manifest_head where singleton`)
 		if fixtureMode == "from-c88" {
-			managedLifecyclePrefix(t, priorLedger, query(ledgerSQL), 3, "migration")
+			managedLifecyclePrefix(t, priorLedger, query(ledgerSQL), 4, "migration")
 			managedLifecyclePrefix(t, priorManifests, query(manifestsSQL), 1, "manifest")
-			if successorHead == priorHead || query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+priorHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c91_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
-				t.Fatal("C91 did not bind its C88 predecessor")
+			if successorHead == priorHead || query(`select coalesce((encode(b.predecessor_manifest,'hex')='`+priorHead+`' and b.current_manifest=h.manifest_digest and m.previous_manifest_digest=b.predecessor_manifest)::text,'false') from record_platform_internal.compose_membership_c92_binding b join public.app_acl_manifest_head h on h.singleton join public.app_acl_manifest_revisions m on m.manifest_revision=h.manifest_revision and m.manifest_digest=h.manifest_digest where b.singleton`) != "true" {
+				t.Fatal("C92 did not bind its C88 predecessor")
 			}
-			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), true, true, true, true)
+			recoveryAssertC87Ledger(t, ctx, recoveryDatabase(t, f), true, true, true, true, true)
 		} else if query(ledgerSQL) != priorLedger || query(manifestsSQL) != priorManifests || successorHead != priorHead {
 			t.Fatal("same-contract successor changed signed database history")
 		}

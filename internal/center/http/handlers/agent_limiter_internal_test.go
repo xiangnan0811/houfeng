@@ -131,16 +131,21 @@ func TestAgentRateLimitOptionsNormalizeEachField(t *testing.T) {
 
 func TestAgentSyncDefaultInflightGateRemainsBounded(t *testing.T) {
 	gate := newAgentSyncInflightGate(defaultAgentSyncRateLimitOptions().MaxSyncInflight)
+	var first *syncSlotLease
 	for i := range 32 {
-		if !gate.acquire() {
+		slot := gate.acquire()
+		if slot == nil {
 			t.Fatalf("inflight %d rejected before default capacity", i+1)
 		}
+		if first == nil {
+			first = slot
+		}
 	}
-	if gate.acquire() {
+	if gate.acquire() != nil {
 		t.Fatal("33rd inflight request accepted")
 	}
-	gate.release()
-	if !gate.acquire() {
+	first.release(false)
+	if gate.acquire() == nil {
 		t.Fatal("released capacity was not reusable")
 	}
 }

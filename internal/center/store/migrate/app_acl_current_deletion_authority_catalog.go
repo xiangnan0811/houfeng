@@ -10,7 +10,7 @@ import (
 // The installed authority must remain immutable, and recovery must defer only
 // its receipt's operation FK while rebuilding a missing terminal projection.
 func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input appACLEffectiveCatalogVerifierInput) error {
-	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88, requiresC89, requiresC90, requiresC91, requiresRecovery := false, false, false, false, false, false, false, false, false, false
+	requiresC82, requiresC83, requiresC84, requiresC85, requiresC87, requiresC88, requiresC89, requiresC90, requiresC91, requiresC92, requiresRecovery := false, false, false, false, false, false, false, false, false, false, false
 	for _, object := range input.Contract.ManagedObjects {
 		if object.ObjectClass == AppACLObjectClassTable && object.SchemaName == appACLManagedInternalSchemaR1 {
 			requiresC82 = requiresC82 || object.ObjectIdentity == "compose_membership_c82_binding"
@@ -22,6 +22,7 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 			requiresC89 = requiresC89 || object.ObjectIdentity == "compose_membership_c89_binding"
 			requiresC90 = requiresC90 || object.ObjectIdentity == "compose_membership_c90_binding"
 			requiresC91 = requiresC91 || object.ObjectIdentity == "compose_membership_c91_binding"
+			requiresC92 = requiresC92 || object.ObjectIdentity == "compose_membership_c92_binding"
 			requiresRecovery = requiresRecovery || object.ObjectIdentity == "source_compose_recovery_anchor"
 		}
 	}
@@ -94,6 +95,17 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 	}
 	if requiresC91 {
 		migration, err := ordinaryComposeC91Bytes()
+		if err != nil {
+			return err
+		}
+		body, err := composeMembershipSQLBody(string(migration), "record_platform_internal.compose_membership_matches_manifest")
+		if err != nil {
+			return err
+		}
+		c85.membershipMatcher = composeMembershipBodyHash(body)
+	}
+	if requiresC92 {
+		migration, err := ordinaryComposeC92Bytes()
 		if err != nil {
 			return err
 		}
@@ -422,7 +434,14 @@ func verifyRecordDeletionAuthorityCatalog(ctx context.Context, tx pgx.Tx, input 
 		}
 	}
 	if requiresC91 {
-		return verifyOrdinaryComposeC91Catalog(ctx, tx, input.MigratorRole)
+		if err := verifyOrdinaryComposeC91Catalog(ctx, tx, input.MigratorRole); err != nil {
+			return err
+		}
+	}
+	if requiresC92 {
+		if err := verifyOrdinaryComposeC92Catalog(ctx, tx, input.MigratorRole); err != nil {
+			return err
+		}
 	}
 	if requiresRecovery {
 		return verifySourceRecoveryCatalog(ctx, tx, input.MigratorRole)

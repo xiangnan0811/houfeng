@@ -143,6 +143,17 @@ where enrollment_token_hash = $1
 - live 请求改为 backfilled 重试时 digest 不变；修改事实或命令结果必须改变 digest。
   Agent 使用同一函数核验 ack；direct repository 测试也从同一原始 DTO 计算。
 
+### 主机 I/O 可选诊断
+
+- Linux 沿用 `Provider.Collect` 单次采样。`LastIODiagnostics` 只取最近一次结果。`disk_await_ms` 是所有入选设备读写耗时增量之和除以完成的读写请求数，`disk_queue_depth` 是加权 I/O 毫秒增量之和除以两次读计数器的实际间隔毫秒，可大于 1。首次、设备变动、无效间隔或相关计数器回退、溢出时对应读数缺测。无完成请求时延迟缺测，队列深度仍可用。`io_psi_some_pct` 与 `io_psi_full_pct` 独立取 `/proc/pressure/io` 的 `avg10`，范围 0–100。缺文件或坏值不阻断主采样。有效零保留，未知值不推零。
+- 主事实、v2 JSON、队列格式、canonical digest、身份、收据和退休规则保持不变。诊断只随含主机样本的主批次发送，没有独立任务。普通 Compose C92 准入后 `/api/healthz` 返回 `agent_host_io_revision=1`，Agent 通过后续成功同步响应的 `X-Houfeng-Host-IO-Revision` 更新能力。缺失、未知或不支持时按原协议同步。诊断不依赖实时信号，不替代在线证据。
+- `X-Houfeng-Host-IO` 使用无填充 Base64URL。版本和主机样本数各 1 字节，按原数组序位最多 10 份，每份 1 字节有效位图（低位依次对应上述四项）及 4 个大端 float64，缺测位置八字节全零。末尾为 SHA-256，依次覆盖 `houfeng/host-io/v1`、一个零字节、原批次 32 字节摘要及前述诊断帧。独立校验不替代既有传输认证。重复、损坏、超限、摘要或数量不符的头仅丢弃诊断。
+- 首次 `recorded` 时在主批次同一事务写入可空值。仅实际持久化成功回 `X-Houfeng-Host-IO-Ack`（诊断摘要的无填充 Base64URL）。重复批次不补写、不重新确认，首次响应丢失后可能已存但未确认。只在主 ACK 校验后判断诊断确认；未确认限频记录，不影响主 ACK、计划或命令。无诊断的旧样本保持缺测。回填保留原观测时刻、维护及回填标志，不追发通知。
+- 若携带诊断头收到 400、403、413 或 431，先保留主批次，沿用既有重试调度，暂停附加诊断头 30 分钟。无诊断头的请求仍按既有错误合同处理，含原有明确无效请求的丢弃规则。其他认证、冲突、限流与退避规则不变。
+- 诊断缓存只在主提交成功后使用，绑定主身份、摘要、创建时间和样本序位。正常在线首次成功不额外写盘；离线合批、失败或延迟重试及正常退出时在现有私有目录限量保存。缓存仅在主条目仍存在时有效，随 ACK、丢弃、裁剪和会话变化失效，分批回收。旧程序接管、旧库、代理剥头、缓存丢失或损坏、主提交后缓存写入前掉电均可能导致诊断缺测。禁止为补齐诊断改写或阻塞主队列、重编号、复活已退休批次或补写已确认的历史。
+
+- 主队列优先独占所需容量，诊断缓存只用 `MaxBytes` 的剩余预算。原子提交主文件在重命名前遇到磁盘或配额不足时，可回收该队列的诊断缓存后重试一次。重命名后目录同步失败仍按持久性不确定处理，禁止重试。
+
 ### 3. Ack 与错误合同
 
 响应保留 `accepted_at`、`status`、`stop_collection` 与 plan，并新增 `session_id`、
@@ -172,6 +183,10 @@ where enrollment_token_hash = $1
 排队到期不再启动评估，超时和失败以 Error 级别记录阶段及固定脱敏 `error`。服务停止取消任务并等待退出，
 备份冻结等待既有租约排空，写入收尾也受租约保护，不延长原 20 秒冻结与切点总预算。
 任务只在进程内存中，不保证崩溃后恢复或通知恰好一次。
+
+运行诊断 `sync.slot_stages` 按接收 `receiving`、等待同实例提交 `commit_wait`、同步提交 `committing`、响应 `responding`、等待前驱 `predecessor_wait`、等待许可 `permit_wait`、评估 `evaluating`、发送 `notifying`、写回执 `recording` 计量。各阶段 `count` 合计等于 `inflight`，`oldest_ms` 为当前阶段最长连续停留时间。`slot_ownership` 的 `http_only`、`overlap`、`task_only` 也合计为 `inflight`。重叠时阶段展示后台任务，任务先结束则只剩响应阶段。
+
+`capacity_exhausted_total` 按本次进程启动累计。`last_capacity_exhaustion` 在容量准入失败时保留 UTC 时间 `at`、`slot_limit`、`inflight`、`slot_stages` 和 `slot_ownership`。未发生时为 `null`，排空和 60 秒滚动窗口过期后仍保留，下一次容量拒绝时替换，重启清空。限流、冻结及服务停止不覆盖这份现场。槽位统计不包含请求或对象标识。
 
 错误必须保留 typed `RemoteError.StatusCode/Code`；426 和下列 409 均 terminal、保留队列，
 不自动重新注册、不向服务端学习最大序号后重编号：

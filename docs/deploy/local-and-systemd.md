@@ -1508,7 +1508,7 @@ records the current Agent state before selection. An offline VPS, an uneven
 reporting history or the time of day does not block the upgrade. Separate
 protocol transitions still follow their version-specific coordination rules.
 
-For a verified compatible local C91 replacement the controller can reuse the
+For a verified compatible local C92 replacement the controller can reuse the
 latest published official backup of this deployment. It checks the ciphertext
 and matching recovery images while services are running. This avoids a new full
 copy and a database stop for backup. It still reads the files and fences writers
@@ -1562,7 +1562,11 @@ The wrapper locks the operation directory with `flock` and creates `cold/` exclu
 
 `upgrade.sh` must capture the controller's stderr in `controller.stderr` and write `upgrade.complete` only after success. On initial or resumed success the wrapper checks both the completion marker and exact runtime success line, then removes only the bound temporary `cold/`. If interrupted after both were written, the same command only finishes cleanup. A cleanup warning after success calls for inspecting the retained copy, never replaying the upgrade. This wrapper is unnecessary for the direct controller command above. Managed `.backups/export` and recovery images are separate.
 
-The ordinary Compose successor C91 adds compressed monitoring history. For isolated upgrade acceptance, the cold runner also exercises C90 to C91 when `HOUFENG_ORDINARY_C90_IMAGE` identifies an immutable local C90 image. Only a completed successful run with that input verifies this path.
+Ordinary Compose C92 adds optional disk wait, queue depth and I/O pressure readings. Existing samples remain unchanged and have no readings for these fields. Local and S3 upgrades from C91 require the existing cold upgrade procedure. Allow space and downtime for the temporary cold copy. The ordinary local automatic command selects the cold path for this migration. No manual SQL or additional secrets are required.
+
+If interrupted, keep the operation files and resume the same request. After the C92 transaction commits, a C91 runtime cannot open the upgraded database. For disaster recovery, isolate the writers and restore the database, attachment state and authority together under the applicable recovery contract. Restore eligible C91 archives with their own images into an empty target before upgrading. The C92 upgrade does not authorize cross-image archive restoration.
+
+The ordinary Compose successor C91 adds compressed monitoring history. The historical C90 to C91 check uses matching immutable local images. The [isolated upgrade checks](../development/ordinary-compose-validation.md) include a separate C91 to C92 run. Only a completed successful run with the matching inputs verifies each path.
 
 The database container ID must be its full 64 lowercase hexadecimal characters;
 the image ID must be `sha256:` followed by 64 lowercase hexadecimal characters.

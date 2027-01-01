@@ -9,7 +9,7 @@ set -euo pipefail
 # Managed v1.35.0-to-worker transition: set HOUFENG_WORKER_COMPOSE_E2E=managed.
 # Signed v1.36.0 C84 to current ordinary target with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c85.
 # Signed v1.37.2 C85 to C87 with same-boot successor: set HOUFENG_WORKER_COMPOSE_E2E=managed-c87.
-# Direct v1.37.2 S3 (C84) to C87 with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
+# Direct v1.37.2 S3 (C84) to the current worker-capable target with isolated MinIO: set HOUFENG_WORKER_COMPOSE_E2E=s3-c87.
 # Ordinary current lifecycle matrix, one candidate and test binary: set HOUFENG_WORKER_COMPOSE_E2E=lifecycle.
 # Add packaged worker interruption on the very same build with HOUFENG_WORKER_COMPOSE_E2E=joint.
 # Packaged Chromium against the isolated ordinary fixture: HOUFENG_WORKER_COMPOSE_E2E=browser.
@@ -399,13 +399,13 @@ if [ "$worker_e2e" = lifecycle ]; then
   done
   rm -- "$workspace/images.tar"
 elif [ "$worker_e2e" = pdf-continuity ]; then
-  printf 'RUN isolated C89 pending PDF to managed C90 upgrade and restore\n'
+  printf 'RUN isolated C89 pending PDF to managed C92 upgrade and restore\n'
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_PDF_CONTINUITY_E2E=1 \
     -e "HOUFENG_ORDINARY_C89_IMAGE=$release" -e "HOUFENG_ORDINARY_COMPOSE_RECOVERY_IMAGE=$image" \
     "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=85m \
     -test.run '^TestOrdinaryPDFContinuityE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: PDF continuity fixture failed; see private evidence\n' >&2; exit 1; }
   grep -Fxq '=== RUN   TestOrdinaryPDFContinuityE2E' "$workspace/test.log" && grep -q '^--- PASS: TestOrdinaryPDFContinuityE2E ' "$workspace/test.log" && ! grep -Eq '^[[:space:]]*--- (SKIP|FAIL):|^FAIL([[:space:]]|$)' "$workspace/test.log" || { printf 'recovery: PDF continuity fixture did not complete\n' >&2; exit 1; }
-  printf 'PASS isolated C89 pending PDF to managed C90 upgrade and restore\n'
+  printf 'PASS isolated C89 pending PDF to managed C92 upgrade and restore\n'
 elif [ "$worker_e2e" = backup ]; then
   printf 'RUN isolated automatic backup and disaster recovery\n'
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_BACKUP_RECOVERY_E2E=1 -e "HOUFENG_BACKUP_FIXTURE_OWNER=$owner" \
@@ -452,14 +452,14 @@ elif [ "$worker_e2e" = 1 ]; then
   printf 'Verified clean ordinary same-image network recovery e2e\n'
 elif [ "$worker_e2e" = s3-c87 ]; then
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$minio")" = "$minio_id" ] || { printf 'recovery: MinIO image identity changed\n' >&2; exit 1; }
-  printf 'RUN isolated direct S3 cold upgrade to C87\n'
+  printf 'RUN isolated direct S3 cold upgrade to current ordinary schema\n'
   docker exec -e TMPDIR=/root/fixture-tmp -e HOUFENG_ORDINARY_COLD_E2E=1 -e HOUFENG_S3_C87_FIXTURE=1 \
     -e HOUFENG_ORDINARY_COLD_BASE_RECIPE=/root/fixture-input/v135/compose.yaml \
     -e "HOUFENG_MANAGED_LOCAL_BOOT_VM_PREDECESSOR_IMAGE=$release" -e "HOUFENG_ORDINARY_COLD_TARGET_BASE_IMAGE=$image" \
     "$container_id" /usr/local/libexec/houfeng-fixture/deploy.test -test.v -test.count=1 -test.timeout=45m \
     -test.run '^TestOrdinaryS3ColdUpgradeE2E$' >"$workspace/test.log" 2>&1 || { printf 'recovery: direct S3 fixture failed; see private evidence\n' >&2; exit 1; }
   grep -q '^--- PASS: TestOrdinaryS3ColdUpgradeE2E ' "$workspace/test.log" && ! grep -q '^[[:space:]]*--- SKIP:' "$workspace/test.log" || { printf 'recovery: direct S3 fixture did not complete\n' >&2; exit 1; }
-  printf 'PASS isolated direct S3 cold upgrade to C87\n'
+  printf 'PASS isolated direct S3 cold upgrade to current ordinary schema\n'
 elif [ "$worker_e2e" = managed ] || [ "$worker_e2e" = managed-c85 ] || [ "$worker_e2e" = managed-c87 ]; then
   [ "$(docker exec "$container_id" docker image inspect --format '{{.Id}}' "$successor_tag")" = "$successor" ] || { printf 'recovery: loaded successor image ID changed\n' >&2; exit 1; }
   printf 'RUN signed predecessor Compose to managed deletion worker e2e (%s)\n' "$worker_e2e"

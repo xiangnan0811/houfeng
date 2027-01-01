@@ -62,6 +62,48 @@ func TestStreamHubPublishesHostSamplesToMatchingSubscribers(t *testing.T) {
 	}
 }
 
+func TestStreamHubPublishesOnlyPersistedHostIO(t *testing.T) {
+	at := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	batch := syncing.Batch{MonitoringInstanceID: "mi_io", Observations: observations.BatchWrite{HostSamples: []observations.HostSampleWrite{{
+		ObservedAt: at, IsBackfilled: true, DiskAwaitMS: new(12.5), DiskQueueDepth: new(0.0), IOPSISomePct: new(4.5), IOPSIFullPct: new(0.25),
+	}}}}
+	encoded, err := json.Marshal(batch.Observations.HostSamples[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := batch.Observations.HostSamples[0]
+	legacy.DiskAwaitMS, legacy.DiskQueueDepth, legacy.IOPSISomePct, legacy.IOPSIFullPct = nil, nil, nil, nil
+	plain, err := json.Marshal(legacy)
+	if err != nil || string(plain) != string(encoded) {
+		t.Fatal("I/O fields changed legacy observation encoding")
+	}
+	hub := NewStreamHub()
+	sub := hub.SubscribeHostSamples(batch.MonitoringInstanceID)
+	defer sub.Close()
+	for _, persisted := range []bool{false, true} {
+		result := syncing.Result{Disposition: syncing.ResultDispositionRecorded, AcceptedAt: at.Add(time.Hour), HostIOPersisted: persisted}
+		if err := hub.AfterSuccessfulSync(t.Context(), batch, result); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case msg := <-sub.Messages:
+			s := msg.Sample
+			if !s.IsBackfilled || !s.ObservedAt.Equal(at) || !s.ReceivedAt.Equal(result.AcceptedAt) {
+				t.Fatal("lost replay provenance")
+			}
+			if persisted {
+				if s.DiskAwaitMS == nil || *s.DiskAwaitMS != 12.5 || s.DiskQueueDepth == nil || *s.DiskQueueDepth != 0 || s.IOPSISomePct == nil || *s.IOPSISomePct != 4.5 || s.IOPSIFullPct == nil || *s.IOPSIFullPct != 0.25 {
+					t.Fatal("committed I/O readings lost")
+				}
+			} else if s.DiskAwaitMS != nil || s.DiskQueueDepth != nil || s.IOPSISomePct != nil || s.IOPSIFullPct != nil {
+				t.Fatal("stream exposed uncommitted I/O readings")
+			}
+		default:
+			t.Fatal("missing recorded host sample")
+		}
+	}
+}
+
 func TestHostSampleFromWriteNormalizesNonFiniteCPUValuesForJSON(t *testing.T) {
 	t.Parallel()
 

@@ -2,6 +2,7 @@ package http
 
 import (
 	stdhttp "net/http"
+	"strconv"
 	"strings"
 
 	"houfeng/internal/center/http/handlers"
@@ -10,6 +11,7 @@ import (
 )
 
 type RouterOptions struct {
+	HostIOEnabled                                 bool
 	Version                                       string
 	WebDistDir                                    string
 	DashboardHandler                              stdhttp.Handler
@@ -155,7 +157,7 @@ func New(opts RouterOptions) stdhttp.Handler {
 		return opts.AuthMiddleware(h)
 	}
 
-	mux.Handle("/api/healthz", handlers.Healthz(opts.Version))
+	mux.Handle("/api/healthz", handlers.Healthz(opts.Version, opts.HostIOEnabled))
 
 	if opts.AuthLoginHandler != nil {
 		mux.Handle("/api/auth/login", opts.AuthLoginHandler)
@@ -708,8 +710,16 @@ func New(opts RouterOptions) stdhttp.Handler {
 	if opts.AgentEnrollHandler != nil {
 		mux.Handle(agentapi.EnrollPath, opts.AgentEnrollHandler)
 	}
-	if opts.AgentSyncHandler != nil {
-		mux.Handle(agentapi.SyncPath, opts.AgentSyncHandler)
+	if syncHandler := opts.AgentSyncHandler; syncHandler != nil {
+		if opts.HostIOEnabled {
+			revision := strconv.Itoa(agentapi.HostIORevision)
+			mux.HandleFunc(agentapi.SyncPath, func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+				w.Header().Set(agentapi.HostIORevisionHeader, revision)
+				syncHandler.ServeHTTP(w, r)
+			})
+		} else {
+			mux.Handle(agentapi.SyncPath, syncHandler)
+		}
 	}
 	if opts.AgentReleaseHandler != nil {
 		mux.Handle(agentupgrade.ReleasePathPrefix, opts.AgentReleaseHandler)

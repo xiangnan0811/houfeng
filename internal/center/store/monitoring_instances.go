@@ -409,6 +409,32 @@ func scanMonitoringInstanceRecovery(row monitoringInstanceScanner) (monitoringin
 	return record, err
 }
 
+const incidentMonitoringInstanceFilter = "and lifecycle_status in ('待接入', '已接入') and owner_lifecycle = 'active'"
+
+func (r *PostgresMonitoringInstanceRepository) ListIncidentMonitoringInstanceIDs(ctx context.Context) ([]string, error) {
+	rows, err := r.db.Query(ctx, `select monitoring_instances.monitoring_instance_id
+		from monitoring_instances
+		join (select vps_id, lifecycle_status as owner_lifecycle from vps_assets) owner using (vps_id)
+		where 1 = 1 `+incidentMonitoringInstanceFilter+` order by monitoring_instances.created_at desc`)
+	if err != nil {
+		return nil, fmt.Errorf("query incident monitoring instance IDs: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan incident monitoring instance ID: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate incident monitoring instance IDs: %w", err)
+	}
+	return ids, nil
+}
+
 func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx context.Context, scopes ...monitoringinstances.ListScope) ([]monitoringinstances.Record, error) {
 	scope := monitoringinstances.ListScopeActive
 	if len(scopes) > 0 {
@@ -418,7 +444,7 @@ func (r *PostgresMonitoringInstanceRepository) ListMonitoringInstances(ctx conte
 		}
 		scope = normalized
 	}
-	filter := "and lifecycle_status in ('待接入', '已接入') and owner_lifecycle = 'active'"
+	filter := incidentMonitoringInstanceFilter
 	switch scope {
 	case monitoringinstances.ListScopeArchived:
 		filter = "and lifecycle_status = '已退役'"

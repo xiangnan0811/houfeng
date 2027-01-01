@@ -47,12 +47,7 @@ function incidentTone(status: string, fallback?: string): Tone {
   return 'alert'
 }
 
-function coversHeartbeat(summary: string, incidents: ActiveIncidentRecord[]): boolean {
-  if (/心跳/.test(summary)) return true
-  return incidents.some(
-    incident => incident.incident_class === 'heartbeat_stale' || /心跳/.test(incident.source_summary || ''),
-  )
-}
+const HEARTBEAT_MISSING_INCIDENT_CLASS = 'monitoring_instance_heartbeat_missing'
 
 function relativeStamp(value: string | undefined, now: Date | null): ReactNode {
   if (!value) return '尚无'
@@ -95,7 +90,8 @@ export function MonitoringDetailNotices({
   const incidentSummary =
     monitoringInstance.current_primary_issue_summary || firstIncident?.source_summary || '存在活跃异常'
   const incidentCount = activeIncidentCount > 0 ? activeIncidentCount : incidents.length
-  const heartbeatCovered = showActiveIncidents && coversHeartbeat(incidentSummary, incidents)
+  const heartbeatCovered =
+    showActiveIncidents && incidents.some(incident => incident.incident_class === HEARTBEAT_MISSING_INCIDENT_CLASS)
   const evidenceCurrent = !waitingForHeartbeat && (onlineEvidenceStatus === undefined || onlineEvidenceStatus === 'current')
   const showStale = evidenceCurrent && !retired && !unbound && heartbeatFreshness?.kind === 'stale' && !heartbeatCovered
   const showMissingHeartbeat = evidenceCurrent && !retired && !unbound && heartbeatFreshness?.kind === 'missing' && !heartbeatCovered

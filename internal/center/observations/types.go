@@ -32,11 +32,16 @@ type HostSampleWrite struct {
 	DiskReadBytesPerSec  int64
 	DiskWriteBytesPerSec int64
 	DiskBusyPct          float64
-	UptimeSeconds        int64
-	MaintenanceContext   bool
-	IsBackfilled         bool
-	SyncBatchID          string
-	Containers           []agentapi.ContainerInfo
+	// Optional I/O observations are outside the original sync payload encoding.
+	DiskAwaitMS        *float64 `json:"-"`
+	DiskQueueDepth     *float64 `json:"-"`
+	IOPSISomePct       *float64 `json:"-"`
+	IOPSIFullPct       *float64 `json:"-"`
+	UptimeSeconds      int64
+	MaintenanceContext bool
+	IsBackfilled       bool
+	SyncBatchID        string
+	Containers         []agentapi.ContainerInfo
 }
 
 type ProbeObservationWrite struct {

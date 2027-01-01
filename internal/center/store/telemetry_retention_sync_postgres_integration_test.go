@@ -55,7 +55,11 @@ func TestPostgresIntegrationTelemetryRetentionConcurrentSync(t *testing.T) {
 			defer func() { _ = tx.Rollback(context.Background()) }()
 			// Establish the same snapshot used by the retention pass and check
 			// that it selects the older row but protects the latest bound row.
-			selected, err := loadTelemetryHosts(ctx, tx, now.Add(-72*time.Hour), now)
+			hostIO, err := HostIOColumnsAvailable(ctx, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := loadTelemetryHosts(ctx, tx, now.Add(-72*time.Hour), now, hostIO)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +89,7 @@ func TestPostgresIntegrationTelemetryRetentionConcurrentSync(t *testing.T) {
 			if order == "sync_first" {
 				sync()
 			}
-			result, err := applyTelemetryRetention(ctx, tx, tx, policy, now)
+			result, err := applyTelemetryRetention(ctx, tx, tx, policy, now, hostIO)
 			if err != nil {
 				t.Fatalf("retention after snapshot: %v", err)
 			}

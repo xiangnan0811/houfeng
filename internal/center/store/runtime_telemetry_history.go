@@ -295,6 +295,8 @@ func archivedHostPoint(s telemetry.Sample, precision int, scope string) runtimef
 		CPUUsagePct: value("cpu_usage_pct"), MemUsedPct: value("mem_used_pct"), DiskUsedPct: value("disk_used_pct"),
 		InodeUsedPct: value("inode_used_pct"), Load5: value("load_5"), CPUIOWaitPct: value("cpu_iowait_pct"),
 		Load1: value("load_1"), Load15: value("load_15"), SwapUsedPct: value("swap_used_pct"), DiskBusyPct: value("disk_busy_pct"),
+		DiskAwaitMS: value("disk_await_ms"), DiskQueueDepth: value("disk_queue_depth"),
+		IOPSISomePct: value("io_psi_some_pct"), IOPSIFullPct: value("io_psi_full_pct"),
 		DiskReadBytesPerSec: value("disk_read_bytes_per_sec"), DiskWriteBytesPerSec: value("disk_write_bytes_per_sec")}
 	if scope != "mixed" {
 		p.NetworkRateScope = scope

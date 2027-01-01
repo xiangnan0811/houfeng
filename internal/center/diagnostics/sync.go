@@ -13,42 +13,46 @@ const maxActiveAgents = 8192
 var durationBounds = [...]int64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000, 120000}
 
 type SyncSnapshot struct {
-	WindowSeconds      int64   `json:"window_seconds"`
-	Requests           int64   `json:"requests"`
-	Success            int64   `json:"success"`
-	AvgMS              float64 `json:"avg_ms"`
-	MaxMS              float64 `json:"max_ms"`
-	P95MS              int64   `json:"p95_ms"`
-	Backfill           int64   `json:"backfill"`
-	UploadBytes        int64   `json:"upload_bytes"`
-	BackfillBytes      int64   `json:"backfill_bytes"`
-	ResponseBytes      int64   `json:"response_bytes"`
-	Inflight           int64   `json:"inflight"`
-	PeakInflight       int64   `json:"peak_inflight"`
-	SlotLimit          int     `json:"slot_limit"`
-	GlobalLimit        int     `json:"global_limit"`
-	IPLimit            int     `json:"ip_limit"`
-	BudgetSeconds      float64 `json:"budget_seconds"`
-	Admitted           int     `json:"admitted"`
-	ActiveAgents       int     `json:"active_agents"`
-	ActiveTruncated    bool    `json:"active_truncated"`
-	Recorded           int64   `json:"recorded"`
-	ExactDuplicate     int64   `json:"exact_duplicate"`
-	Suppressed         int64   `json:"suppressed"`
-	Deferred           int64   `json:"deferred"`
-	RateLimited        int64   `json:"rate_limited"`
-	CapacityExhausted  int64   `json:"capacity_exhausted"`
-	Frozen             int64   `json:"frozen"`
-	DatabaseErrors     int64   `json:"database_errors"`
-	InternalErrors     int64   `json:"internal_errors"`
-	Invalid            int64   `json:"invalid"`
-	Unauthorized       int64   `json:"unauthorized"`
-	Conflicts          int64   `json:"conflicts"`
-	Stopping           int64   `json:"stopping"`
-	WriteErrors        int64   `json:"write_errors"`
-	ReleaseRequests    int64   `json:"release_requests"`
-	ReleaseBytes       int64   `json:"release_bytes"`
-	ReleaseWriteErrors int64   `json:"release_write_errors"`
+	WindowSeconds          int64               `json:"window_seconds"`
+	Requests               int64               `json:"requests"`
+	Success                int64               `json:"success"`
+	AvgMS                  float64             `json:"avg_ms"`
+	MaxMS                  float64             `json:"max_ms"`
+	P95MS                  int64               `json:"p95_ms"`
+	Backfill               int64               `json:"backfill"`
+	UploadBytes            int64               `json:"upload_bytes"`
+	BackfillBytes          int64               `json:"backfill_bytes"`
+	ResponseBytes          int64               `json:"response_bytes"`
+	Inflight               int64               `json:"inflight"`
+	PeakInflight           int64               `json:"peak_inflight"`
+	SlotLimit              int                 `json:"slot_limit"`
+	GlobalLimit            int                 `json:"global_limit"`
+	IPLimit                int                 `json:"ip_limit"`
+	BudgetSeconds          float64             `json:"budget_seconds"`
+	Admitted               int                 `json:"admitted"`
+	ActiveAgents           int                 `json:"active_agents"`
+	ActiveTruncated        bool                `json:"active_truncated"`
+	Recorded               int64               `json:"recorded"`
+	ExactDuplicate         int64               `json:"exact_duplicate"`
+	Suppressed             int64               `json:"suppressed"`
+	Deferred               int64               `json:"deferred"`
+	RateLimited            int64               `json:"rate_limited"`
+	CapacityExhausted      int64               `json:"capacity_exhausted"`
+	Frozen                 int64               `json:"frozen"`
+	DatabaseErrors         int64               `json:"database_errors"`
+	InternalErrors         int64               `json:"internal_errors"`
+	Invalid                int64               `json:"invalid"`
+	Unauthorized           int64               `json:"unauthorized"`
+	Conflicts              int64               `json:"conflicts"`
+	Stopping               int64               `json:"stopping"`
+	WriteErrors            int64               `json:"write_errors"`
+	ReleaseRequests        int64               `json:"release_requests"`
+	ReleaseBytes           int64               `json:"release_bytes"`
+	ReleaseWriteErrors     int64               `json:"release_write_errors"`
+	SlotStages             SlotStages          `json:"slot_stages"`
+	SlotOwnership          SlotOwnership       `json:"slot_ownership"`
+	CapacityExhaustedTotal int64               `json:"capacity_exhausted_total"`
+	LastCapacityExhaustion *CapacityExhaustion `json:"last_capacity_exhaustion"`
 }
 
 type SyncEvent struct {
@@ -80,6 +84,9 @@ type Sync struct {
 	slotLimit, globalLimit, ipLimit int
 	budget                          time.Duration
 	admitted                        func() int
+	slots                           map[*Slot]struct{}
+	capacityExhaustedTotal          int64
+	lastCapacityExhaustion          *CapacityExhaustion
 }
 
 func (s *Sync) now() time.Time {
@@ -113,28 +120,6 @@ func (s *Sync) bucket(now time.Time) *syncBucket {
 		*b = syncBucket{second: sec, used: true}
 	}
 	return b
-}
-
-// AcquireSlot and ReleaseSlot track the actual shared lease, including asynchronous work.
-func (s *Sync) AcquireSlot() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.inflight++
-	b := s.bucket(s.now())
-	if s.inflight > b.snapshot.PeakInflight {
-		b.snapshot.PeakInflight = s.inflight
-	}
-}
-func (s *Sync) ReleaseSlot() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.inflight--
 }
 
 func (s *Sync) Record(event SyncEvent) {
@@ -248,7 +233,12 @@ func (s *Sync) Snapshot() SyncSnapshot {
 	}
 	s.mu.Lock()
 	now := s.now()
-	v := SyncSnapshot{Inflight: s.inflight, SlotLimit: s.slotLimit, GlobalLimit: s.globalLimit, IPLimit: s.ipLimit, BudgetSeconds: s.budget.Seconds()}
+	v := SyncSnapshot{Inflight: s.inflight, SlotLimit: s.slotLimit, GlobalLimit: s.globalLimit, IPLimit: s.ipLimit, BudgetSeconds: s.budget.Seconds(), CapacityExhaustedTotal: s.capacityExhaustedTotal}
+	v.SlotStages, v.SlotOwnership = s.slotSnapshot(now)
+	if s.lastCapacityExhaustion != nil {
+		last := *s.lastCapacityExhaustion
+		v.LastCapacityExhaustion = &last
+	}
 	if !s.started.IsZero() {
 		v.WindowSeconds = int64(math.Ceil(now.Sub(s.started).Seconds()))
 		if v.WindowSeconds < 0 {
